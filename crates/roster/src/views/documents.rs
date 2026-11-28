@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{Api, ReportContent, ReportItem, ReportPage, ReportQuery, UNAVAILABLE, UNREADABLE};
@@ -14,7 +14,7 @@ const WIRE_LIMIT: usize = 6 * DOCUMENT_HTML_LIMIT + METADATA_LIMIT;
 const NOT_FOUND: &str = "This document revision is no longer available from Agent Backbone.";
 
 /// Server-owned identity and immutable publication metadata.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct DocumentMetadata {
     /// Revision ID, independent of the document's stable root.
     pub id: u64,
@@ -183,6 +183,67 @@ pub(super) fn read(api: &Api<'_>, id: u64) -> Result<DocumentRevision, &'static 
     )
 }
 
+/// A document's newest revision as its history lists it, without HTML.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(super) struct Newest {
+    pub revision_id: String,
+    pub created_at: String,
+    pub author_name: String,
+    pub agent_name: Option<String>,
+}
+
+impl Newest {
+    pub fn id(&self) -> Option<u64> {
+        self.revision_id.parse().ok().filter(|id| valid_id(*id))
+    }
+}
+
+/// Document `document_id`'s newest revision, from its history without
+/// HTML; `None` when Backbone has no such document.
+pub(super) fn newest(api: &Api<'_>, document_id: &str) -> Result<Option<Newest>, &'static str> {
+    if !crate::is_uuid(document_id) {
+        return Err(UNREADABLE);
+    }
+    if !api.live() {
+        return Err(UNAVAILABLE);
+    }
+    let path = format!("/api/documents/{document_id}/revisions?limit=1");
+    match api.fetch(&path, METADATA_LIMIT) {
+        Ok(body) => decode_newest(&body),
+        Err(Some(404)) => Ok(None),
+        Err(_) => Err(UNAVAILABLE),
+    }
+}
+
+fn decode_newest(body: &[u8]) -> Result<Option<Newest>, &'static str> {
+    super::document(body)?;
+    #[derive(Deserialize)]
+    struct Page {
+        items: Vec<Newest>,
+    }
+    let page: Page = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
+    match page.items.into_iter().next() {
+        None => Ok(None),
+        Some(newest) if newest.id().is_some() => Ok(Some(newest)),
+        Some(_) => Err(UNREADABLE),
+    }
+}
+
+/// `known` brought up to `newest`: its revision, time and author names. The
+/// title, size and digest stay as last read, since the history lists none.
+pub(super) fn advance(known: &DocumentMetadata, newest: &Newest) -> DocumentMetadata {
+    let mut metadata = known.clone();
+    metadata.author_name = newest.author_name.clone();
+    metadata.agent_name = newest.agent_name.clone();
+    if let Some(id) = newest.id().filter(|id| *id != known.id) {
+        metadata.id = id;
+        metadata.created_at = newest.created_at.clone();
+        metadata.supersedes_id = None;
+        metadata.superseded_by = None;
+    }
+    metadata
+}
+
 fn fetch(api: &Api<'_>, path: &str, limit: usize, detail: bool) -> Result<Vec<u8>, &'static str> {
     if !api.live() {
         return Err(UNAVAILABLE);
@@ -286,6 +347,42 @@ mod tests {
         assert!(decoded.agents.is_empty());
         page["next_before_id"] = serde_json::Value::Null;
         assert!(decode_list(&serde_json::to_vec(&page).unwrap(), None).is_err());
+    }
+
+    #[test]
+    fn the_newest_revision_is_the_first_of_its_history() {
+        let page = serde_json::json!({"items":[
+            {"revision_id":"9","label":"rev 2","created_at":"2026-11-10T09:00:00Z",
+             "author_id":"b".repeat(32),"author_name":"worker","agent_name":"renamed"},
+            {"revision_id":"7","label":"rev 1","created_at":"2026-11-10T08:40:00Z",
+             "author_id":"b".repeat(32),"author_name":"worker","agent_name":"worker"}],
+            "has_more":false,"next_before_id":null});
+        let newest = decode_newest(&serde_json::to_vec(&page).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(newest.id(), Some(9));
+        let empty = serde_json::json!({"items":[],"has_more":false,"next_before_id":null});
+        assert_eq!(
+            decode_newest(&serde_json::to_vec(&empty).unwrap()),
+            Ok(None)
+        );
+        let bad = serde_json::json!({"items":[{"revision_id":"rev","created_at":"",
+            "author_name":"worker","agent_name":null}]});
+        assert!(decode_newest(&serde_json::to_vec(&bad).unwrap()).is_err());
+        // Metadata kept for a pin takes the newest revision without its HTML.
+        let mut item = record("ok");
+        item.as_object_mut().unwrap().remove("html");
+        let known: DocumentMetadata = serde_json::from_value(item).unwrap();
+        let advanced = advance(&known, &newest);
+        assert_eq!(
+            (advanced.id, advanced.created_at.as_str()),
+            (9, "2026-11-10T09:00:00Z")
+        );
+        assert_eq!(advanced.agent_name.as_deref(), Some("renamed"));
+        assert_eq!(
+            (advanced.title.as_str(), advanced.superseded_by),
+            ("Saved result", None)
+        );
     }
 
     #[test]

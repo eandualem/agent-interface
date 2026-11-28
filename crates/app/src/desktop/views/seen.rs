@@ -42,28 +42,35 @@ fn load() -> Seen {
     read.unwrap_or_default()
 }
 
-/// Write the current records atomically on a background thread. Each write
-/// takes the newest state under one lock, so a slower earlier write never
-/// replaces a later one.
+/// Write the current records atomically on a background thread.
 fn save() {
     static WRITE: Mutex<()> = Mutex::new(());
-    let Some(path) = path() else { return };
+    save_beside_settings("seen.json", &WRITE, || serde_json::to_vec(&*lock()));
+}
+
+/// Write `name` beside the settings atomically on a background thread. Each
+/// write takes the newest state from `json` under `write`, so a slower
+/// earlier write never replaces a later one.
+pub(super) fn save_beside_settings(
+    name: &'static str,
+    write: &'static Mutex<()>,
+    json: fn() -> serde_json::Result<Vec<u8>>,
+) {
+    let Some(path) = crate::desktop::settings::path().map(|path| path.with_file_name(name)) else {
+        return;
+    };
     std::thread::spawn(move || {
-        let _write = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
-        let json = {
-            let seen = SEEN.lock().unwrap_or_else(|poison| poison.into_inner());
-            serde_json::to_vec(&*seen)
-        };
-        let (Ok(json), Some(directory)) = (json, path.parent()) else {
+        let _write = write.lock().unwrap_or_else(|poison| poison.into_inner());
+        let (Ok(json), Some(directory)) = (json(), path.parent()) else {
             return;
         };
-        let temporary = directory.join(format!(".seen.json.{}.new", std::process::id()));
+        let temporary = directory.join(format!(".{name}.{}.new", std::process::id()));
         let written = std::fs::create_dir_all(directory)
             .and_then(|()| std::fs::write(&temporary, json))
             .and_then(|()| std::fs::rename(&temporary, &path));
         if let Err(error) = written {
             let _ = std::fs::remove_file(&temporary);
-            tracing::warn!(event = "seen_save_failed", %error, "Could not save seen records");
+            tracing::warn!(event = "seen_save_failed", file = name, %error, "Could not save {name}");
         }
     });
 }

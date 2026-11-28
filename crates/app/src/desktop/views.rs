@@ -54,6 +54,7 @@ mod conversation;
 mod documents;
 mod interactions;
 mod markdown;
+mod pins;
 mod plans;
 mod policies;
 mod reader;
@@ -531,6 +532,17 @@ impl ViewPane {
                     cx.notify();
                 }
             }));
+        // A pin added or removed in any pane reorders the lists showing it.
+        pane._search
+            .push(cx.observe_global::<pins::Pinned>(|pane: &mut Self, cx| {
+                if pane.visible.get()
+                    && pane.view.kind == ViewKind::Reports
+                    && pane.shown == Shown::Records
+                    && pane.reports.open.is_none()
+                {
+                    cx.notify();
+                }
+            }));
         if pane.connection.is_none() && pane.view.registration_id.is_some() {
             pane.error = Some("This saved agent view requires its original profile.");
             return pane;
@@ -658,6 +670,9 @@ impl ViewPane {
                             || pane.reports.agents != authors;
                         if (served || changed) && feed {
                             cx.notify();
+                        }
+                        if pane.shown == Shown::Records && pane.reports.open.is_none() {
+                            documents::check_pins(pane, cx);
                         }
                     }
                 });
@@ -880,6 +895,8 @@ impl ViewPane {
     /// Ask the worker for the current request now. `clear` drops data that
     /// would be wrong under the new request, such as another range's totals.
     fn refetch(&mut self, clear: bool, cx: &mut Context<Self>) {
+        // A pinned-Document check made before is not for what is read next.
+        self.reports.pin_check = None;
         if clear {
             self.data = None;
             // Without a worker nothing will arrive, so keep saying why.

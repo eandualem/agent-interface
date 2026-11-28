@@ -1959,7 +1959,7 @@ pub fn shelf() -> Div {
 pub fn shelf_card(
     id: impl Into<SharedString>,
     name: &str,
-    tags: Vec<Div>,
+    tags: Vec<AnyElement>,
     title: impl Into<SharedString>,
     who: impl Into<SharedString>,
     ago: impl Into<SharedString>,
@@ -2021,6 +2021,30 @@ pub fn shelf_card(
             .child(div().flex_1())
             .child(key_hint(size)),
         )
+}
+
+/// A shelf card's pin: in the accent while pinned. A click on it does not
+/// open the card.
+pub fn pin_button(id: impl Into<SharedString>, pinned: bool) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    div()
+        .id(id.into())
+        .flex_shrink_0()
+        .size(px(t.size.icon_button))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(t.radius.icon_button))
+        .cursor_pointer()
+        .hover(|el| el.bg(colors().selected))
+        // The card does not take a press that starts here, even if the
+        // pointer leaves the pin before it is released.
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(icon(
+            "pin",
+            t.size.icon,
+            if pinned { c.accent_text } else { c.muted },
+        ))
 }
 
 // A plan: one card per agent on the list, its steps on a track and what

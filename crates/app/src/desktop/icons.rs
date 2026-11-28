@@ -115,6 +115,7 @@ icons!(
     "align-left",
     "send",
     "file-text",
+    "pin",
     "refresh-cw",
     "history",
     "corner-down-right",

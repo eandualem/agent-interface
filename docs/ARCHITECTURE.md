@@ -481,8 +481,8 @@ Selection changes coalesce and cancel obsolete request chains. Views and
 empty-pane choosers hidden by an expanded pane pause their polling. So do they,
 and the chooser for attaching a session, while their window is hidden,
 minimised or fully covered. Shown again, polling sources and choosers read at
-once and an open Document rereads its revision; Sheets draws what it already
-has until refreshed. A window hidden
+once and an open Document rereads its revision; an open workbook draws what it
+already has until refreshed. A window hidden
 that way keeps its panes' Document and artifact pages, which a pane the layout
 hides lets go. Revealing a
 chooser refreshes session availability and Team data, preserving its filter and
@@ -568,7 +568,7 @@ metadata enrichment. Each observation retains its full identity and request.
 Bound reads use the socket captured by their connection.
 `app::roster::BoundContentSource` owns that connection for its lifetime. Selection
 and visibility changes invalidate pending results and in-flight generations;
-Documents wait for explicit refresh. Its wake callback belongs to the original
+a Document's HTML waits for explicit refresh. Its wake callback belongs to the original
 owner. Dropping the source waits for its bounded in-flight request, so UI owners
 must drop it off the UI thread. A view redraws when a read changes what it
 draws, not after every read. Hiding its source drops a read still pending and
@@ -799,8 +799,23 @@ stable document and author identities, publication authorization and retention;
 Interface owns native selection, filtering and rendering. The list is latest
 per document, not per author. Agent-name and stable-author filters persist across
 paging. The reader keeps the selected revision until an explicit navigation;
-checking for a correction does not replace its contents. Document lists and
-bodies refresh on explicit requests or reveal, rather than the report poll.
+checking for a correction does not replace its contents. Document lists poll
+like the report feeds; a body is read only on an explicit request or reveal.
+While a Document is open and its pane visible, the reader reads
+`/api/documents/{document_id}/revisions?limit=1` every three seconds, metadata
+without HTML, and offers a newer revision it finds. Backbone has no change
+stream for Documents or Sheets, so these poll.
+
+Pins (`desktop::views::pins`) live in `pins.json` beside `seen.json`, keyed by
+profile and by a document's `document_id` or a workbook's sheet ID; they change
+nothing in Backbone. A pinned document keeps its newest revision's metadata as
+last read. After each read of the list's first page, each pinned document not on
+it is checked through the same metadata-only history, which brings the kept
+revision, time and author names up to date without reading HTML. The history
+lists no title or size, so those stay as last read until the document is on a
+page read or opened. A document Backbone answers
+404 for loses its pin. Pinned items lead the first page, newest first; older
+pages show them in place.
 An open HTML reader remains uncached so native child creation is replayed when
 overlays close; native report lists retain their usual rendering cache.
 
@@ -1452,7 +1467,13 @@ rows or columns exist. Copy uses selected cells or the displayed range; the labe
 states its scope. Export uses an occluding deferred menu above the grid.
 No spreadsheet widget or formula engine is added. An explicitly bound Reports
 pane opens Sheets with the same verified connection. Shelf refreshes, navigation,
-exports and prepared feedback keep that original source and connection.
+exports and prepared feedback keep that original source and connection. While
+the shelf is shown and visible, it reads its first page every three seconds and
+reads the whole shelf again only when that page's workbooks or revisions differ
+from what it shows, since Backbone lists the most recently changed first. The
+check reads the whole shelf only if the shelf is still shown and visible. A pin
+for a workbook the shelf does not list is kept but not drawn, since a list read
+that began before the workbook existed does not prove it is gone.
 Read markers and retained workbook conversations include the profile and machine IDs. Workspace routing supplies the verified connection when a profile workspace opens.
 
 `roster::plans::Client` and `roster::interactions::Client` retain a verified

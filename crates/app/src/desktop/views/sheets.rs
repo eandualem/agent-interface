@@ -124,10 +124,33 @@ pub(super) struct Sheets {
     /// Whether its section is selected in its pane.
     shown: bool,
     busy: bool,
+    /// The shelf's own check for new workbooks is reading.
+    polling: bool,
+    /// Counts explicit shelf reads, so a check that began before one is dropped.
+    shelf_reads: u64,
+    /// Whether `error` says the last shelf read failed, which a check that
+    /// reads the shelf clears.
+    shelf_failed: bool,
     error: Option<String>,
     notice: Option<String>,
     _input: Subscription,
     _inputs: Vec<Subscription>,
+    _poll: gpui::Task<()>,
+}
+
+/// How often the shown shelf checks for new and changed workbooks.
+const SHELF_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether the first shelf page Backbone lists, most recently changed
+/// first, shows the workbooks and revisions already on the shelf.
+fn same_shelf(shelf: &[Record], first: &Page) -> bool {
+    first.items.len() <= shelf.len()
+        && (first.next_cursor.is_some() || first.items.len() == shelf.len())
+        && first.items.iter().zip(shelf).all(|(listed, shown)| {
+            listed.sheet_id == shown.sheet_id
+                && listed.revision_id == shown.revision_id
+                && listed.agent_name == shown.agent_name
+        })
 }
 impl Sheets {
     pub fn new(
@@ -145,6 +168,19 @@ impl Sheets {
         let opened = cx.observe_global::<super::seen::Opened>(|sheets: &mut Self, cx| {
             if sheets.shown && sheets.visible.get() && sheets.open.is_none() {
                 cx.notify();
+            }
+        });
+        let pinned = cx.observe_global::<super::pins::Pinned>(|sheets: &mut Self, cx| {
+            if sheets.shown && sheets.visible.get() && sheets.open.is_none() {
+                cx.notify();
+            }
+        });
+        let poll = cx.spawn(async move |sheets, cx| {
+            loop {
+                cx.background_executor().timer(SHELF_EVERY).await;
+                if sheets.update(cx, |sheets, cx| sheets.poll(cx)).is_err() {
+                    return;
+                }
             }
         });
         let mut state = Self {
@@ -172,10 +208,14 @@ impl Sheets {
             clock: super::Clock::default(),
             shown: true,
             busy: false,
+            polling: false,
+            shelf_reads: 0,
+            shelf_failed: false,
             error: None,
             notice: None,
             _input: input,
-            _inputs: vec![opened],
+            _inputs: vec![opened, pinned],
+            _poll: poll,
         };
         state.catalog(cx);
         state
@@ -254,6 +294,7 @@ impl Sheets {
         self.conversation.update(cx, |c, cx| c.hold(true, cx));
         self.busy = true;
         self.error = None;
+        self.shelf_failed = false;
         self.notice = None;
         if self.shown && self.visible.get() {
             cx.notify();
@@ -264,6 +305,7 @@ impl Sheets {
             return;
         }
         self.begin(cx);
+        self.shelf_reads += 1;
         let source = self.source.clone();
         let work = cx.background_executor().spawn(async move {
             let client = source.connect();
@@ -277,13 +319,17 @@ impl Sheets {
                 match result {
                     Ok((client, records)) => {
                         s.client = Some(client);
+                        s.shelf_failed = false;
                         s.catalog = records;
                         s.open = None;
                         s.history = None;
                         s.history_cursors.clear();
                         s.history_cursor = None;
                     }
-                    Err(e) => s.error = Some(e.message().into()),
+                    Err(e) => {
+                        s.error = Some(e.message().into());
+                        s.shelf_failed = true;
+                    }
                 }
                 if s.shown && s.visible.get() {
                     cx.notify();
@@ -291,6 +337,76 @@ impl Sheets {
             });
         })
         .detach();
+    }
+    /// While the shelf is shown and can be seen, read its first page and,
+    /// when that differs from the shelf, the whole shelf again, leaving the
+    /// rest of the pane as it is.
+    fn poll(&mut self, cx: &mut Context<Self>) {
+        if self.polling || !self.shelf_shown() {
+            return;
+        }
+        self.polling = true;
+        // Without a client the shelf's first read failed: this one retries it.
+        let (client, source) = (self.client.clone(), self.source.clone());
+        let shelf = self.catalog.clone();
+        let reads = self.shelf_reads;
+        let first = cx.background_executor().spawn(async move {
+            let client = client.unwrap_or_else(|| source.connect());
+            let first = client.list(None, None)?;
+            Ok::<_, api::Error>((same_shelf(&shelf, &first), client))
+        });
+        cx.spawn(async move |this, cx| {
+            let first = first.await;
+            // Only a shelf still shown, and not read meanwhile, reads on.
+            let current = |s: &Self| s.shelf_shown() && s.shelf_reads == reads;
+            let Ok(Some((same, client))) =
+                this.update(cx, |s, _| first.ok().filter(|_| current(s)))
+            else {
+                let _ = this.update(cx, |s, _| s.polling = false);
+                return;
+            };
+            let records = if same {
+                None
+            } else {
+                let reader = client.clone();
+                match cx
+                    .background_executor()
+                    .spawn(async move { reader.list_all() })
+                    .await
+                {
+                    Ok(records) => Some(records),
+                    Err(_) => {
+                        let _ = this.update(cx, |s, _| s.polling = false);
+                        return;
+                    }
+                }
+            };
+            let _ = this.update(cx, |s, cx| {
+                s.polling = false;
+                if !current(s) {
+                    return;
+                }
+                s.client.get_or_insert(client);
+                // A failed shelf read says so until a read of it succeeds.
+                let mut changed = std::mem::take(&mut s.shelf_failed) && s.error.take().is_some();
+                if let Some(records) = records {
+                    s.catalog = records;
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    /// Whether the shelf is drawn and nothing else is reading.
+    fn shelf_shown(&self) -> bool {
+        self.shown
+            && self.visible.get()
+            && self.open.is_none()
+            && self.history.is_none()
+            && !self.busy
     }
     fn open_record(
         &mut self,
@@ -794,6 +910,29 @@ mod tests {
         fixture["list"]["items"][0]["title"] = label.into();
         fixture["list"]["next_cursor"] = serde_json::Value::Null;
         fixture["list"].clone()
+    }
+
+    #[test]
+    fn a_new_or_changed_workbook_on_the_first_page_reads_the_shelf_again() {
+        let page = |value| -> Page { serde_json::from_value(value).unwrap() };
+        let first = page(fixture_page("a"));
+        assert!(same_shelf(&first.items, &first));
+        // A workbook the shelf does not have yet.
+        assert!(!same_shelf(&[], &first));
+        // A newer revision of one it has.
+        let mut changed = fixture_page("a");
+        let revision = changed["items"][0]["revision_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let last = if revision.ends_with('0') { "1" } else { "0" };
+        changed["items"][0]["revision_id"] =
+            format!("{}{last}", &revision[..revision.len() - 1]).into();
+        assert!(!same_shelf(&first.items, &page(changed)));
+        // A whole shelf on one page that no longer lists a workbook.
+        let mut shelf = first.items.clone();
+        shelf.push(first.items[0].clone());
+        assert!(!same_shelf(&shelf, &first));
     }
 
     #[test]

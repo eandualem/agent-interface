@@ -8,7 +8,7 @@ use std::{
 };
 
 use agent_interface_roster::views::{
-    DocumentMetadata, DocumentRevision, ReportContent, ReportItem, ReportQuery,
+    DocumentMetadata, DocumentRevision, ReportContent, ReportItem, ReportQuery, content,
 };
 use gpui::{AnyElement, Context, SharedString, Task, div, prelude::*, px};
 
@@ -38,6 +38,10 @@ pub(super) struct State {
     serving: Option<Serving>,
     pub surface: Rc<RefCell<Surface>>,
     pub error: Option<String>,
+    /// The open document's newest revision, when newer than the one read.
+    newest: Option<u64>,
+    /// The check for a newer revision of the open document, by its ID.
+    watching: Option<(String, Task<()>)>,
 }
 
 /// The work making a revision's page. Dropping it stops the work, Git
@@ -61,6 +65,8 @@ impl State {
         self.served = None;
         self.serving = None;
         self.error = None;
+        self.newest = None;
+        self.watching = None;
     }
 
     /// Load `document`, and say whether its page has yet to be made. A
@@ -102,10 +108,82 @@ impl State {
 /// How long a Document waits for Git before it is served as stored.
 const GIT_WAIT: Duration = Duration::from_secs(8);
 
+/// How often an open Document checks for a newer revision while it can be seen.
+const NEWER_EVERY: Duration = Duration::from_secs(3);
+
+/// The revision after the one read: its known correction, or else a newer
+/// revision the check found.
+fn next_revision(metadata: &DocumentMetadata, newest: Option<u64>) -> Option<u64> {
+    metadata
+        .superseded_by
+        .or(newest.filter(|newest| *newest > metadata.id))
+}
+
+/// While `document_id` is open, check its metadata-only history for a newer
+/// revision every [`NEWER_EVERY`] the pane can be seen. Its HTML is read
+/// only when the person opens that revision.
+fn watch(pane: &mut ViewPane, document_id: &str, cx: &mut Context<ViewPane>) {
+    if pane
+        .documents
+        .watching
+        .as_ref()
+        .is_some_and(|(watched, _)| watched == document_id)
+    {
+        return;
+    }
+    let Some(connection) = pane.connection.clone() else {
+        return;
+    };
+    let watched = document_id.to_owned();
+    let task = cx.spawn(async move |pane, cx| {
+        loop {
+            cx.background_executor().timer(NEWER_EVERY).await;
+            let Ok(visible) = pane.update(cx, |pane, _| pane.visible.get()) else {
+                return;
+            };
+            if !visible {
+                continue;
+            }
+            let (c, id) = (connection.clone(), watched.clone());
+            let read = cx
+                .background_executor()
+                .spawn(async move { content::newest_document_revision(&c, &id) })
+                .await;
+            // A failed check changes nothing shown; the next one tries again.
+            let Ok(Some(newest)) = read else {
+                continue;
+            };
+            let updated = pane.update(cx, |pane, cx| {
+                let Some(loaded) = &pane.documents.loaded else {
+                    return;
+                };
+                if loaded.metadata.document_id != watched {
+                    return;
+                }
+                let newer = (newest > loaded.metadata.id).then_some(newest);
+                if pane.documents.newest != newer {
+                    pane.documents.newest = newer;
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
+                }
+            });
+            if updated.is_err() {
+                return;
+            }
+        }
+    });
+    pane.documents.watching = Some((document_id.to_owned(), task));
+}
+
 /// Load `document` and, when it is a revision not yet served, make its page
 /// on a thread of its own once Git has been read for its pointers, or serve
 /// it as stored after [`GIT_WAIT`].
 pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut Context<ViewPane>) {
+    watch(pane, &document.metadata.document_id, cx);
+    if let Some(connection) = &pane.connection {
+        super::pins::keep_document(connection.identity(), &document.metadata, true);
+    }
     if !pane.documents.load(document) {
         return;
     }
@@ -153,8 +231,9 @@ pub(super) fn selected(pane: &ViewPane) -> Option<&DocumentMetadata> {
     }
 }
 
-fn open(pane: &mut ViewPane, metadata: DocumentMetadata, cx: &mut Context<ViewPane>) {
-    let item = ReportItem {
+/// The list entry of the revision `metadata` describes.
+pub(super) fn item(metadata: DocumentMetadata) -> ReportItem {
+    ReportItem {
         id: metadata.id,
         author: metadata.author().to_owned(),
         author_id: Some(metadata.author_id.clone()),
@@ -162,7 +241,102 @@ fn open(pane: &mut ViewPane, metadata: DocumentMetadata, cx: &mut Context<ViewPa
         created_at: metadata.created_at.clone(),
         conversation_id: None,
         content: ReportContent::Document(metadata),
+    }
+}
+
+/// After the Documents list's first page is read: keep what it shows of
+/// pinned documents, and read the newest revision of each pinned document
+/// not on it, so the list can show it at the top. A document Backbone no
+/// longer has loses its pin; one that cannot be read now is left out.
+pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    let (Some(connection), Some(super::Data::Reports(page))) = (&pane.connection, &pane.data)
+    else {
+        return;
     };
+    if pane.error.is_some()
+        || pane.reports.pin_check.is_some()
+        || !matches!(pane.reports.query, ReportQuery::Documents(None, _))
+    {
+        return;
+    }
+    let origin = connection.identity().clone();
+    let mut listed = std::collections::HashSet::new();
+    for item in &page.items {
+        if let ReportContent::Document(metadata) = &item.content {
+            super::pins::keep_document(&origin, metadata, true);
+            listed.insert(metadata.document_id.clone());
+        }
+    }
+    // Only pins the list could show: an author's list shows only theirs.
+    let author = match &pane.reports.query {
+        ReportQuery::Documents(_, author) => author.clone(),
+        _ => None,
+    };
+    let unlisted: Vec<_> = super::pins::documents(&origin)
+        .into_iter()
+        .filter(|metadata| !listed.contains(&metadata.document_id))
+        .filter(|metadata| author.as_ref().is_none_or(|a| *a == metadata.author_id))
+        .collect();
+    if unlisted.is_empty() {
+        show_pins(pane, Vec::new(), cx);
+        return;
+    }
+    pane.reports.pin_checks += 1;
+    let check = pane.reports.pin_checks;
+    pane.reports.pin_check = Some(check);
+    let connection = connection.clone();
+    let reads = cx.background_executor().spawn(async move {
+        unlisted
+            .into_iter()
+            .map(|known| {
+                let read = content::newest_document(&connection, &known);
+                (known.document_id, read)
+            })
+            .collect::<Vec<_>>()
+    });
+    cx.spawn(async move |pane, cx| {
+        let reads = reads.await;
+        let _ = pane.update(cx, |pane, cx| {
+            // A check a list read has since replaced is dropped.
+            if pane.reports.pin_check != Some(check) {
+                return;
+            }
+            pane.reports.pin_check = None;
+            let mut shown = Vec::new();
+            for (document_id, read) in reads {
+                match read {
+                    Ok(Some(metadata)) => {
+                        super::pins::keep_document(&origin, &metadata, false);
+                        shown.push(metadata);
+                    }
+                    Ok(None) => super::pins::forget_document(&origin, &document_id, cx),
+                    // Not read now: shown as last read, if it was.
+                    Err(_) => shown.extend(
+                        pane.reports
+                            .pinned
+                            .iter()
+                            .find(|metadata| metadata.document_id == document_id)
+                            .cloned(),
+                    ),
+                }
+            }
+            show_pins(pane, shown, cx);
+        });
+    })
+    .detach();
+}
+
+fn show_pins(pane: &mut ViewPane, shown: Vec<DocumentMetadata>, cx: &mut Context<ViewPane>) {
+    if pane.reports.pinned != shown {
+        pane.reports.pinned = shown;
+        if pane.visible.get() {
+            cx.notify();
+        }
+    }
+}
+
+fn open(pane: &mut ViewPane, metadata: DocumentMetadata, cx: &mut Context<ViewPane>) {
+    let item = item(metadata);
     if let Some(connection) = &pane.connection {
         super::seen::mark(&item, connection.identity(), cx);
     }
@@ -201,6 +375,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         .map(|doc| &doc.metadata)
         .unwrap_or(selected_meta);
     let id = metadata.id;
+    let next = next_revision(metadata, pane.documents.newest);
     let author_id = metadata.author_id.clone();
     let toolbar = ui::view_toolbar()
         .child(
@@ -233,12 +408,12 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                 cx,
             ),
             format!("rev #{id}"),
-            metadata.superseded_by.is_none(),
+            next.is_none(),
             revision_step(
                 metadata,
                 "document-revision-newer",
                 "chevron-right",
-                metadata.superseded_by,
+                next,
                 cx,
             ),
         ))
@@ -267,7 +442,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                 },
             )),
         );
-    let newer = metadata.superseded_by.map(|next| {
+    let newer = next.map(|next| {
         let mut newer = metadata.clone();
         newer.id = next;
         newer.superseded_by = None;
@@ -403,6 +578,19 @@ mod tests {
             },
             html: html.into(),
         }
+    }
+
+    #[test]
+    fn a_newer_revision_found_by_the_check_is_the_next_one() {
+        let mut read = document(7, "<p>a</p>").metadata;
+        assert_eq!(next_revision(&read, None), None);
+        // The check found a newer revision: the notice and stepper open it.
+        assert_eq!(next_revision(&read, Some(9)), Some(9));
+        // The one read, or an older one, is not newer.
+        assert_eq!(next_revision(&read, Some(7)), None);
+        // A known correction is the direct next revision.
+        read.superseded_by = Some(8);
+        assert_eq!(next_revision(&read, Some(9)), Some(8));
     }
 
     #[test]
