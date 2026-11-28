@@ -154,7 +154,8 @@ impl Sheets {
                 &records[pinned..],
             ),
         ] {
-            if group.is_empty() && name == "Pinned" {
+            // Workbooks is drawn when empty only to say the shelf is.
+            if group.is_empty() && (name == "Pinned" || pinned > 0) {
                 continue;
             }
             let mut shelf = ui::shelf();

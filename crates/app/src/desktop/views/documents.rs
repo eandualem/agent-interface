@@ -253,7 +253,11 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     else {
         return;
     };
-    if pane.reports.pin_check || !matches!(pane.reports.query, ReportQuery::Documents(None, _)) {
+    let list = (pane.reports.query.clone(), pane.reports.agent.clone());
+    if pane.error.is_some()
+        || pane.reports.pin_check.as_ref() == Some(&list)
+        || !matches!(pane.reports.query, ReportQuery::Documents(None, _))
+    {
         return;
     }
     let origin = connection.identity().clone();
@@ -273,12 +277,17 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
         .into_iter()
         .filter(|metadata| !listed.contains(&metadata.document_id))
         .filter(|metadata| author.as_ref().is_none_or(|a| *a == metadata.author_id))
+        .filter(|metadata| {
+            list.1
+                .as_ref()
+                .is_none_or(|agent| metadata.agent_name.as_ref() == Some(agent))
+        })
         .collect();
     if unlisted.is_empty() {
         show_pins(pane, Vec::new(), cx);
         return;
     }
-    pane.reports.pin_check = true;
+    pane.reports.pin_check = Some(list.clone());
     let connection = connection.clone();
     let reads = cx.background_executor().spawn(async move {
         unlisted
@@ -292,7 +301,15 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     cx.spawn(async move |pane, cx| {
         let reads = reads.await;
         let _ = pane.update(cx, |pane, cx| {
-            pane.reports.pin_check = false;
+            // A check for a list no longer shown is dropped; the list
+            // shown checks for itself.
+            if pane.reports.pin_check.as_ref() != Some(&list) {
+                return;
+            }
+            pane.reports.pin_check = None;
+            if (&pane.reports.query, &pane.reports.agent) != (&list.0, &list.1) {
+                return;
+            }
             let mut shown = Vec::new();
             for (document_id, read) in reads {
                 match read {
@@ -301,7 +318,14 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
                         shown.push(metadata);
                     }
                     Ok(None) => super::pins::forget_document(&origin, &document_id, cx),
-                    Err(_) => {}
+                    // Not read now: shown as last read, if it was.
+                    Err(_) => shown.extend(
+                        pane.reports
+                            .pinned
+                            .iter()
+                            .find(|metadata| metadata.document_id == document_id)
+                            .cloned(),
+                    ),
                 }
             }
             show_pins(pane, shown, cx);

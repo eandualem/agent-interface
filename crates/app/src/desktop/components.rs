@@ -2037,6 +2037,9 @@ pub fn pin_button(id: impl Into<SharedString>, pinned: bool) -> Stateful<Div> {
         .rounded(px(t.radius.icon_button))
         .cursor_pointer()
         .hover(|el| el.bg(colors().selected))
+        // The card does not take a press that starts here, even if the
+        // pointer leaves the pin before it is released.
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(icon(
             "pin",
             t.size.icon,

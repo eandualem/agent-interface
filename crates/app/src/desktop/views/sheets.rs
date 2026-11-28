@@ -128,6 +128,9 @@ pub(super) struct Sheets {
     polling: bool,
     /// Counts explicit shelf reads, so a check that began before one is dropped.
     shelf_reads: u64,
+    /// Whether `error` says the last shelf read failed, which a check that
+    /// reads the shelf clears.
+    shelf_failed: bool,
     error: Option<String>,
     notice: Option<String>,
     _input: Subscription,
@@ -205,6 +208,7 @@ impl Sheets {
             busy: false,
             polling: false,
             shelf_reads: 0,
+            shelf_failed: false,
             error: None,
             notice: None,
             _input: input,
@@ -312,6 +316,7 @@ impl Sheets {
                 match result {
                     Ok((client, records)) => {
                         s.client = Some(client);
+                        s.shelf_failed = false;
                         s.keep_pins(&records, cx);
                         s.catalog = records;
                         s.open = None;
@@ -319,7 +324,10 @@ impl Sheets {
                         s.history_cursors.clear();
                         s.history_cursor = None;
                     }
-                    Err(e) => s.error = Some(e.message().into()),
+                    Err(e) => {
+                        s.error = Some(e.message().into());
+                        s.shelf_failed = true;
+                    }
                 }
                 if s.shown && s.visible.get() {
                     cx.notify();
@@ -361,19 +369,20 @@ impl Sheets {
                 s.polling = false;
                 // A failed check keeps the shelf; a refresh says why. A
                 // workbook opened, or a refresh begun, meanwhile comes first.
-                let Ok((client, Some(records))) = result else {
+                let Ok((client, records)) = result else {
                     return;
                 };
                 if s.busy || s.shelf_reads != reads || s.open.is_some() || s.history.is_some() {
                     return;
                 }
-                if s.client.is_none() {
-                    s.client = Some(client);
-                    s.error = None;
+                s.client.get_or_insert(client);
+                let mut changed = std::mem::take(&mut s.shelf_failed) && s.error.take().is_some();
+                if let Some(records) = records {
+                    s.keep_pins(&records, cx);
+                    s.catalog = records;
+                    changed = true;
                 }
-                s.keep_pins(&records, cx);
-                s.catalog = records;
-                if s.shown && s.visible.get() {
+                if changed && s.shown && s.visible.get() {
                     cx.notify();
                 }
             });
