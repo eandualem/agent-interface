@@ -276,7 +276,7 @@ pub(super) struct ViewPane {
     bound_agent: Option<Entity<bound_agent::Card>>,
     /// The Reports & updates section shown when it is not a record feed.
     pub(super) shown: Shown,
-    /// Whether a record feed was read, bringing the agent filter's choices.
+    /// Whether a record list was read, bringing the agent filter's choices.
     feed_read: bool,
     _updates: Option<Task<()>>,
     _search: Vec<Subscription>,
@@ -660,7 +660,8 @@ impl ViewPane {
                                 || pane.documents.loaded.as_ref() != Some(document);
                             documents::serve(pane, document, cx);
                         }
-                        pane.feed_read |= matches!(update, Ok(Data::Reports(_)));
+                        // A list read, good or not, is the one Current plans wait for.
+                        pane.feed_read |= matches!(request, Request::Reports(..));
                         let authors = pane.reports.agents.clone();
                         let changed = apply_read(
                             &mut pane.data,
@@ -672,7 +673,8 @@ impl ViewPane {
                         // Plans, interactions and sheets draw over a Reports
                         // pane's feed, which is kept and drawn on return; only
                         // its agent filter, in the section bar, shows over them.
-                        let drawn = pane.feeds_drawn() || pane.reports.agents != authors;
+                        let drawn = pane.feeds_drawn()
+                            || (pane.shown == Shown::Plans && pane.reports.agents != authors);
                         // A read that lands while hidden is kept and drawn on show.
                         if (served || changed) && drawn && pane.visible.get() {
                             cx.notify();
@@ -749,10 +751,10 @@ impl ViewPane {
     }
 
     /// Whether the view source's read is drawn: a Reports pane's other
-    /// sections draw over its record feed, and only its agent filter's
-    /// choices, which the feed's first good read brings, show over them.
+    /// sections draw over its record feed, and only Current plans show its
+    /// agent filter, whose choices the feed's first answered read brings.
     fn feeds(&self) -> bool {
-        self.feeds_drawn() || !self.feed_read
+        self.feeds_drawn() || (self.shown == Shown::Plans && !self.feed_read)
     }
 
     /// Show a section other than a record feed, leaving any open record and
@@ -921,6 +923,10 @@ impl ViewPane {
                             if let Ok(page) = result
                                 && let Some(item) = page.items.first()
                             {
+                                // One read, for the answer, once it is installed.
+                                if let Some(source) = &pane.source {
+                                    source.set_active(false);
+                                }
                                 pane.select_records(
                                     if response {
                                         views::ReportQuery::Responses(None)

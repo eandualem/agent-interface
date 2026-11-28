@@ -217,7 +217,10 @@ impl Sheets {
             _inputs: vec![opened, pinned],
             _poll: poll,
         };
-        state.catalog(cx);
+        // Made in a hidden window, its poll reads the shelf once it shows.
+        if state.visible.get() {
+            state.catalog(cx);
+        }
         state
     }
     /// Whether its section is selected; another section's drop its clock,

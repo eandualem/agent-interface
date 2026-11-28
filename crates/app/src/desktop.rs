@@ -1865,10 +1865,15 @@ impl Browser {
                         }
                     }
                 }
-                cx.notify();
+                // A hidden window draws the save when it shows.
+                if !browser.window_hidden {
+                    cx.notify();
+                }
             });
         }).detach();
-        cx.notify();
+        if !self.window_hidden {
+            cx.notify();
+        }
     }
 
     /// Ask the profile to end the shells `ids`, whose panes are closed, and

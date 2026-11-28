@@ -465,11 +465,12 @@ fn keep<T: PartialEq>(kept: &mut T, next: T) -> bool {
 
 /// A team read as the chooser draws it: without a current read, plain
 /// sessions rather than old states, and members without the read time and
-/// evidence Backbone sends on every read.
+/// evidence Backbone sends on every read. Its swarms come from the roster.
 fn drawn_team(update: Result<Data, &'static str>) -> Option<Team> {
     match update {
         Ok(Data::Team(mut team)) => {
             super::views::quiet_members(&mut team.members);
+            team.swarms.clear();
             Some(team)
         }
         _ => None,
