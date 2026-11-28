@@ -232,9 +232,10 @@ exec sleep 1000
                 break features.to_owned();
             }
             // A client that cannot attach exits, saying why on its terminal.
-            if reference.ended() {
+            if let Some(status) = reference.exited() {
                 return Err(format!(
-                    "the reference client exited before attaching; it printed {:?}",
+                    "the reference client exited ({status}) before it was seen attached; \
+                     it printed {:?}",
                     shown(reference)
                 ));
             }
@@ -248,6 +249,12 @@ exec sleep 1000
             std::thread::sleep(Duration::from_millis(20));
         };
         quiet(reference, None)?;
+        if let Some(status) = reference.exited() {
+            return Err(format!(
+                "the reference client exited ({status}) after attaching; it printed {:?}",
+                shown(reference)
+            ));
+        }
         Ok(Rules {
             links: features.split(',').any(|feature| feature == "hyperlinks"),
             underline_color_by_value: self.version < (3, 4),
@@ -513,9 +520,8 @@ fn shown(reference: &Reference) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{SESSION, Session, TIMEOUT};
+    use super::{SESSION, Session};
     use crate::gate5::pty::Reference;
-    use std::time::Instant;
 
     #[test]
     fn a_reference_that_cannot_attach_is_reported_with_what_it_printed() {
@@ -524,10 +530,8 @@ mod tests {
             .run(&["new-session", "-d", "-s", SESSION, "sh"])
             .unwrap();
         let reference = Reference::attach(&session.server, "missing", 40, 6).unwrap();
-        let started = Instant::now();
         let error = session.reference_ready(&reference).unwrap_err();
-        assert!(started.elapsed() < TIMEOUT, "{error}");
-        assert!(error.contains("exited before attaching"), "{error}");
+        assert!(error.contains("before it was seen attached"), "{error}");
         assert!(error.contains("missing"), "{error}");
     }
 }

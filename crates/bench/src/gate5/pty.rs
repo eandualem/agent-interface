@@ -9,15 +9,16 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use agent_interface_test_support::TmuxServer;
 
 /// An ordinary tmux client in a pseudo-terminal, as a terminal would run it.
 pub struct Reference {
-    client: Child,
+    client: Mutex<Child>,
     master: File,
     bytes: Arc<Mutex<Vec<u8>>>,
     reader: Option<JoinHandle<()>>,
@@ -75,7 +76,7 @@ impl Reference {
             }
         });
         Ok(Self {
-            client,
+            client: Mutex::new(client),
             master,
             bytes,
             reader: Some(reader),
@@ -94,10 +95,27 @@ impl Reference {
         self.lock().len()
     }
 
-    /// Whether the client has exited. Only the client holds the terminal's
-    /// other end, so reading it ends when the client does.
-    pub fn ended(&self) -> bool {
-        self.reader.as_ref().is_none_or(JoinHandle::is_finished)
+    /// The client's exit status, once it has exited. It then returns once
+    /// what the client printed has been read, or a second later: tmux can
+    /// keep the terminal open for a moment after its client exits.
+    pub fn exited(&self) -> Option<ExitStatus> {
+        let status = self
+            .client
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .try_wait()
+            .ok()
+            .flatten()?;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while self
+            .reader
+            .as_ref()
+            .is_some_and(|reader| !reader.is_finished())
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Some(status)
     }
 
     /// Returns the bytes the client has written from offset `from` on.
@@ -124,12 +142,18 @@ impl Drop for Reference {
     fn drop(&mut self) {
         // The client is the process the harness started: the shell replaced
         // itself with it.
-        if let Ok(pid) = libc::pid_t::try_from(self.client.id()) {
+        let client = self
+            .client
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        if matches!(client.try_wait(), Ok(None))
+            && let Ok(pid) = libc::pid_t::try_from(client.id())
+        {
             // SAFETY: signalling a child this process has not yet waited
             // for cannot reach another process.
             unsafe { libc::kill(pid, libc::SIGTERM) };
         }
-        let _ = self.client.wait();
+        let _ = client.wait();
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
