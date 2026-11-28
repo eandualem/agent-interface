@@ -1,6 +1,6 @@
 //! Native selection of an existing session on one captured source server.
 
-use std::path::PathBuf;
+use std::{cell::Cell, path::PathBuf};
 
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
@@ -13,6 +13,7 @@ use super::{
     components as ui, design,
     name::{NameEvent, NameField},
 };
+use crate::sessions::Observation;
 use agent_interface_core::SessionChoices;
 use agent_interface_roster::profiles::Connection;
 
@@ -28,6 +29,9 @@ pub(super) struct SessionChooser {
     error: Option<String>,
     scroll: ScrollHandle,
     source: Option<Sessions>,
+    /// Whether its window can be seen; hidden, a read is kept and drawn
+    /// when the window shows.
+    active: Cell<bool>,
     _updates: Task<()>,
     _input: Subscription,
 }
@@ -90,6 +94,7 @@ impl SessionChooser {
             error,
             scroll: ScrollHandle::new(),
             source,
+            active: Cell::new(true),
             _updates: updates,
             _input: input,
         }
@@ -98,6 +103,7 @@ impl SessionChooser {
     /// Discover sessions only while its window can be seen; shown again,
     /// it reads at once.
     pub fn set_active(&self, active: bool) {
+        self.active.set(active);
         if let Some(source) = &self.source {
             source.set_active(active);
         }
@@ -117,12 +123,18 @@ impl SessionChooser {
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if let Some(observation) = self.source.as_ref().and_then(Sessions::take_update) {
-            self.choices.update(observation.sessions);
-            self.error = observation.error;
-            self.loading = false;
             // Discovery does not move the viewport: mouse browsing must survive
             // both unchanged polls and insertions above the current selection.
-            cx.notify();
+            // An unchanged poll does not redraw the window.
+            if observe(
+                &mut self.choices,
+                &mut self.error,
+                &mut self.loading,
+                observation,
+            ) && self.active.get()
+            {
+                cx.notify();
+            }
         }
     }
 
@@ -134,6 +146,20 @@ impl SessionChooser {
             cx.emit(Choice::Session(name.into()));
         }
     }
+}
+
+/// Take a discovery read; whether it changed what the chooser draws.
+fn observe(
+    choices: &mut SessionChoices,
+    error: &mut Option<String>,
+    loading: &mut bool,
+    observation: Observation,
+) -> bool {
+    let before = (choices.clone(), error.clone(), *loading);
+    choices.update(observation.sessions);
+    *error = observation.error;
+    *loading = false;
+    (choices.clone(), error.clone(), *loading) != before
 }
 
 impl Drop for SessionChooser {
@@ -287,5 +313,40 @@ impl Render for SessionChooser {
                             })),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_identical_discovery_read_does_not_redraw() {
+        let read = |names: &[&str]| Observation {
+            identity: None,
+            profile_error: None,
+            sessions: names.iter().map(|name| name.to_string()).collect(),
+            error: None,
+            observed_at: Some(std::time::Instant::now()),
+        };
+        let (mut choices, mut error, mut loading) = (SessionChoices::default(), None, true);
+        assert!(observe(
+            &mut choices,
+            &mut error,
+            &mut loading,
+            read(&["a", "b"])
+        ));
+        assert!(!observe(
+            &mut choices,
+            &mut error,
+            &mut loading,
+            read(&["b", "a"])
+        ));
+        assert!(observe(
+            &mut choices,
+            &mut error,
+            &mut loading,
+            read(&["a"])
+        ));
     }
 }

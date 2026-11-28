@@ -482,7 +482,12 @@ empty-pane choosers hidden by an expanded pane pause their polling. So do they,
 and the chooser for attaching a session, while their window is hidden,
 minimised or fully covered. Shown again, polling sources and choosers read at
 once and an open Document rereads its revision; an open workbook draws what it
-already has until refreshed. A window hidden
+already has until refreshed. A pane's view source starts paused and reads
+first in the frame that places the pane, so a pane made in a hidden window
+reads nothing until it shows. A Reports pane's source also pauses while Sheets,
+Current plans or Interactions draws over its record feed, and reads at once
+when a feed section is chosen again. The choosers redraw only when a session or
+Team read changes what they list. A window hidden
 that way keeps its panes' Document and artifact pages, which a pane the layout
 hides lets go. Revealing a
 chooser refreshes session availability and Team data, preserving its filter and
@@ -518,6 +523,7 @@ seconds after which a roster or runs list stops counting as current. When the
 stream ends, the worker reads at once and polls every two seconds until it is
 open again. While no navigation window of the app is visible, it reads every 15
 seconds instead, and at once when one shows; the stream is followed as before.
+A change read then redraws the windows only when one shows.
 
 Each agent in the service's list may say what it waits on outside itself and
 how many runs (reviews, builds, tests) and processes it has in the
@@ -573,7 +579,9 @@ owner. Dropping the source waits for its bounded in-flight request, so UI owners
 must drop it off the UI thread. A view redraws when a read changes what it
 draws, not after every read. Hiding its source drops a read still pending and
 discards one that lands, keeping the last data shown; showing it again starts
-a fresh read. Ages and day names it shows ask for a single redraw when their
+a fresh read. Work a view started that finishes while it is hidden, such as
+a send, an agent action or an older page, is kept and drawn when it shows.
+Ages and day names it shows ask for a single redraw when their
 text next changes.
 They do not start services or configure runtime accounts.
 
@@ -947,7 +955,8 @@ The experimental Artifacts pane is independent of Backbone. `app::artifacts`
 copies a UTF-8 HTML document and small metadata record into an immutable UUID
 directory under the selected library's `artifacts/`, publishing by atomic
 rename. The CLI does this without starting a window, tmux client or daemon.
-Discovery reads metadata off the UI thread every two seconds while visible;
+Discovery reads metadata off the UI thread every two seconds while the list
+is visible, not while a document is open, and once when the list shows again;
 the catalog retains the newest 200 entries. HTML is read only on opening a
 document and is limited to 4 MiB, including inline assets.
 

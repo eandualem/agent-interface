@@ -376,18 +376,24 @@ fn delayed_workers_cancel_old_generations_and_clear_pending_results() {
     let identity_b = b.identity().clone();
     let (wake_a, woken_a) = mpsc::channel();
     let (resume, resumed) = mpsc::channel();
-    let source_a =
-        BoundContentSource::start(a, request.clone(), Duration::from_millis(10), move || {
+    let source_a = BoundContentSource::start(
+        a,
+        request.clone(),
+        Duration::from_millis(10),
+        true,
+        move || {
             wake_a.send(()).unwrap();
             resumed.recv_timeout(Duration::from_secs(5)).unwrap();
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     reading.recv_timeout(Duration::from_secs(5)).unwrap();
     let (wake_b, woken_b) = mpsc::channel();
     let source_b = BoundContentSource::start(
         b,
         content::Request::Response(7),
         Duration::from_secs(60),
+        true,
         move || {
             wake_b.send(()).unwrap();
         },
@@ -452,6 +458,7 @@ fn a_failed_document_read_waits_for_an_explicit_refresh() {
         connection,
         content::Request::Document(7),
         Duration::from_millis(30),
+        true,
         move || {
             let _ = wake.send(());
         },
@@ -495,6 +502,7 @@ fn the_documents_list_is_read_again_and_shows_a_new_document() {
         connection,
         content::Request::Reports(ReportQuery::Documents(None, None), None),
         Duration::from_millis(30),
+        true,
         move || {
             let _ = wake.send(());
         },

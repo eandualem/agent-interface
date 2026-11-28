@@ -456,6 +456,26 @@ fn reading(mode: Mode, sessions: bool, team: bool, roster: Option<bool>) -> bool
     }
 }
 
+/// Keep `next` in `kept`; whether that changed it.
+fn keep<T: PartialEq>(kept: &mut T, next: T) -> bool {
+    let changed = *kept != next;
+    *kept = next;
+    changed
+}
+
+/// A team read as the chooser draws it: without a current read, plain
+/// sessions rather than old states, and members without the read time and
+/// evidence Backbone sends on every read.
+fn drawn_team(update: Result<Data, &'static str>) -> Option<Team> {
+    match update {
+        Ok(Data::Team(mut team)) => {
+            super::views::quiet_members(&mut team.members);
+            Some(team)
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn sign_in_refusal(error: ProfileError) -> &'static str {
     match error {
         ProfileError::Refused(422) => "This CLI is not available in this profile.",
@@ -663,19 +683,18 @@ impl NewPane {
         if !self.visible {
             return;
         }
+        // A read that changes nothing drawn does not redraw the window.
+        let mut changed = false;
         if let Some(observation) = self.session_source.as_ref().and_then(Sessions::take_update) {
-            self.sessions = observation.sessions;
-            self.sessions_error = observation.error;
-            self.loading = false;
-            cx.notify();
+            changed |= keep(&mut self.sessions, observation.sessions)
+                | keep(&mut self.sessions_error, observation.error)
+                | keep(&mut self.loading, false);
         }
         if let Some((_, update)) = self.team_source.as_ref().and_then(Source::take_update) {
-            self.team_loading = false;
-            // Without a current read, show plain sessions rather than old states.
-            self.team = match update {
-                Ok(Data::Team(team)) => Some(team),
-                _ => None,
-            };
+            changed |=
+                keep(&mut self.team_loading, false) | keep(&mut self.team, drawn_team(update));
+        }
+        if changed {
             cx.notify();
         }
     }
@@ -1747,6 +1766,26 @@ impl NewPane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_identical_team_read_does_not_redraw() {
+        let read = |since: f64, evidence: &str| {
+            Ok(Data::Team(Team {
+                members: vec![Member {
+                    name: "worker".into(),
+                    state_since: Some(since),
+                    evidence: vec![evidence.into()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }))
+        };
+        let mut team = None;
+        assert!(keep(&mut team, drawn_team(read(10.0, "a"))));
+        // Only the read time and evidence differ: nothing drawn changed.
+        assert!(!keep(&mut team, drawn_team(read(20.0, "b"))));
+        assert!(keep(&mut team, drawn_team(Err("unavailable"))));
+    }
 
     fn listed(entries: &[(&str, AgentState)]) -> Vec<(String, AgentState)> {
         entries

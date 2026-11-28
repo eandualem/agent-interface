@@ -71,7 +71,9 @@ pub(super) fn render(
                     .await;
                 let _ = pane.update(cx, |pane, cx| {
                     pane.copied = false;
-                    cx.notify();
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
                 });
             })
             .detach();

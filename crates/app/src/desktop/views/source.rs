@@ -37,8 +37,34 @@ impl Source {
         every: Duration,
         wake: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
+        Self::begin(connection, wanted, every, true, wake)
+    }
+
+    /// [`Self::start`], making no read until [`Self::set_active`].
+    pub fn start_paused(
+        connection: &Connection,
+        wanted: views::Request,
+        every: Duration,
+        wake: impl Fn() + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::begin(connection, wanted, every, false, wake)
+    }
+
+    fn begin(
+        connection: &Connection,
+        wanted: views::Request,
+        every: Duration,
+        active: bool,
+        wake: impl Fn() + Send + 'static,
+    ) -> io::Result<Self> {
         Ok(Self {
-            worker: BoundContentSource::start(connection.clone(), request(&wanted), every, wake)?,
+            worker: BoundContentSource::start(
+                connection.clone(),
+                request(&wanted),
+                every,
+                active,
+                wake,
+            )?,
             identity: connection.identity().clone(),
             generation: Cell::new(0),
         })

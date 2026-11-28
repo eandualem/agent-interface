@@ -40,18 +40,20 @@ pub struct BoundContentSource {
 
 impl BoundContentSource {
     /// Read immediately, then `every` after each read, except explicit Documents.
+    /// Started inactive, it makes no read until [`Self::set_active`].
     /// `wake` belongs to the original owner and runs after publishing an update.
     pub fn start(
         connection: Connection,
         request: content::Request,
         every: Duration,
+        active: bool,
         wake: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
         let state = Arc::new((
             Mutex::new(State {
                 request,
                 generation: 0,
-                active: true,
+                active,
                 stopped: false,
                 update: None,
             }),

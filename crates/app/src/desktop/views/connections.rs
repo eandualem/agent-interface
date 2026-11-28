@@ -380,7 +380,9 @@ impl Pane {
             let _ = this.update(cx, |pane, cx| {
                 if pane.copied.as_ref() == Some(&key) {
                     pane.copied = None;
-                    cx.notify();
+                    if pane.live.visible.get() {
+                        cx.notify();
+                    }
                 }
             });
         })

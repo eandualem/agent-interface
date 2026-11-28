@@ -484,7 +484,9 @@ impl Pane {
                     }
                     Err(error) => pane.error = Some(super::failure(error)),
                 }
-                cx.notify();
+                if pane.visible.get() {
+                    cx.notify();
+                }
             });
         })
         .detach();
