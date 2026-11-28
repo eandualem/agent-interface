@@ -99,6 +99,10 @@ theme in use through `design::colors()`, every other token through
 any theme can change them. The bundled themes are JSON in
 `crates/app/assets/themes/`.
 
+`[font].terminal_size` in `tokens.toml` is the built-in terminal text size
+that fresh settings start from; it is not a theme setting, since the terminal
+text size is chosen in Settings.
+
 Each applied theme stays in memory until the app quits, so the views keep
 plain references to its tokens; applying the same theme again reuses it.
 

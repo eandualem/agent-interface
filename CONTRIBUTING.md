@@ -204,7 +204,9 @@ cleared for distribution: workflow artifacts in a public repository can be
 downloaded by signed-in readers, even before a release is published. A build is
 not a desktop compatibility test: check launch, keyboard input, terminal output, Settings and
 the library chooser on the intended desktop before publishing that target.
-The packaged `BUILD.json` must identify clean, reviewed source. Audit the
+A package's `BUILD.json` records its version, exact source revision, dirty
+state, target, compiler and native optimization settings; it must identify
+clean, reviewed source. Audit the
 unpacked binary and notices, and retain the archive checksum with the release.
 Publish the exact archives and checksums downloaded from that workflow run,
 once its **attest** job has finished. Do not publish a separately built

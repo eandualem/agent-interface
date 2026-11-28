@@ -20,6 +20,10 @@ agent instead. Existing profiles are not changed. An Agent Backbone too old to
 take this choice says so; run `backbone upgrade`, or turn the choice off and
 start again.
 
+The first time the app opens, a short opening scene plays; any key, a click or
+**Skip** (bottom left) goes straight to setup, and **Interface size** stays at
+the bottom right throughout first run.
+
 Ordinary terminals and attached tmux sessions run on the same computer as the
 app. In a workspace with a profile, agents on the profile's other machines open
 in native panes too; see [Agents on other machines](#agents-on-other-machines).
@@ -586,14 +590,17 @@ are disabled. Native terminal rendering is unchanged.
 Existing **Artifacts** panes hold agent-created HTML documents in the current
 library and work without Backbone. This legacy view uses the same system renderer as Documents but is no longer
 offered in the new-pane chooser.
-To publish a document from the source build:
+To publish a document, run the installed binary
+(`"$HOME/Applications/Agent Interface.app/Contents/MacOS/agent-interface"` on
+macOS, `agent-interface` on Linux):
 
 ```sh
-cargo run -p agent-interface-app -- artifact publish report.html \
+agent-interface artifact publish report.html \
   --title "Architecture report" --author "worker"
 ```
 
-The installed binary accepts the same `artifact publish` arguments. Add
+A source build takes the same arguments after
+`cargo run -p agent-interface-app --`. Add
 `--data-dir PATH` to select another library, using the same path as its window.
 Publication prints JSON containing the new document's ID, title, author and
 time. It copies the file, so the source can subsequently move or change.
@@ -679,6 +686,18 @@ agent that has not published a plan says so. Plans are what each agent
 declares it is doing, kept current by the agent; the view only reads them and
 rereads them every 20 seconds while open. A plan not updated for a day is
 marked stale, which does not mean it is complete.
+
+## Interactions
+
+**Reports & updates → Interactions** shows how agents and you have exchanged
+messages. The list shows each agent's sent and received counts, failed
+handoffs and retained activity; choose an agent to see its messages by hour,
+each marked with its direction and the other party. Choose a message to read
+it, and **Discuss** to reply in the conversation panel. New activity waits
+until you click to bring it in, so the list does not move while you read.
+States shown along the timeline are what was observed: a stretch with missing
+coverage is marked as such and never shown as idle, and a quiet stretch does
+not mean the agent was inactive.
 
 ## Sheets
 

@@ -92,10 +92,8 @@ curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/inst
 sh install.sh --archive "$HOME/Downloads/agent-interface-aarch64-apple-darwin.tar.gz"
 ```
 
-Building packages is described in
-[Contributing](../CONTRIBUTING.md#build-installable-packages). A package's
-`BUILD.json` records its version, exact source revision, dirty state, target,
-compiler and native optimization settings.
+To build a package yourself, see
+[Contributing](../CONTRIBUTING.md#build-installable-packages).
 
 ## macOS
 

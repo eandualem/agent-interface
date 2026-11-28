@@ -33,23 +33,27 @@ group and token names below:
   `"light"`) is inherited too and tells web views and window captions which
   kind of theme it is.
 - Comments and trailing commas are allowed. Colours are `#rrggbb` or
-  `#rrggbbaa`; numbers are pixels, weights 100 to 900, and `pane_dim` an
-  opacity. `terminal.palette` lists all 16 colours.
+  `#rrggbbaa`; sizes are pixels, `motion` values milliseconds (1 or more),
+  weights 100 to 900, and `pane_dim` an opacity. `terminal.palette` lists all
+  16 colours. `size.panel_min` may not exceed `size.panel_max`, including the
+  value inherited from the extended theme.
 - The terminal text size and the interface size stay in Settings, so
   `font.terminal_size` is not a theme setting; `font.mono` applies on every
   system.
-- An unknown or malformed token is refused with its line and column. A theme
-  that cannot be read leaves Dark in use, and Settings says why.
+- The editor marks an unknown or malformed token on its line and column. A
+  theme that cannot be read leaves Dark in use, and Settings says why.
 
-The file's id is its name without `.json`: lowercase letters, digits and
-hyphens.
+The file's id is its name without `.json`: up to 64 lowercase letters,
+digits and hyphens, not starting with a hyphen. `dark`, `light` and the
+bundled themes' ids are taken, so a file with one of those names is not
+listed.
 
 ## Import from VS Code
 
 Importing reads a colour theme's `colors` map: editor and side bar backgrounds
 become `surface` and `panel`, list hover and selection become `hover` and
-`selected`, the first visible highlight among badge, progress bar, button,
-focus border and link becomes the accent, error colours become `attention`,
+`selected`, the first visible highlight among the activity bar badge,
+progress bar, button, focus border, badge and link becomes the accent, error colours become `attention`,
 and `terminal.*` keys set the terminal colours. Tints the app needs and VS Code
 has no key for are made from those colours, and colours it leaves out keep
 Dark's or Light's. Syntax colours (`tokenColors`) have no place in the app. A
@@ -65,6 +69,10 @@ Mocha and Latte, Nord, Gruvbox, Solarized Dark and Light, GitHub Dark and
 Light, One Light), with an accent chosen where the original's buttons are
 grey. Their sources and MIT licences are listed in
 [`packaging/extra-notices.txt`](../packaging/extra-notices.txt).
+
+The tables below cover the tokens most themes change. The app's
+[`tokens.toml`](../crates/app/assets/design/tokens.toml) lists every token a
+theme can set, with its default value and a comment saying where it is used.
 
 ## Colours (`color`)
 
@@ -100,9 +108,8 @@ pass 4.5:1.
 
 ## Fonts and type (`font`, `text`)
 
-`font`: `ui` (the platform interface font), `mono` (keys, numbers, terminals
-on macOS) and `mono_linux` (DejaVu Sans Mono for Linux). Each `text` style is
-a `size` and a `weight`:
+`font`: `ui` (the interface font) and `mono` (keys, numbers and terminals,
+on every system). Each `text` style is a `size` and a `weight`:
 
 | Style | Use |
 | --- | --- |
@@ -127,5 +134,8 @@ a `size` and a `weight`:
   `row`, `pane_header`, `status_row`, `slot`, `keycap`, `hairline` and the
   Settings window.
 
-The app's [`tokens.toml`](../crates/app/assets/design/tokens.toml) lists every
-token with its default value and a comment saying where it is used.
+## Timing (`motion`)
+
+Milliseconds, each 1 or more: `spinner_ms` is one turn of the working-agent
+arc; the `scene_*`, `step_ms` and `reveal_ms` values time the first-run
+opening scene and screens.
