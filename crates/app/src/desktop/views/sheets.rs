@@ -124,10 +124,26 @@ pub(super) struct Sheets {
     /// Whether its section is selected in its pane.
     shown: bool,
     busy: bool,
+    /// The shelf's own check for new workbooks is reading.
+    polling: bool,
     error: Option<String>,
     notice: Option<String>,
     _input: Subscription,
     _inputs: Vec<Subscription>,
+    _poll: gpui::Task<()>,
+}
+
+/// How often the shown shelf checks for new and changed workbooks.
+const SHELF_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether the first shelf page Backbone lists, most recently changed
+/// first, shows the workbooks and revisions already on the shelf.
+fn same_shelf(shelf: &[Record], first: &Page) -> bool {
+    first.items.len() <= shelf.len()
+        && (first.next_cursor.is_some() || first.items.len() == shelf.len())
+        && first.items.iter().zip(shelf).all(|(listed, shown)| {
+            listed.sheet_id == shown.sheet_id && listed.revision_id == shown.revision_id
+        })
 }
 impl Sheets {
     pub fn new(
@@ -145,6 +161,19 @@ impl Sheets {
         let opened = cx.observe_global::<super::seen::Opened>(|sheets: &mut Self, cx| {
             if sheets.shown && sheets.visible.get() && sheets.open.is_none() {
                 cx.notify();
+            }
+        });
+        let pinned = cx.observe_global::<super::pins::Pinned>(|sheets: &mut Self, cx| {
+            if sheets.shown && sheets.visible.get() && sheets.open.is_none() {
+                cx.notify();
+            }
+        });
+        let poll = cx.spawn(async move |sheets, cx| {
+            loop {
+                cx.background_executor().timer(SHELF_EVERY).await;
+                if sheets.update(cx, |sheets, cx| sheets.poll(cx)).is_err() {
+                    return;
+                }
             }
         });
         let mut state = Self {
@@ -172,10 +201,12 @@ impl Sheets {
             clock: super::Clock::default(),
             shown: true,
             busy: false,
+            polling: false,
             error: None,
             notice: None,
             _input: input,
-            _inputs: vec![opened],
+            _inputs: vec![opened, pinned],
+            _poll: poll,
         };
         state.catalog(cx);
         state
@@ -277,6 +308,7 @@ impl Sheets {
                 match result {
                     Ok((client, records)) => {
                         s.client = Some(client);
+                        s.keep_pins(&records, cx);
                         s.catalog = records;
                         s.open = None;
                         s.history = None;
@@ -291,6 +323,57 @@ impl Sheets {
             });
         })
         .detach();
+    }
+    /// While the shelf is shown and can be seen, read its first page and,
+    /// when that differs from the shelf, the whole shelf again, leaving the
+    /// rest of the pane as it is.
+    fn poll(&mut self, cx: &mut Context<Self>) {
+        if !self.shown
+            || !self.visible.get()
+            || self.open.is_some()
+            || self.history.is_some()
+            || self.busy
+            || self.polling
+        {
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        self.polling = true;
+        let shelf = self.catalog.clone();
+        let work = cx.background_executor().spawn(async move {
+            let first = client.list(None, None)?;
+            if same_shelf(&shelf, &first) {
+                return Ok(None);
+            }
+            client.list_all().map(Some)
+        });
+        cx.spawn(async move |this, cx| {
+            let result: Result<_, api::Error> = work.await;
+            let _ = this.update(cx, |s, cx| {
+                s.polling = false;
+                // A failed check keeps the shelf; a refresh says why. A
+                // workbook opened or a refresh begun meanwhile comes first.
+                let Ok(Some(records)) = result else {
+                    return;
+                };
+                if s.busy || s.open.is_some() || s.history.is_some() {
+                    return;
+                }
+                s.keep_pins(&records, cx);
+                s.catalog = records;
+                if s.shown && s.visible.get() {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    /// Drop the pins of workbooks a full shelf read no longer has.
+    fn keep_pins(&self, records: &[Record], cx: &mut Context<Self>) {
+        let ids: Vec<String> = records.iter().map(|r| r.sheet_id.to_string()).collect();
+        super::pins::retain_sheets(self.source.identity(), ids.iter().map(String::as_str), cx);
     }
     fn open_record(
         &mut self,
@@ -794,6 +877,29 @@ mod tests {
         fixture["list"]["items"][0]["title"] = label.into();
         fixture["list"]["next_cursor"] = serde_json::Value::Null;
         fixture["list"].clone()
+    }
+
+    #[test]
+    fn a_new_or_changed_workbook_on_the_first_page_reads_the_shelf_again() {
+        let page = |value| -> Page { serde_json::from_value(value).unwrap() };
+        let first = page(fixture_page("a"));
+        assert!(same_shelf(&first.items, &first));
+        // A workbook the shelf does not have yet.
+        assert!(!same_shelf(&[], &first));
+        // A newer revision of one it has.
+        let mut changed = fixture_page("a");
+        let revision = changed["items"][0]["revision_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let last = if revision.ends_with('0') { "1" } else { "0" };
+        changed["items"][0]["revision_id"] =
+            format!("{}{last}", &revision[..revision.len() - 1]).into();
+        assert!(!same_shelf(&first.items, &page(changed)));
+        // A whole shelf on one page that no longer lists a workbook.
+        let mut shelf = first.items.clone();
+        shelf.push(first.items[0].clone());
+        assert!(!same_shelf(&shelf, &first));
     }
 
     #[test]

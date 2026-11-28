@@ -1,7 +1,7 @@
 //! Read authored updates and answers in the same native pane as other views.
 
 use agent_interface_roster::views::{
-    ReportContent, ReportItem, ReportPage, ReportQuery, epoch_seconds,
+    DocumentMetadata, ReportContent, ReportItem, ReportPage, ReportQuery, epoch_seconds,
 };
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 
@@ -9,7 +9,7 @@ use super::{
     Shown, ViewPane,
     additions::{self, Kind},
     clock::Local,
-    line, markdown, seen, since,
+    line, markdown, pins, seen, since,
 };
 use crate::desktop::{
     components as ui,
@@ -33,6 +33,10 @@ pub(super) struct State {
     /// A correction asked for from the open answer: that answer's number
     /// and the correction's. It lapses once another record is open.
     pub(super) opening: Option<(u64, u64)>,
+    /// Pinned documents not on the Documents list's first page, as last read.
+    pub(super) pinned: Vec<agent_interface_roster::views::DocumentMetadata>,
+    /// Whether those are being read.
+    pub(super) pin_check: bool,
 }
 
 impl State {
@@ -273,6 +277,13 @@ fn day_label(day: Option<Local>, count: usize, noun: &str) -> gpui::Div {
 
 fn plural(count: usize, one: &'static str, many: &'static str) -> &'static str {
     if count == 1 { one } else { many }
+}
+
+fn document(item: &ReportItem) -> Option<&DocumentMetadata> {
+    match &item.content {
+        ReportContent::Document(metadata) => Some(metadata),
+        _ => None,
+    }
 }
 
 fn open_record(pane: &mut ViewPane, item: ReportItem, cx: &mut Context<ViewPane>) {
@@ -678,13 +689,53 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
                 column = column.child(rows(&listed, cx));
             }
         }
-        ReportQuery::Documents(..) => {
+        ReportQuery::Documents(ref before, ref author) => {
+            let origin = pane
+                .connection
+                .as_ref()
+                .map(|connection| connection.identity());
+            let pinned = |metadata: &DocumentMetadata| {
+                origin.is_some_and(|origin| pins::document(origin, &metadata.document_id))
+            };
+            // Pinned documents lead the first page, wherever they are in
+            // date order, and are left out of the date groups.
+            let unlisted: Vec<ReportItem> = if before.is_none() {
+                pane.reports
+                    .pinned
+                    .iter()
+                    .filter(|metadata| pinned(metadata))
+                    .filter(|metadata| author.as_ref().is_none_or(|a| *a == metadata.author_id))
+                    .filter(|metadata| {
+                        pane.reports
+                            .agent
+                            .as_ref()
+                            .is_none_or(|agent| metadata.agent_name.as_ref() == Some(agent))
+                    })
+                    .filter(|metadata| {
+                        !listed.iter().any(|item| {
+                            document(item).is_some_and(|m| m.document_id == metadata.document_id)
+                        })
+                    })
+                    .map(|metadata| super::documents::item(metadata.clone()))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let (mut top, dated): (Vec<&ReportItem>, Vec<&ReportItem>) = listed
+                .iter()
+                .partition(|item| document(item).is_some_and(pinned));
+            if before.is_some() {
+                top.clear();
+            }
+            top.extend(unlisted.iter());
+            top.sort_by_key(|item| std::cmp::Reverse(item.id));
             let now = agent_interface_roster::views::now() as f64;
             let (recent, earlier): (Vec<&ReportItem>, Vec<&ReportItem>) =
-                listed.iter().partition(|item| {
+                dated.iter().partition(|item| {
                     epoch_seconds(&item.created_at).is_some_and(|at| now - at < 7.0 * 86_400.0)
                 });
             for (name, note, items) in [
+                ("Pinned", "kept at the top until you unpin them", top),
                 ("This week", "latest revision of each document", recent),
                 ("Earlier", "", earlier),
             ] {
@@ -709,7 +760,7 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
                     let ReportContent::Document(metadata) = &item.content else {
                         continue;
                     };
-                    let open = (*item).clone();
+                    let open = item.clone();
                     let mut tags = Vec::new();
                     if !pane
                         .connection
@@ -724,8 +775,22 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
                             } else {
                                 "new"
                             };
-                        tags.push(ui::tag(label, ui::Tone::Tag));
+                        tags.push(ui::tag(label, ui::Tone::Tag).into_any_element());
                     }
+                    let pin = metadata.clone();
+                    tags.push(
+                        ui::pin_button(
+                            SharedString::from(format!("document-pin-{}", item.id)),
+                            pinned(metadata),
+                        )
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(connection) = &pane.connection {
+                                pins::toggle_document(connection.identity(), &pin, cx);
+                            }
+                        }))
+                        .into_any_element(),
+                    );
                     shelf = shelf.child(
                         ui::shelf_card(
                             SharedString::from(format!("document-{}", item.id)),
@@ -743,7 +808,7 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
                 }
                 column = column.child(shelf);
             }
-            if listed.is_empty() {
+            if listed.is_empty() && unlisted.is_empty() {
                 column = column.child(ui::group_note("No documents on this page."));
             }
         }

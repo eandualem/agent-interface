@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{Api, ReportContent, ReportItem, ReportPage, ReportQuery, UNAVAILABLE, UNREADABLE};
@@ -14,7 +14,7 @@ const WIRE_LIMIT: usize = 6 * DOCUMENT_HTML_LIMIT + METADATA_LIMIT;
 const NOT_FOUND: &str = "This document revision is no longer available from Agent Backbone.";
 
 /// Server-owned identity and immutable publication metadata.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct DocumentMetadata {
     /// Revision ID, independent of the document's stable root.
     pub id: u64,
@@ -183,6 +183,46 @@ pub(super) fn read(api: &Api<'_>, id: u64) -> Result<DocumentRevision, &'static 
     )
 }
 
+/// The ID of document `document_id`'s newest revision, from its history
+/// without HTML; `None` when Backbone has no such document.
+pub(super) fn newest(api: &Api<'_>, document_id: &str) -> Result<Option<u64>, &'static str> {
+    if !crate::is_uuid(document_id) {
+        return Err(UNREADABLE);
+    }
+    if !api.live() {
+        return Err(UNAVAILABLE);
+    }
+    let path = format!("/api/documents/{document_id}/revisions?limit=1");
+    match api.fetch(&path, METADATA_LIMIT) {
+        Ok(body) => decode_newest(&body),
+        Err(Some(404)) => Ok(None),
+        Err(_) => Err(UNAVAILABLE),
+    }
+}
+
+fn decode_newest(body: &[u8]) -> Result<Option<u64>, &'static str> {
+    super::document(body)?;
+    #[derive(Deserialize)]
+    struct Revision {
+        revision_id: String,
+    }
+    #[derive(Deserialize)]
+    struct Page {
+        items: Vec<Revision>,
+    }
+    let page: Page = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
+    let Some(newest) = page.items.first() else {
+        return Ok(None);
+    };
+    newest
+        .revision_id
+        .parse()
+        .ok()
+        .filter(|id| valid_id(*id))
+        .map(Some)
+        .ok_or(UNREADABLE)
+}
+
 fn fetch(api: &Api<'_>, path: &str, limit: usize, detail: bool) -> Result<Vec<u8>, &'static str> {
     if !api.live() {
         return Err(UNAVAILABLE);
@@ -286,6 +326,27 @@ mod tests {
         assert!(decoded.agents.is_empty());
         page["next_before_id"] = serde_json::Value::Null;
         assert!(decode_list(&serde_json::to_vec(&page).unwrap(), None).is_err());
+    }
+
+    #[test]
+    fn the_newest_revision_is_the_first_of_its_history() {
+        let page = serde_json::json!({"items":[
+            {"revision_id":"9","label":"rev 2","created_at":"2026-11-10T09:00:00Z",
+             "author_id":"b".repeat(32),"author_name":"worker","agent_name":"worker"},
+            {"revision_id":"7","label":"rev 1","created_at":"2026-11-10T08:40:00Z",
+             "author_id":"b".repeat(32),"author_name":"worker","agent_name":"worker"}],
+            "has_more":false,"next_before_id":null});
+        assert_eq!(
+            decode_newest(&serde_json::to_vec(&page).unwrap()),
+            Ok(Some(9))
+        );
+        let empty = serde_json::json!({"items":[],"has_more":false,"next_before_id":null});
+        assert_eq!(
+            decode_newest(&serde_json::to_vec(&empty).unwrap()),
+            Ok(None)
+        );
+        let bad = serde_json::json!({"items":[{"revision_id":"rev"}]});
+        assert!(decode_newest(&serde_json::to_vec(&bad).unwrap()).is_err());
     }
 
     #[test]

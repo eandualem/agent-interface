@@ -31,12 +31,10 @@ pub enum Request {
 }
 
 impl Request {
-    /// Documents are read only on an explicit request, never periodically.
+    /// A Document's HTML is read only on an explicit request, never
+    /// periodically. Its list is metadata and is read like other feeds.
     pub fn explicit(&self) -> bool {
-        matches!(
-            self,
-            Self::Document(_) | Self::Reports(ReportQuery::Documents(..), _)
-        )
+        matches!(self, Self::Document(_))
     }
 }
 
@@ -169,6 +167,42 @@ pub fn agent_part(
         Err(Error::Cancelled)
     } else {
         Ok(())
+    }
+}
+
+/// The ID of document `document_id`'s newest revision, read from its
+/// metadata-only history; `None` when Backbone has no such document.
+pub fn newest_document_revision(
+    connection: &Connection,
+    document_id: &str,
+) -> Result<Option<u64>, Error> {
+    let api = Api::new(connection, &|| true);
+    let result = documents::newest(&api, document_id);
+    finish(&api, result)
+}
+
+/// The metadata of document `document_id`'s newest revision; `None` when
+/// Backbone has no such document. `known` is kept while it is still the
+/// newest, so a revision's HTML is read only when it is new.
+pub fn newest_document(
+    connection: &Connection,
+    document_id: &str,
+    known: Option<&super::DocumentMetadata>,
+) -> Result<Option<super::DocumentMetadata>, Error> {
+    let api = Api::new(connection, &|| true);
+    let result = documents::newest(&api, document_id).and_then(|newest| match newest {
+        None => Ok(None),
+        Some(id) if known.is_some_and(|known| known.id == id) => Ok(known.cloned()),
+        Some(id) => documents::read(&api, id).map(|revision| Some(revision.metadata)),
+    });
+    finish(&api, result)
+}
+
+/// A read chain's result, failed by the first transport failure in it.
+fn finish<T>(api: &Api<'_>, result: Result<T, &'static str>) -> Result<T, Error> {
+    match api.error.get() {
+        Some(error) => Err(Error::Connection(error)),
+        None => result.map_err(Error::Content),
     }
 }
 

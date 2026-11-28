@@ -200,11 +200,13 @@ or every 15 seconds while Agent Backbone's push stream is connected or no
 workspace window can be seen (a Settings window does not count). Team, Activity
 and the report, answer and document lists are read again three seconds after
 each read, Usage after 15 seconds, and Skills, Policies and Tags after 30; an
-open Document is read again only when you refresh it. Current plans and
-Interactions are read every 20 seconds while shown, and Sheets when opened or refreshed.
+open Document is read again only when you refresh it, but checks every three
+seconds for a newer revision. Current plans and Interactions are read every 20
+seconds while shown, and the Sheets shelf every three seconds; an open workbook
+when opened or refreshed.
 While a window is hidden, minimised or fully covered, its views stop reading.
 When it shows, they read again at once, and an open Document rereads its
-revision; Sheets keeps what it shows until you refresh it.
+revision; an open workbook keeps what it shows until you refresh it.
 An agent's card rereads its overview and connections every three
 seconds, its usage every 15 and its skills and policies every 30. Its
 Background section lists the agent's runs, such as reviews and builds. A run
@@ -506,7 +508,14 @@ edited in the reader.
 is the newest revision of one document. Use the same agent filter, or open a
 document and choose **More from** its author to follow that stable author even
 after an agent is renamed or removed. **Back** restores the selected page and
-filter. The refresh button returns to the newest documents.
+filter. The refresh button returns to the newest documents. A document an agent
+publishes appears within a few seconds, without leaving the list.
+
+Choose the pin on a document's card to keep it at the top of the first page, in
+**Pinned**, newest first, until you choose the pin again. A pin follows the
+document through its revisions. Pins belong to the profile, are kept on this
+computer only and change nothing in Agent Backbone. A pinned document Backbone
+no longer has loses its pin.
 
 An open report, Response or Document has a conversation with its author: a
 pill at the right end of the reader's toolbar. Choose it, or press **C**, to open it
@@ -545,8 +554,12 @@ participants or the team. Skills kept in a repository or a CLI's own folder,
 base and swarm layers, and policies opened from an agent's brief have no
 conversation.
 
-Opening a document loads that exact revision. Its refresh button rereads its
-correction information; **Open newer revision** opens the linked correction.
+Opening a document loads that exact revision. While it is open and in view, the
+app checks every three seconds whether a newer revision is published, reading
+only revision metadata; the notice that a newer one is published then offers
+**Open newer revision**, which opens the linked correction, or the newest
+revision when no correction is linked yet. Its refresh button rereads the
+revision and its correction information.
 An update never silently replaces the revision being read. Documents remain
 stored across agent restarts and ordinary report retention. Inline controls
 reset when the document is closed or its pane is hidden; hiding, minimising or
@@ -672,7 +685,10 @@ Reports record progress, and Responses answer specific questions; link to the
 workbook from those artifacts so readers can inspect the underlying data.
 
 Open **Reports & updates → Sheets**, choose a workbook, then a tab. The workspace's
-profile must be one that Agent Backbone serves.
+profile must be one that Agent Backbone serves. While the shelf is shown, a
+workbook an agent creates or changes appears within a few seconds. Choose the
+pin on a workbook's card to keep it at the top, in **Pinned**, newest update
+first; pins work as they do for Documents.
 The grid is read-only. Select a cell, then drag, Shift-click or Shift-arrow to select a
 range. Click a column letter or row number to select that column or row on the
 displayed page, and Shift-click another to select several. Arrow keys and Tab move the selection.

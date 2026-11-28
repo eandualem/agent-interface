@@ -122,69 +122,56 @@ impl Sheets {
     pub(super) fn catalog_body(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (t, c) = (tokens(), colors());
         let body = div().flex_1().min_h_0().flex().flex_col();
-        let mut shelf = ui::shelf();
+        let origin = self.source.identity();
         let mut records: Vec<_> = self
             .catalog
             .iter()
             .map(|record| {
-                let [revision, _] = super::seen_keys(record, self.source.identity());
+                let [revision, _] = super::seen_keys(record, origin);
+                let id = record.sheet_id.to_string();
+                let pinned = super::super::pins::sheet(origin, &id);
                 let order = shelf_order(
+                    pinned,
                     super::super::seen::is_seen_key(&revision),
                     &record.updated_at,
-                    &record.sheet_id.to_string(),
+                    &id,
                 );
                 (order, record)
             })
             .collect();
         records.sort_by(|(a, _), (b, _)| compare_shelf_order(a, b));
-        for (_, record) in records {
-            let [revision, thing] = super::seen_keys(record, self.source.identity());
-            let mut tags = Vec::new();
-            if !super::super::seen::is_seen_key(&revision) {
-                let label = if super::super::seen::known(&thing) {
-                    "updated"
-                } else {
-                    "new"
-                };
-                tags.push(ui::tag(label, ui::Tone::Tag));
+        let pinned = records.iter().take_while(|(order, _)| order.0).count();
+        let mut page = div();
+        for (name, note, group) in [
+            (
+                "Pinned",
+                "kept at the top until you unpin them",
+                &records[..pinned],
+            ),
+            (
+                "Workbooks",
+                "unread first · newest updates first · read-only",
+                &records[pinned..],
+            ),
+        ] {
+            if group.is_empty() && name == "Pinned" {
+                continue;
             }
-            let tabs = record.tabs.len();
-            let record = record.clone();
-            shelf = shelf.child(
-                ui::shelf_card(
-                    SharedString::from(format!("sheet-{}", record.sheet_id)),
-                    "sheet",
-                    tags,
-                    record.title.clone(),
-                    record
-                        .agent_name
-                        .clone()
-                        .unwrap_or_else(|| record.author_name.clone()),
-                    format!(
-                        "{} ago",
-                        super::super::since(agent_interface_roster::views::epoch_seconds(
-                            &record.updated_at
-                        ))
-                    ),
-                    format!("{tabs} {}", if tabs == 1 { "tab" } else { "tabs" }),
-                )
-                .on_click(
-                    cx.listener(move |s, _, _, cx| s.open_record(record.clone(), None, 0, 0, cx)),
-                ),
-            );
-        }
-        let mut list = ui::grouped_page(
-            "sheet-catalog",
-            div()
+            let mut shelf = ui::shelf();
+            for ((pinned, ..), record) in group {
+                shelf = shelf.child(self.shelf_card(record, *pinned, cx));
+            }
+            page = page
                 .child(ui::group_label(
                     div()
                         .text_color(c.text_2)
                         .font_weight(t.text.row_selected.weight())
-                        .child("Workbooks"),
-                    "unread first · newest updates first · read-only",
+                        .child(name),
+                    note,
                 ))
-                .child(shelf),
-        );
+                .child(shelf);
+        }
+        let mut list = ui::grouped_page("sheet-catalog", page);
         if self.catalog.is_empty() && !self.busy {
             list = list.child(
                 ui::text(div().p(px(t.space.s12)).text_color(c.muted), &t.text.body)
@@ -192,6 +179,54 @@ impl Sheets {
             );
         }
         body.child(list).into_any_element()
+    }
+
+    fn shelf_card(
+        &self,
+        record: &Record,
+        pinned: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let [revision, thing] = super::seen_keys(record, self.source.identity());
+        let mut tags = Vec::new();
+        if !super::super::seen::is_seen_key(&revision) {
+            let label = if super::super::seen::known(&thing) {
+                "updated"
+            } else {
+                "new"
+            };
+            tags.push(ui::tag(label, ui::Tone::Tag).into_any_element());
+        }
+        let tabs = record.tabs.len();
+        let id = record.sheet_id.to_string();
+        let record = record.clone();
+        let card = SharedString::from(format!("sheet-{id}"));
+        tags.push(
+            ui::pin_button(SharedString::from(format!("sheet-pin-{id}")), pinned)
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    super::super::pins::toggle_sheet(s.source.identity(), &id, cx);
+                }))
+                .into_any_element(),
+        );
+        ui::shelf_card(
+            card,
+            "sheet",
+            tags,
+            record.title.clone(),
+            record
+                .agent_name
+                .clone()
+                .unwrap_or_else(|| record.author_name.clone()),
+            format!(
+                "{} ago",
+                super::super::since(agent_interface_roster::views::epoch_seconds(
+                    &record.updated_at
+                ))
+            ),
+            format!("{tabs} {}", if tabs == 1 { "tab" } else { "tabs" }),
+        )
+        .on_click(cx.listener(move |s, _, _, cx| s.open_record(record.clone(), None, 0, 0, cx)))
     }
 
     fn load_history(&mut self, cursor: Option<String>, cx: &mut Context<Self>) {
@@ -398,10 +433,12 @@ impl Sheets {
     }
 }
 
-/// Unread revisions lead, with the newest update first in each group.
-fn shelf_order(seen: bool, updated: &str, id: &str) -> (bool, f64, String) {
+/// Pinned workbooks lead, newest update first; then unread revisions, with
+/// the newest update first in each group.
+fn shelf_order(pinned: bool, seen: bool, updated: &str, id: &str) -> (bool, bool, f64, String) {
     (
-        seen,
+        pinned,
+        seen && !pinned,
         agent_interface_roster::views::epoch_seconds(updated)
             .filter(|time| time.is_finite())
             .unwrap_or(0.0),
@@ -409,10 +446,14 @@ fn shelf_order(seen: bool, updated: &str, id: &str) -> (bool, f64, String) {
     )
 }
 
-fn compare_shelf_order(a: &(bool, f64, String), b: &(bool, f64, String)) -> std::cmp::Ordering {
-    a.0.cmp(&b.0)
-        .then_with(|| b.1.total_cmp(&a.1))
-        .then_with(|| a.2.cmp(&b.2))
+fn compare_shelf_order(
+    a: &(bool, bool, f64, String),
+    b: &(bool, bool, f64, String),
+) -> std::cmp::Ordering {
+    b.0.cmp(&a.0)
+        .then_with(|| a.1.cmp(&b.1))
+        .then_with(|| b.2.total_cmp(&a.2))
+        .then_with(|| a.3.cmp(&b.3))
 }
 
 #[cfg(test)]
@@ -422,13 +463,13 @@ mod tests {
     #[test]
     fn unread_workbooks_lead_and_each_group_is_newest_first() {
         let mut rows = [
-            shelf_order(true, "2026-10-28T12:00:00Z", "seen"),
-            shelf_order(false, "2026-10-28T10:00:00Z", "older unread"),
-            shelf_order(false, "2026-10-28T11:00:00Z", "newer unread"),
+            shelf_order(false, true, "2026-10-28T12:00:00Z", "seen"),
+            shelf_order(false, false, "2026-10-28T10:00:00Z", "older unread"),
+            shelf_order(false, false, "2026-10-28T11:00:00Z", "newer unread"),
         ];
         rows.sort_by(compare_shelf_order);
         assert_eq!(
-            rows.map(|row| row.2),
+            rows.map(|row| row.3),
             ["newer unread", "older unread", "seen"]
         );
     }
@@ -436,11 +477,33 @@ mod tests {
     #[test]
     fn same_second_updates_preserve_fractional_order_before_id() {
         let mut rows = [
-            shelf_order(false, "2026-10-28T12:00:00.123456Z", "a-older"),
-            shelf_order(false, "2026-10-28T12:00:00.123457Z", "z-newer"),
-            shelf_order(false, "2026-10-28T12:00:00.123457Z", "b-same-time"),
+            shelf_order(false, false, "2026-10-28T12:00:00.123456Z", "a-older"),
+            shelf_order(false, false, "2026-10-28T12:00:00.123457Z", "z-newer"),
+            shelf_order(false, false, "2026-10-28T12:00:00.123457Z", "b-same-time"),
         ];
         rows.sort_by(compare_shelf_order);
-        assert_eq!(rows.map(|row| row.2), ["b-same-time", "z-newer", "a-older"]);
+        assert_eq!(rows.map(|row| row.3), ["b-same-time", "z-newer", "a-older"]);
+    }
+
+    #[test]
+    fn pinned_workbooks_lead_newest_first_whether_read_or_not() {
+        let mut rows = [
+            shelf_order(false, false, "2026-10-28T13:00:00Z", "unread"),
+            shelf_order(true, true, "2026-10-28T10:00:00Z", "older pinned read"),
+            shelf_order(true, false, "2026-10-28T09:00:00Z", "oldest pinned unread"),
+            shelf_order(true, true, "2026-10-28T11:00:00Z", "newer pinned read"),
+            shelf_order(false, true, "2026-10-28T12:00:00Z", "read"),
+        ];
+        rows.sort_by(compare_shelf_order);
+        assert_eq!(
+            rows.map(|row| row.3),
+            [
+                "newer pinned read",
+                "older pinned read",
+                "oldest pinned unread",
+                "unread",
+                "read"
+            ]
+        );
     }
 }

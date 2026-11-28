@@ -469,3 +469,79 @@ fn a_failed_document_read_waits_for_an_explicit_refresh() {
     drop(source);
     server.join().unwrap();
 }
+
+#[test]
+fn the_documents_list_is_read_again_and_shows_a_new_document() {
+    let mut added = document("b");
+    added["id"] = json!(8);
+    added["document_id"] = json!("c".repeat(32));
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply::ok(
+                "/api/documents?limit=20",
+                json!({"items":[document("a")],"has_more":false}),
+            ),
+            roster("a"),
+            Reply::ok(
+                "/api/documents?limit=20",
+                json!({"items":[added, document("a")],"has_more":false}),
+            ),
+            roster("a"),
+        ],
+    );
+    let (wake, woken) = mpsc::channel();
+    let source = BoundContentSource::start(
+        connection,
+        content::Request::Reports(ReportQuery::Documents(None, None), None),
+        Duration::from_millis(30),
+        move || {
+            let _ = wake.send(());
+        },
+    )
+    .unwrap();
+    let mut listed = Vec::new();
+    for _ in 0..2 {
+        woken.recv_timeout(Duration::from_secs(5)).unwrap();
+        let update = source.take_update().unwrap();
+        let Ok(content::Data::Reports(page)) = update.read.result else {
+            panic!("a documents page");
+        };
+        listed.push(page.items.iter().map(|item| item.id).collect::<Vec<_>>());
+    }
+    assert_eq!(listed, [vec![7], vec![8, 7]]);
+    drop(source);
+    server.join().unwrap();
+}
+
+#[test]
+fn a_documents_newest_revision_is_read_without_its_html() {
+    let document_id = "a".repeat(32);
+    let history = format!("/api/documents/{document_id}/revisions?limit=1");
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply::ok(
+                &history,
+                json!({"items":[{"revision_id":"9","label":"rev 2",
+                    "created_at":"2026-11-28T10:00:00Z","author_id":"b".repeat(32),
+                    "author_name":"worker","agent_name":"worker"}],
+                    "has_more":true,"next_before_id":9}),
+            ),
+            Reply {
+                status: 404,
+                ..Reply::ok(&history, json!({}))
+            },
+        ],
+    );
+    assert_eq!(
+        content::newest_document_revision(&connection, &document_id),
+        Ok(Some(9))
+    );
+    // A document Backbone no longer has.
+    assert_eq!(
+        content::newest_document_revision(&connection, &document_id),
+        Ok(None)
+    );
+    server.join().unwrap();
+}
