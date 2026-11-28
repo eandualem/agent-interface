@@ -231,8 +231,19 @@ exec sleep 1000
             if let Some(features) = clients.lines().find_map(|line| line.strip_prefix("0 ")) {
                 break features.to_owned();
             }
+            // A client that cannot attach exits, saying why on its terminal.
+            if reference.ended() {
+                return Err(format!(
+                    "the reference client exited before attaching; it printed {:?}",
+                    shown(reference)
+                ));
+            }
             if Instant::now() >= deadline {
-                return Err("the reference client did not attach".to_owned());
+                return Err(format!(
+                    "the reference client did not attach within {TIMEOUT:?}; \
+                     clients: {clients:?}; it printed {:?}",
+                    shown(reference)
+                ));
             }
             std::thread::sleep(Duration::from_millis(20));
         };
@@ -492,4 +503,31 @@ pub fn pane_id(text: &str) -> Result<PaneId, String> {
 /// Quotes `word` for a POSIX shell.
 pub fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+/// The last of what the reference's terminal showed, for a message.
+fn shown(reference: &Reference) -> String {
+    let from = reference.len().saturating_sub(512);
+    String::from_utf8_lossy(&reference.bytes_from(from)).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SESSION, Session, TIMEOUT};
+    use crate::gate5::pty::Reference;
+    use std::time::Instant;
+
+    #[test]
+    fn a_reference_that_cannot_attach_is_reported_with_what_it_printed() {
+        let session = Session::start((0, 0)).unwrap();
+        session
+            .run(&["new-session", "-d", "-s", SESSION, "sh"])
+            .unwrap();
+        let reference = Reference::attach(&session.server, "missing", 40, 6).unwrap();
+        let started = Instant::now();
+        let error = session.reference_ready(&reference).unwrap_err();
+        assert!(started.elapsed() < TIMEOUT, "{error}");
+        assert!(error.contains("exited before attaching"), "{error}");
+        assert!(error.contains("missing"), "{error}");
+    }
 }

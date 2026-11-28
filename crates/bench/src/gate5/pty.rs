@@ -94,6 +94,12 @@ impl Reference {
         self.lock().len()
     }
 
+    /// Whether the client has exited. Only the client holds the terminal's
+    /// other end, so reading it ends when the client does.
+    pub fn ended(&self) -> bool {
+        self.reader.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
     /// Returns the bytes the client has written from offset `from` on.
     pub fn bytes_from(&self, from: usize) -> Vec<u8> {
         self.lock().get(from..).unwrap_or_default().to_vec()
