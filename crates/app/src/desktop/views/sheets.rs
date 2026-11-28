@@ -126,6 +126,8 @@ pub(super) struct Sheets {
     busy: bool,
     /// The shelf's own check for new workbooks is reading.
     polling: bool,
+    /// Counts explicit shelf reads, so a check that began before one is dropped.
+    shelf_reads: u64,
     error: Option<String>,
     notice: Option<String>,
     _input: Subscription,
@@ -202,6 +204,7 @@ impl Sheets {
             shown: true,
             busy: false,
             polling: false,
+            shelf_reads: 0,
             error: None,
             notice: None,
             _input: input,
@@ -295,6 +298,7 @@ impl Sheets {
             return;
         }
         self.begin(cx);
+        self.shelf_reads += 1;
         let source = self.source.clone();
         let work = cx.background_executor().spawn(async move {
             let client = source.connect();
@@ -337,29 +341,35 @@ impl Sheets {
         {
             return;
         }
-        let Some(client) = self.client.clone() else {
-            return;
-        };
         self.polling = true;
+        // Without a client the shelf's first read failed: this one retries it.
+        let (client, source) = (self.client.clone(), self.source.clone());
         let shelf = self.catalog.clone();
+        let reads = self.shelf_reads;
         let work = cx.background_executor().spawn(async move {
+            let client = client.unwrap_or_else(|| source.connect());
             let first = client.list(None, None)?;
             if same_shelf(&shelf, &first) {
-                return Ok(None);
+                return Ok((client, None));
             }
-            client.list_all().map(Some)
+            let records = client.list_all()?;
+            Ok((client, Some(records)))
         });
         cx.spawn(async move |this, cx| {
             let result: Result<_, api::Error> = work.await;
             let _ = this.update(cx, |s, cx| {
                 s.polling = false;
                 // A failed check keeps the shelf; a refresh says why. A
-                // workbook opened or a refresh begun meanwhile comes first.
-                let Ok(Some(records)) = result else {
+                // workbook opened, or a refresh begun, meanwhile comes first.
+                let Ok((client, Some(records))) = result else {
                     return;
                 };
-                if s.busy || s.open.is_some() || s.history.is_some() {
+                if s.busy || s.shelf_reads != reads || s.open.is_some() || s.history.is_some() {
                     return;
+                }
+                if s.client.is_none() {
+                    s.client = Some(client);
+                    s.error = None;
                 }
                 s.keep_pins(&records, cx);
                 s.catalog = records;

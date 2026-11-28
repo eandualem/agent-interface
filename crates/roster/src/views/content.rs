@@ -177,24 +177,21 @@ pub fn newest_document_revision(
     document_id: &str,
 ) -> Result<Option<u64>, Error> {
     let api = Api::new(connection, &|| true);
-    let result = documents::newest(&api, document_id);
+    let result =
+        documents::newest(&api, document_id).map(|newest| newest.and_then(|newest| newest.id()));
     finish(&api, result)
 }
 
-/// The metadata of document `document_id`'s newest revision; `None` when
-/// Backbone has no such document. `known` is kept while it is still the
-/// newest, so a revision's HTML is read only when it is new.
+/// `known` brought up to its document's newest revision from the
+/// metadata-only history; `None` when Backbone has no such document. Its
+/// title, size and digest stay as last read.
 pub fn newest_document(
     connection: &Connection,
-    document_id: &str,
-    known: Option<&super::DocumentMetadata>,
+    known: &super::DocumentMetadata,
 ) -> Result<Option<super::DocumentMetadata>, Error> {
     let api = Api::new(connection, &|| true);
-    let result = documents::newest(&api, document_id).and_then(|newest| match newest {
-        None => Ok(None),
-        Some(id) if known.is_some_and(|known| known.id == id) => Ok(known.cloned()),
-        Some(id) => documents::read(&api, id).map(|revision| Some(revision.metadata)),
-    });
+    let result = documents::newest(&api, &known.document_id)
+        .map(|newest| newest.map(|newest| documents::advance(known, &newest)));
     finish(&api, result)
 }
 

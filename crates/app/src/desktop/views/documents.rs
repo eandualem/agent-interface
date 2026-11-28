@@ -181,6 +181,9 @@ fn watch(pane: &mut ViewPane, document_id: &str, cx: &mut Context<ViewPane>) {
 /// it as stored after [`GIT_WAIT`].
 pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut Context<ViewPane>) {
     watch(pane, &document.metadata.document_id, cx);
+    if let Some(connection) = &pane.connection {
+        super::pins::keep_document(connection.identity(), &document.metadata);
+    }
     if !pane.documents.load(document) {
         return;
     }
@@ -261,9 +264,15 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
             listed.insert(metadata.document_id.clone());
         }
     }
+    // Only pins the list could show: an author's list shows only theirs.
+    let author = match &pane.reports.query {
+        ReportQuery::Documents(_, author) => author.clone(),
+        _ => None,
+    };
     let unlisted: Vec<_> = super::pins::documents(&origin)
         .into_iter()
         .filter(|metadata| !listed.contains(&metadata.document_id))
+        .filter(|metadata| author.as_ref().is_none_or(|a| *a == metadata.author_id))
         .collect();
     if unlisted.is_empty() {
         show_pins(pane, Vec::new(), cx);
@@ -275,7 +284,7 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
         unlisted
             .into_iter()
             .map(|known| {
-                let read = content::newest_document(&connection, &known.document_id, Some(&known));
+                let read = content::newest_document(&connection, &known);
                 (known.document_id, read)
             })
             .collect::<Vec<_>>()

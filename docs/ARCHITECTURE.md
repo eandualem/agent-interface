@@ -568,7 +568,7 @@ metadata enrichment. Each observation retains its full identity and request.
 Bound reads use the socket captured by their connection.
 `app::roster::BoundContentSource` owns that connection for its lifetime. Selection
 and visibility changes invalidate pending results and in-flight generations;
-Documents wait for explicit refresh. Its wake callback belongs to the original
+a Document's HTML waits for explicit refresh. Its wake callback belongs to the original
 owner. Dropping the source waits for its bounded in-flight request, so UI owners
 must drop it off the UI thread. A view redraws when a read changes what it
 draws, not after every read. Hiding its source drops a read still pending and
@@ -810,9 +810,12 @@ Pins (`desktop::views::pins`) live in `pins.json` beside `seen.json`, keyed by
 profile and by a document's `document_id` or a workbook's sheet ID; they change
 nothing in Backbone. A pinned document keeps its newest revision's metadata as
 last read. After each read of the list's first page, each pinned document not on
-it is checked through the same metadata-only history, and its revision is read
-in full only when it is newer than the one kept; a document Backbone answers
-404 for loses its pin. Pinned items lead the first page, newest first.
+it is checked through the same metadata-only history, which brings the kept
+revision, time and author names up to date without reading HTML. The history
+lists no title or size, so those stay as last read until the document is on a
+page read or opened. A document Backbone answers
+404 for loses its pin. Pinned items lead the first page, newest first; older
+pages show them in place.
 An open HTML reader remains uncached so native child creation is replayed when
 overlays close; native report lists retain their usual rendering cache.
 

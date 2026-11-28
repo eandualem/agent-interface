@@ -698,7 +698,8 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
                 origin.is_some_and(|origin| pins::document(origin, &metadata.document_id))
             };
             // Pinned documents lead the first page, wherever they are in
-            // date order, and are left out of the date groups.
+            // date order, and are left out of its date groups. Older pages
+            // show them in place.
             let unlisted: Vec<ReportItem> = if before.is_none() {
                 pane.reports
                     .pinned
@@ -723,10 +724,7 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
             };
             let (mut top, dated): (Vec<&ReportItem>, Vec<&ReportItem>) = listed
                 .iter()
-                .partition(|item| document(item).is_some_and(pinned));
-            if before.is_some() {
-                top.clear();
-            }
+                .partition(|item| before.is_none() && document(item).is_some_and(pinned));
             top.extend(unlisted.iter());
             top.sort_by_key(|item| std::cmp::Reverse(item.id));
             let now = agent_interface_roster::views::now() as f64;
