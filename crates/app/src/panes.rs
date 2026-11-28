@@ -1994,9 +1994,12 @@ mod tests {
             .resume_after_recovery(b"restored\r\n", Some(expired))
             .unwrap();
         assert_eq!(terminal.recovery_deadline, None);
-        // A new full-width row, already queued or newly received, gets a
-        // fresh deadline when the worker starts its recovery.
-        terminal.output(&[b'x'; 80]).unwrap();
+        // A new full-width row followed by a backspace, already queued or
+        // newly received, gets a fresh deadline when the worker starts its
+        // recovery.
+        terminal
+            .output(&[[b'x'; 80].as_slice(), b"\x08"].concat())
+            .unwrap();
         assert!(terminal.needs_capture);
         assert_eq!(terminal.recovery_deadline, None);
         terminal
@@ -2128,8 +2131,16 @@ mod tests {
         drop(seed);
         client.kill().unwrap();
         client.wait().unwrap();
+        // A full-width line and a backspace, which needs a capture there.
         let mut margin = b"\x1b[2J\x1b[H".to_vec();
         margin.extend(vec![b'x'; usize::from(layout.panes[0].cols)]);
+        margin.push(0x08);
+        let mut probe = Terminal::new(layout.panes[0].cols, layout.panes[0].rows, 0).unwrap();
+        assert!(
+            crate::stream::write_until_wrap(&mut probe, &margin)
+                .unwrap()
+                .1
+        );
         let shared = Shared {
             state: Mutex::new(State {
                 queue: VecDeque::from([
@@ -2577,11 +2588,14 @@ mod tests {
         let signal = server.shell_command(&["wait-for", "-S", "seed-ready"]);
         let received_input = server.address().0.join("received-input");
         let producer_done = received_input.with_file_name("producer-done");
+        // Every thousandth full-width line backs up from the margin, so
+        // recoveries run while the input is in flight.
         let script = format!(
             "stty -echo -icanon; {signal}; head -c 1 >/dev/null; \
-             (head -c 6291456 /dev/zero | tr '\\000' x; : > '{}') & producer=$!; \
+             c=$(stty size | cut -d' ' -f2); \
+             (awk -v c=\"$c\" 'BEGIN {{ l = sprintf(\"%\" c \"s\", \"\"); gsub(/ /, \"x\", l); for (i = 0; i < 6291456 / c; i++) {{ printf \"%s\", l; if (i % 1000 == 0) printf \"\\b\\r\\n\" }} }}'; echo $? > '{}') & producer=$!; \
              head -c 524288 > '{}'; wait $producer; \
-             printf '\\033[2J\\033[HDONE'; exec sleep 60",
+             printf '\\r\\033[2J\\033[HDONE'; exec sleep 60",
             producer_done.display(),
             received_input.display()
         );
@@ -2608,6 +2622,7 @@ mod tests {
             .unwrap(),
         );
         wait_for_row(&panes, &woken, pane, "");
+        note_captures(&server);
         panes.send_input(pane, b"g").unwrap();
         let (sent, received) = mpsc::channel();
         let writing = Arc::clone(&panes);
@@ -2641,6 +2656,8 @@ mod tests {
             )
         });
         assert_eq!(std::fs::read(received_input).unwrap(), expected);
+        assert_eq!(std::fs::read_to_string(&producer_done).unwrap().trim(), "0");
+        assert!(captured(&server), "the output never needed a capture");
         assert_eq!(panes.failure(), None);
     }
 
@@ -2779,7 +2796,13 @@ mod tests {
                 "wait-for recovery-release",
             ])
             .unwrap();
-        panes.send_input(pane, &[b'x'; 200]).unwrap();
+        // The erase echoed after a full-width line needs a capture.
+        panes
+            .send_input(
+                pane,
+                &[vec![b'x'; usize::from(layout.panes[0].cols)], vec![0x7f]].concat(),
+            )
+            .unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
         while panes.failure().is_none() && Instant::now() < deadline {
             let _ = woken.recv_timeout(deadline.saturating_duration_since(Instant::now()));
@@ -2831,17 +2854,30 @@ mod tests {
             .send_reserved_input(pane, Input::Scroll(Scroll::Top), None)
             .unwrap();
         wait_for_row(&panes, &woken, pane, "history-first");
-        // Another private-fixture client produces a wrapping line while this
-        // viewer reads history. Its capture recovery must keep the local view.
+        // Another private-fixture client fills the line and backs up from the
+        // margin while this viewer reads history. Its capture recovery must
+        // keep the local view.
+        note_captures(&server);
         server
             .run(&[
                 "send-keys",
                 "-l",
                 "-t",
                 &format!("%{}", pane.0),
-                &"x".repeat(usize::from(layout.panes[0].cols) + 5),
+                &format!(
+                    "{}\x08",
+                    "x".repeat(usize::from(layout.panes[0].cols) - "live-ready".len())
+                ),
             ])
             .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !captured(&server) {
+            assert!(
+                Instant::now() < deadline,
+                "the output never needed a capture"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
         wait_for_row(&panes, &woken, pane, "history-first");
         panes
             .send_reserved_input(pane, Input::Paste("typed".into()), None)
@@ -3033,9 +3069,10 @@ mod tests {
                 &format!("kill-pane -t '%{}'", gone.0),
             ])
             .unwrap();
-        panes
-            .send_input(gone, &vec![b'x'; usize::from(layout.panes[0].cols)])
-            .unwrap();
+        // The erase echoed after a full-width line needs a capture.
+        let mut line = vec![b'x'; usize::from(layout.panes[0].cols)];
+        line.push(0x7f);
+        panes.send_input(gone, &line).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while !panes.shared.lock().gone.contains(&gone) {
             assert!(
@@ -3049,6 +3086,28 @@ mod tests {
         panes.send_input(alive, b"alive").unwrap();
         wait_for_row(&panes, &woken, alive, "alive");
         assert_eq!(panes.failure(), None);
+    }
+
+    /// Notes each capture on this private fixture server from now on.
+    fn note_captures(server: &TmuxServer) {
+        server
+            .run(&[
+                "set-hook",
+                "-g",
+                "after-capture-pane",
+                "set-option -g @captured 1",
+            ])
+            .unwrap();
+    }
+
+    /// Whether the fixture server has captured a pane since
+    /// [`note_captures`].
+    fn captured(server: &TmuxServer) -> bool {
+        !server
+            .run(&["show-option", "-gqv", "@captured"])
+            .unwrap()
+            .trim()
+            .is_empty()
     }
 
     /// Waits until the pane's screen shows `text` on its first row.
@@ -3297,10 +3356,10 @@ mod tests {
         })
         .unwrap();
         wait_for_row(&panes, &woken, quiet, "");
-        // Consume partial echoes before holding the old rectangle. The final
-        // byte alone must trigger recovery, without an earlier partial screen
-        // joining the waiting update.
-        let prefix = "x".repeat(usize::from(layout.panes[0].cols) - 1);
+        // Consume the full line's echo before holding the old rectangle. The
+        // erase echoed at the margin must trigger recovery, without an
+        // earlier partial screen joining the waiting update.
+        let prefix = "x".repeat(usize::from(layout.panes[0].cols));
         panes.send_input(quiet, prefix.as_bytes()).unwrap();
         wait_for_row(&panes, &woken, quiet, &prefix);
         // Remove the fixture's subscription to reproduce the interval before its
@@ -3345,11 +3404,21 @@ mod tests {
                 "set-hook",
                 "-g",
                 "after-capture-pane",
-                "wait-for -S recovered-geometry",
+                "set-option -g @recovered-geometry 1",
             ])
             .unwrap();
-        panes.send_input(quiet, b"x").unwrap();
-        server.run(&["wait-for", "recovered-geometry"]).unwrap();
+        // The erase's backspace moves the cursor relative to the margin,
+        // which needs a capture.
+        panes.send_input(quiet, b"\x7f").unwrap();
+        while server
+            .run(&["show-option", "-gqv", "@recovered-geometry"])
+            .unwrap()
+            .trim()
+            .is_empty()
+        {
+            assert!(Instant::now() < deadline, "no capture recovered the pane");
+            thread::sleep(Duration::from_millis(5));
+        }
         while !panes.control.pending.lock().unwrap().is_empty() {
             assert!(Instant::now() < deadline);
             thread::sleep(Duration::from_millis(5));
@@ -3366,7 +3435,7 @@ mod tests {
                     (rectangle.cols, rectangle.rows),
                     (screen.cols(), screen.rows())
                 );
-                assert!((0..screen.cols()).all(|col| screen.cell(0, col).unwrap().0 == "x"));
+                assert!((0..screen.cols() - 1).all(|col| screen.cell(0, col).unwrap().0 == "x"));
                 break;
             }
             let _ = woken.recv_timeout(Duration::from_millis(10));

@@ -24,9 +24,10 @@ pub struct Screen {
     pub(crate) cursor_in_viewport: bool,
     wrapped: Vec<bool>,
     pub(crate) mouse_input: bool,
-    /// The history row shown in the first row, counted from the oldest
-    /// retained row.
+    /// The history row shown in the first row; see [`Screen::top`].
     pub(crate) top: usize,
+    /// The number of the oldest retained row.
+    pub(crate) first: usize,
     pub(crate) history_epoch: u64,
 }
 
@@ -165,11 +166,17 @@ impl Screen {
         self.cursor_in_viewport
     }
 
-    /// The history row shown in the first row, counted from the oldest
-    /// retained row. A row keeps its number as output arrives, so a
+    /// The history row shown in the first row. A row keeps its number as
+    /// output arrives and as the oldest rows are dropped to make room, so a
     /// selection can follow it while the screen scrolls.
     pub fn top(&self) -> usize {
         self.top
+    }
+
+    /// The number of the oldest row the history still holds: rows before it
+    /// have been dropped.
+    pub fn first(&self) -> usize {
+        self.first
     }
 
     /// Changes when retained row numbers are invalidated by history loss or
@@ -220,6 +227,7 @@ impl Screen {
         self.clear_cursor();
         self.mouse_input = false;
         self.top = 0;
+        self.first = 0;
         self.wrapped.clear();
         self.wrapped.resize(usize::from(rows), false);
     }

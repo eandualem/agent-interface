@@ -80,8 +80,12 @@ impl Selection {
             && rows.end <= screen.top() + usize::from(screen.rows())
     }
 
+    /// Whether `screen` numbers rows as the selection does and still holds
+    /// its first row.
     pub fn valid_for(&self, screen: &Screen) -> bool {
-        usize::from(screen.cols()) == self.cols && screen.history_epoch() == self.history_epoch
+        usize::from(screen.cols()) == self.cols
+            && screen.history_epoch() == self.history_epoch
+            && self.anchor.start.min(self.head.start) / self.cols.max(1) >= screen.first()
     }
 
     /// The selected cells; a wide character `screen` shows is taken whole.
