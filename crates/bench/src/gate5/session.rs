@@ -231,12 +231,30 @@ exec sleep 1000
             if let Some(features) = clients.lines().find_map(|line| line.strip_prefix("0 ")) {
                 break features.to_owned();
             }
+            // A client that cannot attach exits, saying why on its terminal.
+            if let Some(status) = reference.exited() {
+                return Err(format!(
+                    "the reference client exited ({status}) before it was seen attached; \
+                     it printed {:?}",
+                    shown(reference)
+                ));
+            }
             if Instant::now() >= deadline {
-                return Err("the reference client did not attach".to_owned());
+                return Err(format!(
+                    "the reference client did not attach within {TIMEOUT:?}; \
+                     clients: {clients:?}; it printed {:?}",
+                    shown(reference)
+                ));
             }
             std::thread::sleep(Duration::from_millis(20));
         };
         quiet(reference, None)?;
+        if let Some(status) = reference.exited() {
+            return Err(format!(
+                "the reference client exited ({status}) after attaching; it printed {:?}",
+                shown(reference)
+            ));
+        }
         Ok(Rules {
             links: features.split(',').any(|feature| feature == "hyperlinks"),
             underline_color_by_value: self.version < (3, 4),
@@ -492,4 +510,28 @@ pub fn pane_id(text: &str) -> Result<PaneId, String> {
 /// Quotes `word` for a POSIX shell.
 pub fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+/// The last of what the reference's terminal showed, for a message.
+fn shown(reference: &Reference) -> String {
+    let from = reference.len().saturating_sub(512);
+    String::from_utf8_lossy(&reference.bytes_from(from)).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SESSION, Session};
+    use crate::gate5::pty::Reference;
+
+    #[test]
+    fn a_reference_that_cannot_attach_is_reported_with_what_it_printed() {
+        let session = Session::start((0, 0)).unwrap();
+        session
+            .run(&["new-session", "-d", "-s", SESSION, "sh"])
+            .unwrap();
+        let reference = Reference::attach(&session.server, "missing", 40, 6).unwrap();
+        let error = session.reference_ready(&reference).unwrap_err();
+        assert!(error.contains("before it was seen attached"), "{error}");
+        assert!(error.contains("missing"), "{error}");
+    }
 }
