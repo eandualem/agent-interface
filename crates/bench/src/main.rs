@@ -1,9 +1,9 @@
 //! The milestone-0 benchmark harness
-//! (`docs/BENCHMARKING.md`).
+//! (`BENCHMARKING.md`).
 //!
 //! A development tool, never shipped. Every tmux process it starts runs on a
 //! private server through `agent-interface-test-support`. See
-//! `docs/BENCHMARKING.md` for how to run it.
+//! `BENCHMARKING.md` for how to run it.
 
 #![deny(unsafe_code)]
 

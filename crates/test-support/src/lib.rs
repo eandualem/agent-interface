@@ -1,7 +1,7 @@
 //! Test fixtures shared by the Agent Interface crates.
 //!
 //! [`TmuxServer`] is the only way tests, benchmarks and spikes start tmux
-//! (`docs/ARCHITECTURE.md`), so tmux
+//! (`ARCHITECTURE.md`), so tmux
 //! isolation can be reviewed in this one file. Crates use this package as a
 //! development dependency; the benchmark harness depends on it directly.
 

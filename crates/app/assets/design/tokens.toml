@@ -3,7 +3,7 @@
 # Every colour, size, radius, type style and timing the native chrome uses
 # is defined here and read through `crates/app/src/desktop/design.rs`.
 # Views never write a colour or a pixel value of their own: change the look
-# by editing this file. `docs/DESIGN.md` explains each token and where it is
+# by editing this file. `docs/THEMES.md` explains each token and where it is
 # used. A test checks that every token is present and well formed.
 #
 # Colours are "#rrggbb" or "#rrggbbaa" (alpha last). Sizes are pixels.

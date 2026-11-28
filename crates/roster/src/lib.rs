@@ -2,7 +2,7 @@
 //! Transport and response types stay separate from polling.
 //!
 //! This crate depends on no other project crate. Response decoding stays
-//! separate from polling. See `docs/ARCHITECTURE.md`.
+//! separate from polling. See `ARCHITECTURE.md`.
 
 #![forbid(unsafe_code)]
 

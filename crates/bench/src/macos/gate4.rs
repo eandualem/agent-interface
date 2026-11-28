@@ -1,5 +1,5 @@
 //! Gate 4: frame pacing
-//! (`docs/BENCHMARKING.md`).
+//! (`BENCHMARKING.md`).
 //!
 //! The measured terminal runs the fire animation or the scroll test, the app
 //! inside a tmux pane and plain Ghostty directly. Frames are counted only

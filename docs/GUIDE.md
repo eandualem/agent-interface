@@ -78,7 +78,7 @@ these also work with selected text inside HTML Documents.
 
 ## Find work and change appearance
 
-The window follows the Quiet Instrument design ([design language](DESIGN.md)).
+The window follows the Quiet Instrument design ([design language](../DESIGN.md)).
 The workspace icons at the bottom scroll horizontally when they do not fit.
 The agents list shows at most nine rows at once, with working and starting agents
 first; scroll to reach the remaining agents. Each row shows the name and its
@@ -139,7 +139,7 @@ applies it, and a mistake is marked on its line. When VS Code is installed,
 click; **Import VS Code theme file…** does the same for any colour theme
 file you choose. Your themes are
 files in `agent-interface/themes/` beside the settings file;
-[the design guide](DESIGN.md#themes) describes their format and every token.
+[Write a theme](THEMES.md) describes their format and every token.
 Some terminal programs choose their own colours when they start. If their colours
 remain from the previous theme, finish the current work and restart that program
 when convenient; changing the app theme does not restart running sessions.

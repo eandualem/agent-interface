@@ -1,5 +1,5 @@
 //! Gate 3: typing latency
-//! (`docs/BENCHMARKING.md`).
+//! (`BENCHMARKING.md`).
 //!
 //! The measured pane runs `cat`. Keys are posted one at a time to the
 //! measured program's process, at random gaps. A key's latency runs from just
