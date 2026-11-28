@@ -209,7 +209,8 @@ When it shows, they read again at once, and an open Document rereads its
 revision; the Sheets shelf checks again within three seconds, and an open
 workbook keeps what it shows until you refresh it. A Reports & updates pane
 reads its record lists only while one of them shows, not under Sheets, Current
-plans or Interactions, and reads again at once when you return to them.
+plans or Interactions, and reads again at once when you return to them. A pane
+that opens on one of those sections reads a list once, for its agent filter.
 An agent's card rereads its overview and connections every three
 seconds, its usage every 15 and its skills and policies every 30. Its
 Background section lists the agent's runs, such as reviews and builds. A run

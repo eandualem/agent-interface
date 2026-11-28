@@ -330,6 +330,7 @@ impl ViewPane {
         }
         match self.shown {
             Shown::Plans => {
+                self.hold_plans(cx);
                 if let Some(plans) = &self.plans {
                     plans.update(cx, |plans, cx| plans.refresh(cx));
                 }
@@ -670,6 +671,9 @@ impl ViewPane {
                         if pane.shown == Shown::Records && pane.reports.open.is_none() {
                             documents::check_pins(pane, cx);
                         }
+                        // Under another section, a read that brought the agent
+                        // filter's choices is the last.
+                        pane.pace();
                     }
                 });
                 if updated.is_err() {
@@ -719,6 +723,13 @@ impl ViewPane {
 
     /// Show a record feed from its first page.
     fn show_records(&mut self, query: views::ReportQuery, cx: &mut Context<Self>) {
+        self.select_records(query, cx);
+        // Asked for while paused, the feed is read once, now.
+        self.pace();
+    }
+
+    /// [`Self::show_records`], leaving the view source as it is.
+    fn select_records(&mut self, query: views::ReportQuery, cx: &mut Context<Self>) {
         self.plans_shown(false, cx);
         self.interactions_shown(false, cx);
         self.sheets_shown(false, cx);
@@ -726,14 +737,15 @@ impl ViewPane {
         self.reports.query = query;
         self.reports.previous.clear();
         self.leave_reader(cx);
-        // Asked for while paused, the feed is read once, now.
-        self.pace();
     }
 
     /// Whether the view source's read is drawn: a Reports pane's other
-    /// sections draw over its record feed.
+    /// sections draw over its record feed, and only its agent filter's
+    /// choices, which the feed's read brings, show over them.
     fn feeds(&self) -> bool {
-        self.view.kind != ViewKind::Reports || self.shown == Shown::Records
+        self.view.kind != ViewKind::Reports
+            || self.shown == Shown::Records
+            || self.reports.agents.is_empty()
     }
 
     /// Read the view source only while the pane can be seen and draws it.
@@ -748,6 +760,19 @@ impl ViewPane {
     fn leave_reader(&mut self, cx: &mut Context<Self>) {
         leave(&mut self.documents, &mut self.reports);
         self.refetch(true, cx);
+    }
+
+    /// Hold the plans' refresh while a plan conversation has a draft or an
+    /// unresolved delivery. A delivery settled while the pane was hidden did
+    /// not redraw, so this is asked again before the plans read on show.
+    fn hold_plans(&self, cx: &mut Context<Self>) {
+        let held = self
+            .conversations
+            .values()
+            .any(|conversation| conversation.read(cx).holds_plan(cx));
+        if let Some(plans) = &self.plans {
+            plans.update(cx, |plans, cx| plans.hold_refresh(held, cx));
+        }
     }
 
     /// Current plans read Backbone only while their section is selected.
@@ -779,7 +804,10 @@ impl ViewPane {
         self.pace();
         self.leave_reader(cx);
         match &self.plans {
-            Some(_) => self.plans_shown(true, cx),
+            Some(_) => {
+                self.hold_plans(cx);
+                self.plans_shown(true, cx);
+            }
             None => {
                 let visible = self.visible.clone();
                 let plans =
@@ -876,7 +904,7 @@ impl ViewPane {
                             if let Ok(page) = result
                                 && let Some(item) = page.items.first()
                             {
-                                pane.show_records(
+                                pane.select_records(
                                     if response {
                                         views::ReportQuery::Responses(None)
                                     } else {
@@ -889,6 +917,7 @@ impl ViewPane {
                                 pane.read_at = Some(std::time::Instant::now());
                                 // Follow the opened record so its updates are kept.
                                 pane.refetch(false, cx);
+                                pane.pace();
                             } else if let Some(error) = link_error
                                 && let Some(view) = &pane.interactions
                             {
@@ -1374,13 +1403,7 @@ impl ViewPane {
                             )
                         });
                         self._search.push(cx.observe(&conversation, |pane, _, cx| {
-                            let held = pane
-                                .conversations
-                                .values()
-                                .any(|conversation| conversation.read(cx).holds_plan(cx));
-                            if let Some(plans) = &pane.plans {
-                                plans.update(cx, |plans, cx| plans.hold_refresh(held, cx));
-                            }
+                            pane.hold_plans(cx);
                             cx.notify();
                         }));
                         conversation
