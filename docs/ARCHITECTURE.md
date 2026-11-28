@@ -485,9 +485,9 @@ once and an open Document rereads its revision; an open workbook draws what it
 already has until refreshed. A pane's view source starts paused and reads
 first in the frame that places the pane, so a pane made in a hidden window
 reads nothing until it shows. A Reports pane's source also pauses while Sheets,
-Current plans or Interactions draws over its record feed, once a read has
+Current plans or Interactions draws over its record feed, once a good read has
 brought the agent filter's choices, and reads at once when a feed section is
-chosen again. The choosers redraw only when a session or
+chosen again; meanwhile it redraws only for a change to those choices. The choosers redraw only when a session or
 Team read changes what they list. A window hidden
 that way keeps its panes' Document and artifact pages, which a pane the layout
 hides lets go. Revealing a

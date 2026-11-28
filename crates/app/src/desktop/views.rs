@@ -276,6 +276,8 @@ pub(super) struct ViewPane {
     bound_agent: Option<Entity<bound_agent::Card>>,
     /// The Reports & updates section shown when it is not a record feed.
     pub(super) shown: Shown,
+    /// Whether a record feed was read, bringing the agent filter's choices.
+    feed_read: bool,
     _updates: Option<Task<()>>,
     _search: Vec<Subscription>,
 }
@@ -517,6 +519,7 @@ impl ViewPane {
             interactions: None,
             bound_agent: None,
             shown: Shown::Records,
+            feed_read: false,
             _updates: None,
             _search: Vec::new(),
             view,
@@ -657,6 +660,8 @@ impl ViewPane {
                                 || pane.documents.loaded.as_ref() != Some(document);
                             documents::serve(pane, document, cx);
                         }
+                        pane.feed_read |= matches!(update, Ok(Data::Reports(_)));
+                        let authors = pane.reports.agents.clone();
                         let changed = apply_read(
                             &mut pane.data,
                             &mut pane.error,
@@ -664,8 +669,12 @@ impl ViewPane {
                             &mut pane.reports,
                             update,
                         );
+                        // Plans, interactions and sheets draw over a Reports
+                        // pane's feed, which is kept and drawn on return; only
+                        // its agent filter, in the section bar, shows over them.
+                        let drawn = pane.feeds_drawn() || pane.reports.agents != authors;
                         // A read that lands while hidden is kept and drawn on show.
-                        if (served || changed) && pane.visible.get() {
+                        if (served || changed) && drawn && pane.visible.get() {
                             cx.notify();
                         }
                         if pane.shown == Shown::Records && pane.reports.open.is_none() {
@@ -741,11 +750,25 @@ impl ViewPane {
 
     /// Whether the view source's read is drawn: a Reports pane's other
     /// sections draw over its record feed, and only its agent filter's
-    /// choices, which the feed's read brings, show over them.
+    /// choices, which the feed's first good read brings, show over them.
     fn feeds(&self) -> bool {
-        self.view.kind != ViewKind::Reports
-            || self.shown == Shown::Records
-            || self.reports.agents.is_empty()
+        self.feeds_drawn() || !self.feed_read
+    }
+
+    /// Show a section other than a record feed, leaving any open record and
+    /// asking for the feed again; paused meanwhile, it reads at most once.
+    fn switch_section(&mut self, shown: Shown, cx: &mut Context<Self>) {
+        self.shown = shown;
+        if let Some(source) = &self.source {
+            source.set_active(false);
+        }
+        self.leave_reader(cx);
+        self.pace();
+    }
+
+    /// Whether the pane draws its view source's read beyond the agent filter.
+    fn feeds_drawn(&self) -> bool {
+        self.view.kind != ViewKind::Reports || self.shown == Shown::Records
     }
 
     /// Read the view source only while the pane can be seen and draws it.
@@ -800,9 +823,7 @@ impl ViewPane {
         if !source.belongs_to(&self.agents) {
             return;
         }
-        self.shown = Shown::Plans;
-        self.pace();
-        self.leave_reader(cx);
+        self.switch_section(Shown::Plans, cx);
         match &self.plans {
             Some(_) => {
                 self.hold_plans(cx);
@@ -829,9 +850,7 @@ impl ViewPane {
             return;
         }
         self.interactions_shown(false, cx);
-        self.shown = Shown::Sheets;
-        self.pace();
-        self.leave_reader(cx);
+        self.switch_section(Shown::Sheets, cx);
         self.plans_shown(false, cx);
         if self.sheets.is_none() {
             let visible = self.visible.clone();
@@ -859,9 +878,7 @@ impl ViewPane {
         if !source.belongs_to(&self.agents) {
             return;
         }
-        self.shown = Shown::Interactions;
-        self.pace();
-        self.leave_reader(cx);
+        self.switch_section(Shown::Interactions, cx);
         self.plans_shown(false, cx);
         self.sheets_shown(false, cx);
         if self.interactions.is_none() {

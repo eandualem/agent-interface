@@ -3544,7 +3544,9 @@ impl Render for Browser {
                     None => views::ViewPane::new(view, directory, folders, window, cx),
                 });
                 // Before the section it opens on reads: a hidden window's pane reads nothing.
-                pane.read(cx).set_visible(!self.window_hidden, false, cx);
+                if self.window_hidden {
+                    pane.read(cx).set_visible(false, false, cx);
+                }
                 if let Some(section) = self.opening_sections.remove(&id)
                     && reports
                 {
