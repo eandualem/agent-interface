@@ -1470,8 +1470,10 @@ pane opens Sheets with the same verified connection. Shelf refreshes, navigation
 exports and prepared feedback keep that original source and connection. While
 the shelf is shown and visible, it reads its first page every three seconds and
 reads the whole shelf again only when that page's workbooks or revisions differ
-from what it shows, since Backbone lists the most recently changed first. A full
-read drops the pins of workbooks it no longer lists.
+from what it shows, since Backbone lists the most recently changed first. The
+check reads the whole shelf only if the shelf is still shown and visible. A pin
+for a workbook the shelf does not list is kept but not drawn, since a list read
+that began before the workbook existed does not prove it is gone.
 Read markers and retained workbook conversations include the profile and machine IDs. Workspace routing supplies the verified connection when a profile workspace opens.
 
 `roster::plans::Client` and `roster::interactions::Client` retain a verified

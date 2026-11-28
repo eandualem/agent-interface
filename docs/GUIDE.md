@@ -689,7 +689,8 @@ Open **Reports & updates → Sheets**, choose a workbook, then a tab. The worksp
 profile must be one that Agent Backbone serves. While the shelf is shown, a
 workbook an agent creates or changes appears within a few seconds. Choose the
 pin on a workbook's card to keep it at the top, in **Pinned**, newest update
-first; pins work as they do for Documents.
+first. Pins work as they do for Documents, except that a pinned workbook
+Backbone no longer lists is only hidden.
 The grid is read-only. Select a cell, then drag, Shift-click or Shift-arrow to select a
 range. Click a column letter or row number to select that column or row on the
 displayed page, and Shift-click another to select several. Arrow keys and Tab move the selection.

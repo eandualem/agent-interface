@@ -895,6 +895,8 @@ impl ViewPane {
     /// Ask the worker for the current request now. `clear` drops data that
     /// would be wrong under the new request, such as another range's totals.
     fn refetch(&mut self, clear: bool, cx: &mut Context<Self>) {
+        // A pinned-Document check made before is not for what is read next.
+        self.reports.pin_check = None;
         if clear {
             self.data = None;
             // Without a worker nothing will arrive, so keep saying why.

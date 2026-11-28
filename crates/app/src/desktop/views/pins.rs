@@ -79,15 +79,28 @@ impl Pins {
     }
 
     /// Keep `metadata` as the newest read of its document, if it is pinned;
-    /// whether that changed what is kept.
-    fn keep_document(&mut self, origin: &Identity, metadata: &DocumentMetadata) -> bool {
-        match self.documents.get_mut(&key(origin, &metadata.document_id)) {
-            Some(kept) if kept != metadata && kept.id <= metadata.id => {
-                *kept = metadata.clone();
-                true
-            }
-            _ => false,
+    /// whether that changed what is kept. Metadata from the history alone,
+    /// not `full`, replaces only an older revision; for the revision kept
+    /// it brings only the author names up to date.
+    fn keep_document(
+        &mut self,
+        origin: &Identity,
+        metadata: &DocumentMetadata,
+        full: bool,
+    ) -> bool {
+        let Some(kept) = self.documents.get_mut(&key(origin, &metadata.document_id)) else {
+            return false;
+        };
+        if kept.id > metadata.id || kept == metadata {
+            return false;
         }
+        if kept.id < metadata.id || full {
+            *kept = metadata.clone();
+        } else {
+            kept.author_name = metadata.author_name.clone();
+            kept.agent_name = metadata.agent_name.clone();
+        }
+        true
     }
 
     fn sheet(&self, origin: &Identity, sheet_id: &str) -> bool {
@@ -102,20 +115,6 @@ impl Pins {
         }
         self.sheets.insert(key);
         true
-    }
-
-    /// Drop the pins of `origin`'s workbooks not in `existing`; whether any were.
-    fn retain_sheets<'a>(
-        &mut self,
-        origin: &Identity,
-        existing: impl IntoIterator<Item = &'a str>,
-    ) -> bool {
-        let prefix = key(origin, "");
-        let existing: BTreeSet<String> = existing.into_iter().map(|id| key(origin, id)).collect();
-        let before = self.sheets.len();
-        self.sheets
-            .retain(|key| !key.starts_with(&prefix) || existing.contains(key));
-        self.sheets.len() != before
     }
 }
 
@@ -135,9 +134,10 @@ pub(super) fn toggle_document(origin: &Identity, metadata: &DocumentMetadata, cx
     changed(cx);
 }
 
-/// Keep `metadata` as the newest read of its document, if it is pinned.
-pub(super) fn keep_document(origin: &Identity, metadata: &DocumentMetadata) {
-    if lock().keep_document(origin, metadata) {
+/// Keep `metadata` as the newest read of its document, if it is pinned;
+/// `full` when it is from a list or the revision itself, not the history.
+pub(super) fn keep_document(origin: &Identity, metadata: &DocumentMetadata, full: bool) {
+    if lock().keep_document(origin, metadata, full) {
         save();
     }
 }
@@ -158,17 +158,6 @@ pub(super) fn sheet(origin: &Identity, sheet_id: &str) -> bool {
 pub(super) fn toggle_sheet(origin: &Identity, sheet_id: &str, cx: &mut gpui::App) {
     lock().toggle_sheet(origin, sheet_id);
     changed(cx);
-}
-
-/// Drop the pins of `origin`'s workbooks that a full shelf read no longer has.
-pub(super) fn retain_sheets<'a>(
-    origin: &Identity,
-    existing: impl IntoIterator<Item = &'a str>,
-    cx: &mut gpui::App,
-) {
-    if lock().retain_sheets(origin, existing) {
-        changed(cx);
-    }
 }
 
 #[cfg(test)]
@@ -208,9 +197,21 @@ mod tests {
         assert!(pins.document(&a, &"d".repeat(32)) && pins.sheet(&a, "sheet-1"));
         assert!(!pins.document(&b, &"d".repeat(32)) && !pins.sheet(&b, "sheet-1"));
         // A newer revision of a pinned document is kept; an older one is not.
-        assert!(pins.keep_document(&a, &metadata(9, &"d".repeat(32))));
-        assert!(!pins.keep_document(&a, &metadata(8, &"d".repeat(32))));
-        assert!(!pins.keep_document(&a, &metadata(9, &"e".repeat(32))));
+        assert!(pins.keep_document(&a, &metadata(9, &"d".repeat(32)), true));
+        assert!(!pins.keep_document(&a, &metadata(8, &"d".repeat(32)), true));
+        assert!(!pins.keep_document(&a, &metadata(9, &"e".repeat(32)), true));
+        // The history's view of the revision kept changes only its names.
+        let mut late = metadata(9, &"d".repeat(32));
+        late.title = "Older title".into();
+        late.agent_name = Some("renamed".into());
+        assert!(pins.keep_document(&a, &late, false));
+        let kept = &pins.documents(&a)[0];
+        assert_eq!(
+            (kept.title.as_str(), kept.agent_name.as_deref()),
+            ("Tracker", Some("renamed"))
+        );
+        late.agent_name = Some("worker".into());
+        assert!(pins.keep_document(&a, &late, false));
         let restored: Pins = serde_json::from_slice(&serde_json::to_vec(&pins).unwrap()).unwrap();
         assert_eq!(restored.documents(&a), vec![metadata(9, &"d".repeat(32))]);
         assert!(restored.documents(&b).is_empty());
@@ -218,19 +219,5 @@ mod tests {
         // Unpinning removes it.
         assert!(!pins.toggle_document(&a, &metadata(9, &"d".repeat(32))));
         assert!(pins.documents(&a).is_empty());
-    }
-
-    #[test]
-    fn a_workbook_no_longer_on_the_shelf_loses_its_pin() {
-        let (a, b) = (origin("a"), origin("b"));
-        let mut pins = Pins::default();
-        pins.toggle_sheet(&a, "kept");
-        pins.toggle_sheet(&a, "gone");
-        pins.toggle_sheet(&b, "gone");
-        assert!(pins.retain_sheets(&a, ["kept", "other"]));
-        assert!(pins.sheet(&a, "kept") && !pins.sheet(&a, "gone"));
-        // Another profile's pins are not its shelf's to drop.
-        assert!(pins.sheet(&b, "gone"));
-        assert!(!pins.retain_sheets(&a, ["kept"]));
     }
 }

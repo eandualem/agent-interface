@@ -147,7 +147,9 @@ fn same_shelf(shelf: &[Record], first: &Page) -> bool {
     first.items.len() <= shelf.len()
         && (first.next_cursor.is_some() || first.items.len() == shelf.len())
         && first.items.iter().zip(shelf).all(|(listed, shown)| {
-            listed.sheet_id == shown.sheet_id && listed.revision_id == shown.revision_id
+            listed.sheet_id == shown.sheet_id
+                && listed.revision_id == shown.revision_id
+                && listed.agent_name == shown.agent_name
         })
 }
 impl Sheets {
@@ -292,6 +294,7 @@ impl Sheets {
         self.conversation.update(cx, |c, cx| c.hold(true, cx));
         self.busy = true;
         self.error = None;
+        self.shelf_failed = false;
         self.notice = None;
         if self.shown && self.visible.get() {
             cx.notify();
@@ -317,7 +320,6 @@ impl Sheets {
                     Ok((client, records)) => {
                         s.client = Some(client);
                         s.shelf_failed = false;
-                        s.keep_pins(&records, cx);
                         s.catalog = records;
                         s.open = None;
                         s.history = None;
@@ -340,13 +342,7 @@ impl Sheets {
     /// when that differs from the shelf, the whole shelf again, leaving the
     /// rest of the pane as it is.
     fn poll(&mut self, cx: &mut Context<Self>) {
-        if !self.shown
-            || !self.visible.get()
-            || self.open.is_some()
-            || self.history.is_some()
-            || self.busy
-            || self.polling
-        {
+        if self.polling || !self.shelf_shown() {
             return;
         }
         self.polling = true;
@@ -354,45 +350,63 @@ impl Sheets {
         let (client, source) = (self.client.clone(), self.source.clone());
         let shelf = self.catalog.clone();
         let reads = self.shelf_reads;
-        let work = cx.background_executor().spawn(async move {
+        let first = cx.background_executor().spawn(async move {
             let client = client.unwrap_or_else(|| source.connect());
             let first = client.list(None, None)?;
-            if same_shelf(&shelf, &first) {
-                return Ok((client, None));
-            }
-            let records = client.list_all()?;
-            Ok((client, Some(records)))
+            Ok::<_, api::Error>((same_shelf(&shelf, &first), client))
         });
         cx.spawn(async move |this, cx| {
-            let result: Result<_, api::Error> = work.await;
+            let first = first.await;
+            // Only a shelf still shown, and not read meanwhile, reads on.
+            let current = |s: &Self| s.shelf_shown() && s.shelf_reads == reads;
+            let Ok(Some((same, client))) =
+                this.update(cx, |s, _| first.ok().filter(|_| current(s)))
+            else {
+                let _ = this.update(cx, |s, _| s.polling = false);
+                return;
+            };
+            let records = if same {
+                None
+            } else {
+                let reader = client.clone();
+                match cx
+                    .background_executor()
+                    .spawn(async move { reader.list_all() })
+                    .await
+                {
+                    Ok(records) => Some(records),
+                    Err(_) => {
+                        let _ = this.update(cx, |s, _| s.polling = false);
+                        return;
+                    }
+                }
+            };
             let _ = this.update(cx, |s, cx| {
                 s.polling = false;
-                // A failed check keeps the shelf; a refresh says why. A
-                // workbook opened, or a refresh begun, meanwhile comes first.
-                let Ok((client, records)) = result else {
-                    return;
-                };
-                if s.busy || s.shelf_reads != reads || s.open.is_some() || s.history.is_some() {
+                if !current(s) {
                     return;
                 }
                 s.client.get_or_insert(client);
+                // A failed shelf read says so until a read of it succeeds.
                 let mut changed = std::mem::take(&mut s.shelf_failed) && s.error.take().is_some();
                 if let Some(records) = records {
-                    s.keep_pins(&records, cx);
                     s.catalog = records;
                     changed = true;
                 }
-                if changed && s.shown && s.visible.get() {
+                if changed {
                     cx.notify();
                 }
             });
         })
         .detach();
     }
-    /// Drop the pins of workbooks a full shelf read no longer has.
-    fn keep_pins(&self, records: &[Record], cx: &mut Context<Self>) {
-        let ids: Vec<String> = records.iter().map(|r| r.sheet_id.to_string()).collect();
-        super::pins::retain_sheets(self.source.identity(), ids.iter().map(String::as_str), cx);
+    /// Whether the shelf is drawn and nothing else is reading.
+    fn shelf_shown(&self) -> bool {
+        self.shown
+            && self.visible.get()
+            && self.open.is_none()
+            && self.history.is_none()
+            && !self.busy
     }
     fn open_record(
         &mut self,

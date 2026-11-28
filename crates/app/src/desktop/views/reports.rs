@@ -35,8 +35,9 @@ pub(super) struct State {
     pub(super) opening: Option<(u64, u64)>,
     /// Pinned documents not on the Documents list's first page, as last read.
     pub(super) pinned: Vec<agent_interface_roster::views::DocumentMetadata>,
-    /// The list, and agent filter, those are being read for.
-    pub(super) pin_check: Option<(ReportQuery, Option<String>)>,
+    /// The check reading those, by number; a new list read drops it.
+    pub(super) pin_check: Option<u64>,
+    pub(super) pin_checks: u64,
 }
 
 impl State {

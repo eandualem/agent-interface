@@ -182,7 +182,7 @@ fn watch(pane: &mut ViewPane, document_id: &str, cx: &mut Context<ViewPane>) {
 pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut Context<ViewPane>) {
     watch(pane, &document.metadata.document_id, cx);
     if let Some(connection) = &pane.connection {
-        super::pins::keep_document(connection.identity(), &document.metadata);
+        super::pins::keep_document(connection.identity(), &document.metadata, true);
     }
     if !pane.documents.load(document) {
         return;
@@ -253,9 +253,8 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     else {
         return;
     };
-    let list = (pane.reports.query.clone(), pane.reports.agent.clone());
     if pane.error.is_some()
-        || pane.reports.pin_check.as_ref() == Some(&list)
+        || pane.reports.pin_check.is_some()
         || !matches!(pane.reports.query, ReportQuery::Documents(None, _))
     {
         return;
@@ -264,7 +263,7 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     let mut listed = std::collections::HashSet::new();
     for item in &page.items {
         if let ReportContent::Document(metadata) = &item.content {
-            super::pins::keep_document(&origin, metadata);
+            super::pins::keep_document(&origin, metadata, true);
             listed.insert(metadata.document_id.clone());
         }
     }
@@ -277,17 +276,14 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
         .into_iter()
         .filter(|metadata| !listed.contains(&metadata.document_id))
         .filter(|metadata| author.as_ref().is_none_or(|a| *a == metadata.author_id))
-        .filter(|metadata| {
-            list.1
-                .as_ref()
-                .is_none_or(|agent| metadata.agent_name.as_ref() == Some(agent))
-        })
         .collect();
     if unlisted.is_empty() {
         show_pins(pane, Vec::new(), cx);
         return;
     }
-    pane.reports.pin_check = Some(list.clone());
+    pane.reports.pin_checks += 1;
+    let check = pane.reports.pin_checks;
+    pane.reports.pin_check = Some(check);
     let connection = connection.clone();
     let reads = cx.background_executor().spawn(async move {
         unlisted
@@ -301,20 +297,16 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     cx.spawn(async move |pane, cx| {
         let reads = reads.await;
         let _ = pane.update(cx, |pane, cx| {
-            // A check for a list no longer shown is dropped; the list
-            // shown checks for itself.
-            if pane.reports.pin_check.as_ref() != Some(&list) {
+            // A check a list read has since replaced is dropped.
+            if pane.reports.pin_check != Some(check) {
                 return;
             }
             pane.reports.pin_check = None;
-            if (&pane.reports.query, &pane.reports.agent) != (&list.0, &list.1) {
-                return;
-            }
             let mut shown = Vec::new();
             for (document_id, read) in reads {
                 match read {
                     Ok(Some(metadata)) => {
-                        super::pins::keep_document(&origin, &metadata);
+                        super::pins::keep_document(&origin, &metadata, false);
                         shown.push(metadata);
                     }
                     Ok(None) => super::pins::forget_document(&origin, &document_id, cx),
