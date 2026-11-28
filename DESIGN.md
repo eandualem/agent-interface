@@ -90,7 +90,7 @@ a similar one in a view.
 
 ## Tokens and themes
 
-Every token, its group and its role is listed in [Write a theme](docs/THEMES.md),
+Token groups and their roles are described in [Write a theme](docs/THEMES.md),
 which also describes the theme file format and VS Code import. The built-in
 themes define the same names (`[color.dark]`, `[color.light]`,
 `[terminal.dark]` and `[terminal.light]` in `tokens.toml`). Views read the

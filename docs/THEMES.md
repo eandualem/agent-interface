@@ -2,15 +2,17 @@
 
 Agent Interface ships Dark and Light, twelve popular themes, and reads your
 own themes from JSON files. This page describes the theme file format and
-every token a theme can set. The [user guide](GUIDE.md#find-work-and-change-appearance)
+the tokens a theme can set. The [user guide](GUIDE.md#find-work-and-change-appearance)
 covers choosing a theme in Settings.
 
 ## Where themes live
 
 Your themes are files in `agent-interface/themes/` beside the settings file.
 Settings › Appearance › **Customize…** copies the theme in use into a new file
-there and opens it in the editor; **Import VS Code theme** makes one from a
-VS Code colour theme. You can also write a file yourself.
+there and opens it in the editor; the import buttons make one from a
+VS Code colour theme: **Import "…" from VS Code** for the theme you use there,
+or **Import VS Code theme file…** for any theme file. You can also write a file
+yourself.
 
 ## The theme file
 
@@ -36,7 +38,8 @@ group and token names below:
   `#rrggbbaa`; sizes are pixels, `motion` values milliseconds (1 or more),
   weights 100 to 900, and `pane_dim` an opacity. `terminal.palette` lists all
   16 colours. `size.panel_min` may not exceed `size.panel_max`, including the
-  value inherited from the extended theme.
+  value inherited from the extended theme, and `size.conversation_width` is
+  4000 or less.
 - The terminal text size and the interface size stay in Settings, so
   `font.terminal_size` is not a theme setting; `font.mono` applies on every
   system.
@@ -70,6 +73,8 @@ Light, One Light), with an accent chosen where the original's buttons are
 grey. Their sources and MIT licences are listed in
 [`packaging/extra-notices.txt`](../packaging/extra-notices.txt).
 
+## Tokens
+
 The tables below cover the tokens most themes change. The app's
 [`tokens.toml`](../crates/app/assets/design/tokens.toml) lists every token a
 theme can set, with its default value and a comment saying where it is used.
@@ -100,8 +105,9 @@ theme can set, with its default value and a comment saying where it is used.
 
 ## Terminal colours (`terminal`)
 
-The default text, background and cursor colours, the selection's background
-and text (`selection`, `selection_text`) and the 16 ANSI colours in `palette`.
+The default `text`, `background` and `cursor` colours, the selection's
+background and text (`selection`, `selection_text`) and the 16 ANSI colours in
+`palette`.
 The built-in light terminal and native readers share a warm off-white
 background; Dark keeps Ghostty's defaults, and Light is Tomorrow, darkened to
 pass 4.5:1.

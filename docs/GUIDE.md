@@ -143,7 +143,7 @@ applies it, and a mistake is marked on its line. When VS Code is installed,
 click; **Import VS Code theme file…** does the same for any colour theme
 file you choose. Your themes are
 files in `agent-interface/themes/` beside the settings file;
-[Write a theme](THEMES.md) describes their format and every token.
+[Write a theme](THEMES.md) describes their format and tokens.
 Some terminal programs choose their own colours when they start. If their colours
 remain from the previous theme, finish the current work and restart that program
 when convenient; changing the app theme does not restart running sessions.

@@ -5,7 +5,7 @@
 //! from the current theme through the typed tokens here, so the look can
 //! change without touching the views. The built-in Dark and Light themes are
 //! the tokens file; other themes are JSON files that change some of those
-//! values (see `themes`). `docs/THEMES.md` describes each token.
+//! values (see `themes`). `docs/THEMES.md` describes the tokens.
 
 use std::sync::{LazyLock, Mutex, RwLock};
 

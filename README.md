@@ -100,7 +100,7 @@ The [user guide](docs/GUIDE.md) covers every view, shortcut and setting.
 - [Installation](docs/INSTALL.md): packages, prerequisites, Backbone connection, updates and removal.
 - [Architecture](ARCHITECTURE.md): processes, crate boundaries, data flow and dependencies.
 - [Security](SECURITY.md): the security model, how the app is tested, open security work and how to report a vulnerability.
-- [Themes](docs/THEMES.md): the theme file format and every design token.
+- [Themes](docs/THEMES.md): the theme file format and design tokens.
 - [Design](DESIGN.md): how the look is built, components and layout.
 - [Benchmarks](BENCHMARKING.md): repeatable measurements on isolated tmux servers.
 - [Contributing](CONTRIBUTING.md): building from source, tests and pull requests.
