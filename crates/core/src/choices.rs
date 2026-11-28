@@ -6,7 +6,7 @@ use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 /// Names come from the caller's session observation. An offered name does not
 /// establish availability. Before attaching, the caller must refresh the names,
 /// check availability and apply the existing destination-pane guard.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SessionChoices {
     names: Vec<String>,
     rows: Vec<String>,

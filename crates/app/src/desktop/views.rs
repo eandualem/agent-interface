@@ -276,6 +276,8 @@ pub(super) struct ViewPane {
     bound_agent: Option<Entity<bound_agent::Card>>,
     /// The Reports & updates section shown when it is not a record feed.
     pub(super) shown: Shown,
+    /// Whether a record list was read, bringing the agent filter's choices.
+    feed_read: bool,
     _updates: Option<Task<()>>,
     _search: Vec<Subscription>,
 }
@@ -301,7 +303,7 @@ impl ViewPane {
     /// shows it, its native pages go too; hidden with the window, it only
     /// pauses and keeps them, with their scroll and controls.
     pub fn set_visible(&self, visible: bool, dispose: bool, cx: &gpui::App) -> bool {
-        let appeared = show_source(&self.visible, self.source.as_ref(), visible);
+        let appeared = show_source(&self.visible, self.source.as_ref(), visible, self.feeds());
         if !visible && dispose {
             self.documents.surface.borrow_mut().clear();
         }
@@ -330,6 +332,7 @@ impl ViewPane {
         }
         match self.shown {
             Shown::Plans => {
+                self.hold_plans(cx);
                 if let Some(plans) = &self.plans {
                     plans.update(cx, |plans, cx| plans.refresh(cx));
                 }
@@ -341,7 +344,7 @@ impl ViewPane {
             }
             Shown::Sheets => {
                 if let Some(sheets) = &self.sheets {
-                    sheets.update(cx, |_, cx| cx.notify());
+                    sheets.update(cx, |sheets, cx| sheets.wake(cx));
                 }
             }
             Shown::Records => {}
@@ -516,6 +519,7 @@ impl ViewPane {
             interactions: None,
             bound_agent: None,
             shown: Shown::Records,
+            feed_read: false,
             _updates: None,
             _search: Vec::new(),
             view,
@@ -631,7 +635,9 @@ impl ViewPane {
             _ => 3,
         });
         let (wake, mut woken) = mpsc::unbounded();
-        match Source::start(&connection, pane.request(), every, move || {
+        // Paused until the frame that places the pane says whether it can be
+        // seen, and in which section, so a hidden window's pane reads nothing.
+        match Source::start_paused(&connection, pane.request(), every, move || {
             let _ = wake.unbounded_send(());
         }) {
             Ok(source) => pane.source = Some(source),
@@ -654,6 +660,8 @@ impl ViewPane {
                                 || pane.documents.loaded.as_ref() != Some(document);
                             documents::serve(pane, document, cx);
                         }
+                        // A list read, good or not, is the one Current plans wait for.
+                        pane.feed_read |= matches!(request, Request::Reports(..));
                         let authors = pane.reports.agents.clone();
                         let changed = apply_read(
                             &mut pane.data,
@@ -664,16 +672,19 @@ impl ViewPane {
                         );
                         // Plans, interactions and sheets draw over a Reports
                         // pane's feed, which is kept and drawn on return; only
-                        // its agent filter, in the section bar, shows over them.
-                        let feed = pane.view.kind != ViewKind::Reports
-                            || pane.shown == Shown::Records
-                            || pane.reports.agents != authors;
-                        if (served || changed) && feed {
+                        // its agent filter, in the section bar, shows over plans.
+                        let drawn = pane.feeds_drawn()
+                            || (pane.shown == Shown::Plans && pane.reports.agents != authors);
+                        // A read that lands while hidden is kept and drawn on show.
+                        if (served || changed) && drawn && pane.visible.get() {
                             cx.notify();
                         }
                         if pane.shown == Shown::Records && pane.reports.open.is_none() {
                             documents::check_pins(pane, cx);
                         }
+                        // Under another section, a read that brought the agent
+                        // filter's choices is the last.
+                        pane.pace();
                     }
                 });
                 if updated.is_err() {
@@ -723,6 +734,13 @@ impl ViewPane {
 
     /// Show a record feed from its first page.
     fn show_records(&mut self, query: views::ReportQuery, cx: &mut Context<Self>) {
+        self.select_records(query, cx);
+        // Asked for while paused, the feed is read once, now.
+        self.pace();
+    }
+
+    /// [`Self::show_records`], leaving the view source as it is.
+    fn select_records(&mut self, query: views::ReportQuery, cx: &mut Context<Self>) {
         self.plans_shown(false, cx);
         self.interactions_shown(false, cx);
         self.sheets_shown(false, cx);
@@ -732,11 +750,54 @@ impl ViewPane {
         self.leave_reader(cx);
     }
 
+    /// Whether the view source's read is drawn: a Reports pane's other
+    /// sections draw over its record feed, and only Current plans show its
+    /// agent filter, whose choices the feed's first answered read brings.
+    fn feeds(&self) -> bool {
+        self.feeds_drawn() || (self.shown == Shown::Plans && !self.feed_read)
+    }
+
+    /// Show a section other than a record feed, leaving any open record and
+    /// asking for the feed again; paused meanwhile, it reads at most once.
+    fn switch_section(&mut self, shown: Shown, cx: &mut Context<Self>) {
+        self.shown = shown;
+        if let Some(source) = &self.source {
+            source.set_active(false);
+        }
+        self.leave_reader(cx);
+        self.pace();
+    }
+
+    /// Whether the pane draws its view source's read beyond the agent filter.
+    fn feeds_drawn(&self) -> bool {
+        self.view.kind != ViewKind::Reports || self.shown == Shown::Records
+    }
+
+    /// Read the view source only while the pane can be seen and draws it.
+    fn pace(&self) {
+        if let Some(source) = &self.source {
+            source.set_active(self.visible.get() && self.feeds());
+        }
+    }
+
     /// Close the open record, and with it a Document's page and its work,
     /// as every section switch does, and read for the section shown.
     fn leave_reader(&mut self, cx: &mut Context<Self>) {
         leave(&mut self.documents, &mut self.reports);
         self.refetch(true, cx);
+    }
+
+    /// Hold the plans' refresh while a plan conversation has a draft or an
+    /// unresolved delivery. A delivery settled while the pane was hidden did
+    /// not redraw, so this is asked again before the plans read on show.
+    fn hold_plans(&self, cx: &mut Context<Self>) {
+        let held = self
+            .conversations
+            .values()
+            .any(|conversation| conversation.read(cx).holds_plan(cx));
+        if let Some(plans) = &self.plans {
+            plans.update(cx, |plans, cx| plans.hold_refresh(held, cx));
+        }
     }
 
     /// Current plans read Backbone only while their section is selected.
@@ -764,9 +825,12 @@ impl ViewPane {
         if !source.belongs_to(&self.agents) {
             return;
         }
-        self.leave_reader(cx);
+        self.switch_section(Shown::Plans, cx);
         match &self.plans {
-            Some(_) => self.plans_shown(true, cx),
+            Some(_) => {
+                self.hold_plans(cx);
+                self.plans_shown(true, cx);
+            }
             None => {
                 let visible = self.visible.clone();
                 let plans =
@@ -776,7 +840,6 @@ impl ViewPane {
                 self.plans = Some(plans);
             }
         }
-        self.shown = Shown::Plans;
         cx.notify();
     }
 
@@ -789,7 +852,7 @@ impl ViewPane {
             return;
         }
         self.interactions_shown(false, cx);
-        self.leave_reader(cx);
+        self.switch_section(Shown::Sheets, cx);
         self.plans_shown(false, cx);
         if self.sheets.is_none() {
             let visible = self.visible.clone();
@@ -800,7 +863,6 @@ impl ViewPane {
             self.sheets = Some(sheets);
         }
         self.sheets_shown(true, cx);
-        self.shown = Shown::Sheets;
         cx.notify();
     }
 
@@ -818,7 +880,7 @@ impl ViewPane {
         if !source.belongs_to(&self.agents) {
             return;
         }
-        self.leave_reader(cx);
+        self.switch_section(Shown::Interactions, cx);
         self.plans_shown(false, cx);
         self.sheets_shown(false, cx);
         if self.interactions.is_none() {
@@ -861,7 +923,11 @@ impl ViewPane {
                             if let Ok(page) = result
                                 && let Some(item) = page.items.first()
                             {
-                                pane.show_records(
+                                // One read, for the answer, once it is installed.
+                                if let Some(source) = &pane.source {
+                                    source.set_active(false);
+                                }
+                                pane.select_records(
                                     if response {
                                         views::ReportQuery::Responses(None)
                                     } else {
@@ -874,6 +940,7 @@ impl ViewPane {
                                 pane.read_at = Some(std::time::Instant::now());
                                 // Follow the opened record so its updates are kept.
                                 pane.refetch(false, cx);
+                                pane.pace();
                             } else if let Some(error) = link_error
                                 && let Some(view) = &pane.interactions
                             {
@@ -888,7 +955,6 @@ impl ViewPane {
         } else {
             self.interactions_shown(true, cx);
         }
-        self.shown = Shown::Interactions;
         cx.notify();
     }
 
@@ -1258,7 +1324,9 @@ impl ViewPane {
             let _ = this.update(cx, |pane, cx| {
                 pane.team_actions_in_flight.remove(&name);
                 pane.team_notice = Some(message);
-                cx.notify();
+                if pane.visible.get() {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -1358,13 +1426,7 @@ impl ViewPane {
                             )
                         });
                         self._search.push(cx.observe(&conversation, |pane, _, cx| {
-                            let held = pane
-                                .conversations
-                                .values()
-                                .any(|conversation| conversation.read(cx).holds_plan(cx));
-                            if let Some(plans) = &pane.plans {
-                                plans.update(cx, |plans, cx| plans.hold_refresh(held, cx));
-                            }
+                            pane.hold_plans(cx);
                             cx.notify();
                         }));
                         conversation
@@ -1610,12 +1672,13 @@ fn appears(shown: &Cell<bool>, visible: bool) -> bool {
 }
 
 /// Apply whether a pane can be seen to the cell its sections read and to its
-/// view source, which pauses while hidden and reads at once when shown;
-/// whether the pane just became visible.
-fn show_source(shown: &Cell<bool>, source: Option<&Source>, visible: bool) -> bool {
+/// view source, which pauses while hidden or while the pane `feeds` nothing
+/// drawn from it, and reads at once when shown; whether the pane just became
+/// visible.
+fn show_source(shown: &Cell<bool>, source: Option<&Source>, visible: bool, feeds: bool) -> bool {
     let appeared = appears(shown, visible);
     if let Some(source) = source {
-        source.set_active(visible);
+        source.set_active(visible && feeds);
     }
     appeared
 }
@@ -1884,15 +1947,55 @@ mod tests {
         woken.recv_timeout(wait).unwrap();
         assert!(source.take_update().is_some());
         let shown = Cell::new(true);
-        assert!(!show_source(&shown, Some(&source), false));
+        assert!(!show_source(&shown, Some(&source), false, true));
         assert!(!shown.get());
         // A request asked for while hidden waits for the pane to show.
         source.set_request(Request::Usage(Range::Week));
         assert!(woken.recv_timeout(Duration::from_millis(500)).is_err());
         assert!(source.take_update().is_none());
         // Shown again, its source reads at once, not an hour later.
-        assert!(show_source(&shown, Some(&source), true));
+        assert!(show_source(&shown, Some(&source), true, true));
         woken.recv_timeout(wait).unwrap();
+        let (request, _) = source.take_update().unwrap();
+        assert_eq!(request, Request::Usage(Range::Week));
+        drop(source);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_feed_drawn_over_reads_nothing_and_reads_at_once_when_shown_again() {
+        use crate::roster::content::tests::{Reply, provider};
+        let usage = Reply {
+            prefix: true,
+            ..Reply::ok(
+                "/api/usage?refresh=false&limit=1000&since=",
+                serde_json::json!({"items": [], "totals": {"total_tokens": 1}}),
+            )
+        };
+        let (_directory, connection, server) = provider("pane", vec![usage]);
+        let (wake, woken) = std::sync::mpsc::channel();
+        let quiet = Duration::from_millis(500);
+        let source = Source::start_paused(
+            &connection,
+            Request::Usage(Range::Day),
+            Duration::from_secs(3600),
+            move || {
+                let _ = wake.send(());
+            },
+        )
+        .unwrap();
+        // A new pane reads nothing before it is placed.
+        assert!(woken.recv_timeout(quiet).is_err());
+        // Placed visible, on a section drawn over its feed, it still reads
+        // nothing, even for a request asked for meanwhile.
+        let shown = Cell::new(true);
+        assert!(!show_source(&shown, Some(&source), true, false));
+        source.set_request(Request::Usage(Range::Week));
+        assert!(woken.recv_timeout(quiet).is_err());
+        assert!(source.take_update().is_none());
+        // The feed shown again: one read, at once.
+        assert!(!show_source(&shown, Some(&source), true, true));
+        woken.recv_timeout(Duration::from_secs(5)).unwrap();
         let (request, _) = source.take_update().unwrap();
         assert_eq!(request, Request::Usage(Range::Week));
         drop(source);

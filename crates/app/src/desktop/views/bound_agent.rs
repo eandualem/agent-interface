@@ -266,7 +266,10 @@ impl Card {
                         card.removal_error = Some(message);
                     }
                 }
-                cx.notify();
+                // Kept while hidden and drawn on show.
+                if card.visible.get() {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -306,7 +309,9 @@ impl Card {
                 card.action_in_flight = false;
                 card.action_notice = Some(message);
                 card.refresh(cx);
-                cx.notify();
+                if card.visible.get() {
+                    cx.notify();
+                }
             });
         })
         .detach();

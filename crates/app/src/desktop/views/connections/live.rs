@@ -366,7 +366,7 @@ impl HiddenChange {
 pub(super) struct Live {
     connection: Connection,
     /// Whether the pane is visible; its peers' history is read only then.
-    visible: Rc<Cell<bool>>,
+    pub(super) visible: Rc<Cell<bool>>,
     hidden_change: HiddenChange,
     pub(super) selected: Option<Selection>,
     snapshot: Option<Snapshot>,
@@ -701,7 +701,10 @@ impl Pane {
                         }
                     }
                 }
-                cx.notify();
+                // Kept while hidden and drawn on show.
+                if pane.live.visible.get() {
+                    cx.notify();
+                }
             });
         })
         .detach();

@@ -61,10 +61,10 @@ impl ArtifactPane {
         }
     }
 
-    /// Read the artifacts folder again while the pane is visible, as its
-    /// poll does every two seconds and its pane does once it shows.
+    /// Read the artifacts folder again while the pane shows the list, as
+    /// its poll does every two seconds and its pane does once it shows.
     pub fn rescan(&mut self, cx: &mut Context<Self>) {
-        if !self.visible.get() || self.scanning {
+        if !self.visible.get() || self.selected.is_some() || self.scanning {
             return;
         }
         self.scanning = true;
@@ -91,7 +91,7 @@ impl ArtifactPane {
                     }
                 };
                 // An unchanged rescan must not redraw the window.
-                // Kept while hidden; showing the pane draws it.
+                // Kept while hidden or reading; showing the list draws it.
                 if changed && pane.selected.is_none() && pane.visible.get() {
                     cx.notify();
                 }
@@ -151,6 +151,8 @@ impl ArtifactPane {
         self.selected = None;
         self.html = None;
         self.error = None;
+        // Not rescanned while the artifact was open.
+        self.rescan(cx);
         cx.notify();
     }
 }

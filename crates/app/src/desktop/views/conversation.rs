@@ -743,16 +743,19 @@ impl Conversation {
         if self.agent != agent || self.anchor != anchor || self.blocked != blocked {
             self.agent = agent;
             self.anchor = anchor;
-            self.hold(blocked, cx);
+            self.hold(blocked, true, cx);
         }
     }
 
-    /// Hold or release input at once, before the owning view next renders.
-    pub fn hold(&mut self, blocked: bool, cx: &mut Context<Self>) {
+    /// Hold or release input at once, before the owning view next renders,
+    /// redrawing only if `shown`; otherwise the owner draws it when it shows.
+    pub fn hold(&mut self, blocked: bool, shown: bool, cx: &mut Context<Self>) {
         self.blocked = blocked;
         self.field
             .update(cx, |field, _| field.set_read_only(blocked));
-        cx.notify();
+        if shown {
+            cx.notify();
+        }
     }
 
     /// The unsent draft.
@@ -778,7 +781,15 @@ impl Conversation {
             Outcome::Refused(reason) => Delivery::NotSent(reason),
             Outcome::Unknown(reason) => Delivery::Unconfirmed(reason),
         };
-        cx.notify();
+        self.redraw(cx);
+    }
+
+    /// Redraw while the pane holding it can be seen; hidden, what changed
+    /// is kept and drawn when the pane shows.
+    fn redraw(&self, cx: &mut Context<Self>) {
+        if self.visible.get() {
+            cx.notify();
+        }
     }
 
     /// Whether the person can see this conversation; only a seen one reads
@@ -1102,11 +1113,11 @@ impl Conversation {
                         Delivery::Unconfirmed("Backbone did not confirm it.".into())
                     }
                 };
-                cx.notify();
+                conversation.redraw(cx);
             });
         })
         .detach();
-        cx.notify();
+        self.redraw(cx);
     }
 
     /// Queue a stored message whose delivery failed again; the entry stays one.
@@ -1144,7 +1155,7 @@ impl Conversation {
                 if let Some(stored) = conversation.stored.as_mut() {
                     stored.redelivery.insert(entry, state);
                 }
-                cx.notify();
+                conversation.redraw(cx);
             });
         })
         .detach();
@@ -1287,12 +1298,12 @@ impl Conversation {
                 self.messages[index].delivery = Delivery::NotSent(format!(
                     "Backbone could not open this {what}. Nothing was sent."
                 ));
-                cx.notify();
+                self.redraw(cx);
             }
             _ => {
                 self.messages[index].via = Some(Via::Owner);
                 cx.emit(ConversationEvent::Send(index));
-                cx.notify();
+                self.redraw(cx);
             }
         }
     }
@@ -1367,7 +1378,7 @@ impl Conversation {
             });
         })
         .detach();
-        cx.notify();
+        self.redraw(cx);
     }
 }
 
@@ -1659,7 +1670,7 @@ impl Conversation {
             let _ = this.update(cx, |conversation, cx| {
                 if conversation.copied.as_ref() == Some(&key) {
                     conversation.copied = None;
-                    cx.notify();
+                    conversation.redraw(cx);
                 }
             });
         })

@@ -1243,7 +1243,10 @@ impl Browser {
                             browser.library.as_ref().and_then(Library::take_update)
                         {
                             browser.apply(update);
-                            cx.notify();
+                            // A hidden window draws it when it shows.
+                            if !browser.window_hidden {
+                                cx.notify();
+                            }
                         }
                     })
                     .is_err()
@@ -1252,7 +1255,9 @@ impl Browser {
                 }
             }
         }));
-        cx.notify();
+        if !self.window_hidden {
+            cx.notify();
+        }
     }
 
     fn apply(&mut self, update: Update) {
@@ -1865,10 +1870,15 @@ impl Browser {
                         }
                     }
                 }
-                cx.notify();
+                // A hidden window draws the save when it shows.
+                if !browser.window_hidden {
+                    cx.notify();
+                }
             });
         }).detach();
-        cx.notify();
+        if !self.window_hidden {
+            cx.notify();
+        }
     }
 
     /// Ask the profile to end the shells `ids`, whose panes are closed, and
@@ -3543,6 +3553,10 @@ impl Render for Browser {
                     ),
                     None => views::ViewPane::new(view, directory, folders, window, cx),
                 });
+                // Before the section it opens on reads: a hidden window's pane reads nothing.
+                if self.window_hidden {
+                    pane.read(cx).set_visible(false, false, cx);
+                }
                 if let Some(section) = self.opening_sections.remove(&id)
                     && reports
                 {

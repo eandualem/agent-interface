@@ -122,7 +122,10 @@ fn add(pane: &mut ViewPane, kind: Kind, path: std::path::PathBuf, cx: &mut Conte
         });
     })
     .detach();
-    cx.notify();
+    // Reached after the file dialog, which the window may be hidden behind.
+    if pane.visible.get() {
+        cx.notify();
+    }
 }
 
 fn add_skill(connection: &Connection, path: &Path) -> Result<String, String> {

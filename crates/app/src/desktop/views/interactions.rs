@@ -756,7 +756,12 @@ impl Interactions {
                 this.detail_reading = false;
                 if generation != this.detail_generation {
                     if let Some(id) = this.detail_dirty.take() {
-                        this.load_detail(id, cx);
+                        // Hidden, the newer detail is owed until it shows.
+                        if this.shown && this.visible.get() {
+                            this.load_detail(id, cx);
+                        } else {
+                            this.detail_owed = Some(id);
+                        }
                     }
                     return;
                 }
@@ -770,7 +775,9 @@ impl Interactions {
             });
         })
         .detach();
-        cx.notify();
+        if self.shown && self.visible.get() {
+            cx.notify();
+        }
     }
 
     fn pivot(&mut self, cx: &mut Context<Self>) {

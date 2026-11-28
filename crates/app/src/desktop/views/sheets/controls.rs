@@ -386,7 +386,9 @@ impl Sheets {
                 Ok(Ok(None)) => {
                     let _ = this.update(cx, |s, cx| {
                         s.busy = false;
-                        cx.notify();
+                        if s.shown && s.visible.get() {
+                            cx.notify();
+                        }
                     });
                     return;
                 }
@@ -427,7 +429,9 @@ impl Sheets {
                     }
                     Err(e) => s.error = Some(e.into()),
                 }
-                cx.notify();
+                if s.shown && s.visible.get() {
+                    cx.notify();
+                }
             });
         })
         .detach();

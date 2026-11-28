@@ -416,10 +416,12 @@ impl Pane {
                 }
                 pane.read_newest(cx);
                 let now = chrono::Local::now().fixed_offset();
-                if changed
-                    || small(pane) != before
-                    || pane.drawn_ages
-                        != Some(age_digest(pane.model.as_ref(), &pane.browsing, &now))
+                // A read that lands while hidden is kept and drawn on show.
+                if pane.visible.get()
+                    && (changed
+                        || small(pane) != before
+                        || pane.drawn_ages
+                            != Some(age_digest(pane.model.as_ref(), &pane.browsing, &now)))
                 {
                     cx.notify();
                 }
@@ -462,7 +464,9 @@ impl Pane {
                 }
                 // Due again while this read was under way.
                 pane.read_newest(cx);
-                cx.notify();
+                if pane.visible.get() {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -504,7 +508,9 @@ impl Pane {
                     }
                     Err(error) => pane.error = Some(failure(error)),
                 }
-                cx.notify();
+                if pane.visible.get() {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -637,7 +643,9 @@ impl Pane {
                     _ => None,
                 };
                 pane.read(cx);
-                cx.notify();
+                if pane.visible.get() {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -1092,7 +1100,10 @@ impl BrowserStream {
                     pane.newest_due = true;
                     pane.keep_new();
                     pane.read(cx);
-                    cx.notify();
+                    // Kept while hidden and drawn on show.
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
                 });
                 if applied.is_err() {
                     break;
