@@ -672,7 +672,7 @@ impl ViewPane {
                         );
                         // Plans, interactions and sheets draw over a Reports
                         // pane's feed, which is kept and drawn on return; only
-                        // its agent filter, in the section bar, shows over them.
+                        // its agent filter, in the section bar, shows over plans.
                         let drawn = pane.feeds_drawn()
                             || (pane.shown == Shown::Plans && pane.reports.agents != authors);
                         // A read that lands while hidden is kept and drawn on show.
