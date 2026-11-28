@@ -217,11 +217,19 @@ impl Sheets {
             _inputs: vec![opened, pinned],
             _poll: poll,
         };
-        // Made in a hidden window, its poll reads the shelf once it shows.
+        // Made in a hidden window, it reads the shelf once it shows.
         if state.visible.get() {
             state.catalog(cx);
         }
         state
+    }
+
+    /// Its pane shows again: read the shelf if it never was, then draw.
+    pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
+        if self.shelf_reads == 0 {
+            self.catalog(cx);
+        }
+        cx.notify();
     }
     /// Whether its section is selected; another section's drop its clock,
     /// and selecting it again draws it afresh.

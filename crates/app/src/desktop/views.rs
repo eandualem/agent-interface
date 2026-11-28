@@ -344,7 +344,7 @@ impl ViewPane {
             }
             Shown::Sheets => {
                 if let Some(sheets) = &self.sheets {
-                    sheets.update(cx, |_, cx| cx.notify());
+                    sheets.update(cx, |sheets, cx| sheets.wake(cx));
                 }
             }
             Shown::Records => {}

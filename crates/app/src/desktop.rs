@@ -1243,7 +1243,10 @@ impl Browser {
                             browser.library.as_ref().and_then(Library::take_update)
                         {
                             browser.apply(update);
-                            cx.notify();
+                            // A hidden window draws it when it shows.
+                            if !browser.window_hidden {
+                                cx.notify();
+                            }
                         }
                     })
                     .is_err()
@@ -1252,7 +1255,9 @@ impl Browser {
                 }
             }
         }));
-        cx.notify();
+        if !self.window_hidden {
+            cx.notify();
+        }
     }
 
     fn apply(&mut self, update: Update) {
