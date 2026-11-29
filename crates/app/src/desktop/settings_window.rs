@@ -650,7 +650,7 @@ impl SettingsWindow {
             None => Self::note(if unsaved {
                 format!("Unsaved changes. {save_key} saves and applies the theme.")
             } else {
-                "Saved and in use. Values you leave out come from the theme it extends; the theme guide in the documentation describes every token.".into()
+                "Saved and in use. Values you leave out come from the theme it extends; the theme guide in the documentation describes the tokens.".into()
             }),
         };
         div()

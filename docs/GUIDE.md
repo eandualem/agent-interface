@@ -699,7 +699,7 @@ marked stale, which does not mean it is complete.
 **Reports & updates → Interactions** shows how agents and you have exchanged
 messages. The time window at the top is **Last hour**, **7 hours**,
 **24 hours** or **Custom…**, a start and end in local time. The list shows
-each agent's sent and received counts, failed handoffs and retained activity;
+each agent's sent and received counts, messages not delivered and retained activity;
 choose an agent to see its messages by hour, each marked with its direction
 and the other party. With an agent open, **Both**, **Sent** and **Received**
 filter by direction, and the counterparty menu narrows the list to one other
