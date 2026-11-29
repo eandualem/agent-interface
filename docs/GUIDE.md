@@ -699,17 +699,18 @@ marked stale, which does not mean it is complete.
 messages. The time window at the top is **Last hour**, **7 hours**, **24
 hours** or **Custom…**, a start and end in local time. The list shows each
 agent's sent and received counts, messages not delivered and retained
-activity; choose an agent to see its messages by hour, each marked with its
-direction and the other party. With an agent open, **Both**, **Sent** and
-**Received** filter by direction, and the counterparty menu narrows the list
-to one other party. Two kinds of row gather messages. Two or more messages in
-a row with you or with one agent, close together in time, show as a group;
-choose **Expand** to list its messages and **Collapse** to fold them again. A
-message, or several in a row, from one recorded conversation about a message
-shows as a conversation row, **Your conversation about …**, and choosing it
-opens that conversation in the panel. Choose a message to read it. When Agent
-Backbone supports a discussion for that message, **Discuss** and **Ask about
-this message** open the conversation panel to discuss it; for a message with
+activity; choose an agent to see its messages under hour headings, each marked
+with its direction and the other party; a group sits under the hour of its
+newest message. With an agent open, **Both**, **Sent** and **Received** filter
+by direction, and the counterparty menu narrows the list to one other party.
+Two kinds of row gather messages. Two or more messages in a row with you or
+with one agent, close together in time, show as a group; choose **Expand** to
+list its messages and **Collapse** to fold them again. A message, or several
+in a row, from one recorded conversation about a message shows as a
+conversation row, **Your conversation about …**, and choosing it opens that
+conversation in the panel. Choose a message to read it. When Agent Backbone
+supports a discussion for that message, **Discuss** and **Ask about this
+message** open the conversation panel to discuss it; for a message with
 another agent, **Center …’s messages** shows that agent's messages in the same
 time window. New messages wait behind **N new since …** until you choose it,
 so the list does not move while you read. Delivery and state updates for the

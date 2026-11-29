@@ -53,8 +53,8 @@ group and token names below:
   or malformed token, and the theme in use stays as it was. When a save fails
   and the editor can locate the mistake, it marks that line.
 - The Appearance picker leaves out a file that cannot be read as a theme,
-  without a message. Fix such a file in a text editor, then close and reopen
-  Settings.
+  without a message. Fix such a file in a text editor, close and reopen
+  Settings, and choose the theme again.
 - If the chosen theme cannot be read when the app starts, for example because
   its file was changed or removed, Dark is used instead and Appearance says
   why.
