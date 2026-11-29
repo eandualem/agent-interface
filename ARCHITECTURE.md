@@ -471,7 +471,9 @@ profile and the machine; the machine ID fills the identity's installation and
 lifecycle fields used in profile-scoped view keys. A saved workspace binds by
 profile ID. A create checkpoint records the profile and machine IDs. A version-1
 create checkpoint, saved by earlier builds, is still read, so a create left
-unconfirmed there can be sent again under its original request ID. The shell reply names
+unconfirmed there can be sent again under its original request ID. One holding
+a pending observation, which only the service the app no longer uses wrote, can
+only be forgotten. The shell reply names
 the profile and the service's run, so the profile alone is compared there.
 `Connection::roster` reads the agents endpoint on that same binding. A failed
 refresh must not present an old agent state as current. The core does not

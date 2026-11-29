@@ -125,26 +125,19 @@ fn v1_observation(status: &str, identity: [Option<&str>; 3], error: Option<&str>
 
 #[test]
 fn version_1_creates_are_read_under_their_original_request_id() {
-    let reserved = [Some("p"), Some("i"), Some("l")];
-    for (copy, observation) in [
-        (false, Value::Null),
-        (true, Value::Null),
-        (false, v1_observation("pending", [None; 3], None)),
-        (false, v1_observation("pending", reserved, None)),
-    ] {
-        let prepared = Prepared::restore(&bytes(&v1(copy, observation))).unwrap();
+    for copy in [false, true] {
+        let prepared = Prepared::restore(&bytes(&v1(copy, Value::Null))).unwrap();
         assert_eq!(prepared.request_id(), "operation-create-a");
         assert_eq!(prepared.display_name().as_deref(), Some("Work"));
         assert_eq!(prepared.copies_git_identity(), copy);
         // Unconfirmed, so it can be sent again; it is saved as the current version.
         assert_eq!(prepared.terminal(), None);
-        assert_eq!(prepared.identity(), None);
         assert_eq!(prepared.bytes(), create_with(copy).bytes());
         restored(&prepared);
     }
     let made = Prepared::restore(&bytes(&v1(
         false,
-        v1_observation("succeeded", reserved, None),
+        v1_observation("succeeded", [Some("p"), Some("m"), Some("m")], None),
     )))
     .unwrap();
     let terminal = made.terminal().unwrap();
@@ -153,10 +146,11 @@ fn version_1_creates_are_read_under_their_original_request_id() {
         terminal.identity,
         Some(Identity {
             profile_id: "p".into(),
-            installation_id: "i".into(),
-            lifecycle_id: "l".into(),
+            installation_id: "m".into(),
+            lifecycle_id: "m".into(),
         })
     );
+    restored(&made);
     let refused = Prepared::restore(&bytes(&v1(
         false,
         v1_observation("failed", [None; 3], Some("refused")),
@@ -167,6 +161,7 @@ fn version_1_creates_are_read_under_their_original_request_id() {
         refused.terminal().unwrap().error_code.as_deref(),
         Some("refused")
     );
+    restored(&refused);
 }
 
 #[test]
@@ -185,23 +180,31 @@ fn version_1_checkpoints_are_not_normalized() {
     }
     let mut extra = original.clone();
     extra["extra"] = json!(true);
-    let mut other_id = v1_observation("pending", [None; 3], None);
+    let mut missing = original.clone();
+    missing.as_object_mut().unwrap().remove("observation");
+    let failed = v1_observation("failed", [None; 3], Some("refused"));
+    let mut positional = original.clone();
+    positional["observation"] = json!(failed.as_object().unwrap().values().collect::<Vec<_>>());
+    let mut other_id = failed.clone();
     other_id["request_id"] = json!("other");
-    let mut message = v1_observation("failed", [None; 3], Some("refused"));
+    let mut message = failed.clone();
     message["error"]["message"] = json!("changed");
+    let reserved = [Some("p"), Some("m"), Some("m")];
     for invalid in [
         extra,
+        missing,
+        positional,
         v1(false, other_id),
         v1(false, message),
+        // Only a service this app no longer uses saved a pending observation.
+        v1(false, v1_observation("pending", [None; 3], None)),
+        v1(false, v1_observation("pending", reserved, None)),
         v1(false, v1_observation("succeeded", [None; 3], None)),
         v1(
             false,
-            v1_observation("pending", [Some("p"), None, None], None),
+            v1_observation("succeeded", [Some("p"), Some("i"), Some("l")], None),
         ),
-        v1(
-            false,
-            v1_observation("failed", [Some("p"), Some("i"), Some("l")], Some("x")),
-        ),
+        v1(false, v1_observation("failed", reserved, Some("x"))),
     ] {
         assert!(Prepared::restore(&bytes(&invalid)).is_err());
     }

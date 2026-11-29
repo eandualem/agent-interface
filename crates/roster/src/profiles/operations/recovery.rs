@@ -39,35 +39,6 @@ struct CreatedProfile {
     machine_id: String,
 }
 
-/// A version-1 checkpoint, as earlier builds saved it.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CheckpointV1 {
-    checkpoint_version: u32,
-    request: String,
-    observation: Option<ObservationV1>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ObservationV1 {
-    schema_version: u32,
-    request_id: String,
-    action: String,
-    profile_id: Option<String>,
-    installation_id: Option<String>,
-    lifecycle_id: Option<String>,
-    status: String,
-    error: Option<FailureV1>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FailureV1 {
-    code: String,
-    message: String,
-}
-
 impl Prepared {
     /// Encode exact request bytes and the retained result, if any. The caller
     /// must durably save it before submission and after an observation.
@@ -153,93 +124,100 @@ impl Prepared {
         Ok(prepared)
     }
 
-    /// Read a version-1 checkpoint as the request it saved, so an unconfirmed
-    /// create can be sent again under its original request ID. Its request
-    /// must be exactly what the earlier build encoded. A pending observation
-    /// leaves the request unconfirmed; a result is kept only in a shape the
-    /// current version can hold, and anything else is `Invalid`.
+    /// Read a version-1 checkpoint as the request it saved, so a create left
+    /// unconfirmed can be sent again under its original request ID. A result
+    /// is kept only in a shape this version holds: a success with one machine
+    /// ID, or a failure that made nothing. A pending observation came from a
+    /// service this app no longer uses, so it is `Invalid`, as is anything the
+    /// earlier build could not have written byte for byte.
     fn restore_v1(bytes: &[u8]) -> Result<Self, Error> {
-        let checkpoint: CheckpointV1 = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
-        let request = checkpoint.request.as_bytes();
-        let body: Value = serde_json::from_slice(request).map_err(|_| Error::Invalid)?;
+        let checkpoint: Value = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
+        let request = checkpoint
+            .get("request")
+            .and_then(Value::as_str)
+            .ok_or(Error::Invalid)?;
+        let body: Value = serde_json::from_slice(request.as_bytes()).map_err(|_| Error::Invalid)?;
         let field = |name: &str| body.get(name).and_then(Value::as_str).ok_or(Error::Invalid);
         let (id, name, baseline) = (
             field("request_id")?,
             field("display_name")?,
             field("baseline_version")?,
         );
-        let copy = match body.get("git_identity").map(Value::as_str) {
-            None => false,
-            Some(Some("copy")) => true,
+        if !super::valid_id(baseline) {
+            return Err(Error::Invalid);
+        }
+        let mut prepared = match body.get("git_identity").map(Value::as_str) {
+            None => Self::create(id, name)?,
+            Some(Some("copy")) => Self::create_copying_git_identity(id, name)?,
             Some(_) => return Err(Error::Invalid),
         };
-        let mut original = json!({
-            "schema_version":1,"request_id":id,"action":"create",
-            "display_name":name,"baseline_version":baseline,
-        });
-        if copy {
-            original["git_identity"] = json!("copy");
+        let observation = checkpoint.get("observation").ok_or(Error::Invalid)?;
+        if !observation.is_null() {
+            let text = |name: &str| observation.get(name).and_then(Value::as_str);
+            let code = observation.pointer("/error/code").and_then(Value::as_str);
+            match (
+                text("status"),
+                text("profile_id"),
+                text("installation_id"),
+                text("lifecycle_id"),
+                code,
+            ) {
+                (Some("succeeded"), Some(profile), Some(machine), Some(lifecycle), None)
+                    if machine == lifecycle
+                        && super::valid_id(profile)
+                        && super::valid_id(machine) =>
+                {
+                    prepared.record(Receipt {
+                        request_id: prepared.request_id.clone(),
+                        action: prepared.action,
+                        identity: Some(Identity {
+                            profile_id: profile.into(),
+                            installation_id: machine.into(),
+                            lifecycle_id: machine.into(),
+                        }),
+                        status: Status::Succeeded,
+                        error_code: None,
+                    })?;
+                }
+                (Some("failed"), None, None, None, Some(code)) => {
+                    prepared.observe_refused(code)?;
+                }
+                _ => return Err(Error::Invalid),
+            }
         }
-        if checkpoint.checkpoint_version != 1
-            || !super::valid_id(baseline)
-            || serde_json::to_vec(&original).map_err(|_| Error::Invalid)? != request
-        {
+        if prepared.checkpoint_v1(baseline)? != bytes {
             return Err(Error::Invalid);
         }
-        let mut prepared = if copy {
-            Self::create_copying_git_identity(id, name)?
-        } else {
-            Self::create(id, name)?
-        };
-        let Some(observation) = checkpoint.observation else {
-            return Ok(prepared);
-        };
-        if observation.schema_version != 1
-            || observation.request_id != id
-            || observation.action != Action::Create.name()
-            || observation
-                .error
-                .as_ref()
-                .is_some_and(|error| error.message != "Operation failed.")
-        {
-            return Err(Error::Invalid);
-        }
-        let identity = match (
-            observation.profile_id,
-            observation.installation_id,
-            observation.lifecycle_id,
-        ) {
-            (None, None, None) => None,
-            (Some(profile_id), Some(installation_id), Some(lifecycle_id))
-                if [&profile_id, &installation_id, &lifecycle_id]
-                    .iter()
-                    .all(|id| super::valid_id(id)) =>
-            {
-                Some(Identity {
-                    profile_id,
-                    installation_id,
-                    lifecycle_id,
-                })
-            }
-            _ => return Err(Error::Invalid),
-        };
-        let error_code = observation.error.map(|error| error.code);
-        let status = match (observation.status.as_str(), &identity, &error_code) {
-            ("pending", _, None) => return Ok(prepared),
-            ("succeeded", Some(_), None) => Status::Succeeded,
-            ("failed", None, Some(code)) if super::valid_id(code) && code.len() <= 128 => {
-                Status::Failed
-            }
-            _ => return Err(Error::Invalid),
-        };
-        prepared.record(Receipt {
-            request_id: prepared.request_id.clone(),
-            action: prepared.action,
-            identity,
-            status,
-            error_code,
-        })?;
         Ok(prepared)
+    }
+
+    /// Encode as the earlier build did, to compare with what it saved.
+    fn checkpoint_v1(&self, baseline: &str) -> Result<Vec<u8>, Error> {
+        let mut request = json!({
+            "schema_version":1,"request_id":self.request_id,"action":"create",
+            "display_name":self.display_name(),"baseline_version":baseline,
+        });
+        if self.copies_git_identity() {
+            request["git_identity"] = json!("copy");
+        }
+        let observation = self.terminal.as_ref().map(|receipt| {
+            let identity = receipt.identity.as_ref();
+            json!({"schema_version":1,"request_id":self.request_id,"action":"create",
+                "profile_id":identity.map(|i| &i.profile_id),
+                "installation_id":identity.map(|i| &i.installation_id),
+                "lifecycle_id":identity.map(|i| &i.lifecycle_id),
+                "status":match receipt.status {
+                    Status::Succeeded => "succeeded",
+                    Status::Failed => "failed",
+                },
+                "error":receipt.error_code.as_ref()
+                    .map(|code| json!({"code":code,"message":"Operation failed."}))})
+        });
+        let request = serde_json::to_string(&request).map_err(|_| Error::Invalid)?;
+        serde_json::to_vec(
+            &json!({"checkpoint_version":1,"request":request,"observation":observation}),
+        )
+        .map_err(|_| Error::Invalid)
     }
 
     fn restore_request(bytes: &[u8]) -> Result<Self, Error> {
