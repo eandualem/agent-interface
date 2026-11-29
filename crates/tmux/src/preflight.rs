@@ -131,8 +131,6 @@ mod tests {
 
     #[test]
     fn preflight_clears_the_tmux_context_and_bounds_failures() {
-        let directory = tempfile::tempdir().unwrap();
-        let binary = directory.path().join("tmux");
         const VALID: &str = r#"#!/bin/sh
 [ "$#" -eq 1 ] && [ "$1" = -V ] && [ -z "${TMUX+x}" ] && [ -z "${TMUX_PANE+x}" ] || exit 42
 printf ' tmux 3.7c\n'
@@ -148,8 +146,6 @@ printf ' tmux 3.7c\n'
             ("broken", "#!/missing-preflight-fixture-interpreter\n"),
             ("timeout", "#!/bin/sh\nexec /bin/sleep 30\n"),
         ] {
-            fs::write(&binary, script).unwrap();
-            fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
             let started = Instant::now();
             let status = Command::new(env::current_exe().unwrap())
                 .args([
@@ -157,7 +153,7 @@ printf ' tmux 3.7c\n'
                     "preflight::tests::preflight_fixture_child",
                     "--nocapture",
                 ])
-                .env("TMUX_PREFLIGHT_BINARY", &binary)
+                .env("TMUX_PREFLIGHT_SCRIPT", script)
                 .env("TMUX_PREFLIGHT_FIXTURE", mode)
                 .env("TMUX", "fixture-context")
                 .env("TMUX_PANE", "%fixture")
@@ -175,7 +171,14 @@ printf ' tmux 3.7c\n'
         let Ok(mode) = env::var("TMUX_PREFLIGHT_FIXTURE") else {
             return;
         };
-        let result = check_executable(Path::new(&env::var_os("TMUX_PREFLIGHT_BINARY").unwrap()));
+        // A sibling test can fork while a script is open for writing and
+        // briefly inherit that descriptor. Linux refuses to execute it then.
+        // Create the executable in this isolated child, after the parent fork.
+        let directory = tempfile::tempdir().unwrap();
+        let binary = directory.path().join("tmux");
+        fs::write(&binary, env::var("TMUX_PREFLIGHT_SCRIPT").unwrap()).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        let result = check_executable(&binary);
         match mode.as_str() {
             "valid" => assert_eq!(result.unwrap(), "tmux 3.7c"),
             "old" => assert_eq!(
