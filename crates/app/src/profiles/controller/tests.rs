@@ -317,6 +317,44 @@ fn a_record_of_an_unknown_version_is_invalid_and_only_forgotten() {
 }
 
 #[test]
+fn a_create_saved_by_an_earlier_build_is_sent_again_under_its_original_id() {
+    let fixture = Fixture::new("");
+    let key = Controller::key("request-a");
+    let request = serde_json::json!({"schema_version": 1, "request_id": "request-a",
+        "action": "create", "display_name": "Example", "baseline_version": "core-v1"});
+    // In the order the earlier build wrote it, which the app keeps.
+    let state = serde_json::json!({"checkpoint_version": 1,
+        "request": request.to_string(), "observation": null});
+    let capsule = super::super::recovery::checkpoint(
+        super::super::recovery::Kind::Lifecycle,
+        &serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    let envelope = Envelope {
+        format: 1,
+        kind: "lifecycle".into(),
+        phase: Phase::Submitted,
+        capsule: String::from_utf8(capsule).unwrap(),
+    };
+    journal::Journal::open(&fixture.journal)
+        .unwrap()
+        .save(&key, None, &serde_json::to_vec(&envelope).unwrap())
+        .unwrap();
+    let controller = fixture.controller();
+    assert_eq!(controller.read(&key).unwrap().terminal, None);
+    assert_eq!(controller.forget_unreadable(&key), Err(Error::WrongPhase));
+    let receipt = controller.retry(&key, &|| true).unwrap();
+    assert_eq!(receipt.status, Status::Succeeded);
+    assert_eq!(receipt.request_id, "request-a");
+    let arguments = fs::read_to_string(fixture.root.path().join("arguments")).unwrap();
+    assert!(arguments.contains("--request-id request-a "), "{arguments}");
+    assert_eq!(
+        fixture.controller().read(&key).unwrap().terminal,
+        Some(receipt)
+    );
+}
+
+#[test]
 fn a_damaged_record_can_be_forgotten_too() {
     let fixture = Fixture::new("");
     let controller = fixture.controller();

@@ -2148,10 +2148,20 @@ Create request checkpoints use a private consumer format, version 2, separate
 from the provider protocol. They keep the exact generated request bytes and the
 first result: the new profile's identity, or a refusal code. Restoring validates
 the original request and saved result without discovery, new IDs or command
-execution. A record saved in another format reads as invalid and can be
-forgotten. Provider diagnostic prose is discarded. A restored record supplies
-expectations only; durable storage and verification of the original operator
-context are required before a restored request may execute.
+execution. Version 1, written by builds from #211 until #293 (earlier ones
+kept a context field the app now refuses), is still read when it is
+byte for byte what such a build wrote, asks for the `core-v1` baseline within
+the response limit, as those builds always did, and holds what version 2 can:
+no result, a success with one machine ID, or a refusal. A create left
+unconfirmed there can be sent again under its original request ID, and the
+next save writes version 2. The comparison relies on `serde_json`'s
+`preserve_order`, which the roster declares, because those builds wrote keys in
+insertion order. Any other record, including a version-1 one with a pending
+observation, which only the service the app no longer uses wrote, reads as
+invalid and can be forgotten. Provider diagnostic prose is discarded. A
+restored record supplies expectations only; durable storage and verification
+of the original operator context are required before a restored request may
+execute.
 
 Setup request checkpoints retain both generated schema-3 bodies byte for byte,
 including cancellation's original ID, profile ID, project and brief. A record
