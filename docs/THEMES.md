@@ -53,7 +53,8 @@ group and token names below:
   or malformed token, and the theme in use stays as it was. When a save fails
   and the editor can locate the mistake, it marks that line.
 - The Appearance picker leaves out a file that cannot be read as a theme,
-  without a message, and **Edit JSON** opens only the theme in use. Fix a new
+  without a message, and **Edit JSON**, shown while one of your own themes is in use, opens only
+  that theme. Fix a new
   file with a mistake in another text editor, then close and reopen Settings.
 - If the chosen theme cannot be read when the app starts, for example because
   its file was changed or removed, Dark is used instead and Appearance says
@@ -125,7 +126,7 @@ background and text (`selection`, `selection_text`) and the 16 ANSI colours in
 `palette`.
 The built-in light terminal and native readers share a warm off-white
 background. Dark's 16 ANSI colours are Ghostty's defaults, with the app's own
-background and cursor, and Light is Tomorrow, darkened so
+background, cursor and selection colours, and Light is Tomorrow, darkened so
 the default text and the red, green, yellow, blue, magenta and cyan colours
 (normal and bright) reach at least 4.5:1 against that background.
 
