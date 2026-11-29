@@ -590,13 +590,20 @@ are disabled. Native terminal rendering is unchanged.
 Existing **Artifacts** panes hold agent-created HTML documents in the current
 library and work without Backbone. This legacy view uses the same system renderer as Documents but is no longer
 offered in the new-pane chooser.
-To publish a document, run the installed binary
-(`"$HOME/Applications/Agent Interface.app/Contents/MacOS/agent-interface"` on
-macOS, `agent-interface` on Linux):
+To publish a document, run the installed binary. On macOS it is inside the
+app bundle:
 
 ```sh
-agent-interface artifact publish report.html \
-  --title "Architecture report" --author "worker"
+"$HOME/Applications/Agent Interface.app/Contents/MacOS/agent-interface" \
+  artifact publish report.html --title "Architecture report" --author "worker"
+```
+
+On Linux the installer links it at `~/.local/bin/agent-interface`; the full
+path works even when that folder is not on your `PATH`:
+
+```sh
+"$HOME/.local/bin/agent-interface" \
+  artifact publish report.html --title "Architecture report" --author "worker"
 ```
 
 A source build takes the same arguments after
@@ -690,11 +697,20 @@ marked stale, which does not mean it is complete.
 ## Interactions
 
 **Reports & updates → Interactions** shows how agents and you have exchanged
-messages. The list shows each agent's sent and received counts, failed
-handoffs and retained activity; choose an agent to see its messages by hour,
-each marked with its direction and the other party. Choose a message to read
-it, and **Discuss** to reply in the conversation panel. New activity waits
-until you click to bring it in, so the list does not move while you read.
+messages. The time window at the top is **Last hour**, **7 hours**,
+**24 hours** or **Custom…**, a start and end in local time. The list shows
+each agent's sent and received counts, failed handoffs and retained activity;
+choose an agent to see its messages by hour, each marked with its direction
+and the other party. With an agent open, **Both**, **Sent** and **Received**
+filter by direction, and the counterparty menu narrows the list to one other
+party. Two or more messages in a row with one other party, close together in
+time, show as one row; choose **Expand** to list its messages and
+**Collapse** to fold them again. Choose a message to read it. When Agent
+Backbone supports a discussion for that message, **Discuss** and
+**Ask about this message** open the conversation panel to discuss it; for a
+message with another agent, **Center …’s messages** shows that agent's
+messages in the same time window. New activity waits until you click to bring it
+in, so the list does not move while you read.
 States shown along the timeline are what was observed: a stretch with missing
 coverage is marked as such and never shown as idle, and a quiet stretch does
 not mean the agent was inactive.

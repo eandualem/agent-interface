@@ -11,18 +11,18 @@ is built, where each part lives, and how to change it.
 | --- | --- | --- |
 | Every colour, size, radius, type style and timing | [`crates/app/assets/design/tokens.toml`](crates/app/assets/design/tokens.toml) | restyle the app without touching Rust |
 | The bundled themes | [`crates/app/assets/themes/`](crates/app/assets/themes/) | change or add a shipped theme |
-| Theme files, the editor and VS Code import | `desktop/themes.rs`, `desktop/theme_editor.rs` | change how themes are read |
+| Theme files, the editor and VS Code import | `crates/app/src/desktop/themes.rs`, `crates/app/src/desktop/theme_editor.rs` | change how themes are read |
 | The typed loader and its checks | `crates/app/src/desktop/design.rs` | add a new token |
 | Shared pieces (rows, buttons, keycaps, menus, agent symbols…) | `crates/app/src/desktop/components.rs` | change how a component is built |
-| The navigation panel | `desktop/sidebar.rs` | rearrange the panel |
-| Pane cards, headers, the empty pane | `desktop/pane_cards.rs` | change the panes |
-| Content area, empty states, popover placement | `desktop/frame.rs` | change empty states or where popovers open |
-| The status row | `desktop/status.rs` | change the bottom row |
-| Tab, workspace and icon menus | `desktop/menus.rs` | change menus |
-| Jump (Command-K) | `desktop/jump.rs` | change search results |
-| The Settings window | `desktop/settings_window.rs` | change Settings pages |
-| The opening scene | `desktop/onboarding/scene.rs` | change the first-run scene |
-| Icons | `crates/app/assets/icons/`, listed in `desktop/icons.rs` | add an icon |
+| The navigation panel | `crates/app/src/desktop/sidebar.rs` | rearrange the panel |
+| Pane cards, headers, the empty pane | `crates/app/src/desktop/pane_cards.rs` | change the panes |
+| Content area, empty states, popover placement | `crates/app/src/desktop/frame.rs` | change empty states or where popovers open |
+| The status row | `crates/app/src/desktop/status.rs` | change the bottom row |
+| Tab, workspace and icon menus | `crates/app/src/desktop/menus.rs` | change menus |
+| Jump (Command-K) | `crates/app/src/desktop/jump.rs` | change search results |
+| The Settings window | `crates/app/src/desktop/settings_window.rs` | change Settings pages |
+| The opening scene | `crates/app/src/desktop/onboarding/scene.rs` | change the first-run scene |
+| Icons | `crates/app/assets/icons/`, listed in `crates/app/src/desktop/icons.rs` | add an icon |
 
 **The rule:** views use tokens and components, never their own values. A
 colour, pixel size, radius or font in a view is a bug: add or reuse a token

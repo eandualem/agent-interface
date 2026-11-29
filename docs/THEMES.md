@@ -7,12 +7,15 @@ covers choosing a theme in Settings.
 
 ## Where themes live
 
-Your themes are files in `agent-interface/themes/` beside the settings file.
-Settings › Appearance › **Customize…** copies the theme in use into a new file
-there and opens it in the editor; the import buttons make one from a
-VS Code colour theme: **Import "…" from VS Code** for the theme you use there,
-or **Import VS Code theme file…** for any theme file. You can also write a file
-yourself.
+Your themes are files in `~/.config/agent-interface/themes/`, or
+`$XDG_CONFIG_HOME/agent-interface/themes/` when that variable is set: the
+`themes` folder beside the settings file. Settings › Appearance ›
+**Customize…** copies the theme in use into a new file there and opens it in
+the editor; the import buttons make one from a VS Code colour theme:
+**Import "…" from VS Code** for the theme you use there, or
+**Import VS Code theme file…** for any theme file. You can also write a file
+yourself. Settings reads the folder when its window opens, so close and reopen
+Settings to see a file you added there yourself.
 
 ## The theme file
 
@@ -31,9 +34,12 @@ group and token names below:
 }
 ```
 
-- Anything left out comes from the extended theme; `type` (`"dark"` or
-  `"light"`) is inherited too and tells web views and window captions which
-  kind of theme it is.
+- Without `extends`, a theme extends Dark. Without `name`, it is named after
+  its file's id.
+- Anything left out comes from the extended theme. `type` (`"dark"` or
+  `"light"`) is inherited too, so a theme over Light is light unless it sets
+  `"type": "dark"`; it tells web views and window captions which kind of
+  theme it is.
 - Comments and trailing commas are allowed. Colours are `#rrggbb` or
   `#rrggbbaa`; sizes are pixels, `motion` values milliseconds (1 or more),
   weights 100 to 900, and `pane_dim` an opacity. `terminal.palette` lists all
@@ -43,8 +49,13 @@ group and token names below:
 - The terminal text size and the interface size stay in Settings, so
   `font.terminal_size` is not a theme setting; `font.mono` applies on every
   system.
-- The editor marks an unknown or malformed token on its line and column. A
-  theme that cannot be read leaves Dark in use, and Settings says why.
+- The editor marks an unknown or malformed token on its line and column,
+  and does not save a theme with a mistake: the theme in use stays as it was.
+- The Appearance picker leaves out a file that cannot be read as a theme,
+  without a message; open it in the editor to see the mistake.
+- If the chosen theme cannot be read when the app starts, for example because
+  its file was changed or removed, Dark is used instead and Appearance says
+  why.
 
 The file's id is its name without `.json`: up to 64 lowercase letters,
 digits and hyphens, not starting with a hyphen. `dark`, `light` and the
@@ -93,7 +104,7 @@ theme can set, with its default value and a comment saying where it is used.
 | `edge` | Unfocused pane border |
 | `text`, `text_2` | Body and selected text; unselected rows and pane titles |
 | `muted` | Labels, meta, inactive icons |
-| `faint` | Shapes only (idle ring, thumbnails), never text |
+| `faint` | Quiet shapes (idle ring, thumbnails, chevrons); disabled buttons and menu items, placeholder text in empty fields, and gap labels in Interactions |
 | `accent`, `accent_text`, `on_accent`, `accent_soft` | Selection, working and focus; as text; text on an accent fill; tint fills |
 | `focus`, `focus_halo` | Focused pane border and focus rings; glow around the focused pane |
 | `attention`, `attention_text`, `on_attention`, `attention_soft` | Needs you, destructive actions, errors |
@@ -109,8 +120,9 @@ The default `text`, `background` and `cursor` colours, the selection's
 background and text (`selection`, `selection_text`) and the 16 ANSI colours in
 `palette`.
 The built-in light terminal and native readers share a warm off-white
-background; Dark keeps Ghostty's defaults, and Light is Tomorrow, darkened to
-pass 4.5:1.
+background; Dark keeps Ghostty's defaults, and Light is Tomorrow, darkened so
+the default text and the red, green, yellow, blue, magenta and cyan colours
+(normal and bright) reach at least 4.5:1 against that background.
 
 ## Fonts and type (`font`, `text`)
 
@@ -133,9 +145,11 @@ on every system). Each `text` style is a `size` and a `weight`:
 
 ## Spacing, radii and sizes (`space`, `radius`, `size`)
 
-- `space`: a 2 px scale named by value (`s2` … `s24`).
+- `space`: named by value in pixels: `s2`, `s4`, `s6`, `s8`, `s10`, `s12`,
+  `s14`, `s16`, `s18`, `s20`, `s24` and `s28`.
 - `radius`: by use — `key`, `icon_button`, `menu_item`, `row`, `slot`,
-  `pane`, `popover`, `pill`.
+  `pane`, `popover`, `pill`, and for conversations `bubble`, `card` and
+  `composer`.
 - `size`: every component dimension, from `titlebar` and `panel_width` to
   `row`, `pane_header`, `status_row`, `slot`, `keycap`, `hairline` and the
   Settings window.
