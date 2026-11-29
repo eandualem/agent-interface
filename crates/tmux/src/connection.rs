@@ -110,8 +110,10 @@ fn connect_selected(
     let identity = format!("${}", resolved.session_id);
     let target = format!("{identity}:");
     let mut query = command(socket)?;
+    // tmux accepts control characters in the size option. Keep invalid sizes
+    // in one field so the parser can apply its usual 80x24 fallback.
     query.args(["display-message", "-p", "-t", &target,
-        "#{pid}/#{session_created}/#{session_id} #{session_id} #{default-size} #{pane_id} #{window_id} #{window_layout} #{window_visible_layout} #{window_raw_flags}"]);
+        "#{pid}/#{session_created}/#{session_id} #{session_id} #{s/[^0-9+x]/_/:default-size} #{pane_id} #{window_id} #{window_layout} #{window_visible_layout} #{window_raw_flags}"]);
     query.args([";", "list-windows", "-t", &identity, "-F", WINDOW_FORMAT]);
     let limit = crate::discovery::CAPTURE_LIMIT;
     let result = crate::discovery::capture_limited(query, Duration::from_secs(3), 2 * limit)?;
@@ -481,7 +483,12 @@ mod tests {
             .run(&["display-message", "-p", "#{socket_path}"])
             .unwrap();
         let socket = Path::new(socket.trim());
+        // Even a malformed size option must leave the batched window list readable.
+        server
+            .run(&["set-option", "-t", "=listed:", "default-size", "98x29\n"])
+            .unwrap();
         let mut connection = connect(socket, "listed").unwrap();
+        assert_eq!(connection.default_size, (80, 24));
         let listed = connection.windows[0].clone();
         server
             .run(&["new-window", "-d", "-t", "=listed:", "-n", "added", "cat"])
