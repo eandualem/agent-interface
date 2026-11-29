@@ -498,6 +498,13 @@ mod tests {
             ])
             .unwrap();
         let mut connection = connect(socket, "listed").unwrap();
+        // The hook really prints to the querying client.
+        assert!(
+            server
+                .run(&["display-message", "-p", "layout"])
+                .unwrap()
+                .contains("hook-output")
+        );
         server
             .run(&["set-hook", "-gu", "after-display-message"])
             .unwrap();
