@@ -2148,7 +2148,8 @@ Create request checkpoints use a private consumer format, version 2, separate
 from the provider protocol. They keep the exact generated request bytes and the
 first result: the new profile's identity, or a refusal code. Restoring validates
 the original request and saved result without discovery, new IDs or command
-execution. Version 1, written by earlier builds, is still read when it is
+execution. Version 1, written by builds from #211 until #293 (earlier ones
+kept a context field the app now refuses), is still read when it is
 byte for byte what such a build wrote, asks for the `core-v1` baseline within
 the response limit, as those builds always did, and holds what version 2 can:
 no result, a success with one machine ID, or a refusal. A create left

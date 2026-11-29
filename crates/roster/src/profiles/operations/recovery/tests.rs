@@ -133,6 +133,8 @@ fn version_1_creates_are_read_under_their_original_request_id() {
         // Unconfirmed, so it can be sent again; it is saved as the current version.
         assert_eq!(prepared.terminal(), None);
         assert_eq!(prepared.bytes(), create_with(copy).bytes());
+        let saved: Value = serde_json::from_slice(&prepared.checkpoint().unwrap()).unwrap();
+        assert_eq!(saved["checkpoint_version"], 2);
         restored(&prepared);
     }
     let made = Prepared::restore(&bytes(&v1(
