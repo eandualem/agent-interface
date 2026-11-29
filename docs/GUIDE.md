@@ -131,30 +131,29 @@ original request ID.
 
 **Interface size** (75% to 200%) scales the whole window, terminals included,
 on top of the display's own scale. Use it when a screen draws the app too
-small or too large, such as a 4K display under WSL.
-**Themes.** Settings › Appearance shows Dark and Light, twelve popular themes
-(Dracula, One Dark, Tokyo Night, Catppuccin, Nord, Gruvbox, Solarized, GitHub
-and One Light) and your own. Click one to use it everywhere at once.
-**Customize…** copies the chosen theme into a JSON file of your own and opens
-it in the editor, where you can change any colour, the interface and terminal
-fonts, type sizes and spacing; Command-S (Control-S on Linux) saves and
-applies it, and the editor shows a mistake, marking its line when it can. When VS Code is installed,
+small or too large, such as a 4K display under WSL. **Themes.** Settings ›
+Appearance shows Dark and Light, twelve popular themes (Dracula, One Dark,
+Tokyo Night, Catppuccin, Nord, Gruvbox, Solarized, GitHub and One Light) and
+your own. Click one to use it everywhere at once. **Customize…** copies the
+chosen theme into a JSON file of your own and opens it in the editor, where
+you can change any colour, the interface and terminal fonts, type sizes and
+spacing; Command-S (Control-S on Linux) saves and applies it, and the editor
+shows a mistake, marking its line when it can. When VS Code is installed,
 **Import "…" from VS Code** brings in the colour theme you use there in one
-click; **Import VS Code theme file…** does the same for any colour theme
-file you choose. Your themes are
-files in `agent-interface/themes/` beside the settings file;
-[Write a theme](THEMES.md) describes their format and tokens.
-Some terminal programs choose their own colours when they start. If their colours
-remain from the previous theme, finish the current work and restart that program
-when convenient; changing the app theme does not restart running sessions.
-In **Settings → Shortcuts**, commands are grouped by Workspace, Tab and Pane,
-with separate Navigation, Terminal and Application groups. Click **Change**
-beside a shortcut and press the new keys. Changes apply and save immediately;
-Escape or **Cancel** stops editing. A conflict is shown beside the shortcut.
-Rows marked **Fixed** cannot be changed in this editor.
-If a new Close or Detach default conflicts with a saved shortcut after an
-upgrade, your saved shortcut wins; the new command shows **Not assigned** until
-you choose keys for it.
+click; **Import VS Code theme file…** does the same for any colour theme file
+you choose. Your themes are files in `agent-interface/themes/` beside the
+settings file; [Write a theme](THEMES.md) describes their format and tokens.
+Some terminal programs choose their own colours when they start. If their
+colours remain from the previous theme, finish the current work and restart
+that program when convenient; changing the app theme does not restart running
+sessions. In **Settings → Shortcuts**, commands are grouped by Workspace, Tab
+and Pane, with separate Navigation, Terminal and Application groups. Click
+**Change** beside a shortcut and press the new keys. Changes apply and save
+immediately; Escape or **Cancel** stops editing. A conflict is shown beside
+the shortcut. Rows marked **Fixed** cannot be changed in this editor. If a new
+Close or Detach default conflicts with a saved shortcut after an upgrade, your
+saved shortcut wins; the new command shows **Not assigned** until you choose
+keys for it.
 
 To investigate a problem, open **Settings → General → Diagnostic logging**.
 **Off** disables optional diagnostic records. **Warnings** is the quiet default. **Debug** records startup, terminal lifecycle,
@@ -697,29 +696,27 @@ marked stale, which does not mean it is complete.
 ## Interactions
 
 **Reports & updates → Interactions** shows how agents and you have exchanged
-messages. The time window at the top is **Last hour**, **7 hours**,
-**24 hours** or **Custom…**, a start and end in local time. The list shows
-each agent's sent and received counts, messages not delivered and retained activity;
-choose an agent to see its messages by hour, each marked with its direction
-and the other party. With an agent open, **Both**, **Sent** and **Received**
-filter by direction, and the counterparty menu narrows the list to one other
-party. Two kinds of row gather messages. Two or more messages in a row with
-you or with one agent, close together in time, show as a group; choose **Expand** to
-list its messages and **Collapse** to fold them again. A message, or several in
-a row, from one recorded conversation about a message shows as a conversation
-row,
-**Your conversation about …**, and choosing it opens that conversation in the
-panel. Choose a message to read it. When Agent
-Backbone supports a discussion for that message, **Discuss** and
-**Ask about this message** open the conversation panel to discuss it; for a
-message with another agent, **Center …’s messages** shows that agent's
-messages in the same time window. New messages wait behind
-**N new since …** until you choose it, so the list does not move while you
-read. Delivery and state updates for the messages shown refresh on their own
-when no new messages arrive; otherwise they wait with them.
-States shown along the timeline are what was observed: a stretch with missing
-coverage is marked as such and never shown as idle, and a quiet stretch does
-not mean the agent was inactive.
+messages. The time window at the top is **Last hour**, **7 hours**, **24
+hours** or **Custom…**, a start and end in local time. The list shows each
+agent's sent and received counts, messages not delivered and retained
+activity; choose an agent to see its messages by hour, each marked with its
+direction and the other party. With an agent open, **Both**, **Sent** and
+**Received** filter by direction, and the counterparty menu narrows the list
+to one other party. Two kinds of row gather messages. Two or more messages in
+a row with you or with one agent, close together in time, show as a group;
+choose **Expand** to list its messages and **Collapse** to fold them again. A
+message, or several in a row, from one recorded conversation about a message
+shows as a conversation row, **Your conversation about …**, and choosing it
+opens that conversation in the panel. Choose a message to read it. When Agent
+Backbone supports a discussion for that message, **Discuss** and **Ask about
+this message** open the conversation panel to discuss it; for a message with
+another agent, **Center …’s messages** shows that agent's messages in the same
+time window. New messages wait behind **N new since …** until you choose it,
+so the list does not move while you read. Delivery and state updates for the
+messages shown refresh on their own when no new messages arrive; otherwise
+they wait with them. States shown along the timeline are what was observed: a
+stretch with missing coverage is marked as such and never shown as idle, and a
+quiet stretch does not mean the agent was inactive.
 
 ## Sheets
 

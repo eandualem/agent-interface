@@ -75,11 +75,11 @@ app needs and VS Code has no key for are made from those colours, and colours
 it leaves out keep Dark's or Light's. Syntax colours (`tokenColors`) have no
 place in the app. A theme file's `include`d parents are read first, and
 whether a theme is light comes from its own `type` or the nearest included
-parent's, then, for **Import "…" from VS Code**, its extension's listing, then its editor background, and is
-Dark otherwise. Settings also offers the theme chosen in VS Code directly: it
-reads `workbench.colorTheme` from VS Code's user settings and finds that theme
-among the installed and built-in extensions. The result is a full theme file
-to adjust in the editor.
+parent's, then, for **Import "…" from VS Code**, its extension's listing, then
+its editor background, and is Dark otherwise. Settings also offers the theme
+chosen in VS Code directly: it reads `workbench.colorTheme` from VS Code's
+user settings and finds that theme among the installed and built-in
+extensions. The result is a full theme file to adjust in the editor.
 
 The bundled themes were made the same way, from each project's own VS Code
 theme or published palette (Dracula, One Dark Pro, Tokyo Night, Catppuccin

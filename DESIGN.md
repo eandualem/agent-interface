@@ -11,7 +11,7 @@ is built, where each part lives, and how to change it.
 | --- | --- | --- |
 | Every colour, size, radius, type style and timing | [`crates/app/assets/design/tokens.toml`](crates/app/assets/design/tokens.toml) | restyle the app without touching Rust |
 | The bundled themes | [`crates/app/assets/themes/`](crates/app/assets/themes/) | change or add a shipped theme |
-| Theme files, the editor and VS Code import | `crates/app/src/desktop/themes.rs`, `crates/app/src/desktop/theme_editor.rs` | change how themes are read |
+| Theme files, the editor and VS Code import | `crates/app/src/desktop/themes.rs`, `crates/app/src/desktop/themes/vscode.rs`, `crates/app/src/desktop/theme_editor.rs` | change how themes are read |
 | The typed loader and its checks | `crates/app/src/desktop/design.rs` | add a new token |
 | Shared pieces (rows, buttons, keycaps, menus, agent symbols…) | `crates/app/src/desktop/components.rs` | change how a component is built |
 | The navigation panel | `crates/app/src/desktop/sidebar.rs` | rearrange the panel |
