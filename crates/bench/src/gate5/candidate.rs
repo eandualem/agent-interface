@@ -139,10 +139,16 @@ impl Candidate {
             return Err("the margin cursor needs a new snapshot".to_owned());
         }
         if self.captured {
-            Ok(self.seed.state.cursor)
-        } else {
-            self.terminal.cursor().map_err(|error| error.to_string())
+            return Ok(self.seed.state.cursor);
         }
+        let (column, row) = self.terminal.cursor().map_err(|error| error.to_string())?;
+        // Streaming stops at the margin unless autowrap is on, where tmux
+        // keeps its cursor one column past the last.
+        let waiting = self
+            .terminal
+            .cursor_pending_wrap()
+            .map_err(|error| error.to_string())?;
+        Ok((if waiting { self.size.0 } else { column }, row))
     }
 
     /// The pane's cursor mode, including while its cursor is off-grid.
