@@ -10,7 +10,7 @@ covers choosing a theme in Settings.
 Your themes are files in `~/.config/agent-interface/themes/`, or
 `$XDG_CONFIG_HOME/agent-interface/themes/` when that variable is set and not
 empty: the `themes` folder beside the settings file. Settings › Appearance ›
-**Customize…** copies the theme in use into a new file there and opens it in
+**Customize…** copies the chosen theme into a new file there and opens it in
 the editor; the import buttons make one from a VS Code colour theme:
 **Import "…" from VS Code** for the theme you use there, or
 **Import VS Code theme file…** for any theme file. You can also write a file
@@ -54,10 +54,8 @@ group and token names below:
   and the editor can locate the mistake, it marks that line.
 - The Appearance picker leaves out a file that cannot be read as a theme,
   without a message. **Edit JSON**, shown while one of your own themes is
-  chosen, opens that theme even when its file has a mistake, including when
-  Dark is used in its place at startup.
-  Fix a new file with a mistake in another text editor, then close and reopen
-  Settings.
+  chosen, opens its file when the file can still be read. Fix any other file
+  with a mistake in a text editor, then close and reopen Settings.
 - If the chosen theme cannot be read when the app starts, for example because
   its file was changed or removed, Dark is used instead and Appearance says
   why.
@@ -76,9 +74,9 @@ progress bar, button, focus border, badge and link becomes the accent, error col
 and `terminal.*` keys set the terminal colours. Tints the app needs and VS Code
 has no key for are made from those colours, and colours it leaves out keep
 Dark's or Light's. Syntax colours (`tokenColors`) have no place in the app. A
-theme file's `include`d parents are read first, and a theme that does not say
-whether it is light takes its kind from its extension's listing when imported
-with **Import "…" from VS Code**, and otherwise from its editor background. Settings also offers
+theme file's `include`d parents are read first, and whether a theme is light
+comes from its own `type`, then, for **Import "…" from VS Code**, its
+extension's listing, then its editor background, and is Dark otherwise. Settings also offers
 the theme chosen in VS Code directly: it reads `workbench.colorTheme` from VS
 Code's user settings and finds that theme among the installed and built-in
 extensions. The result is a full theme file to adjust in the editor.
