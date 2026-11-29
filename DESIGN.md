@@ -9,20 +9,20 @@ is built, where each part lives, and how to change it.
 
 | What | File | Change it to… |
 | --- | --- | --- |
-| Every colour, size, radius, type style and timing | [`crates/app/assets/design/tokens.toml`](../crates/app/assets/design/tokens.toml) | restyle the app without touching Rust |
-| The bundled themes | [`crates/app/assets/themes/`](../crates/app/assets/themes/) | change or add a shipped theme |
-| Theme files, the editor and VS Code import | `desktop/themes.rs`, `desktop/theme_editor.rs` | change how themes are read |
+| Every colour, size, radius, type style and timing | [`crates/app/assets/design/tokens.toml`](crates/app/assets/design/tokens.toml) | restyle the app without touching Rust |
+| The bundled themes | [`crates/app/assets/themes/`](crates/app/assets/themes/) | change or add a shipped theme |
+| Theme files, the editor and VS Code import | `crates/app/src/desktop/themes.rs`, `crates/app/src/desktop/themes/vscode.rs`, `crates/app/src/desktop/theme_editor.rs` | change how themes are read |
 | The typed loader and its checks | `crates/app/src/desktop/design.rs` | add a new token |
 | Shared pieces (rows, buttons, keycaps, menus, agent symbols…) | `crates/app/src/desktop/components.rs` | change how a component is built |
-| The navigation panel | `desktop/sidebar.rs` | rearrange the panel |
-| Pane cards, headers, the empty pane | `desktop/pane_cards.rs` | change the panes |
-| Content area, empty states, popover placement | `desktop/frame.rs` | change empty states or where popovers open |
-| The status row | `desktop/status.rs` | change the bottom row |
-| Tab, workspace and icon menus | `desktop/menus.rs` | change menus |
-| Jump (Command-K) | `desktop/jump.rs` | change search results |
-| The Settings window | `desktop/settings_window.rs` | change Settings pages |
-| The opening scene | `desktop/onboarding/scene.rs` | change the first-run scene |
-| Icons | `crates/app/assets/icons/`, listed in `desktop/icons.rs` | add an icon |
+| The navigation panel | `crates/app/src/desktop/sidebar.rs` | rearrange the panel |
+| Pane cards, headers, the empty pane | `crates/app/src/desktop/pane_cards.rs` | change the panes |
+| Content area, empty states, popover placement | `crates/app/src/desktop/frame.rs` | change empty states or where popovers open |
+| The status row | `crates/app/src/desktop/status.rs` | change the bottom row |
+| Tab, workspace and icon menus | `crates/app/src/desktop/menus.rs` | change menus |
+| Jump (Command-K) | `crates/app/src/desktop/jump.rs` | change search results |
+| The Settings window | `crates/app/src/desktop/settings_window.rs` | change Settings pages |
+| The opening scene | `crates/app/src/desktop/onboarding/scene.rs` | change the first-run scene |
+| Icons | `crates/app/assets/icons/`, listed in `crates/app/src/desktop/icons.rs` | add an icon |
 
 **The rule:** views use tokens and components, never their own values. A
 colour, pixel size, radius or font in a view is a bug: add or reuse a token
@@ -88,127 +88,23 @@ a similar one in a view.
 - **Popovers** (`frame.rs`): menus and Jump open where they were invoked, over
   everything, and close on Escape or a click outside.
 
-## Colour tokens
+## Tokens and themes
 
-The built-in themes define the same names (`[color.dark]`, `[color.light]` in
-`tokens.toml`). Views read the theme in use through `design::colors()`, and
-every other token through `design::tokens()`, so any theme can change them.
+Token groups and their roles are described in [Write a theme](docs/THEMES.md),
+which also describes the theme file format and VS Code import. The built-in
+themes define the same names (`[color.dark]`, `[color.light]`,
+`[terminal.dark]` and `[terminal.light]` in `tokens.toml`). Views read the
+theme in use through `design::colors()`, every other token through
+`design::tokens()`, and apply `[text.*]` styles with `components::text`, so
+any theme can change them. The bundled themes are JSON in
+`crates/app/assets/themes/`.
 
-| Token | Role |
-| --- | --- |
-| `ground` | Window, behind and between the panes |
-| `panel` | Panel, status row, Settings navigation |
-| `surface` | Panes and Settings pages |
-| `field` | Inputs, keycaps, popovers |
-| `hover` | Row and button hover |
-| `selected` | Selected row, menu highlight |
-| `line`, `line_strong` | Hairlines and rules; field and keycap borders |
-| `edge` | Unfocused pane border |
-| `text`, `text_2` | Body and selected text; unselected rows and pane titles |
-| `muted` | Labels, meta, inactive icons |
-| `faint` | Shapes only (idle ring, thumbnails), never text |
-| `accent`, `accent_text`, `on_accent`, `accent_soft` | Selection, working and focus; as text; text on an accent fill; tint fills |
-| `focus`, `focus_halo` | Focused pane border and focus rings; glow around the focused pane |
-| `attention`, `attention_text`, `on_attention`, `attention_soft` | Needs you, destructive actions, errors |
-| `ok` | Saved light, connected |
-| `info`, `violet`, `green` | Inbound events and cache reads; cache writes; output tokens (Backbone views) |
-| `shadow` | Popover shadow |
-| `mark_from`, `mark_to`, `mark_edge`, `mark_glyph`, `mark_eye`, `mark_glow` | The app mark in the opening scene: its tile's gradient and hairline, the closed eye and mouth, the open eyes and the cursor eye's glow. The same in both themes, like the icon |
-| `pane_dim` | Opacity of unfocused panes' content |
+`[font].terminal_size` in `tokens.toml` is the built-in terminal text size
+that fresh settings start from; it is not a theme setting, since the terminal
+text size is chosen in Settings.
 
-Terminal defaults per theme (`[terminal.dark]`, `[terminal.light]`): the
-default text, background and cursor colours, the selection's background and
-text (`selection`, `selection_text`) and the 16 ANSI colours. The light
-terminal and native readers share a warm off-white background. Darker neutral
-gaps and borders separate the panes; an amber outline identifies the focused
-pane. Dark keeps Ghostty's
-defaults; light is Tomorrow, darkened to pass 4.5:1.
-
-## Themes
-
-Besides the built-in Dark and Light, the app ships twelve themes as JSON in
-`crates/app/assets/themes/`, and people add their own in
-`agent-interface/themes/` beside the settings file (Settings › Appearance ›
-Customize, or Import VS Code theme). A theme names the theme it `extends` and
-sets any tokens it changes, using the group and token names in this page:
-
-```jsonc
-{
-  "name": "Night Shift",
-  "extends": "dark",              // "dark", "light", or another theme's id
-  "color": { "accent": "#7aa2f7", "focus": "#7aa2f773" },
-  "terminal": { "background": "#16161e", "cursor": "#7aa2f7" },
-  "font": { "ui": "Inter", "mono": "JetBrains Mono" },
-  "text": { "row": { "size": 14 } },
-  "radius": { "pane": 4 }
-}
-```
-
-- Anything left out comes from the extended theme; `type` (`"dark"` or
-  `"light"`) is inherited too and tells web views and window captions which
-  kind of theme it is.
-- Comments and trailing commas are allowed. Colours are `#rrggbb` or
-  `#rrggbbaa`; numbers are pixels, weights 100 to 900, and `pane_dim` an
-  opacity. `terminal.palette` lists all 16 colours.
-- The terminal text size and the interface size stay in Settings, so
-  `font.terminal_size` is not a theme setting; `font.mono` applies on every
-  system.
-- An unknown or malformed token is refused with its line and column. A theme
-  that cannot be read leaves Dark in use, and Settings says why.
-
-The file's id is its name without `.json`: lowercase letters, digits and
-hyphens. Each applied theme stays in memory until the app quits, so the views
-keep plain references to its tokens; applying the same theme again reuses it.
-
-**Importing from VS Code** reads a colour theme's `colors` map: editor and side
-bar backgrounds become `surface` and `panel`, list hover and selection become
-`hover` and `selected`, the first visible highlight among badge, progress
-bar, button, focus border and link becomes the accent, error colours become
-`attention`, and `terminal.*` keys set the terminal colours. Tints the app
-needs and VS Code has no key for are made from those colours, and colours it
-leaves out keep Dark's or Light's. Syntax colours (`tokenColors`) have no
-place in the app. A theme file's `include`d parents are read first, and a
-theme that does not say whether it is light is judged by its editor
-background. Settings also offers the theme chosen in VS Code directly: it
-reads `workbench.colorTheme` from VS Code's user settings and finds that
-theme among the installed and built-in extensions. The result is a full
-theme file to adjust in the editor.
-
-**The bundled themes** were made the same way, from each project's own VS Code
-theme or published palette (Dracula, One Dark Pro, Tokyo Night, Catppuccin
-Mocha and Latte, Nord, Gruvbox, Solarized Dark and Light, GitHub Dark and
-Light, One Light), with an accent chosen where the original's buttons are
-grey. Their sources and MIT licences are listed in
-[`packaging/extra-notices.txt`](../packaging/extra-notices.txt).
-
-## Type
-
-`[font]`: `ui` (the platform interface font), `mono` (keys, numbers,
-terminals on macOS), `mono_linux` (DejaVu Sans Mono for Linux), and the default terminal size. `[text.*]` styles, each a size and
-weight, applied with `components::text`:
-
-| Style | Use |
-| --- | --- |
-| `page_title` | Settings page titles |
-| `workspace` | Workspace name in the panel |
-| `row`, `row_selected` | Rows and menus; the selected row |
-| `status` | Status row, pane headers |
-| `meta` | Secondary details on rows |
-| `label` | Uppercase section labels (TABS, AGENTS) |
-| `key` | Keycaps and numbers, in `mono` |
-| `empty_title`, `body` | Empty and error states; explanatory text |
-| `figure` | The headline number in a view |
-| `card_title`, `step_key`, `step_mark` | A plan's title on its card; DONE or NOW atop a step in an opened plan; the `!` in a waiting step's mark |
-| `scene_title`, `scene_line` | The app's name and the line beneath it in the opening scene, then every first-run screen's title and line |
-
-## Spacing, radii and sizes
-
-- `[space]`: a 2 px scale named by value (`s2` … `s24`). Views use these names.
-- `[radius]`: by use — `key`, `icon_button`, `menu_item`, `row`, `slot`,
-  `pane`, `popover`, `pill`.
-- `[size]`: every component dimension, from `titlebar` and `panel_width` to
-  `row`, `pane_header`, `status_row`, `slot`, `keycap`, `hairline` and the
-  Settings window. Each is commented in `tokens.toml`.
+Each applied theme stays in memory until the app quits, so the views keep
+plain references to its tokens; applying the same theme again reuses it.
 
 ## Components
 

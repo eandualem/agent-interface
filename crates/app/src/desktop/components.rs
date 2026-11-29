@@ -1,7 +1,7 @@
 //! Reusable pieces of the chrome, drawn only from the design tokens.
 //!
 //! Views compose these rather than styling elements themselves, so a change
-//! to `assets/design/tokens.toml` reaches every use. `docs/DESIGN.md` lists
+//! to `assets/design/tokens.toml` reaches every use. `DESIGN.md` lists
 //! each component and its states.
 
 use gpui::{

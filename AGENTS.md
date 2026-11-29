@@ -9,8 +9,10 @@ The earlier name remains only in upstream attribution.
 
 ## Architecture and documentation
 
-Keep `docs/ARCHITECTURE.md` accurate for contributors: explain the current
+Keep `ARCHITECTURE.md` accurate for contributors: explain the current
 crate boundaries, process and data ownership, and relevant technical tradeoffs.
+`docs/` holds only user-facing documentation; architecture, design internals,
+developer specs and benchmark guides live outside it, at the repository root.
 Public documentation helps readers install, use, understand and contribute to
 the app. Development research, acceptance worklists and historical run receipts
 belong in the local memory directory described below.

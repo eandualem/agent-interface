@@ -20,6 +20,10 @@ agent instead. Existing profiles are not changed. An Agent Backbone too old to
 take this choice says so; run `backbone upgrade`, or turn the choice off and
 start again.
 
+The first time the app opens, a short opening scene plays; any key, a click or
+**Skip** (bottom left) goes straight to setup, and **Interface size** stays at
+the bottom right throughout first run.
+
 Ordinary terminals and attached tmux sessions run on the same computer as the
 app. In a workspace with a profile, agents on the profile's other machines open
 in native panes too; see [Agents on other machines](#agents-on-other-machines).
@@ -78,7 +82,7 @@ these also work with selected text inside HTML Documents.
 
 ## Find work and change appearance
 
-The window follows the Quiet Instrument design ([design language](DESIGN.md)).
+The window follows the Quiet Instrument design ([design language](../DESIGN.md)).
 The workspace icons at the bottom scroll horizontally when they do not fit.
 The agents list shows at most nine rows at once, with working and starting agents
 first; scroll to reach the remaining agents. Each row shows the name and its
@@ -127,30 +131,29 @@ original request ID.
 
 **Interface size** (75% to 200%) scales the whole window, terminals included,
 on top of the display's own scale. Use it when a screen draws the app too
-small or too large, such as a 4K display under WSL.
-**Themes.** Settings › Appearance shows Dark and Light, twelve popular themes
-(Dracula, One Dark, Tokyo Night, Catppuccin, Nord, Gruvbox, Solarized, GitHub
-and One Light) and your own. Click one to use it everywhere at once.
-**Customize…** copies the theme in use into a JSON file of your own and opens
-it in the editor, where you can change any colour, the interface and terminal
-fonts, type sizes and spacing; Command-S (Control-S on Linux) saves and
-applies it, and a mistake is marked on its line. When VS Code is installed,
+small or too large, such as a 4K display under WSL. **Themes.** Settings ›
+Appearance shows Dark and Light, twelve popular themes (Dracula, One Dark,
+Tokyo Night, Catppuccin, Nord, Gruvbox, Solarized, GitHub and One Light) and
+your own. Click one to use it everywhere at once. **Customize…** copies the
+chosen theme into a JSON file of your own and opens it in the editor, where
+you can change any colour, the interface and terminal fonts, type sizes and
+spacing; Command-S (Control-S on Linux) saves and applies it, and the editor
+shows a mistake, marking its line when it can. When VS Code is installed,
 **Import "…" from VS Code** brings in the colour theme you use there in one
-click; **Import VS Code theme file…** does the same for any colour theme
-file you choose. Your themes are
-files in `agent-interface/themes/` beside the settings file;
-[the design guide](DESIGN.md#themes) describes their format and every token.
-Some terminal programs choose their own colours when they start. If their colours
-remain from the previous theme, finish the current work and restart that program
-when convenient; changing the app theme does not restart running sessions.
-In **Settings → Shortcuts**, commands are grouped by Workspace, Tab and Pane,
-with separate Navigation, Terminal and Application groups. Click **Change**
-beside a shortcut and press the new keys. Changes apply and save immediately;
-Escape or **Cancel** stops editing. A conflict is shown beside the shortcut.
-Rows marked **Fixed** cannot be changed in this editor.
-If a new Close or Detach default conflicts with a saved shortcut after an
-upgrade, your saved shortcut wins; the new command shows **Not assigned** until
-you choose keys for it.
+click; **Import VS Code theme file…** does the same for any colour theme file
+you choose. Your themes are files in `agent-interface/themes/` beside the
+settings file; [Write a theme](THEMES.md) describes their format and tokens.
+Some terminal programs choose their own colours when they start. If their
+colours remain from the previous theme, finish the current work and restart
+that program when convenient; changing the app theme does not restart running
+sessions. In **Settings → Shortcuts**, commands are grouped by Workspace, Tab
+and Pane, with separate Navigation, Terminal and Application groups. Click
+**Change** beside a shortcut and press the new keys. Changes apply and save
+immediately; Escape or **Cancel** stops editing. A conflict is shown beside
+the shortcut. Rows marked **Fixed** cannot be changed in this editor. If a new
+Close or Detach default conflicts with a saved shortcut after an upgrade, your
+saved shortcut wins; the new command shows **Not assigned** until you choose
+keys for it.
 
 To investigate a problem, open **Settings → General → Diagnostic logging**.
 **Off** disables optional diagnostic records. **Warnings** is the quiet default. **Debug** records startup, terminal lifecycle,
@@ -586,14 +589,24 @@ are disabled. Native terminal rendering is unchanged.
 Existing **Artifacts** panes hold agent-created HTML documents in the current
 library and work without Backbone. This legacy view uses the same system renderer as Documents but is no longer
 offered in the new-pane chooser.
-To publish a document from the source build:
+To publish a document, run the installed binary. On macOS it is inside the
+app bundle:
 
 ```sh
-cargo run -p agent-interface-app -- artifact publish report.html \
-  --title "Architecture report" --author "worker"
+"$HOME/Applications/Agent Interface.app/Contents/MacOS/agent-interface" \
+  artifact publish report.html --title "Architecture report" --author "worker"
 ```
 
-The installed binary accepts the same `artifact publish` arguments. Add
+On Linux the installer links it at `~/.local/bin/agent-interface`; the full
+path works even when that folder is not on your `PATH`:
+
+```sh
+"$HOME/.local/bin/agent-interface" \
+  artifact publish report.html --title "Architecture report" --author "worker"
+```
+
+A source build takes the same arguments after
+`cargo run -p agent-interface-app --`. Add
 `--data-dir PATH` to select another library, using the same path as its window.
 Publication prints JSON containing the new document's ID, title, author and
 time. It copies the file, so the source can subsequently move or change.
@@ -679,6 +692,33 @@ agent that has not published a plan says so. Plans are what each agent
 declares it is doing, kept current by the agent; the view only reads them and
 rereads them every 20 seconds while open. A plan not updated for a day is
 marked stale, which does not mean it is complete.
+
+## Interactions
+
+**Reports & updates → Interactions** shows how agents and you have exchanged
+messages. The time window at the top is **Last hour**, **7 hours**, **24
+hours** or **Custom…**, a start and end in local time. The list shows each
+agent's sent and received counts, messages not delivered and retained
+activity; choose an agent to see its messages under hour headings, each marked
+with its direction and the other party. With an agent open, **Both**, **Sent**
+and **Received** filter by direction, and the counterparty menu narrows the
+list to one other party. Two kinds of row gather messages. Two or more
+messages in a row with you or with one agent, close together in time, show as
+a group; choose **Expand** to list its messages and **Collapse** to fold them
+again. A group can contain messages from different hours. A message, or
+several in a row, from one recorded conversation about a message shows as a
+conversation row, **Your conversation about …**; choosing it opens that
+conversation in the panel when the message it is about is still available and
+Agent Backbone supports discussing it. Choose a message to read it. When Agent
+Backbone supports a discussion for that message, **Discuss** and **Ask about
+this message** open the conversation panel to discuss it; for a message with
+another agent, **Center …’s messages** shows that agent's messages in the same
+time window. New messages wait behind **N new since …** until you choose it,
+so the list does not move while you read. Delivery and state updates for the
+messages shown refresh on their own when no new messages arrive; otherwise
+they wait with them. States shown along the timeline are what was observed: a
+stretch with missing coverage is marked as such and never shown as idle, and a
+quiet stretch does not mean the agent was inactive.
 
 ## Sheets
 

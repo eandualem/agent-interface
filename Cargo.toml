@@ -1,5 +1,5 @@
 # The crates and the dependencies each may use are set out in
-# docs/ARCHITECTURE.md; deny.toml enforces the
+# ARCHITECTURE.md; deny.toml enforces the
 # direction between them.
 [workspace]
 resolver = "3"

@@ -2,7 +2,7 @@
 
 This guide covers setting up a machine, building and testing, the rules for
 tests that use tmux, and how changes are proposed. Read
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) first for how the system fits
+[ARCHITECTURE.md](ARCHITECTURE.md) first for how the system fits
 together.
 
 ## Set up
@@ -166,14 +166,17 @@ sizing. Tests, benchmarks and scripts must never touch those sessions:
 - **Review.** Every pull request is reviewed independently of its author. Include
   the checks you ran and any platform you could not verify. The required CI
   checks must pass before merging.
-- **Architecture.** Keep [the architecture guide](docs/ARCHITECTURE.md) accurate
+- **Architecture.** Keep [the architecture guide](ARCHITECTURE.md) accurate
   when behavior or crate boundaries change. Explain the technical reason for a
   change in its pull request.
+- **Documentation.** `docs/` holds only documentation for people using the
+  app. Architecture, design and benchmark guides for contributors live at the
+  repository root.
 - **Dependencies.** Record each new dependency's purpose and licence in its pull
   request and keep the architecture guide's dependency summary current. Pin
   fast-moving dependencies, such as the terminal engine and UI framework, to an
   exact version. The project is MIT-licensed; do not copy GPL code into it.
-- **Measurements.** Follow the [benchmark guide](docs/BENCHMARKING.md). Include
+- **Measurements.** Follow the [benchmark guide](BENCHMARKING.md). Include
   the revision, environment, method and raw results with any performance claim.
 
 ## Build installable packages
@@ -201,7 +204,9 @@ cleared for distribution: workflow artifacts in a public repository can be
 downloaded by signed-in readers, even before a release is published. A build is
 not a desktop compatibility test: check launch, keyboard input, terminal output, Settings and
 the library chooser on the intended desktop before publishing that target.
-The packaged `BUILD.json` must identify clean, reviewed source. Audit the
+A package's `BUILD.json` records its version, exact source revision, dirty
+state, target, compiler and native optimization settings; it must identify
+clean, reviewed source. Audit the
 unpacked binary and notices, and retain the archive checksum with the release.
 Publish the exact archives and checksums downloaded from that workflow run,
 once its **attest** job has finished. Do not publish a separately built

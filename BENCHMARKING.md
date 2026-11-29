@@ -6,7 +6,7 @@ servers and never attaches to existing sessions. These measurements are for
 contributors investigating performance; a result from one machine is not a
 product-wide performance guarantee.
 
-Complete the [build setup](../CONTRIBUTING.md#set-up) first. Keep other builds
+Complete the [build setup](CONTRIBUTING.md#set-up) first. Keep other builds
 stopped while measuring, use the same build configuration for every target,
 and record the revision, OS, hardware, tmux version and display refresh rate.
 

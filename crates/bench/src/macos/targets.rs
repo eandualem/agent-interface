@@ -1,5 +1,5 @@
 //! The programs gates 2 to 4 measure, started for one run and stopped after
-//! it (`docs/BENCHMARKING.md`).
+//! it (`BENCHMARKING.md`).
 //!
 //! - `app`: the native benchmark window, attached as a
 //!   control-mode client to a session on a private tmux server.

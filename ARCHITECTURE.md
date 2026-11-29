@@ -89,7 +89,7 @@ refusal or ended stream leaves the reason and an explicit reopen action in the p
 `install` on `release`; the other product libraries do not depend on one
 another. `install` has no GPUI, so the installer tests build it alone. GPUI
 stays inside `app` and terminal-engine types stay inside `term`. The
-dependency constraints are encoded in [`deny.toml`](../deny.toml).
+dependency constraints are encoded in [`deny.toml`](deny.toml).
 
 Development-only crates are separate: `test-support` provides disposable tmux
 fixtures and `bench` runs measurements.
@@ -1071,7 +1071,7 @@ visible documents still consume WebKit CPU and memory according to their code.
 
 ## Dependencies and licences
 
-The project is MIT-licensed. [`Cargo.toml`](../Cargo.toml) declares dependency
+The project is MIT-licensed. [`Cargo.toml`](Cargo.toml) declares dependency
 versions, `Cargo.lock` records the resolved graph, and `deny.toml` checks licences,
 advisories and permitted sources.
 The audit runs separately for both architectures on macOS and Linux. Wry uses
@@ -1084,7 +1084,7 @@ build-time advisory exception are described below.
   and fixes its executor-teardown use-after-free regression.
 - **GPUI (`gpui-pre`, `gpui-pre-platform` and `gpui-pre-macos`):** native windowing and GPU drawing,
   pinned as one package family. Apache-2.0. The macOS 0.3.9 backend is
-  [vendored with a narrow native focus correction](../native/gpui-macos/README.md):
+  [vendored with a narrow native focus correction](native/gpui-macos/README.md):
   window focus queries reach the content-view accessibility adapter, and the
   adapter starts with the window's current key status. A web page that is the
   window's first responder keeps plain Cmd+C and Cmd+A. Accessibility is primed
@@ -1105,13 +1105,13 @@ build-time advisory exception are described below.
 - **Plasma Wayland protocols:** GPUI's Linux backend uses the MIT-licensed
   `wayland-protocols-plasma` wrapper. Its vendored protocol definitions also
   carry LGPL-2.1-or-later, MIT-CMU and BSD terms, preserved in the
-  [Linux protocol notices](../packaging/wayland-notices.txt). Cargo licence
+  [Linux protocol notices](packaging/wayland-notices.txt). Cargo licence
   metadata alone does not describe those generated-binding inputs.
 - **Bundled colour themes:** colour values from MIT-licensed theme projects
   (Dracula, One Dark Pro, Tokyo Night, Catppuccin, Nord, Gruvbox, Solarized,
   GitHub Primer, One Light), stored as the app's own theme JSON. Their
   copyright notices are in
-  [`packaging/extra-notices.txt`](../packaging/extra-notices.txt). No code is
+  [`packaging/extra-notices.txt`](packaging/extra-notices.txt). No code is
   taken from them, and no crate is added.
 - **`libghostty-vt`:** terminal emulation behind the `term` boundary, pinned with
   its native binding, `libghostty-vt-sys`, which `term` lists only to hold that
@@ -1280,11 +1280,11 @@ MPL-2.0 for `cbindgen`, a build dependency of GPUI's Apple backend, and
 `option-ext`, through `dirs-sys`, each unmodified.
 
 The native terminal source is prepared from a pinned Ghostty commit plus
-[`native/ghostty.patch`](../native/ghostty.patch). Among its changes, the patch
+[`native/ghostty.patch`](native/ghostty.patch). Among its changes, the patch
 discards an operating system command (OSC) longer than 1 MiB, tmux's default
 input limit, so a sequence that never ends holds bounded memory. The preparation
 script checks the source and patch digests and reuses immutable prepared directories. See
-[the native build instructions](../CONTRIBUTING.md#the-terminal-engines-native-build)
+[the native build instructions](CONTRIBUTING.md#the-terminal-engines-native-build)
 for Zig, build modes, CPU targets and offline builds.
 
 ## Reading the code

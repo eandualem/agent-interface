@@ -1,5 +1,5 @@
 //! The programs gate 5 rebuilds panes from, and the differences each may show
-//! (`docs/BENCHMARKING.md`).
+//! (`BENCHMARKING.md`).
 //!
 //! Each fixture is two pieces of shell: `draw` leaves the pane in the state to
 //! rebuild, and `more` writes further output after the rebuild, so that state

@@ -5,7 +5,7 @@
 //! line of it can match the line that ends tmux's reply. Recovery therefore
 //! captures into named tmux buffers inside its command line, lists them there
 //! with [`list_command`], and a separate tmux client reads and deletes them
-//! here (`docs/ARCHITECTURE.md`). Only the exact names one line created are
+//! here (`ARCHITECTURE.md`). Only the exact names one line created are
 //! read or deleted, never any other buffer.
 
 use std::collections::hash_map::RandomState;
