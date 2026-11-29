@@ -14,7 +14,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -85,6 +85,9 @@ impl TmuxServer {
     /// is given.
     fn start_by(start: impl FnOnce(&Path, &str) -> io::Result<()>) -> io::Result<Self> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
+        static SWEPT: Once = Once::new();
+        // Outside the lock, so that an interrupt does not wait for it.
+        SWEPT.call_once(|| remove_stale(Path::new("/tmp")));
         // The list stays locked until the server runs, so an interrupt
         // either finds the server in it or stops it from starting.
         let mut started = started();
@@ -170,6 +173,8 @@ impl Drop for TmuxServer {
         state.stopping += 1;
         drop(state);
         stop(self.tmpdir.path(), &self.socket_name);
+        // Before an interrupt waiting for this stop can end the process.
+        let _ = std::fs::remove_dir_all(self.tmpdir.path());
         started().stopping -= 1;
         STOPPED.notify_all();
     }
@@ -246,6 +251,8 @@ fn stop_all_and_end(signal: c_int, first: fn()) {
     first();
     for (tmpdir, socket_name) in &servers {
         stop(tmpdir, socket_name);
+        // The process ends without dropping the server, which would remove it.
+        let _ = std::fs::remove_dir_all(tmpdir);
     }
     let mut started = started();
     while started.stopping > 0 {
@@ -292,6 +299,113 @@ fn stop(tmpdir: &Path, socket_name: &str) {
         }
         if left.is_empty() {
             return;
+        }
+    }
+}
+
+/// Removes the private directories that [`TmuxServer`]s of processes that
+/// have since ended left behind, as a process killed with `SIGKILL` does,
+/// and stops any server still running in one.
+///
+/// A directory is removed only when it, its socket directory and every
+/// socket in it are this user's real directories and sockets, not links, and
+/// every socket's name carries the number of a process that no longer runs:
+/// each name begins with the number of the process that started the server.
+/// A directory without a socket may belong to a server still starting, so it
+/// is kept, as is one whose process number has been reused. One process
+/// sweeps at a time, so a directory cannot vanish while it is being swept.
+fn remove_stale(root: &Path) {
+    let Ok(uid) = tempfile::tempfile_in(root).and_then(|file| file.metadata()) else {
+        return;
+    };
+    let uid = uid.uid();
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join(format!("ai-tmux.{uid}.lock")));
+    let Ok(lock) = lock else {
+        return;
+    };
+    // Another process sweeping now does this process's sweep too.
+    if lock.try_lock().is_err() {
+        return;
+    }
+    // `ps` must see this process, or a process it cannot see would count as
+    // ended. A test process in another PID namespace sharing /tmp is not
+    // supported.
+    let alive = |pid: &str| {
+        Command::new("ps")
+            .args(["-p", pid])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.code())
+    };
+    if !matches!(alive(&std::process::id().to_string()), Ok(Some(0))) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let owned = |path: &Path, kind: fn(&std::fs::FileType) -> bool| {
+        std::fs::symlink_metadata(path)
+            .is_ok_and(|metadata| kind(&metadata.file_type()) && metadata.uid() == uid)
+    };
+    for entry in entries.flatten() {
+        let tmpdir = entry.path();
+        let sockets = tmpdir.join(format!("tmux-{uid}"));
+        let ours = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(TMPDIR_PREFIX))
+            && owned(&tmpdir, std::fs::FileType::is_dir)
+            && owned(&sockets, std::fs::FileType::is_dir);
+        let Some(entries) = ours.then(|| std::fs::read_dir(&sockets).ok()).flatten() else {
+            continue;
+        };
+        let names: Option<Vec<String>> = entries
+            .map(|socket| {
+                let socket = socket.ok()?;
+                let name = socket.file_name().into_string().ok()?;
+                let (pid, n) = name.strip_prefix(SOCKET_PREFIX)?.split_once('-')?;
+                let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+                // A hard link could name another server's socket.
+                let single = std::fs::symlink_metadata(socket.path())
+                    .is_ok_and(|metadata| metadata.nlink() == 1);
+                (digits(pid)
+                    && digits(n)
+                    && single
+                    && owned(&socket.path(), FileTypeExt::is_socket))
+                .then_some(name)
+            })
+            .collect();
+        let ended = |name: &String| {
+            let pid = &name[SOCKET_PREFIX.len()..name.rfind('-').unwrap_or(name.len())];
+            // `ps -p` exits with 1 when no process has that number, whoever
+            // owns it; any other result keeps the directory.
+            matches!(alive(pid), Ok(Some(1)))
+        };
+        let Some(names) = names.filter(|names| !names.is_empty() && names.iter().all(ended)) else {
+            continue;
+        };
+        for name in &names {
+            stop(&tmpdir, name);
+        }
+        // A server that did not stop, as when tmux cannot be run, keeps its
+        // directory for a later sweep.
+        let named = Command::new("ps")
+            .args(["-axo", "args="])
+            .output()
+            .map(|output| {
+                String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+                    let words: Vec<&str> = line.split_whitespace().collect();
+                    names
+                        .iter()
+                        .any(|name| words.windows(2).any(|pair| pair == ["-L", name.as_str()]))
+                })
+            });
+        if matches!(named, Ok(false)) {
+            let _ = std::fs::remove_dir_all(&tmpdir);
         }
     }
 }
@@ -660,7 +774,7 @@ mod tests {
                 .find_map(|line| Some(line.ok()?.split_once("tmux server ")?.1.to_owned()));
             let _ = ready.send(pid);
         });
-        let Ok(Some(pid)) = started.recv_timeout(Duration::from_secs(10)) else {
+        let Ok(Some(started)) = started.recv_timeout(Duration::from_secs(10)) else {
             // An interrupt lets the process stop any server it did start.
             let _ = Command::new("kill")
                 .args(["-INT", &process.id().to_string()])
@@ -673,6 +787,7 @@ mod tests {
             let _ = process.wait();
             panic!("the process started no server");
         };
+        let (pid, tmpdir) = started.split_once(' ').unwrap();
         Command::new("kill")
             .args(["-INT", &process.id().to_string()])
             .status()
@@ -680,18 +795,19 @@ mod tests {
 
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut status = None;
-        while (status.is_none() || process_exists(&pid)) && Instant::now() < deadline {
+        while (status.is_none() || process_exists(pid)) && Instant::now() < deadline {
             status = status.or(process.try_wait().unwrap());
             std::thread::sleep(Duration::from_millis(20));
         }
         // A failed run must not leave the process or its server behind.
         let _ = process.kill();
         let _ = process.wait();
-        let stopped = !process_exists(&pid);
+        let stopped = !process_exists(pid);
         if !stopped {
-            let _ = Command::new("kill").args(["-KILL", &pid]).status();
+            let _ = Command::new("kill").args(["-KILL", pid]).status();
         }
         assert!(stopped, "tmux server {pid} still running");
+        assert!(!Path::new(tmpdir).exists(), "{tmpdir} was left behind");
         let status = status.expect("the process did not end");
         assert_eq!(status.signal(), Some(SIGINT), "{status}");
         assert!(first.exists(), "the interrupt did not run `first`");
@@ -716,7 +832,11 @@ mod tests {
         .unwrap();
         let server = TmuxServer::start().unwrap();
         let pid = server.run(&["display-message", "-p", "#{pid}"]).unwrap();
-        println!("tmux server {}", pid.trim());
+        println!(
+            "tmux server {} {}",
+            pid.trim(),
+            server.tmpdir.path().display()
+        );
         let deadline = Instant::now() + Duration::from_secs(30);
         while !BEGUN.load(Ordering::Relaxed) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
@@ -833,6 +953,36 @@ mod tests {
         ] {
             assert!(ServerRef::new(tmpdir, name).is_err(), "{name:?}");
         }
+    }
+
+    #[test]
+    fn a_server_whose_process_ended_is_stopped_and_its_directory_removed() {
+        // Its own root keeps the fixture from other processes' sweeps.
+        let root = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let mut ended = Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let tmpdir = tempfile::Builder::new()
+            .prefix(TMPDIR_PREFIX)
+            .tempdir_in(root.path())
+            .unwrap()
+            .keep();
+        let name = format!("{SOCKET_PREFIX}{}-0", ended.id());
+        output(command(&tmpdir, &name), &START).unwrap();
+        let pid = run(&tmpdir, &name, &["display-message", "-p", "#{pid}"]).unwrap();
+        let live = tempfile::Builder::new()
+            .prefix(TMPDIR_PREFIX)
+            .tempdir_in(root.path())
+            .unwrap();
+        let live_name = format!("{SOCKET_PREFIX}{}-999999", std::process::id());
+        output(command(live.path(), &live_name), &START).unwrap();
+
+        remove_stale(root.path());
+
+        let kept = run(live.path(), &live_name, &["has-session"]).is_ok();
+        stop(live.path(), &live_name);
+        assert!(!tmpdir.exists());
+        assert!(!process_exists(pid.trim()));
+        assert!(kept, "the sweep stopped a live process's server");
     }
 
     fn process_exists(pid: &str) -> bool {
