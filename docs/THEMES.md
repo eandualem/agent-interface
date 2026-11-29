@@ -53,8 +53,9 @@ group and token names below:
   or malformed token, and the theme in use stays as it was. When a save fails
   and the editor can locate the mistake, it marks that line.
 - The Appearance picker leaves out a file that cannot be read as a theme,
-  without a message. **Edit JSON**, shown while one of your own themes is in
-  use, opens that theme, so a mistake in the theme in use can be fixed there.
+  without a message. **Edit JSON**, shown while one of your own themes is
+  chosen, opens that theme even when its file has a mistake, including when
+  Dark is used in its place at startup.
   Fix a new file with a mistake in another text editor, then close and reopen
   Settings.
 - If the chosen theme cannot be read when the app starts, for example because
@@ -76,8 +77,8 @@ and `terminal.*` keys set the terminal colours. Tints the app needs and VS Code
 has no key for are made from those colours, and colours it leaves out keep
 Dark's or Light's. Syntax colours (`tokenColors`) have no place in the app. A
 theme file's `include`d parents are read first, and a theme that does not say
-whether it is light takes its kind from its VS Code extension, when that
-declares one, or else from its editor background. Settings also offers
+whether it is light takes its kind from its extension's listing when imported
+with **Import "…" from VS Code**, and otherwise from its editor background. Settings also offers
 the theme chosen in VS Code directly: it reads `workbench.colorTheme` from VS
 Code's user settings and finds that theme among the installed and built-in
 extensions. The result is a full theme file to adjust in the editor.
