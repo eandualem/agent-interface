@@ -148,11 +148,11 @@ sizing. Tests, benchmarks and scripts must never touch those sessions:
   crate. It gives every server a private `TMUX_TMPDIR` and its own `-L`
   socket name, removes `TMUX` and `TMUX_PANE` from every command (an unset
   `TMUX` alone still falls back to the default server), starts tmux with no
-  user configuration, and stops only its own server when dropped. Its
-  first start in a test process also stops the servers, and removes their
-  private directories, that earlier test processes left behind when they
-  ended without dropping them: servers this harness started, in directories
-  whose creating process no longer runs.
+  user configuration, and stops only its own server when dropped. On the first start in a test process,
+  it also checks private fixture sockets left by earlier processes. It
+  stops a stale server only after its creator has exited, and keeps its
+  directory for a later run if shutdown cannot be confirmed within the
+  startup time budget.
 - Never run `kill-server` on, or change options of, a server you did not
   create, and never attach to a session you did not create.
 - A check against a live session is read-only (`-f read-only,ignore-size`)

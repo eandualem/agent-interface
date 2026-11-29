@@ -8,8 +8,8 @@
 #![forbid(unsafe_code)]
 
 use std::ffi::c_int;
-use std::io;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
+use std::io::{self, Read};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -100,6 +100,7 @@ impl TmuxServer {
         // directory is long, so the private directory goes in /tmp.
         let tmpdir = tempfile::Builder::new()
             .prefix(TMPDIR_PREFIX)
+            .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir_in("/tmp")?;
         let socket_name = format!(
             "{SOCKET_PREFIX}{}-{}",
@@ -303,111 +304,160 @@ fn stop(tmpdir: &Path, socket_name: &str) {
     }
 }
 
-/// Removes the private directories that [`TmuxServer`]s of processes that
-/// have since ended left behind, as a process killed with `SIGKILL` does,
-/// and stops any server still running in one.
-///
-/// A directory is removed only when it, its socket directory and every
-/// socket in it are this user's real directories and sockets, not links, and
-/// every socket's name carries the number of a process that no longer runs:
-/// each name begins with the number of the process that started the server.
-/// A directory without a socket may belong to a server still starting, so it
-/// is kept, as is one whose process number has been reused. One process
-/// sweeps at a time, so a directory cannot vanish while it is being swept.
+/// Sweep only private fixture directories in this PID namespace. A directory
+/// without a socket may still be starting. A reused creator PID also keeps it.
 fn remove_stale(root: &Path) {
-    let Ok(uid) = tempfile::tempfile_in(root).and_then(|file| file.metadata()) else {
-        return;
+    let uid = rustix::process::getuid().as_raw();
+    let private = |path: &Path| {
+        path.symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && m.uid() == uid && m.mode() & 0o022 == 0)
     };
-    let uid = uid.uid();
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(root.join(format!("ai-tmux.{uid}.lock")));
-    let Ok(lock) = lock else {
-        return;
-    };
-    // Another process sweeping now does this process's sweep too.
-    if lock.try_lock().is_err() {
-        return;
-    }
-    // `ps` must see this process, or a process it cannot see would count as
-    // ended. A test process in another PID namespace sharing /tmp is not
-    // supported.
-    let alive = |pid: &str| {
-        Command::new("ps")
-            .args(["-p", pid])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|status| status.code())
-    };
-    if !matches!(alive(&std::process::id().to_string()), Ok(Some(0))) {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    let owned = |path: &Path, kind: fn(&std::fs::FileType) -> bool| {
-        std::fs::symlink_metadata(path)
-            .is_ok_and(|metadata| kind(&metadata.file_type()) && metadata.uid() == uid)
-    };
+    let Ok(entries) = root.read_dir() else { return };
+    let deadline = Instant::now() + Duration::from_secs(3);
     for entry in entries.flatten() {
-        let tmpdir = entry.path();
-        let sockets = tmpdir.join(format!("tmux-{uid}"));
-        let ours = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with(TMPDIR_PREFIX))
-            && owned(&tmpdir, std::fs::FileType::is_dir)
-            && owned(&sockets, std::fs::FileType::is_dir);
-        let Some(entries) = ours.then(|| std::fs::read_dir(&sockets).ok()).flatten() else {
-            continue;
-        };
-        let names: Option<Vec<String>> = entries
-            .map(|socket| {
-                let socket = socket.ok()?;
-                let name = socket.file_name().into_string().ok()?;
-                let (pid, n) = name.strip_prefix(SOCKET_PREFIX)?.split_once('-')?;
-                let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-                // A hard link could name another server's socket.
-                let single = std::fs::symlink_metadata(socket.path())
-                    .is_ok_and(|metadata| metadata.nlink() == 1);
-                (digits(pid)
-                    && digits(n)
-                    && single
-                    && owned(&socket.path(), FileTypeExt::is_socket))
-                .then_some(name)
-            })
-            .collect();
-        let ended = |name: &String| {
-            let pid = &name[SOCKET_PREFIX.len()..name.rfind('-').unwrap_or(name.len())];
-            // `ps -p` exits with 1 when no process has that number, whoever
-            // owns it; any other result keeps the directory.
-            matches!(alive(pid), Ok(Some(1)))
-        };
-        let Some(names) = names.filter(|names| !names.is_empty() && names.iter().all(ended)) else {
-            continue;
-        };
-        for name in &names {
-            stop(&tmpdir, name);
+        if Instant::now() >= deadline {
+            break;
         }
-        // A server that did not stop, as when tmux cannot be run, keeps its
-        // directory for a later sweep.
-        let named = Command::new("ps")
-            .args(["-axo", "args="])
-            .output()
-            .map(|output| {
-                String::from_utf8_lossy(&output.stdout).lines().any(|line| {
-                    let words: Vec<&str> = line.split_whitespace().collect();
-                    names
-                        .iter()
-                        .any(|name| words.windows(2).any(|pair| pair == ["-L", name.as_str()]))
-                })
-            });
-        if matches!(named, Ok(false)) {
-            let _ = std::fs::remove_dir_all(&tmpdir);
+        let dir = entry.path();
+        if !entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(TMPDIR_PREFIX.as_bytes())
+            || !private(&dir)
+        {
+            continue;
+        }
+        // Lock the fixture directory itself. Concurrent sweepers never need
+        // to create or open a shared lock file in the system temporary directory.
+        let Ok(lock) = std::fs::File::open(&dir) else {
+            continue;
+        };
+        if lock.try_lock().is_err() {
+            continue;
+        }
+        let sockets = dir.join(format!("tmux-{uid}"));
+        if !private(&sockets) {
+            continue;
+        }
+        if let Some(path) = stale_socket(&sockets, uid)
+            && stop_stale(&dir, &path, deadline).unwrap_or(false)
+        {
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
+}
+
+/// Each fixture owns one socket. The ordinary-shell tests also keep
+/// regular files beside it. No links, other sockets or special files qualify.
+fn stale_socket(directory: &Path, uid: u32) -> Option<PathBuf> {
+    let mut socket = None;
+    for entry in directory.read_dir().ok()? {
+        let path = entry.ok()?.path();
+        let info = path.symlink_metadata().ok()?;
+        if info.uid() != uid || info.nlink() != 1 {
+            return None;
+        }
+        if info.is_file() {
+            continue;
+        }
+        if !info.file_type().is_socket() || socket.is_some() {
+            return None;
+        }
+        let (pid, serial) = path
+            .file_name()?
+            .to_str()?
+            .strip_prefix(SOCKET_PREFIX)?
+            .split_once('-')?;
+        if ![pid, serial]
+            .iter()
+            .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return None;
+        }
+        let pid = rustix::process::Pid::from_raw(pid.parse().ok()?)?;
+        if rustix::process::test_kill_process(pid) != Err(rustix::io::Errno::SRCH) {
+            return None;
+        }
+        socket = Some(path);
+    }
+    socket
+}
+
+fn socket_closed(path: &Path) -> io::Result<bool> {
+    use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, connect, socket};
+    let probe = socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
+    rustix::fs::fcntl_setfl(&probe, rustix::fs::OFlags::NONBLOCK)?;
+    Ok(matches!(
+        connect(&probe, &SocketAddrUnix::new(path)?),
+        Err(rustix::io::Errno::CONNREFUSED | rustix::io::Errno::NOENT)
+    ))
+}
+
+/// The old server may be suspended or speak a different protocol. Keep
+/// the directory unless its listener is closed and any identified server
+/// has exited. Bound this attempt as well as the whole first-start sweep.
+fn stop_stale(dir: &Path, path: &Path, budget: Instant) -> io::Result<bool> {
+    if socket_closed(path)? {
+        return Ok(true);
+    }
+    let deadline = budget.min(Instant::now() + Duration::from_secs(1));
+    let mut client = Command::new("tmux")
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .env("TMUX_TMPDIR", dir)
+        .arg("-S")
+        .arg(path)
+        .args([
+            "-N",
+            "-f",
+            "/dev/null",
+            "--",
+            "display-message",
+            "-p",
+            "#{pid}",
+            ";",
+            "kill-server",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    loop {
+        if let Some(status) = client.try_wait()? {
+            if !status.success() {
+                return Ok(false);
+            }
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = client.kill();
+            client.wait()?;
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut output = String::new();
+    client
+        .stdout
+        .take()
+        .expect("piped stdout")
+        .read_to_string(&mut output)?;
+    let Some(pid) = output
+        .trim()
+        .parse::<i32>()
+        .ok()
+        .filter(|pid| *pid > 0)
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return Ok(false);
+    };
+    while rustix::process::test_kill_process(pid) != Err(rustix::io::Errno::SRCH) {
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    socket_closed(path)
 }
 
 /// Returns those of `pids` that are still running a tmux command on the
@@ -788,6 +838,9 @@ mod tests {
             panic!("the process started no server");
         };
         let (pid, tmpdir) = started.split_once(' ').unwrap();
+        // Only the interrupted child can remove its directory during the check.
+        let sweep_lock = std::fs::File::open(tmpdir).unwrap();
+        sweep_lock.lock().unwrap();
         Command::new("kill")
             .args(["-INT", &process.id().to_string()])
             .status()
@@ -963,6 +1016,7 @@ mod tests {
         ended.wait().unwrap();
         let tmpdir = tempfile::Builder::new()
             .prefix(TMPDIR_PREFIX)
+            .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir_in(root.path())
             .unwrap()
             .keep();
@@ -971,11 +1025,15 @@ mod tests {
         let pid = run(&tmpdir, &name, &["display-message", "-p", "#{pid}"]).unwrap();
         let live = tempfile::Builder::new()
             .prefix(TMPDIR_PREFIX)
+            .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir_in(root.path())
             .unwrap();
         let live_name = format!("{SOCKET_PREFIX}{}-999999", std::process::id());
         output(command(live.path(), &live_name), &START).unwrap();
 
+        // Ordinary-shell startup keeps its viewer lock next to the socket.
+        let sockets = tmpdir.join(format!("tmux-{}", rustix::process::getuid().as_raw()));
+        std::fs::write(sockets.join(format!("{name}.viewer-lock")), "").unwrap();
         remove_stale(root.path());
 
         let kept = run(live.path(), &live_name, &["has-session"]).is_ok();

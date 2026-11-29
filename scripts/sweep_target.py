@@ -51,9 +51,6 @@ SLOW = re.compile(r"^test (.+) has been running for over 60 seconds$")
 ENDED = re.compile(r"^test (.+?)(?: - (?:should panic|compile fail|compile))? \.\.\. ")
 # Test arguments that change that output, which turn the timeout off.
 OTHER_OUTPUT = {"-q", "--quiet", "--format", "--nocapture", "--no-capture"}
-# What it prints as each test program begins: none of the previous
-# program's tests is still running.
-BEGUN = re.compile(r"^running \d+ tests?(?: \(shuffle seed: \d+\))?$")
 
 
 def unit_hashes(message):
@@ -179,19 +176,41 @@ def remove(path):
         path.unlink()
 
 
+def test_children(process):
+    """PIDs directly launched by Cargo, so a finished binary cannot time out
+    a later one. A nested libtest header is not a cargo target boundary."""
+    result = subprocess.run(
+        ["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, check=True
+    )
+    parent = str(process.pid)
+    return {pid for pid, ppid in map(str.split, result.stdout.splitlines()) if ppid == parent}
+
+
 def stop_late(process, slow, lock):
-    """Stop the tests, with every process in their group, once a test has
-    run longer than TEST_TIMEOUT."""
+    """Stop the group on timeout or if Cargo dies and leaves a test behind."""
     while process.poll() is None:
         with lock:
             now = time.monotonic()
-            late = [name for name, since in slow.items() if now - since > TEST_TIMEOUT - 60]
+            overdue = [name for name, (since, _) in slow.items() if now - since > TEST_TIMEOUT - 60]
+            late = []
+            if overdue:
+                current = test_children(process)
+                for name in overdue:
+                    if slow[name][1] & current:
+                        late.append(name)
+                    else:
+                        del slow[name]
         if late:
-            names = ", ".join(late)
-            print(f"Stopping the tests: {names} ran over {TEST_TIMEOUT} s.", file=sys.stderr, flush=True)
+            try:
+                print(f"Stopping the tests: {', '.join(late)} ran over {TEST_TIMEOUT} s.",
+                      file=sys.stderr, flush=True)
+            except OSError:
+                pass
             stop_group(process, signal.SIGTERM)
             return
         time.sleep(1)
+    if process.returncode < 0:
+        stop_group(process, signal.SIGTERM)
 
 
 def stop_group(process, first):
@@ -216,44 +235,57 @@ def stop_group(process, first):
 def run(command, hashes, tests=False):
     """Run one cargo step, showing its output, and note what it built.
     Tests run in a process group of their own, which a late test stops."""
-    slow, lock = {}, threading.Lock()
     if not tests:
-        return note(subprocess.Popen(command, stdout=subprocess.PIPE, text=True), hashes, slow, lock)
-    # Tests outside the script's session would outlive it, so the signals
-    # that end it stop them first. The handlers are in place before the
-    # tests start; blocking the signals instead would block them in cargo.
-    for number in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(number, signal.default_int_handler)
+        return note(subprocess.Popen(command, stdout=subprocess.PIPE, text=True), hashes)
+
+    slow, lock = {}, threading.Lock()
+    nocapture = os.environ.get("RUST_TEST_NOCAPTURE", "0") != "0"
+    timed = not nocapture and not OTHER_OUTPUT.intersection(a.split("=")[0] for a in command)
     process = None
+    interrupted = False
+
+    def cancel(number, frame):
+        nonlocal interrupted
+        interrupted = True
+        if process is not None:
+            raise KeyboardInterrupt
+
+    def track(line):
+        if match := SLOW.fullmatch(line.rstrip("\n")):
+            pids = test_children(process)
+            with lock:
+                slow[match.group(1)] = (time.monotonic(), pids)
+        elif match := ENDED.match(line):
+            with lock:
+                slow.pop(match.group(1), None)
+
+    previous = {}
     try:
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            previous[number] = signal.signal(number, cancel)
         process = subprocess.Popen(
             command, stdout=subprocess.PIPE, text=True, start_new_session=True
         )
+        if interrupted:
+            raise KeyboardInterrupt
         watchdog = threading.Thread(target=stop_late, args=(process, slow, lock), daemon=True)
-        nocapture = os.environ.get("RUST_TEST_NOCAPTURE", "0") != "0"
-        if not nocapture and not OTHER_OUTPUT.intersection(a.split("=")[0] for a in command):
-            watchdog.start()
-        code = note(process, hashes, slow, lock)
-        # A stopping watchdog finishes before the script can end.
-        if watchdog.is_alive():
-            watchdog.join()
+        watchdog.start()
+        code = note(process, hashes, track if timed else None)
+        watchdog.join()
         return code
     except BaseException:
-        # Whatever ends the script, such as an interrupt or a closed output.
         if process is not None:
             stop_group(process, signal.SIGTERM)
         raise
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
 
 
-def note(process, hashes, slow, lock):
+def note(process, hashes, track=None):
     for line in process.stdout:
-        with lock:
-            if match := SLOW.match(line.rstrip("\n")):
-                slow[match.group(1)] = time.monotonic()
-            elif match := ENDED.match(line):
-                slow.pop(match.group(1), None)
-            elif BEGUN.match(line.rstrip("\n")):
-                slow.clear()
+        if track is not None:
+            track(line)
         try:
             message = json.loads(line)
         except ValueError:
