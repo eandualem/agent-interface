@@ -135,7 +135,7 @@ small or too large, such as a 4K display under WSL.
 **Themes.** Settings › Appearance shows Dark and Light, twelve popular themes
 (Dracula, One Dark, Tokyo Night, Catppuccin, Nord, Gruvbox, Solarized, GitHub
 and One Light) and your own. Click one to use it everywhere at once.
-**Customize…** copies the theme in use into a JSON file of your own and opens
+**Customize…** copies the chosen theme into a JSON file of your own and opens
 it in the editor, where you can change any colour, the interface and terminal
 fonts, type sizes and spacing; Command-S (Control-S on Linux) saves and
 applies it, and a mistake is marked on its line. When VS Code is installed,
