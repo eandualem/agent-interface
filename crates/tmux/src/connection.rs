@@ -68,6 +68,9 @@ pub fn connect_reopened(
     connect_selected(socket, session, Some(window), true)
 }
 
+const WINDOW_FORMAT: &str =
+    "#{pid}/#{session_created}/#{session_id} #{window_id} #{window_index} #{q:window_name}";
+
 /// List the current windows of the session that listed `window`, rejecting a
 /// replaced server or session. Call on a worker: the query is bounded to three
 /// seconds.
@@ -79,13 +82,7 @@ pub fn session_windows(socket: &Path, window: &SessionWindow) -> io::Result<Vec<
         .filter(|id| id.starts_with('$'))
         .ok_or_else(|| io::Error::other("invalid session identity"))?;
     let mut query = command(socket)?;
-    query.args([
-        "list-windows",
-        "-t",
-        identity,
-        "-F",
-        "#{pid}/#{session_created}/#{session_id} #{window_id} #{window_index} #{q:window_name}",
-    ]);
+    query.args(["list-windows", "-t", identity, "-F", WINDOW_FORMAT]);
     let result = crate::discovery::capture(query, Duration::from_secs(3))?;
     if !result.status.success() {
         return Err(io::Error::other("Window list unavailable"));
@@ -110,15 +107,29 @@ fn connect_selected(
     // Resolve the literal name by listing first, then target its numeric ID.
     let resolved = crate::discovery::read_attachment_policy(socket, session)
         .map_err(|_| io::Error::other("Session unavailable"))?;
-    let target = format!("${}:", resolved.session_id);
+    let identity = format!("${}", resolved.session_id);
+    let target = format!("{identity}:");
     let mut query = command(socket)?;
     query.args(["display-message", "-p", "-t", &target,
         "#{pid}/#{session_created}/#{session_id} #{session_id} #{default-size} #{pane_id} #{window_id} #{window_layout} #{window_visible_layout} #{window_raw_flags}"]);
-    let result = crate::discovery::capture(query, Duration::from_secs(3))?;
+    query.args([";", "list-windows", "-t", &identity, "-F", WINDOW_FORMAT]);
+    let limit = crate::discovery::CAPTURE_LIMIT;
+    let result = crate::discovery::capture_limited(query, Duration::from_secs(3), 2 * limit)?;
     if !result.status.success() {
         return Err(io::Error::other("Session unavailable"));
     }
-    let text = std::str::from_utf8(&result.stdout)
+    // Only the first record is layout metadata. Window names in the remaining
+    // bytes keep their tmux escaping, including quoted newlines.
+    let end = result
+        .stdout
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .ok_or_else(|| io::Error::other("missing window list"))?;
+    let (metadata, window_rows) = result.stdout.split_at(end + 1);
+    if metadata.len() > limit || window_rows.len() > limit || window_rows.is_empty() {
+        return Err(io::Error::other("Window list unavailable"));
+    }
+    let text = std::str::from_utf8(metadata)
         .map_err(io::Error::other)?
         .trim();
     let (source, text) = text
@@ -138,13 +149,9 @@ fn connect_selected(
         }
     }
     let mut fields = text.splitn(4, ' ');
-    let identity = fields
-        .next()
-        .filter(|id| {
-            id.strip_prefix('$')
-                .is_some_and(|n| n.parse::<u32>().is_ok())
-        })
-        .ok_or_else(|| io::Error::other("invalid session identity"))?;
+    if fields.next() != Some(identity.as_str()) {
+        return Err(io::Error::other("invalid session identity"));
+    }
     let default_size = fields
         .next()
         .and_then(|s| s.split_once('x'))
@@ -160,19 +167,7 @@ fn connect_selected(
     let mut layout =
         layout::parse(format!("%layout-change {}", fields.next().unwrap_or("")).as_bytes())
             .map_err(io::Error::other)?;
-    let mut query = command(socket)?;
-    query.args([
-        "list-windows",
-        "-t",
-        identity,
-        "-F",
-        "#{pid}/#{session_created}/#{session_id} #{window_id} #{window_index} #{q:window_name}",
-    ]);
-    let result = crate::discovery::capture(query, Duration::from_secs(3))?;
-    if !result.status.success() {
-        return Err(io::Error::other("Window list unavailable"));
-    }
-    let windows = parse_windows(&result.stdout, source)?;
+    let windows = parse_windows(window_rows, source)?;
     if let Some(selected) = selected {
         if !windows.iter().any(|window| window.id == selected.id) {
             return Err(io::Error::other("Window no longer belongs to this session"));
@@ -213,7 +208,7 @@ fn connect_selected(
             "-f",
             "no-output,ignore-size,new-layouts",
             "-t",
-            identity,
+            &identity,
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -239,7 +234,7 @@ fn connect_selected(
         layout,
         input,
         windows,
-        session: identity[1..].parse().map_err(io::Error::other)?,
+        session: resolved.session_id,
     })
 }
 

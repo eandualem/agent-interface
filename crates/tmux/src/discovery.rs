@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 const TIMEOUT: Duration = Duration::from_secs(3);
-const CAPTURE_LIMIT: usize = 1024 * 1024;
+pub(crate) const CAPTURE_LIMIT: usize = 1024 * 1024;
 
 /// List attachable session names without starting a server or attaching a client.
 /// `socket` must be an absolute path selected by the caller. Helper sessions

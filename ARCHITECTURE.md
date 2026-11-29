@@ -144,6 +144,10 @@ how it ended. An ordinary
 shell that cannot be reached is started once through the same guarded creation
 path as Open terminal, which refuses when the owning server cannot be verified.
 
+Before attaching, one tmux client reads the selected session’s layout and window
+list together. The app checks the server and session identity on the returned
+window records and verifies the new control client after attachment.
+
 On connection or recovery, the worker captures the pane's current state and
 only the history its local scrollback retains, then continues with subsequent
 output. Capture and restore segments share immutable hyperlink strings, avoiding
