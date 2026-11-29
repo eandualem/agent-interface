@@ -469,11 +469,7 @@ the service's `instance_id` with the entry just read. The instance changes at
 every service start, so later checks on the same connection compare only the
 profile and the machine; the machine ID fills the identity's installation and
 lifecycle fields used in profile-scoped view keys. A saved workspace binds by
-profile ID. A create checkpoint records the profile and machine IDs. A version-1
-create checkpoint, saved by earlier builds, is still read, so a create left
-unconfirmed there can be sent again under its original request ID. One holding
-a pending observation, which only the service the app no longer uses wrote, can
-only be forgotten. The shell reply names
+profile ID. A create checkpoint records the profile and machine IDs. The shell reply names
 the profile and the service's run, so the profile alone is compared there.
 `Connection::roster` reads the agents endpoint on that same binding. A failed
 refresh must not present an old agent state as current. The core does not
@@ -2152,8 +2148,14 @@ Create request checkpoints use a private consumer format, version 2, separate
 from the provider protocol. They keep the exact generated request bytes and the
 first result: the new profile's identity, or a refusal code. Restoring validates
 the original request and saved result without discovery, new IDs or command
-execution. A record saved in another format reads as invalid and can be
-forgotten. Provider diagnostic prose is discarded. A restored record supplies
+execution. Version 1, written by earlier builds, is still read when it is
+byte for byte what such a build wrote and holds what version 2 can: no result,
+a success with one machine ID, or a refusal. A create left unconfirmed there
+can be sent again under its original request ID, and the next save writes
+version 2. The comparison relies on `serde_json`'s `preserve_order`, which the
+roster declares, because those builds wrote keys in insertion order. Any other
+record, including a version-1 one with a pending observation, which only the
+service the app no longer uses wrote, reads as invalid and can be forgotten. Provider diagnostic prose is discarded. A restored record supplies
 expectations only; durable storage and verification of the original operator
 context are required before a restored request may execute.
 

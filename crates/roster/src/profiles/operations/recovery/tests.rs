@@ -209,3 +209,24 @@ fn version_1_checkpoints_are_not_normalized() {
         assert!(Prepared::restore(&bytes(&invalid)).is_err());
     }
 }
+
+#[test]
+fn version_1_checkpoints_are_read_in_the_earlier_builds_key_order() {
+    let request = r#"{\"schema_version\":1,\"request_id\":\"operation-create-a\",\"action\":\"create\",\"display_name\":\"Work\",\"baseline_version\":\"core-v1\""#;
+    let copy = r#",\"git_identity\":\"copy\""#;
+    let made = r#"{"schema_version":1,"request_id":"operation-create-a","action":"create","profile_id":"p","installation_id":"m","lifecycle_id":"m","status":"succeeded","error":null}"#;
+    let refused = r#"{"schema_version":1,"request_id":"operation-create-a","action":"create","profile_id":null,"installation_id":null,"lifecycle_id":null,"status":"failed","error":{"code":"refused","message":"Operation failed."}}"#;
+    for (git, observation, status) in [
+        ("", "null", None),
+        (copy, "null", None),
+        ("", made, Some(Status::Succeeded)),
+        ("", refused, Some(Status::Failed)),
+    ] {
+        let saved = format!(
+            r#"{{"checkpoint_version":1,"request":"{request}{git}}}","observation":{observation}}}"#
+        );
+        let prepared = Prepared::restore(saved.as_bytes()).unwrap();
+        assert_eq!(prepared.copies_git_identity(), !git.is_empty());
+        assert_eq!(prepared.terminal().map(|receipt| receipt.status), status);
+    }
+}
