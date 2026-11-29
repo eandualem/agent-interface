@@ -144,6 +144,15 @@ how it ended. An ordinary
 shell that cannot be reached is started once through the same guarded creation
 path as Open terminal, which refuses when the owning server cannot be verified.
 
+On macOS the desktop process raises the standard 256 open-file soft limit to
+at most 1,024, within its inherited hard limit. Each retained local terminal
+client needs two pipes even while hidden. Other starting limits are preserved.
+
+Before attaching, the app reads the selected session’s layout and then its
+window list in separate tmux queries, so output from a user's hooks cannot mix
+into the window records. It checks the server and session identity on both
+replies and verifies the new control client after attachment.
+
 On connection or recovery, the worker captures the pane's current state and
 only the history its local scrollback retains, then continues with subsequent
 output. Capture and restore segments share immutable hyperlink strings, avoiding

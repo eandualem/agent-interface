@@ -307,9 +307,16 @@ impl Browser {
     }
 
     pub(super) fn pane_owner(&self, pane: &str) -> Option<Owner> {
-        self.pane_connection(pane).ok().map(|connection| {
-            connection.map_or(Owner::Standalone, |c| Owner::Bound(c.connection_key()))
-        })
+        let space = self.layout.as_ref()?.model().workspace_for_pane(pane)?;
+        self.workspace_owner(space)
+    }
+
+    fn workspace_owner(&self, space: &Workspace) -> Option<Owner> {
+        match self.workspace_profiles.route(space) {
+            Route::Standalone => Some(Owner::Standalone),
+            Route::Bound(connection) => Some(Owner::Bound(connection.connection_key())),
+            Route::Unavailable => None,
+        }
     }
 
     pub(super) fn workspace_agents(&self, space: &Workspace) -> Option<&agent_status::LiveAgents> {
@@ -474,29 +481,32 @@ impl Browser {
     }
 
     pub(super) fn retire_profile_panes(&mut self) {
-        let owners: HashMap<_, _> = self
+        let mut owners = HashMap::new();
+        let mut changed = Vec::new();
+        let mut binding_changed = false;
+        for space in self
             .layout
             .iter()
             .flat_map(|layout| &layout.model().workspaces)
-            .flat_map(|space| &space.tabs)
-            .flat_map(|tab| tab.tree.leaves())
-            .filter_map(|leaf| {
-                self.pane_owner(&leaf.id)
-                    .map(|owner| (leaf.id.clone(), owner))
-            })
-            .collect();
-        let changed: Vec<_> = self
-            .pane_owners
-            .iter()
-            .filter(|(id, owner)| {
-                owners.get(*id) != Some(*owner)
-                    && self
-                        .layout
+        {
+            let owner = self.workspace_owner(space);
+            for leaf in space.tabs.iter().flat_map(|tab| tab.tree.leaves()) {
+                if self
+                    .pane_owners
+                    .get(&leaf.id)
+                    .is_some_and(|old| Some(old) != owner.as_ref())
+                {
+                    changed.push(leaf.id.clone());
+                    binding_changed |= self
+                        .binding_report
                         .as_ref()
-                        .is_some_and(|layout| layout.model().workspace_for_pane(id).is_some())
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
+                        .is_some_and(|(id, _)| id == &space.id);
+                }
+                if let Some(owner) = &owner {
+                    owners.insert(leaf.id.clone(), owner.clone());
+                }
+            }
+        }
         for id in &changed {
             self.invalidate_profile_pane(id);
         }
@@ -514,16 +524,7 @@ impl Browser {
             // The shells that a workspace just given a profile left running.
             let report = self
                 .binding_report
-                .take_if(|(workspace, _)| {
-                    changed.iter().any(|id| {
-                        self.layout.as_ref().is_some_and(|layout| {
-                            layout
-                                .model()
-                                .workspace_for_pane(id)
-                                .is_some_and(|space| &space.id == workspace)
-                        })
-                    })
-                })
+                .take_if(|_| binding_changed)
                 .map(|(_, report)| report);
             self.save_notice = Some(match report {
                 Some(report) => format!("{closed} {report}"),

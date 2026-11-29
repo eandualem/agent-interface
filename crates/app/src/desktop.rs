@@ -99,6 +99,20 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
     let preferences = settings::load();
     preferences.apply();
     let mut logging = crate::diagnostics::start(preferences.logging);
+    #[cfg(target_os = "macos")]
+    {
+        use rustix::process::{Resource, getrlimit, setrlimit};
+
+        // Launch Services commonly starts a desktop app with 256 descriptors.
+        // Each retained tmux client keeps two pipes, even when its tab is hidden.
+        let mut files = getrlimit(Resource::Nofile);
+        if files.current == Some(256) {
+            files.current = Some(files.maximum.unwrap_or(1024).min(1024));
+            if let Err(error) = setrlimit(Resource::Nofile, files) {
+                tracing::warn!(%error, "Could not raise the desktop file descriptor limit");
+            }
+        }
+    }
     let failure = Rc::new(RefCell::new(None));
     let opened = Rc::clone(&failure);
     gpui::Application::with_platform(zoom::platform())
