@@ -143,7 +143,9 @@ impl Prepared {
             field("display_name")?,
             field("baseline_version")?,
         );
-        if !super::valid_id(baseline) {
+        // The earlier app always asked for `core-v1`, which `profiles create`
+        // still makes, and refused a request over the response limit.
+        if baseline != "core-v1" || request.len() > crate::RESPONSE_LIMIT {
             return Err(Error::Invalid);
         }
         let mut prepared = match body.get("git_identity").map(Value::as_str) {

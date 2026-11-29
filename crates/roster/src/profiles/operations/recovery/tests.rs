@@ -107,7 +107,7 @@ fn boundary_sized_requests_remain_restorable() {
 fn v1(copy: bool, observation: Value) -> Value {
     let mut request = json!({
         "schema_version": 1, "request_id": "operation-create-a", "action": "create",
-        "display_name": "Work", "baseline_version": "baseline-example-v1",
+        "display_name": "Work", "baseline_version": "core-v1",
     });
     if copy {
         request["git_identity"] = json!("copy");
@@ -171,7 +171,8 @@ fn version_1_checkpoints_are_not_normalized() {
     for request in [
         format!(" {request}"),
         request.replace("\"action\":\"create\"", "\"action\":\"stop\""),
-        request.replace(",\"baseline_version\":\"baseline-example-v1\"", ""),
+        request.replace(",\"baseline_version\":\"core-v1\"", ""),
+        request.replace("core-v1", "core-v2"),
         request.replace('{', "{\"extra\":true,"),
     ] {
         let mut invalid = original.clone();

@@ -321,7 +321,7 @@ fn a_create_saved_by_an_earlier_build_is_sent_again_under_its_original_id() {
     let fixture = Fixture::new("");
     let key = Controller::key("request-a");
     let request = serde_json::json!({"schema_version": 1, "request_id": "request-a",
-        "action": "create", "display_name": "Example", "baseline_version": "baseline-v1"});
+        "action": "create", "display_name": "Example", "baseline_version": "core-v1"});
     // In the order the earlier build wrote it, which the app keeps.
     let state = serde_json::json!({"checkpoint_version": 1,
         "request": request.to_string(), "observation": null});
