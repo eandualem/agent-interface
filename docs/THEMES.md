@@ -54,7 +54,7 @@ group and token names below:
   and the editor can locate the mistake, it marks that line.
 - The Appearance picker leaves out a file that cannot be read as a theme,
   without a message. Fix such a file in a text editor, close and reopen
-  Settings, and choose the theme again.
+  Settings, then choose the theme in Appearance.
 - If the chosen theme cannot be read when the app starts, for example because
   its file was changed or removed, Dark is used instead and Appearance says
   why.
@@ -96,7 +96,7 @@ token names and their built-in values, and most entries have a comment saying
 where the token is used. Its `font.mono_linux` and `font.terminal_size` are
 built-in settings that a theme file cannot override.
 
-## Colours (`color`)
+### Colours (`color`)
 
 | Token | Role |
 | --- | --- |
@@ -120,7 +120,7 @@ built-in settings that a theme file cannot override.
 | `mark_from`, `mark_to`, `mark_edge`, `mark_glyph`, `mark_eye`, `mark_glow` | The app mark in the opening scene: its tile's gradient and hairline, the closed eye and mouth, the open eyes and the cursor eye's glow. The same in both themes, like the icon |
 | `pane_dim` | Opacity of unfocused panes' content |
 
-## Terminal colours (`terminal`)
+### Terminal colours (`terminal`)
 
 The default `text`, `background` and `cursor` colours, the selection's
 background and text (`selection`, `selection_text`) and the 16 ANSI colours in
@@ -131,7 +131,7 @@ background, cursor and selection colours, and Light is Tomorrow, darkened so
 the default text and the red, green, yellow, blue, magenta and cyan colours
 (normal and bright) reach at least 4.5:1 against that background.
 
-## Fonts and type (`font`, `text`)
+### Fonts and type (`font`, `text`)
 
 `font`: `ui` (the interface font) and `mono` (keys, numbers and terminals,
 on every system). Each `text` style is a `size` and a `weight`:
@@ -150,7 +150,7 @@ on every system). Each `text` style is a `size` and a `weight`:
 | `card_title`, `step_key`, `step_mark` | A plan's title on its card; the status label above each step in an opened plan, such as DONE, NOW or NEXT; the `!` in a waiting step's mark |
 | `scene_title`, `scene_line` | The app's name and the line beneath it in the opening scene, then every first-run screen's title and line |
 
-## Spacing, radii and sizes (`space`, `radius`, `size`)
+### Spacing, radii and sizes (`space`, `radius`, `size`)
 
 - `space`: named by value in pixels: `s2`, `s4`, `s6`, `s8`, `s10`, `s12`,
   `s14`, `s16`, `s18`, `s20`, `s24` and `s28`.
@@ -161,7 +161,7 @@ on every system). Each `text` style is a `size` and a `weight`:
   `row`, `pane_header`, `status_row`, `slot`, `keycap`, `hairline` and the
   Settings window.
 
-## Timing (`motion`)
+### Timing (`motion`)
 
 Milliseconds, each 1 or more: `spinner_ms` is one turn of the working-agent
 arc; the `scene_*`, `step_ms` and `reveal_ms` values time the first-run
