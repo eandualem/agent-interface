@@ -26,7 +26,7 @@ edge = "#232529"            # unfocused pane border
 text = "#e7e8eb"            # body and selected text
 text_2 = "#c4c7cd"          # unselected rows, pane titles
 muted = "#8c9099"           # labels, meta, inactive icons
-faint = "#5c6069"           # quiet shapes; disabled items, placeholder text, Interactions gap labels
+faint = "#5c6069"           # quiet shapes, Team's tree guides; disabled items, placeholder text, Interactions gap labels; HTML document colour mapping
 accent = "#e8a85f"          # selection, working, focus
 accent_text = "#e8a85f"     # accent used as text
 on_accent = "#1d1206"       # text on an accent fill
@@ -92,7 +92,7 @@ mark_glow = "#e8a85f8c"
 pane_dim = 0.8
 
 # Terminal defaults per theme: text, background, cursor, selection and the 16 ANSI colours.
-# Dark keeps Ghostty's defaults; light is Tomorrow, darkened to pass 4.5:1.
+# Dark's 16 ANSI colours are Ghostty's defaults; light is Tomorrow, darkened to pass 4.5:1.
 [terminal.dark]
 text = "#ffffff"
 background = "#18191d"
@@ -177,7 +177,7 @@ weight = 500
 size = 14.0
 weight = 600
 
-[text.step_key]             # DONE, NOW, WAITS atop a step in an opened plan
+[text.step_key]             # the status label above each step in an opened plan
 size = 10.5
 weight = 600
 

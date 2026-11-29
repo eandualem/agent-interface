@@ -8,8 +8,8 @@ covers choosing a theme in Settings.
 ## Where themes live
 
 Your themes are files in `~/.config/agent-interface/themes/`, or
-`$XDG_CONFIG_HOME/agent-interface/themes/` when that variable is set: the
-`themes` folder beside the settings file. Settings › Appearance ›
+`$XDG_CONFIG_HOME/agent-interface/themes/` when that variable is set and not
+empty: the `themes` folder beside the settings file. Settings › Appearance ›
 **Customize…** copies the theme in use into a new file there and opens it in
 the editor; the import buttons make one from a VS Code colour theme:
 **Import "…" from VS Code** for the theme you use there, or
@@ -49,10 +49,12 @@ group and token names below:
 - The terminal text size and the interface size stay in Settings, so
   `font.terminal_size` is not a theme setting; `font.mono` applies on every
   system.
-- The editor marks an unknown or malformed token on its line and column,
-  and does not save a theme with a mistake: the theme in use stays as it was.
+- The app's editor does not save a theme with a mistake, such as an unknown
+  or malformed token, and the theme in use stays as it was. When a save fails
+  and the editor can locate the mistake, it marks that line.
 - The Appearance picker leaves out a file that cannot be read as a theme,
-  without a message; open it in the editor to see the mistake.
+  without a message, and **Edit JSON** opens only the theme in use. Fix a new
+  file with a mistake in another text editor, then close and reopen Settings.
 - If the chosen theme cannot be read when the app starts, for example because
   its file was changed or removed, Dark is used instead and Appearance says
   why.
@@ -87,8 +89,10 @@ grey. Their sources and MIT licences are listed in
 ## Tokens
 
 The tables below cover the tokens most themes change. The app's
-[`tokens.toml`](../crates/app/assets/design/tokens.toml) lists every token a
-theme can set, with its default value and a comment saying where it is used.
+[`tokens.toml`](../crates/app/assets/design/tokens.toml) is the reference for
+token names and their built-in values, and most entries have a comment saying
+where the token is used. Its `font.mono_linux` and `font.terminal_size` are
+built-in settings that a theme file cannot override.
 
 ## Colours (`color`)
 
@@ -104,7 +108,7 @@ theme can set, with its default value and a comment saying where it is used.
 | `edge` | Unfocused pane border |
 | `text`, `text_2` | Body and selected text; unselected rows and pane titles |
 | `muted` | Labels, meta, inactive icons |
-| `faint` | Quiet shapes (idle ring, thumbnails, chevrons); disabled buttons and menu items, placeholder text in empty fields, and gap labels in Interactions |
+| `faint` | Quiet shapes (idle ring, thumbnails, chevrons, the ├ and └ guides under a coordinator in Team); disabled buttons and menu items, placeholder text in empty fields, and gap labels in Interactions; one of the neutral shades an HTML Document's own colours are mapped onto |
 | `accent`, `accent_text`, `on_accent`, `accent_soft` | Selection, working and focus; as text; text on an accent fill; tint fills |
 | `focus`, `focus_halo` | Focused pane border and focus rings; glow around the focused pane |
 | `attention`, `attention_text`, `on_attention`, `attention_soft` | Needs you, destructive actions, errors |
@@ -120,7 +124,8 @@ The default `text`, `background` and `cursor` colours, the selection's
 background and text (`selection`, `selection_text`) and the 16 ANSI colours in
 `palette`.
 The built-in light terminal and native readers share a warm off-white
-background; Dark keeps Ghostty's defaults, and Light is Tomorrow, darkened so
+background. Dark's 16 ANSI colours are Ghostty's defaults, with the app's own
+background and cursor, and Light is Tomorrow, darkened so
 the default text and the red, green, yellow, blue, magenta and cyan colours
 (normal and bright) reach at least 4.5:1 against that background.
 
@@ -140,7 +145,7 @@ on every system). Each `text` style is a `size` and a `weight`:
 | `key` | Keycaps and numbers, in `mono` |
 | `empty_title`, `body` | Empty and error states; explanatory text |
 | `figure` | The headline number in a view |
-| `card_title`, `step_key`, `step_mark` | A plan's title on its card; DONE, NOW or WAITS atop a step in an opened plan; the `!` in a waiting step's mark |
+| `card_title`, `step_key`, `step_mark` | A plan's title on its card; the status label above each step in an opened plan, such as DONE, NOW or NEXT; the `!` in a waiting step's mark |
 | `scene_title`, `scene_line` | The app's name and the line beneath it in the opening scene, then every first-run screen's title and line |
 
 ## Spacing, radii and sizes (`space`, `radius`, `size`)
