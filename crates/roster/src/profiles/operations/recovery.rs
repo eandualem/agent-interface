@@ -193,7 +193,9 @@ impl Prepared {
         Ok(prepared)
     }
 
-    /// Encode as the earlier build did, to compare with what it saved.
+    /// Encode as the earlier build did, to compare with what it saved. That
+    /// build wrote keys in insertion order, so this needs `serde_json`'s
+    /// `preserve_order`, which the roster's manifest turns on.
     fn checkpoint_v1(&self, baseline: &str) -> Result<Vec<u8>, Error> {
         let mut request = json!({
             "schema_version":1,"request_id":self.request_id,"action":"create",

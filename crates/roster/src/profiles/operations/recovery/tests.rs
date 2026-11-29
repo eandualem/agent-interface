@@ -231,3 +231,23 @@ fn version_1_checkpoints_are_read_in_the_earlier_builds_key_order() {
         assert_eq!(prepared.terminal().map(|receipt| receipt.status), status);
     }
 }
+
+#[test]
+fn version_1_requests_over_the_response_limit_are_refused() {
+    let saved = |length: usize| {
+        let request = |name: &str| {
+            json!({"schema_version": 1, "request_id": "operation-create-a", "action": "create",
+                "display_name": name, "baseline_version": "core-v1"})
+            .to_string()
+        };
+        let name = "x".repeat(length + 1 - request("x").len());
+        let request = request(&name);
+        assert_eq!(request.len(), length);
+        bytes(&json!({"checkpoint_version": 1, "request": request, "observation": null}))
+    };
+    assert!(Prepared::restore(&saved(crate::RESPONSE_LIMIT)).is_ok());
+    assert_eq!(
+        Prepared::restore(&saved(crate::RESPONSE_LIMIT + 1)).err(),
+        Some(Error::Invalid)
+    );
+}
