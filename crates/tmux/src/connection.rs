@@ -114,23 +114,18 @@ fn connect_selected(
     // in one field so the parser can apply its usual 80x24 fallback.
     query.args(["display-message", "-p", "-t", &target,
         "#{pid}/#{session_created}/#{session_id} #{session_id} #{s/[^0-9+x]/_/:default-size} #{pane_id} #{window_id} #{window_layout} #{window_visible_layout} #{window_raw_flags}"]);
-    query.args([";", "list-windows", "-t", &identity, "-F", WINDOW_FORMAT]);
-    let limit = crate::discovery::CAPTURE_LIMIT;
-    let result = crate::discovery::capture_limited(query, Duration::from_secs(3), 2 * limit)?;
+    let result = crate::discovery::capture(query, Duration::from_secs(3))?;
     if !result.status.success() {
         return Err(io::Error::other("Session unavailable"));
     }
-    // Only the first record is layout metadata. Window names in the remaining
-    // bytes keep their tmux escaping, including quoted newlines.
-    let end = result
+    // Only the first line is layout metadata. A user's after-display-message
+    // hook can print more lines after it, so the window list is read by its
+    // own query rather than batched behind this one.
+    let metadata = result
         .stdout
-        .iter()
-        .position(|&byte| byte == b'\n')
-        .ok_or_else(|| io::Error::other("missing window list"))?;
-    let (metadata, window_rows) = result.stdout.split_at(end + 1);
-    if metadata.len() > limit || window_rows.len() > limit || window_rows.is_empty() {
-        return Err(io::Error::other("Window list unavailable"));
-    }
+        .split(|&byte| byte == b'\n')
+        .next()
+        .unwrap_or_default();
     let text = std::str::from_utf8(metadata)
         .map_err(io::Error::other)?
         .trim();
@@ -169,7 +164,13 @@ fn connect_selected(
     let mut layout =
         layout::parse(format!("%layout-change {}", fields.next().unwrap_or("")).as_bytes())
             .map_err(io::Error::other)?;
-    let windows = parse_windows(window_rows, source)?;
+    let mut query = command(socket)?;
+    query.args(["list-windows", "-t", &identity, "-F", WINDOW_FORMAT]);
+    let result = crate::discovery::capture(query, Duration::from_secs(3))?;
+    if !result.status.success() {
+        return Err(io::Error::other("Window list unavailable"));
+    }
+    let windows = parse_windows(&result.stdout, source)?;
     if let Some(selected) = selected {
         if !windows.iter().any(|window| window.id == selected.id) {
             return Err(io::Error::other("Window no longer belongs to this session"));
@@ -483,12 +484,25 @@ mod tests {
             .run(&["display-message", "-p", "#{socket_path}"])
             .unwrap();
         let socket = Path::new(socket.trim());
-        // Even a malformed size option must leave the batched window list readable.
+        // Neither a malformed size option nor a user's hook output after the
+        // layout read may break the attachment or its window list.
         server
             .run(&["set-option", "-t", "=listed:", "default-size", "98x29\n"])
             .unwrap();
+        server
+            .run(&[
+                "set-hook",
+                "-g",
+                "after-display-message",
+                "display-message -p hook-output",
+            ])
+            .unwrap();
         let mut connection = connect(socket, "listed").unwrap();
+        server
+            .run(&["set-hook", "-gu", "after-display-message"])
+            .unwrap();
         assert_eq!(connection.default_size, (80, 24));
+        assert_eq!(connection.windows.len(), 1);
         let listed = connection.windows[0].clone();
         server
             .run(&["new-window", "-d", "-t", "=listed:", "-n", "added", "cat"])
