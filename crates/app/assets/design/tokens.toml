@@ -92,7 +92,7 @@ mark_glow = "#e8a85f8c"
 pane_dim = 0.8
 
 # Terminal defaults per theme: text, background, cursor, selection and the 16 ANSI colours.
-# Dark's 16 ANSI colours are Ghostty's defaults; light is Tomorrow, darkened to pass 4.5:1.
+# Dark's 16 ANSI colours are Ghostty's defaults; light is Tomorrow, darkened so the default text and the six chromatic colours pass 4.5:1.
 [terminal.dark]
 text = "#ffffff"
 background = "#18191d"
