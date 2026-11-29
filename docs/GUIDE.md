@@ -138,7 +138,7 @@ and One Light) and your own. Click one to use it everywhere at once.
 **Customize…** copies the chosen theme into a JSON file of your own and opens
 it in the editor, where you can change any colour, the interface and terminal
 fonts, type sizes and spacing; Command-S (Control-S on Linux) saves and
-applies it, and a mistake is marked on its line. When VS Code is installed,
+applies it, and the editor shows a mistake, marking its line when it can. When VS Code is installed,
 **Import "…" from VS Code** brings in the colour theme you use there in one
 click; **Import VS Code theme file…** does the same for any colour theme
 file you choose. Your themes are
@@ -704,7 +704,7 @@ choose an agent to see its messages by hour, each marked with its direction
 and the other party. With an agent open, **Both**, **Sent** and **Received**
 filter by direction, and the counterparty menu narrows the list to one other
 party. Two kinds of row gather messages. Two or more messages in a row with
-one other party, close together in time, show as a group; choose **Expand** to
+you or with one agent, close together in time, show as a group; choose **Expand** to
 list its messages and **Collapse** to fold them again. A message, or several in
 a row, from one recorded conversation about a message shows as a conversation
 row,

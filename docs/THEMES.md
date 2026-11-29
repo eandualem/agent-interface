@@ -53,9 +53,8 @@ group and token names below:
   or malformed token, and the theme in use stays as it was. When a save fails
   and the editor can locate the mistake, it marks that line.
 - The Appearance picker leaves out a file that cannot be read as a theme,
-  without a message. **Edit JSON**, shown while one of your own themes is
-  chosen, opens its file, mistakes and all, while the file is still there. Fix any
-  other file with a mistake in a text editor, then close and reopen Settings.
+  without a message. Fix such a file in a text editor, then close and reopen
+  Settings.
 - If the chosen theme cannot be read when the app starts, for example because
   its file was changed or removed, Dark is used instead and Appearance says
   why.
@@ -75,8 +74,8 @@ become `attention`, and `terminal.*` keys set the terminal colours. Tints the
 app needs and VS Code has no key for are made from those colours, and colours
 it leaves out keep Dark's or Light's. Syntax colours (`tokenColors`) have no
 place in the app. A theme file's `include`d parents are read first, and
-whether a theme is light comes from its own `type`, then, for **Import "…"
-from VS Code**, its extension's listing, then its editor background, and is
+whether a theme is light comes from its own `type` or the nearest included
+parent's, then, for **Import "…" from VS Code**, its extension's listing, then its editor background, and is
 Dark otherwise. Settings also offers the theme chosen in VS Code directly: it
 reads `workbench.colorTheme` from VS Code's user settings and finds that theme
 among the installed and built-in extensions. The result is a full theme file
@@ -166,4 +165,4 @@ on every system). Each `text` style is a `size` and a `weight`:
 
 Milliseconds, each 1 or more: `spinner_ms` is one turn of the working-agent
 arc; the `scene_*`, `step_ms` and `reveal_ms` values time the first-run
-opening scene and screens.
+opening scene and screens, and `step_ms` also the screens of profile setup.
