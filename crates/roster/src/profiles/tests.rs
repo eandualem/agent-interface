@@ -752,6 +752,8 @@ fn handshake_rejects_another_profile_machine_or_run_and_an_unsupported_service()
             (404, json!({})),
             (409, required),
             wrong("protocol_version", json!(3)),
+            // A service from before protocol 2 would refuse its requests.
+            wrong("protocol_version", json!(1)),
         ],
     );
     assert_eq!(profile.connect().err(), Some(Error::BindingMismatch));
@@ -760,7 +762,8 @@ fn handshake_rejects_another_profile_machine_or_run_and_an_unsupported_service()
     assert_eq!(profile.connect().err(), Some(Error::Refused(404)));
     assert_eq!(profile.connect().err(), Some(Error::BindingRequired));
     assert_eq!(profile.connect().err(), Some(Error::Unsupported));
-    assert_eq!(server.join().unwrap().len(), 6);
+    assert_eq!(profile.connect().err(), Some(Error::Unsupported));
+    assert_eq!(server.join().unwrap().len(), 7);
 }
 
 mod library_snapshots;

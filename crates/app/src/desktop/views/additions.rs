@@ -3,7 +3,7 @@
 use std::{
     io::Read,
     path::Path,
-    time::{Duration, Instant},
+    time::{Duration, SystemTime},
 };
 
 use agent_interface_roster::{
@@ -36,13 +36,16 @@ pub(super) struct State {
     last_document: Option<Publication>,
 }
 
-/// The last document publication. Adding the same title and HTML again, such
-/// as after a lost reply, resends it under the same request ID, so Backbone
-/// answers with the first result instead of publishing it twice.
+/// The last document publication that Backbone took or did not answer.
+/// Adding the same title and HTML again, such as after a lost reply, resends
+/// it under the same request ID, so Backbone answers with the first result
+/// instead of publishing it twice.
 pub(super) struct Publication {
     content: String,
     request_id: String,
-    at: Instant,
+    /// Wall-clock time, as Backbone measures an ID's age; a monotonic clock
+    /// stops while the computer sleeps.
+    at: SystemTime,
 }
 
 /// Backbone keeps a request ID's first result for seven days; a day less
@@ -173,19 +176,26 @@ fn add_document(
             .chain_update(&html)
             .finalize()
     );
-    let publication = publication(last.take(), content, Instant::now());
+    let publication = publication(last.take(), content, SystemTime::now());
     let result = connection.add_document(&title, &html, &publication.request_id);
-    *last = Some(publication);
+    // A refusal, a conflict included, took nothing under this ID, so the
+    // next addition is a new request.
+    if matches!(
+        result,
+        Ok(_) | Err(AddError::Connection(Error::Unavailable | Error::Invalid))
+    ) {
+        *last = Some(publication);
+    }
     result.map_err(refusal).map(|_| format!("Added {title}."))
 }
 
 /// The same content keeps the previous request ID while Backbone still holds
 /// its first result; anything else is a new publication.
-fn publication(last: Option<Publication>, content: String, now: Instant) -> Publication {
+fn publication(last: Option<Publication>, content: String, now: SystemTime) -> Publication {
     match last {
         Some(previous)
             if previous.content == content
-                && now.saturating_duration_since(previous.at) < REUSE =>
+                && now.duration_since(previous.at).is_ok_and(|age| age < REUSE) =>
         {
             previous
         }
@@ -261,9 +271,13 @@ mod tests {
 
     #[test]
     fn adding_the_same_document_again_reuses_its_request_id() {
-        let now = Instant::now();
+        let now = SystemTime::now();
         let first = publication(None, "a".into(), now);
-        assert_eq!(first.request_id.len(), 32);
+        let id = uuid::Uuid::parse_str(&first.request_id).unwrap();
+        assert_eq!(
+            (id.get_version_num(), id.simple().to_string()),
+            (7, first.request_id.clone())
+        );
         let id = first.request_id.clone();
         let again = publication(Some(first), "a".into(), now);
         assert_eq!(again.request_id, id);
