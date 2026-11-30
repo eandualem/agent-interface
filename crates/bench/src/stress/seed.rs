@@ -262,6 +262,32 @@ mod tests {
     }
 
     #[test]
+    fn every_terminal_leaf_is_bound_to_its_private_session() {
+        let kinds = [Kind::Generator("agent".into()), Kind::Shell];
+        let seeded = plan(
+            2,
+            3,
+            &[5, 4, 1, 2, 3, 4],
+            &kinds,
+            "0a1b2c3d4e5f",
+            Path::new("/tmp/s"),
+        );
+        for space in &seeded.layout.workspaces {
+            for tab in &space.tabs {
+                for leaf in tab.tree.leaves() {
+                    // An unbound terminal would make the app start a shell
+                    // of its own, registered outside the fixture.
+                    if leaf.view.is_none() {
+                        let attachment = leaf.attachment.as_ref().expect("a bound terminal");
+                        assert_eq!(attachment.source_socket.as_deref(), Some("/tmp/s"));
+                        assert!(!leaf.empty);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_library_passes_the_app_s_own_store() {
         let directory = tempfile::tempdir().unwrap();
         let library = directory.path().join("library");

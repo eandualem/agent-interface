@@ -123,6 +123,7 @@ fn status(
         "load_average": host.load_average,
         "memory_pressure": host.memory_pressure,
         "builds": host.builds,
+        "shell_registry": host.shell_registry,
         "disk_free_bytes": host.disk_free_bytes,
         "disk_floor_bytes": guards.disk_floor,
         "app": app,
@@ -209,6 +210,28 @@ pub fn register(root: &Path, socket: &Path, pid: Option<u32>) -> Result<(), Stri
     )
 }
 
+/// Where the fixture records the private directories it made itself
+/// outside the fixture directory, which a registration alone cannot vouch
+/// for.
+const OWNED: &str = "owned-directories.json";
+
+/// Records `directory`, which the fixture made, as one of the run's own.
+pub fn own(root: &Path, directory: &Path) -> Result<(), String> {
+    let directory = directory
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let mut owned = owned(root);
+    owned.push(directory);
+    replace(root, OWNED, &json!(owned))
+}
+
+fn owned(root: &Path) -> Vec<PathBuf> {
+    fs::read_to_string(root.join(OWNED))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
 /// The socket a registration names: `socket`, or `tmpdir` and
 /// `socket_name` as `TmuxServer::address` gives them, the socket then being
 /// `tmux-UID/NAME` in that directory as tmux places it.
@@ -233,8 +256,6 @@ struct Registration {
     pid: Option<u32>,
     /// When process `pid` started, as [`host::started`] gives it.
     started: Option<u64>,
-    /// The private directory recorded with it.
-    tmpdir: Option<PathBuf>,
 }
 
 /// The sockets registered under `root`.
@@ -265,7 +286,6 @@ fn registrations(root: &Path) -> Vec<Registration> {
                             .as_u64()
                             .and_then(|pid| u32::try_from(pid).ok()),
                         started: value["started"].as_u64(),
-                        tmpdir: value["tmpdir"].as_str().map(PathBuf::from),
                     })
                 })
                 .collect()
@@ -285,24 +305,26 @@ fn private_directory(socket: &Path) -> Option<&Path> {
 /// stops only an absolute socket of this user that is no default server,
 /// in a private directory of the run: inside `root`, or the one recorded
 /// for it (`recorded`) when the test fixtures made that one in `/tmp`.
-fn refuse(socket: &Path, recorded: Option<&Path>, root: &Path) -> Option<&'static str> {
+fn refuse(socket: &Path, root: &Path) -> Option<&'static str> {
     if !socket.is_absolute() {
         return Some("not an absolute path");
     }
     if socket.file_name().is_some_and(|name| name == "default") {
         return Some("a default server");
     }
-    let Some(private) =
-        private_directory(socket).and_then(|directory| directory.canonicalize().ok())
+    // The socket's own directory, with every link resolved, so a link
+    // there cannot lead elsewhere.
+    let Some(private) = socket
+        .parent()
+        .and_then(|parent| parent.canonicalize().ok())
+        .and_then(|parent| parent.parent().map(Path::to_owned))
     else {
         return Some("not in a private directory");
     };
     let in_root = root
         .canonicalize()
         .is_ok_and(|root| private.starts_with(root));
-    let fixtures = recorded
-        .and_then(|recorded| recorded.canonicalize().ok())
-        .is_some_and(|recorded| recorded == private)
+    let fixtures = owned(root).contains(&private)
         && private
             .file_name()
             .is_some_and(|name| name.to_string_lossy().starts_with("ai-tmux-"))
@@ -317,6 +339,68 @@ fn refuse(socket: &Path, recorded: Option<&Path>, root: &Path) -> Option<&'stati
     (metadata.uid() != host::uid()).then_some("another user's")
 }
 
+/// A tmux command on `socket` alone, in its own private directory.
+fn tmux_on(socket: &Path) -> Command {
+    let mut command = Command::new("tmux");
+    command
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .env(
+            "TMUX_TMPDIR",
+            private_directory(socket).unwrap_or(Path::new("/nonexistent")),
+        )
+        .arg("-S")
+        .arg(socket);
+    command
+}
+
+/// What answers on a socket.
+enum Answer {
+    /// No server: the command failed at once.
+    None,
+    /// A server with this process ID.
+    Pid(u32),
+    /// Something that did not answer in time.
+    Silent,
+}
+
+/// Asks the server on `socket` for its process ID, waiting at most `within`.
+fn answering(socket: &Path, within: Duration) -> Answer {
+    let mut command = tmux_on(socket);
+    command
+        .args(["display-message", "-p", "#{pid}"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let Ok(mut child) = command.spawn() else {
+        return Answer::None;
+    };
+    let deadline = std::time::Instant::now() + within;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => {
+                let mut text = String::new();
+                if let Some(mut stdout) = child.stdout.take() {
+                    let _ = std::io::Read::read_to_string(&mut stdout, &mut text);
+                }
+                return text.trim().parse().map_or(Answer::None, Answer::Pid);
+            }
+            Ok(Some(_)) | Err(_) => return Answer::None,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Answer::Silent;
+            }
+        }
+    }
+}
+
+/// How long a server may take to say which process it is.
+const ANSWER: Duration = Duration::from_secs(2);
+
 /// How long `kill-server` may take before the server is killed by its
 /// process ID instead.
 const KILL_SERVER: Duration = Duration::from_secs(5);
@@ -327,22 +411,30 @@ const KILL_SERVER: Duration = Duration::from_secs(5);
 /// registration says, so a later process given the same ID is safe.
 fn kill_server(server: &Registration, root: &Path) -> Value {
     let socket = server.socket.as_path();
-    if let Some(reason) = refuse(socket, server.tmpdir.as_deref(), root) {
+    if let Some(reason) = refuse(socket, root) {
         return json!({"socket": socket, "stopped": false, "refused": reason});
     }
     if !socket.exists() {
         return json!({"socket": socket, "stopped": false, "gone": true});
     }
-    let mut command = Command::new("tmux");
+    // The server answering on the socket must be the one registered.
+    match answering(socket, ANSWER) {
+        Answer::None => return json!({"socket": socket, "stopped": false, "gone": true}),
+        Answer::Pid(pid) => {
+            let known = server.pid == Some(pid)
+                && server
+                    .started
+                    .is_none_or(|started| host::started(pid) == Some(started));
+            if !known {
+                return json!({"socket": socket, "stopped": false, "refused": "another server answers", "answered_pid": pid});
+            }
+        }
+        // Silent: kill-server below times out too, and then the recorded
+        // process may be killed.
+        Answer::Silent => {}
+    }
+    let mut command = tmux_on(socket);
     command
-        .env_remove("TMUX")
-        .env_remove("TMUX_PANE")
-        .env(
-            "TMUX_TMPDIR",
-            private_directory(socket).unwrap_or(Path::new("/nonexistent")),
-        )
-        .arg("-S")
-        .arg(socket)
         .arg("kill-server")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -439,14 +531,33 @@ pub fn guard(options: &Options) -> Result<(), String> {
     let every = Duration::from_millis(options.get("every-ms", 250)?);
     let start = read_host(&root);
     let mut guards = limits(options, &start)?;
-    if let Verdict::Hold(reason) | Verdict::TearDown(reason) = guards.check(&start) {
-        return Err(format!("not guarding: {reason}"));
-    }
+    let refusal = match guards.check(&start) {
+        Verdict::Room => None,
+        Verdict::Hold(reason) | Verdict::TearDown(reason) => Some(reason),
+    };
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&root)
         .map_err(|error| format!("--root {}: {error}", root.display()))?;
+    // A refusal is written as a status too, so whoever waits for one
+    // learns at once that this run will not start.
+    if let Some(reason) = refusal {
+        replace(
+            &root,
+            FILE,
+            &status(
+                &run,
+                &start,
+                &guards,
+                "refused",
+                Some(&reason),
+                &[],
+                Value::Null,
+            ),
+        )?;
+        return Err(format!("not guarding: {reason}"));
+    }
     loop {
         let host = read_host(&root);
         // While the app runs, the guard yields to any build at once.
@@ -550,6 +661,7 @@ mod tests {
             memory_pressure: Some(1),
             builds: Some(0),
             disk_free_bytes: Some(100 << 30),
+            shell_registry: false,
         }
     }
 
@@ -643,7 +755,14 @@ mod tests {
             .unwrap()
             .join(format!("tmux-{uid}"))
             .join(name);
-        register(root.path(), &socket, None).unwrap();
+        let pid: u32 = server
+            .run(&["display-message", "-p", "#{pid}"])
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        own(root.path(), tmpdir).unwrap();
+        register(root.path(), &socket, Some(pid)).unwrap();
         assert_eq!(registered(root.path()), vec![socket.clone()]);
         let record = tear_down(root.path(), "test");
         assert_eq!(record["servers"][0]["stopped"], true, "{record}");
@@ -664,11 +783,11 @@ mod tests {
             2
         );
         assert_eq!(
-            refuse(&socket.with_file_name("default"), None, root.path()),
+            refuse(&socket.with_file_name("default"), root.path()),
             Some("a default server")
         );
         assert_eq!(
-            refuse(Path::new("relative"), None, root.path()),
+            refuse(Path::new("relative"), root.path()),
             Some("not an absolute path")
         );
         // A socket of the same user elsewhere is not the run's.
@@ -677,7 +796,7 @@ mod tests {
         fs::create_dir_all(foreign.parent().unwrap()).unwrap();
         let _listener = std::os::unix::net::UnixListener::bind(&foreign).unwrap();
         assert_eq!(
-            refuse(&foreign, None, root.path()),
+            refuse(&foreign, root.path()),
             Some("outside the run's private directories")
         );
         // The other form of registration names the same socket.
@@ -709,10 +828,9 @@ mod tests {
             // it is never killed.
             pid: Some(std::process::id()),
             started: Some(1),
-            tmpdir: None,
         };
         let record = kill_server(&hung, root.path());
-        assert!(started.elapsed() < KILL_SERVER + Duration::from_secs(2));
+        assert!(started.elapsed() < ANSWER + KILL_SERVER + Duration::from_secs(2));
         assert_eq!(record["stopped"], false, "{record}");
         assert_eq!(record["killed_pid"], Value::Null, "{record}");
     }
@@ -729,7 +847,6 @@ mod tests {
             socket,
             pid: Some(me),
             started: host::started(me),
-            tmpdir: None,
         };
         let record = kill_server(&stale, root.path());
         assert_eq!(record["stopped"], false, "{record}");
@@ -748,9 +865,23 @@ mod tests {
             .join(format!("tmux-{uid}"))
             .join(name);
         assert_eq!(
-            refuse(&socket, None, root.path()),
+            refuse(&socket, root.path()),
             Some("outside the run's private directories")
         );
-        assert_eq!(refuse(&socket, Some(tmpdir), root.path()), None);
+        // A registration naming the directory vouches for nothing; the
+        // fixture's own record does.
+        register(root.path(), &socket, None).unwrap();
+        assert!(refuse(&socket, root.path()).is_some());
+        own(root.path(), tmpdir).unwrap();
+        assert_eq!(refuse(&socket, root.path()), None);
+        // Another server's process ID or start does not match.
+        let wrong = Registration {
+            socket: socket.clone(),
+            pid: Some(1),
+            started: None,
+        };
+        let record = kill_server(&wrong, root.path());
+        assert_eq!(record["refused"], "another server answers", "{record}");
+        assert!(server.run(&["has-session"]).is_ok());
     }
 }

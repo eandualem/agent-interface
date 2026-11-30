@@ -85,7 +85,14 @@ impl Load {
             seed: options.get("seed", 1)?,
             documents: options.get("documents", (workspaces * tabs) as u64)?,
             document_bytes: options.get("document-bytes", document::DEFAULT_BYTES)?,
-            opencode: options.required("opencode").ok().map(PathBuf::from),
+            opencode: match options.required("opencode") {
+                Err(_) => None,
+                // A mistyped path would only count failed starts.
+                Ok(path) if !Path::new(path).is_file() => {
+                    return Err(format!("--opencode: {path} is not a program"));
+                }
+                Ok(path) => Some(PathBuf::from(path)),
+            },
             opencode_max: options.get("opencode-max", usize::MAX)?,
             opencode_every: Duration::from_secs_f64(options.get("opencode-every", 10.0)?),
             protocol: match options.get("protocol", 2)? {
@@ -219,13 +226,11 @@ pub fn run(options: &Options) -> Result<(), String> {
         load.documents,
         load.document_bytes,
         load.seed,
-        &|| {
-            status::fresh(&root.0, host::monotonic_ns(), status::STALE).and_then(
-                |guard| match guard["state"].as_str() {
-                    Some("ok" | "hold") => Ok(()),
-                    _ => Err(format!("the guard reports {}", guard["reason"])),
-                },
-            )
+        // The same gate as all other load: fresh, allowing it, no stop.
+        &|| match status::allows(&root.0, 0, host::monotonic_ns()) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("the guard holds the load, or a stop was asked for".into()),
+            Err(reason) => Err(reason),
         },
     )?;
     let revisions: Vec<Value> = served
@@ -299,17 +304,16 @@ pub fn run(options: &Options) -> Result<(), String> {
     let mut stopped_at = None;
     // Sessions made since the status's reading, which its room does not
     // count yet.
-    let mut sampled = None;
-    let mut since = 0;
+    // When each session was in place: a reading that began before then may
+    // not count its terminal yet.
+    let mut allocated: Vec<u64> = Vec::new();
     for (number, pane) in seeded.panes.iter().enumerate() {
         let reading = status::fresh(&root.0, host::monotonic_ns(), status::STALE)
-            .map(|guard| guard["monotonic_ns"].as_u64())
-            .unwrap_or_default();
-        if reading != sampled {
-            sampled = reading;
-            since = 0;
-        }
-        match status::allows(&root.0, 1 + since, host::monotonic_ns()) {
+            .ok()
+            .and_then(|guard| guard["monotonic_ns"].as_u64())
+            .unwrap_or(0);
+        let unseen = allocated.iter().filter(|&&made| made >= reading).count() as u64;
+        match status::allows(&root.0, 1 + unseen, host::monotonic_ns()) {
             Ok(true) => {}
             Ok(false) => {
                 stopped_at = Some(format!("the guard's limits, after {number} sessions"));
@@ -343,7 +347,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             &command,
         ])?;
         started.push(pane);
-        since += 1;
+        allocated.push(host::monotonic_ns());
     }
 
     let environment = json!({
@@ -416,9 +420,19 @@ fn tmux_program() -> Option<PathBuf> {
 fn start_registered(root: &Path) -> Result<TmuxServer, String> {
     TmuxServer::start_on_socket(|socket| {
         let fail = |error: String| std::io::Error::other(error);
+        // The private directory test-support made for it, recorded as the
+        // run's own before the server it holds exists.
+        let made = socket
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| fail("a socket outside a private directory".into()))?;
+        status::own(root, made).map_err(fail)?;
         status::register(root, socket, None).map_err(fail)?;
         let deadline = Instant::now() + status::STALE;
         loop {
+            if root.join(status::STOP).exists() || root.join("stop.json").exists() {
+                return Err(fail("a stop was asked for".into()));
+            }
             let guard = status::fresh(root, host::monotonic_ns(), status::FRESH).map_err(fail)?;
             // Listed by a guard that also allows load.
             if guard["state"] != "ok" {
@@ -617,7 +631,8 @@ fn hold(
         "reason": reason,
         "monotonic_s": host::monotonic_ns() as f64 / 1e9,
         "last_guard_status": last_status,
-        "opencode_sessions": opencode.len(),
+        "opencode_attempted": opencode.len(),
+        "opencode_running": running(server, &opencode),
     });
     root.write("stop.json", &format!("{stop:#}\n"))?;
     eprintln!("stopping: {reason}");
@@ -631,6 +646,30 @@ fn app_pid(root: &Root) -> Option<u32> {
     value["pid"]
         .as_u64()
         .and_then(|pid| u32::try_from(pid).ok())
+}
+
+/// How many of `sessions` still run their program: a live pane process.
+fn running(server: &TmuxServer, sessions: &[&Pane]) -> usize {
+    sessions
+        .iter()
+        .filter(|pane| {
+            server
+                .run(&[
+                    "display-message",
+                    "-p",
+                    "-t",
+                    &format!("={}:", pane.session),
+                    "#{pane_dead} #{pane_pid}",
+                ])
+                .ok()
+                .and_then(|text| {
+                    let (dead, pid) = text.trim().split_once(' ')?;
+                    let pid: u32 = pid.parse().ok()?;
+                    Some(dead == "0" && host::process(pid).is_some())
+                })
+                .unwrap_or(false)
+        })
+        .count()
 }
 
 fn opencode_pids(server: &TmuxServer, sessions: &[&Pane]) -> Vec<u32> {
@@ -746,6 +785,7 @@ mod tests {
         );
         assert!(Load::from(&options(&["--protocol", "3"])).is_err());
         assert!(Load::from(&options(&["--rate", "fast; rm"])).is_err());
+        assert!(Load::from(&options(&["--opencode", "/no/such/opencode"])).is_err());
     }
 
     #[test]

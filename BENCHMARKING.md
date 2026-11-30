@@ -181,6 +181,8 @@ supervisor and, once `guard-status.json` exists, the load:
 LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo build --release --locked -p agent-interface-app -p agent-interface-bench
 ./target/release/agent-interface-bench stress launch --root /tmp/stress-1 --app ./target/release/agent-interface --commit "$(git rev-parse HEAD)" &
 until [ -f /tmp/stress-1/guard-status.json ]; do sleep 0.2; done
+# A guard that refuses to start writes its reason with state "refused".
+grep -q '"state":"ok"' /tmp/stress-1/guard-status.json || exit 1
 ./target/release/agent-interface-bench stress run --root /tmp/stress-1 &
 # ... drive and measure ...
 ./target/release/agent-interface-bench stress stop --root /tmp/stress-1
@@ -273,17 +275,30 @@ ends or stops updating its status for more than two seconds without a stop
 being asked for, `stress launch` stops the same servers and the app itself.
 Tools that start their own tmux servers for a run register each one first,
 with its socket path and, once known, its process ID, under `servers/`. The
-guard stops only a socket in a private directory inside the fixture directory
-or made by the test fixtures under `/tmp`, runs `kill-server` there with that
-directory as `TMUX_TMPDIR`, and kills a server that does not answer within
-5 seconds by its process ID, once that is verified to be tmux. `stress launch`
+guard stops only a socket in a private directory inside the fixture directory,
+or one `stress run` made under `/tmp` and recorded, and only when the server
+answering on it has the registered process ID and start time. It runs
+`kill-server` there with that directory as `TMUX_TMPDIR`, and kills a server
+that does not answer within 5 seconds by its process ID, only if that process
+started when the registration says. `stress launch`
 records the app as pending before Launch Services starts it, so a teardown
-also stops an app that started but was never fully recorded, after checking
-its executable and SHA-256. `stress stop`, a `stop` file, the
+also stops an app that started but was never fully recorded. A process is
+identified by its process ID together with its start time, recorded when the
+bundle's launcher starts, which the app keeps, so a later process given the
+same ID is never stopped. `stress stop`, a `stop` file, the
 run's `stop.json` or an interrupt of `stress launch` stop everything in the
 same order. When the run stops, `stop.json` says why.
 
 ### Isolation
+
+The app keeps its shell registry at a fixed path, `/tmp/agent-interface-UID`,
+that no environment variable moves. An app under test can therefore be
+isolated only on an account where that path does not exist: otherwise it
+would share the installed app's registry and lock (see #442). `stress launch --app`
+refuses to start while the path exists, and the guard ends a run with the app
+if it appears. The fixture's library binds every terminal pane to the
+fixture's own tmux server, so the app never needs to start a shell of its
+own.
 
 `stress launch` refuses an installed app. It starts the build through Launch
 Services from a disposable bundle with its own bundle identifier, asking for

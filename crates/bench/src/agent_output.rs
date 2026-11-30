@@ -49,8 +49,9 @@ const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '�
 /// The smallest screen it draws for; a smaller pane wraps its rows.
 const MIN_COLS: usize = 30;
 const MIN_ROWS: usize = 6;
-/// Finished transcript lines kept for redrawing.
-const KEPT_LINES: usize = 1_000;
+/// Finished transcript lines kept for redrawing: more than the longest
+/// tool burst, so every burst line is written.
+const KEPT_LINES: usize = 2_500;
 
 /// How fast the output comes.
 #[derive(Clone, Copy)]
@@ -580,6 +581,9 @@ pub struct Agent {
     block_frame: u64,
     /// Columns streamed so far; the spinner counts four to a token.
     streamed: u64,
+    /// Lines of tool output just added, which the next frame scrolls
+    /// through the transcript before redrawing it.
+    scroll: usize,
     marker: Option<String>,
     /// A marker set since the last drawn frame.
     unshown: bool,
@@ -603,6 +607,7 @@ impl Agent {
             verb: "Thinking",
             block_frame: 0,
             streamed: 0,
+            scroll: 0,
             marker: None,
             unshown: false,
         };
@@ -659,7 +664,8 @@ impl Agent {
                 return;
             }
         }
-        self.draw(out);
+        let scroll = std::mem::take(&mut self.scroll);
+        self.draw(out, scroll);
         self.unshown = false;
     }
 
@@ -713,6 +719,9 @@ impl Agent {
                 total,
             };
         } else {
+            // Tool output reaches the terminal line by line, as a program's
+            // would, not only the rows left on screen.
+            self.scroll = block.lines.len();
             self.finish_block(block.lines);
         }
     }
@@ -766,8 +775,35 @@ impl Agent {
         rows
     }
 
-    fn draw(&self, out: &mut Vec<u8>) {
+    /// Writes the last `lines` transcript lines as scrolling output inside
+    /// the transcript's rows, every one of them, as a scroll region scrolls.
+    fn scroll_through(&self, out: &mut Vec<u8>, lines: usize) {
+        if lines == 0 {
+            return;
+        }
+        let bottom = self.rows - 2;
+        out.extend_from_slice(format!("\x1b[2;{bottom}r").as_bytes());
+        push_position(out, bottom);
+        let start = self.lines.len().saturating_sub(lines);
+        for line in self.lines.iter().skip(start) {
+            for row in wrap(line, self.cols) {
+                out.extend_from_slice(b"\r\n");
+                for (index, token) in row.iter().enumerate() {
+                    if token.space && index > 0 {
+                        out.push(b' ');
+                    }
+                    out.extend_from_slice(format!("\x1b[{}m", token.style.sgr()).as_bytes());
+                    out.extend_from_slice(token.text.as_bytes());
+                }
+                out.extend_from_slice(b"\x1b[0m\x1b[K");
+            }
+        }
+        out.extend_from_slice(b"\x1b[r");
+    }
+
+    fn draw(&self, out: &mut Vec<u8>, scroll: usize) {
         out.extend_from_slice(SYNC_BEGIN);
+        self.scroll_through(out, scroll);
         let title = format!(
             " agent-output · seed {} · {}x{}",
             self.seed, self.cols, self.rows
@@ -889,6 +925,24 @@ mod tests {
             text.chars()
                 .any(|c| ('\u{1F600}'..='\u{1F64F}').contains(&c))
         );
+    }
+
+    #[test]
+    fn every_line_of_a_burst_reaches_the_terminal() {
+        let mut agent = Agent::new(1, ACCELERATED, ACCELERATED.fps, 80, 24);
+        let burst: Vec<Line> = (0..1_500)
+            .map(|index| vec![narrow(&format!("burst-line-{index}"), Style::Dim, false)])
+            .collect();
+        agent.lines.extend(burst);
+        agent.scroll = 1_500;
+        let mut frame = Vec::new();
+        agent.frame(&mut frame);
+        let text = String::from_utf8(frame).unwrap();
+        for index in [0, 750, 1_499] {
+            assert!(text.contains(&format!("burst-line-{index}\x1b")), "{index}");
+        }
+        assert!(count(text.as_bytes(), b"\r\n") >= 1_500);
+        assert!(text.ends_with("\x1b[?2026l"));
     }
 
     #[test]

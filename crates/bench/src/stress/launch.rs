@@ -206,6 +206,7 @@ pub fn launch(options: &Options) -> Result<(), String> {
     let build = match options.required("app") {
         Err(_) => None,
         Ok(app) => {
+            shared_registry()?;
             let app = PathBuf::from(app)
                 .canonicalize()
                 .map_err(|error| format!("--app: {error}"))?;
@@ -348,6 +349,25 @@ fn seeded(root: &Path) -> Result<Option<bool>, String> {
     Ok(Some(manifest["plan"]["complete"].as_bool() == Some(true)))
 }
 
+/// An error if the app's shell registry exists: its path is fixed in the
+/// product, so an app under test would take the installed app's lock and
+/// read its shell registry, whatever its environment.
+fn shared_registry() -> Result<(), String> {
+    refuse_registry(&host::shell_registry())
+}
+
+fn refuse_registry(registry: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(registry) {
+        Ok(_) => Err(format!(
+            "the app under test cannot be isolated while {} exists: it would share \
+             the installed app's shell registry, which its environment cannot move; \
+             run on an account where it does not exist (see #442)",
+            registry.display()
+        )),
+        Err(_) => Ok(()),
+    }
+}
+
 /// Whether the app may start now, at `now_ns`: a status under a second old
 /// that allows load, with no build running. The error says what it waits
 /// for.
@@ -356,6 +376,7 @@ fn launch_gate(root: &Path, now_ns: u64) -> Result<(), String> {
     if root.join(status::STOP).exists() || root.join("stop.json").exists() {
         return Err("a stop was asked for".into());
     }
+    shared_registry()?;
     let reading = status::fresh(root, now_ns, status::FRESH)?;
     if reading["state"] != "ok" {
         return Err(format!(
@@ -504,25 +525,49 @@ fn start_app(root: &Path, options: &Options, build: &Build) -> Result<(), String
         "created_unix_us": unix_us(),
     });
     write_whole(&root.join("app-pending.json"), &format!("{pending:#}\n"))?;
+    // The last check, just before anything starts.
+    launch_gate(root, host::monotonic_ns())?;
     let launched = host::monotonic_ns();
-    let status = Command::new("/usr/bin/open")
-        // In the background, so the app never takes focus from a person
-        // working on the machine.
+    let mut opening = Command::new("/usr/bin/open")
+        // Asking for the background, so the app does not take focus from a
+        // person working on the machine.
         .args(["-g", "-n", "-F"])
         .arg(&bundle)
-        .status()
+        .stdin(std::process::Stdio::null())
+        .spawn()
         .map_err(|error| format!("cannot run open: {error}"))?;
-    if !status.success() {
-        return Err(format!("open failed: {status}"));
-    }
     let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match opening.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(status)) => return Err(format!("open failed: {status}")),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = opening.kill();
+                let _ = opening.wait();
+                return Err("open did not finish within 20 s".into());
+            }
+        }
+    }
+    let mut launcher_started = None;
     let pid = loop {
         if let Some(pid) = fs::read_to_string(&pid_file)
             .ok()
             .and_then(|text| text.trim().parse::<u32>().ok())
-            && host::executable(pid).is_some_and(|path| &path == app)
         {
-            break pid;
+            // The launcher's start time is the app's: exec keeps the
+            // process. Recorded at once, so a teardown can stop it by that.
+            if launcher_started.is_none()
+                && let Some(started) = host::started(pid)
+            {
+                launcher_started = Some(started);
+                let mut record = pending.clone();
+                record["started"] = json!(started);
+                write_whole(&root.join("app-pending.json"), &format!("{record:#}\n"))?;
+            }
+            if host::executable(pid).is_some_and(|path| &path == app) {
+                break pid;
+            }
         }
         if Instant::now() > deadline {
             return Err("the app did not start within 20 s; see app.log".into());
@@ -547,7 +592,7 @@ fn start_app(root: &Path, options: &Options, build: &Build) -> Result<(), String
         "observe_socket": observe.then(|| root.join("o/observe.sock")),
         "launched_monotonic_s": launched as f64 / 1e9,
         // With the process ID, tells the app from a later process.
-        "started": host::started(pid),
+        "started": launcher_started.or_else(|| host::started(pid)),
         "outside_before": before,
     });
     write_whole(&root.join("app.json"), &format!("{record:#}\n"))?;
@@ -597,18 +642,19 @@ pub fn stop_app(root: &Path) -> Result<Value, String> {
     let app = PathBuf::from(record["app"].as_str().ok_or("the app record has no app")?);
     // The same process: its executable, and when it started, as recorded at
     // launch, or after the pending record for an app never fully recorded.
-    let same = |pid: u32| {
-        host::executable(pid).is_some_and(|path| path == app)
-            && match (record["started"].as_u64(), host::started(pid)) {
-                (Some(recorded), Some(started)) => recorded == started,
-                (None, Some(started)) => {
-                    !cfg!(target_os = "macos")
-                        || record["created_unix_us"]
-                            .as_u64()
-                            .is_some_and(|created| started >= created)
-                }
-                _ => false,
-            }
+    // A recorded start time alone identifies the process, whether it runs
+    // the launcher, env or the app at that moment; without one, the app's
+    // executable and a start after the pending record.
+    let same = |pid: u32| match (record["started"].as_u64(), host::started(pid)) {
+        (Some(recorded), Some(started)) => recorded == started,
+        (None, Some(started)) => {
+            host::executable(pid).is_some_and(|path| path == app)
+                && (!cfg!(target_os = "macos")
+                    || record["created_unix_us"]
+                        .as_u64()
+                        .is_some_and(|created| started >= created))
+        }
+        _ => false,
     };
     let how = match pid.map(|pid| (pid, host::executable(pid))) {
         // The launcher never ran the app.
@@ -835,6 +881,22 @@ mod tests {
     }
 
     #[test]
+    fn a_recorded_start_identifies_the_process_whatever_it_runs() {
+        let root = tempfile::tempdir().unwrap();
+        // A child that is not the app's executable, as the launcher is
+        // before it execs, recorded with its own start.
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id();
+        let record = json!({"pid": pid, "app": "/x", "started": host::started(pid).unwrap()});
+        write_whole(&root.path().join("app.json"), &record.to_string()).unwrap();
+        // Reaped as it ends, as the system reaps an app.
+        let reaper = std::thread::spawn(move || child.wait());
+        let report = stop_app(root.path()).unwrap();
+        assert_eq!(report["stopped"], "terminated");
+        reaper.join().unwrap().unwrap();
+    }
+
+    #[test]
     fn an_app_that_never_started_leaves_nothing_behind() {
         let root = tempfile::tempdir().unwrap();
         let bundle = root.path().join(BUNDLE);
@@ -845,6 +907,20 @@ mod tests {
         assert_eq!(report["stopped"], "never started");
         assert!(!bundle.exists());
         assert!(!root.path().join("app-pending.json").exists());
+    }
+
+    #[test]
+    fn an_existing_shell_registry_of_any_kind_refuses_the_app() {
+        let directory = tempfile::tempdir().unwrap();
+        let registry = directory.path().join("agent-interface-1");
+        assert_eq!(refuse_registry(&registry), Ok(()));
+        // A dangling link counts as much as a folder.
+        std::os::unix::fs::symlink(directory.path().join("nothing"), &registry).unwrap();
+        assert!(
+            refuse_registry(&registry)
+                .unwrap_err()
+                .contains("cannot be isolated")
+        );
     }
 
     #[test]

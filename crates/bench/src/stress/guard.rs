@@ -138,6 +138,11 @@ impl Guards {
                 (swap - self.swap_baseline) >> 20
             ));
         }
+        // An app under test sharing the installed app's shell registry is no
+        // longer isolated.
+        if self.app_run && host.shell_registry {
+            return Some("the app's shell registry appeared during an app run".into());
+        }
         // Builds and test runs on the machine come first: an app run yields
         // to them at once.
         if self.app_run && host.builds != Some(0) {
@@ -269,7 +274,13 @@ mod tests {
         };
         // Without the app a build only matters before a run starts.
         assert_eq!(guards.check(&building), Verdict::Room);
+        let registry = Host {
+            shell_registry: true,
+            ..start
+        };
+        assert_eq!(guards.check(&registry), Verdict::Room);
         guards.app_run = true;
+        assert!(matches!(guards.check(&registry), Verdict::TearDown(_)));
         assert!(matches!(guards.check(&building), Verdict::TearDown(_)));
         let unknown = Host {
             builds: None,
