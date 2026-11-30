@@ -65,7 +65,7 @@ enum Entry {
     Inactive {
         profile_id: String,
         display_name: Option<String>,
-        #[serde(default, alias = "message")]
+        #[serde(default)]
         reason: Option<String>,
         #[serde(default, deserialize_with = "text")]
         code: Option<String>,

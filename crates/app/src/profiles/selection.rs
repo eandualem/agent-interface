@@ -2,7 +2,10 @@
 //! workspace; only an accepted authenticated connection can be handed to it.
 
 use super::{Client, Error, validate_id};
-use agent_interface_roster::profiles::{Connection, Item};
+use agent_interface_roster::{
+    pro::Feature,
+    profiles::{Connection, Item, State},
+};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -101,6 +104,13 @@ impl Attempt {
             .show(&self.profile_id, &live)
             .and_then(|profile| {
                 reason.clone_from(&profile.item().reason);
+                // Agent Backbone serves no profile locked without Pro: say so.
+                if profile.item().state == State::Locked {
+                    reason = Some(format!(
+                        "{} Sign up in Settings › Pro to use it again.",
+                        Feature::InactiveProfile.needs_pro()
+                    ));
+                }
                 if !live() {
                     return Err(Error::Cancelled);
                 }

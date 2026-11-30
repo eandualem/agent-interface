@@ -130,6 +130,14 @@ fn a_command_that_did_not_answer_says_what_is_known() {
     assert!(unavailable(&ProFailure::Unknown).starts_with("Agent Backbone didn't say whether"));
     assert_eq!(
         unavailable(&ProFailure::Failed(Error::CommandFailed)),
+        "Agent Backbone couldn't do that. Try again."
+    );
+    assert_eq!(
+        unread(&ProFailure::Failed(Error::CommandFailed)),
         "This Agent Backbone has no Pro yet. Update it to sign up."
+    );
+    assert_eq!(
+        unread(&ProFailure::Unknown),
+        "Agent Backbone didn't answer. Check again in a moment."
     );
 }

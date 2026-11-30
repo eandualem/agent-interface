@@ -66,6 +66,14 @@ pub fn show(status: &Status, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// Stops showing the status, as after the account was deleted.
+pub fn forget(cx: &mut App) {
+    let banner = cx.default_global::<Banner>();
+    banner.status = None;
+    banner.shown += 1;
+    cx.refresh_windows();
+}
+
 /// The sentence the banner shows at `now`, when Pro is in its last days.
 fn sentence(status: &Status, now: chrono::DateTime<chrono::Utc>) -> Option<String> {
     let ended = status

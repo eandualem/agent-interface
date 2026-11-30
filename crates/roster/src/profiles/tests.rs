@@ -1493,7 +1493,7 @@ fn a_profile_locked_without_pro_is_listed_as_locked() {
         {"state": "inactive", "profile_id": "p-second", "display_name": "Client work",
          "accounts": "own", "code": "pro_required", "reason": "Pro is needed to use it."},
         {"state": "inactive", "profile_id": "p-third", "code": "pro_required",
-         "message": "Pro is needed to use it."}
+         "reason": "Pro is needed to use it.", "message": "Ignored."}
     ]});
     let items = list(catalog.to_string().as_bytes()).unwrap();
     assert_eq!(items.len(), 2);

@@ -109,7 +109,7 @@ impl Pro {
                                 Load::Ready(status)
                             }
                             Err(_) if matches!(page.load, Load::Ready(_)) => return,
-                            Err(failure) => Load::Failed(unavailable(&failure)),
+                            Err(failure) => Load::Failed(unread(&failure)),
                         }
                     }
                 };
@@ -167,7 +167,7 @@ impl Pro {
                 accepted_at,
             ],
             cx,
-            move |page, _| {
+            move |page, _, _| {
                 page.step = Step::Code(email.clone());
                 page.focus_code = true;
                 page.note = Some(
@@ -198,7 +198,7 @@ impl Pro {
             cx.notify();
             return;
         }
-        self.run(vec!["verify".into(), email, code], cx, |page, body| {
+        self.run(vec!["verify".into(), email, code], cx, |page, body, _| {
             page.step = Step::Idle;
             page.note = None;
             if let Some(status) = Status::parse(body) {
@@ -217,10 +217,11 @@ impl Pro {
             return;
         }
         self.forgetting = false;
-        self.run(vec!["forget".into()], cx, |page, _| {
+        self.run(vec!["forget".into()], cx, |page, _, cx| {
             page.note = Some("The account was deleted, and Pro removed from this machine.".into());
             // Its plan is gone: show none until the next read says what is.
             page.load = Load::Loading;
+            super::pro_banner::forget(cx);
         });
     }
 
@@ -230,7 +231,7 @@ impl Pro {
         &mut self,
         arguments: Vec<String>,
         cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Self, &[u8]) + 'static,
+        done: impl FnOnce(&mut Self, &[u8], &mut Context<Self>) + 'static,
     ) {
         let Some(client) = self.client.clone().filter(|_| !self.busy) else {
             return;
@@ -255,7 +256,7 @@ impl Pro {
             let _ = this.update(cx, |page, cx| {
                 page.busy = false;
                 match result {
-                    Ok(body) => done(page, &body),
+                    Ok(body) => done(page, &body, cx),
                     Err(ProFailure::Refused(refusal)) => page.note = Some(refused(&refusal).into()),
                     Err(failure) => page.note = Some(unavailable(&failure)),
                 }
@@ -279,6 +280,19 @@ fn plausible_email(email: &str) -> bool {
         && !email.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// Why the plan could not be read.
+fn unread(failure: &ProFailure) -> SharedString {
+    match failure {
+        ProFailure::Unreachable => {
+            "Agent Backbone's service isn't running. Start it, then check again.".into()
+        }
+        ProFailure::Failed(Error::CommandFailed | Error::Profile(_)) => {
+            "This Agent Backbone has no Pro yet. Update it to sign up.".into()
+        }
+        _ => "Agent Backbone didn't answer. Check again in a moment.".into(),
+    }
+}
+
 /// Why a `pro` command did not succeed, when Agent Backbone did not refuse it.
 fn unavailable(failure: &ProFailure) -> SharedString {
     match failure {
@@ -289,8 +303,9 @@ fn unavailable(failure: &ProFailure) -> SharedString {
         ProFailure::Unknown => "Agent Backbone didn't say whether that worked. Check the plan \
             above before trying again."
             .into(),
+        // The plan was read, so this Agent Backbone has Pro: the request failed.
         ProFailure::Failed(Error::CommandFailed | Error::Profile(_)) => {
-            "This Agent Backbone has no Pro yet. Update it to sign up.".into()
+            "Agent Backbone couldn't do that. Try again.".into()
         }
         // A request that ran out of time may still have been carried out.
         ProFailure::Failed(Error::TimedOut) => unavailable(&ProFailure::Unknown),
@@ -420,7 +435,14 @@ impl Render for Pro {
                     "Agent Backbone isn't installed, so there is no plan to show.",
                 ));
             }
-            Load::Failed(why) => return body.child(ui::group_note(why.clone())),
+            Load::Failed(why) => {
+                return body.child(ui::group_note(why.clone())).child(
+                    div().child(
+                        ui::button("pro-check-again", "Check again", ui::Button::Secondary)
+                            .on_click(cx.listener(|page, _, _, cx| page.refresh(cx))),
+                    ),
+                );
+            }
             Load::Ready(status) => status.clone(),
         };
         let row = |label: &'static str, value: SharedString| {
