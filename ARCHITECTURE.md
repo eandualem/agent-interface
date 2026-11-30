@@ -92,7 +92,9 @@ stays inside `app` and terminal-engine types stay inside `term`. The
 dependency constraints are encoded in [`deny.toml`](deny.toml).
 
 Development-only crates are separate: `test-support` provides disposable tmux
-fixtures and `bench` runs measurements.
+fixtures and `bench` runs measurements. `bench` also builds the stress test's
+libraries with `core` and writes them through `store`, so they pass the app's
+own schema checks.
 
 Pane rearrangement lives in `app::desktop::pane_drag`; `core` moves an existing
 leaf within its tab and collapses its previous parent. While a pane is dragged
@@ -1191,7 +1193,9 @@ build-time advisory exception are described below.
   the document adapter to verify the server-provided HTML digest and by the
   roster to check library snapshots' digests. With `serde_json`, it is also a
   build dependency of `term`, whose build script checks the native patch
-  against `native/ghostty.json`. The `install` crate's tests use `sha2`
+  against `native/ghostty.json`. The benchmark's stress fixture uses both for
+  its served profile's replies and its Documents' digests, and records the
+  SHA-256 of each app build it launches. The `install` crate's tests use `sha2`
   0.11.1 to write the digests of fixture releases.
 - **`html5ever` 0.39.0:** MIT OR Apache-2.0, pinned exactly. Its tokenizer
   finds Git pointers in Documents. `Cargo.lock` already listed it through
@@ -1227,7 +1231,8 @@ build-time advisory exception are described below.
 - **`base64` 0.23.1:** MIT OR Apache-2.0, pinned exactly. The roster sends a
   skill folder's files to the Rust Backbone service in Base64 and carries a
   remote terminal's data in Base64 frames, and the app reads the screencast
-  frames of agents' browsers from Base64.
+  frames of agents' browsers from Base64. The benchmark encodes the inline
+  images of its stress-test Documents with it.
 - **`serde`, `serde_json`, `uuid` and `tempfile`:** existing workspace
   dependencies also used by artifact metadata, publication IDs and atomic
   staging. `tempfile` 3.27.0 is a caret requirement, used in production by the
@@ -1289,7 +1294,10 @@ build-time advisory exception are described below.
 - **`thiserror` 2.0.21:** MIT OR Apache-2.0. The error types of `store`,
   `term` and `tmux`.
 - **`signal-hook` 0.4.5:** MIT OR Apache-2.0. Lets `test-support` stop the
-  private tmux servers of tests and benchmarks on an interrupt.
+  private tmux servers of tests and benchmarks on an interrupt. The
+  benchmark's agent-style output generator also watches for resizes with it,
+  and `stress launch` notes SIGINT, SIGTERM and SIGHUP with it, to stop the
+  run it supervises in order.
 - **`x11rb` 0.13.2:** MIT OR Apache-2.0, pinned exactly, Linux only. Sets
   decoration hints on the app's own X11 windows.
 - **The benchmark's macOS display stack:** `block2` 0.6.2 (MIT),

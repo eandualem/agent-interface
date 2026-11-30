@@ -56,8 +56,8 @@ allow-wildcard-paths = true
 deny = [
     { crate = "agent-interface-native-fs", wrappers = ["agent-interface-app"], reason = "only app requires descriptor-based native filesystem checks and child signal-mask resets" },
     { crate = "agent-interface-webview-host", wrappers = ["agent-interface-app"], reason = "only app embeds document views in native windows" },
-    { crate = "agent-interface-core", wrappers = ["agent-interface-store", "agent-interface-app"], reason = "only store and app depend on the model" },
-    { crate = "agent-interface-store", wrappers = ["agent-interface-app"], reason = "only app wires storage" },
+    { crate = "agent-interface-core", wrappers = ["agent-interface-store", "agent-interface-app", "agent-interface-bench"], reason = "only store and app depend on the model; the benchmark harness builds stress-test libraries with it" },
+    { crate = "agent-interface-store", wrappers = ["agent-interface-app", "agent-interface-bench"], reason = "only app wires storage; the benchmark harness writes stress-test libraries through it, so they pass the app's own checks" },
     { crate = "agent-interface-tmux", wrappers = ["agent-interface-app", "agent-interface-bench"], reason = "only app connects tmux to the other crates; the benchmark harness measures the same path" },
     { crate = "agent-interface-term", wrappers = ["agent-interface-app", "agent-interface-bench"], reason = "only app connects the terminal engine to the other crates; the benchmark harness measures the same path" },
     { crate = "agent-interface-roster", wrappers = ["agent-interface-app"], reason = "only app maps roster data into the model" },
