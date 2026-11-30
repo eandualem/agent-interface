@@ -306,3 +306,49 @@ pub(super) fn step(request_id: &str, seq: u64, step: &str) -> Value {
     json!({"schema_version": 3, "request_id": request_id, "seq": seq, "type": "step",
         "step": step, "status": "completed"})
 }
+
+#[test]
+fn pro_commands_return_their_body_or_the_refusal_they_printed() {
+    let (directory, client) = stub(
+        r#"
+printf '%s\n' "$*" >> "$CAPTURE"
+case "$*" in
+  "pro status --json") printf '{"plan":"free","state":"active","limits":{"profiles":1,"machines":1,"connections":false}}' ;;
+  "pro signup --json person@example.com --terms-version 2026-11-30 --terms-accepted-at 2026-11-30T12:00:00Z") printf '{}' ;;
+  "pro verify --json person@example.com 000000") printf '{"detail":{"code":"invalid_code","tries_left":4}}'; exit 1 ;;
+  "pro forget --json") echo 'usage' >&2; exit 2 ;;
+esac
+"#,
+    );
+    let status = client.pro_status(&|| true).unwrap();
+    assert_eq!(status.plan, pro::Plan::Free);
+    let signed_up = client.pro(
+        &[
+            "signup",
+            "person@example.com",
+            "--terms-version",
+            "2026-11-30",
+            "--terms-accepted-at",
+            "2026-11-30T12:00:00Z",
+        ],
+        &|| true,
+    );
+    assert_eq!(signed_up, Ok(Ok(b"{}".to_vec())));
+    let refused = client
+        .pro(&["verify", "person@example.com", "000000"], &|| true)
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(refused.code, pro::Code::InvalidCode);
+    assert_eq!(refused.tries_left, Some(4));
+    // A failure with no refusal body, as from a Backbone without `pro`.
+    assert_eq!(client.pro(&["forget"], &|| true), Err(Error::CommandFailed));
+    assert_eq!(
+        fs::read_to_string(directory.path().join("calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        4
+    );
+    let (_directory, old) = stub("echo 'unknown command' >&2; exit 2");
+    assert_eq!(old.pro_status(&|| true).unwrap_err(), Error::CommandFailed);
+}

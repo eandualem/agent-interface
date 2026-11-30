@@ -8,10 +8,15 @@ use serde::Deserialize;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Plan {
+    /// No sign-up: one profile on one machine.
     Free,
+    /// The free month of Pro after sign-up.
     ProTrial,
+    /// Paid Pro.
     Pro,
+    /// The owner's licence, which does not expire.
     Owner,
+    /// A plan this app does not know.
     #[serde(other)]
     Unknown,
 }
@@ -20,9 +25,13 @@ pub enum Plan {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Standing {
+    /// In force.
     Active,
+    /// In force, in its last 7 days.
     Expiring,
+    /// Ended.
     Expired,
+    /// A standing this app does not know.
     #[serde(other)]
     Unknown,
 }
@@ -30,10 +39,13 @@ pub enum Standing {
 /// What the plan allows. `None` is no limit.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Limits {
+    /// The most profiles on a machine.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub profiles: Option<u32>,
+    /// The most machines in a profile.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub machines: Option<u32>,
+    /// Whether Connections with other people's profiles work.
     #[serde(default)]
     pub connections: bool,
 }
@@ -41,19 +53,27 @@ pub struct Limits {
 /// The body of `backbone pro status --json`, and of a successful verify.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Status {
+    /// The account's plan.
     pub plan: Plan,
+    /// Where the plan stands.
     #[serde(rename = "state")]
     pub standing: Standing,
+    /// When the plan ends, in RFC 3339 UTC; `None` when it does not.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub expires_at: Option<String>,
+    /// Whole days left, rounded up; 0 on the last day.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub days_left: Option<u32>,
+    /// The account's email, after sign-up.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub email: Option<String>,
+    /// The account's ID, after sign-up.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub account_id: Option<String>,
+    /// What the plan allows.
     #[serde(default)]
     pub limits: Limits,
+    /// The main profile's ID, which stays usable without Pro.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub main_profile: Option<String>,
 }
@@ -81,10 +101,15 @@ impl Status {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Feature {
+    /// Making another profile on this machine.
     SecondProfile,
+    /// Using a profile other than the main one.
     InactiveProfile,
+    /// Adding a machine to a profile.
     Machines,
+    /// Connections with other people's profiles.
     Connections,
+    /// A feature this app does not know.
     #[serde(other)]
     Other,
 }
@@ -93,13 +118,21 @@ pub enum Feature {
 /// never off the message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Code {
+    /// The action needs Pro.
     ProRequired,
+    /// The email address was not accepted.
     InvalidEmail,
+    /// The sign-up code was wrong.
     InvalidCode,
+    /// The sign-up code is no longer valid.
     CodeExpired,
+    /// Too many tries; wait before the next.
     TooManyAttempts,
+    /// Agent Backbone could not reach the sign-up service.
     SignupUnavailable,
+    /// The accepted terms are older than the ones in force.
     TermsOutdated,
+    /// A code this app does not know.
     Other(String),
 }
 
@@ -121,10 +154,15 @@ impl Code {
 /// A refusal's `{"detail": {...}}` body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
+    /// What was refused.
     pub code: Code,
+    /// For `pro_required`, the feature that needs Pro.
     pub feature: Option<Feature>,
+    /// Agent Backbone's own sentence, when it gave one.
     pub message: Option<String>,
+    /// For a wrong code, the tries left.
     pub tries_left: Option<u32>,
+    /// For too many attempts, the seconds to wait.
     pub retry_after: Option<u64>,
 }
 

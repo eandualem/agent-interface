@@ -11,7 +11,10 @@ pub mod selection;
 pub mod setup;
 pub mod setup_controller;
 
-use agent_interface_roster::profiles::{self, Item, Profile};
+use agent_interface_roster::{
+    pro,
+    profiles::{self, Item, Profile},
+};
 use std::{
     ffi::OsString,
     io::Read,
@@ -23,6 +26,8 @@ use std::{
 
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(8);
+/// Sign-up waits on the website, through Agent Backbone.
+const PRO_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Fixed diagnostics; command output, credentials and provider prose stay private.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,12 +130,53 @@ impl Client {
         Ok(profile)
     }
 
+    /// Agent Backbone's Pro status. An Agent Backbone without the `pro`
+    /// commands fails with [`Error::CommandFailed`].
+    pub fn pro_status(&self, live: &dyn Fn() -> bool) -> Result<pro::Status, Error> {
+        let bytes = self.read(&["pro", "status", "--json"], live, TIMEOUT)?;
+        pro::Status::parse(&bytes).ok_or(Error::Profile(profiles::Error::Unsupported))
+    }
+
+    /// Runs `backbone pro ARGUMENTS --json`: its body when it succeeds, or
+    /// the refusal it printed when it does not.
+    pub fn pro(
+        &self,
+        arguments: &[&str],
+        live: &dyn Fn() -> bool,
+    ) -> Result<Result<Vec<u8>, pro::Refusal>, Error> {
+        let (verb, rest) = arguments.split_first().ok_or(Error::Invalid)?;
+        let mut command = vec!["pro", verb, "--json"];
+        command.extend(rest);
+        let (succeeded, bytes) = self.output(&command, live, PRO_TIMEOUT)?;
+        if succeeded {
+            Ok(Ok(bytes))
+        } else {
+            pro::Refusal::parse(&bytes)
+                .map(Err)
+                .ok_or(Error::CommandFailed)
+        }
+    }
+
     fn read(
         &self,
         arguments: &[&str],
         live: &dyn Fn() -> bool,
         timeout: Duration,
     ) -> Result<Vec<u8>, Error> {
+        match self.output(arguments, live, timeout)? {
+            (true, bytes) => Ok(bytes),
+            (false, _) => Err(Error::CommandFailed),
+        }
+    }
+
+    /// Runs the command, and returns whether it exited 0 and what it
+    /// printed on stdout.
+    fn output(
+        &self,
+        arguments: &[&str],
+        live: &dyn Fn() -> bool,
+        timeout: Duration,
+    ) -> Result<(bool, Vec<u8>), Error> {
         if !live() {
             return Err(Error::Cancelled);
         }
@@ -152,6 +198,7 @@ impl Client {
         let mut bytes = Vec::new();
         let mut eof = false;
         let mut exited = false;
+        let mut succeeded = false;
         loop {
             if !live() {
                 return Err(Error::Cancelled);
@@ -193,9 +240,7 @@ impl Client {
                 )
                 .map_err(|_| Error::Unavailable)?;
                 if let Some(status) = status {
-                    if status.exit_status() != Some(0) {
-                        return Err(Error::CommandFailed);
-                    }
+                    succeeded = status.exit_status() == Some(0);
                     exited = true;
                     // A completed wrapper may leave descendants holding stdout.
                     // They belong to this command, never to a provider service.
@@ -204,7 +249,7 @@ impl Client {
             }
             if exited && eof {
                 return if live() {
-                    Ok(bytes)
+                    Ok((succeeded, bytes))
                 } else {
                     Err(Error::Cancelled)
                 };
