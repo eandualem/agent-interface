@@ -967,12 +967,13 @@ mod tests {
         // What first run waits for after that answer, for as long and in the
         // same order, with the trial's `backbone` where first run asks the
         // login shell for it.
+        let id = answer.profile.clone().expect("setup named a profile");
         let client = crate::profiles::Client::new(backbone, path_env.into()).unwrap();
         let deadline = Instant::now() + super::super::SERVICE_WAIT;
         let mut answered = false;
         while !answered && Instant::now() < deadline {
-            let answers = super::super::probe::answers(Some(client.clone()), None);
-            println!("the Default profile: {answers:?}");
+            let answers = super::super::probe::answers(Some(client.clone()), Some(&id));
+            println!("the profile setup named: {answers:?}");
             answered = answers == super::super::probe::Backbone::Running;
             if !answered {
                 std::thread::sleep(super::super::SERVICE_POLL);

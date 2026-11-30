@@ -415,6 +415,17 @@ impl Flow {
             let key = key.clone();
             return self.forget_saved(key, cx);
         }
+        // Setup named the profile, and waiting for it failed: only the wait
+        // is tried again, under the choice already saved with it.
+        if !self.busy
+            && matches!(self.stalled, Some(Stalled::Failed))
+            && let Some(id) = self.adopted.clone()
+        {
+            self.stalled = None;
+            self.error = None;
+            self.busy = true;
+            return self.wait_first(id, cx);
+        }
         if !self.busy
             && let Some(Stalled::Lookup(id)) = &self.stalled
         {
@@ -537,10 +548,6 @@ impl Flow {
         self.stalled = None;
         self.error = None;
         self.busy = true;
-        // Made or kept already: only its wait is tried again.
-        if let Some(id) = self.adopted.clone() {
-            return self.wait_first(id, cx);
-        }
         let set_up = setup.set_up;
         let work = cx
             .background_executor()
@@ -900,6 +907,7 @@ impl Flow {
             );
         // What its agents commit as: this computer's own, which can change.
         let locked = self.busy
+            || self.adopted.is_some()
             || matches!(
                 self.stalled,
                 Some(Stalled::Unconfirmed(_) | Stalled::NotStarted | Stalled::Lookup(_))
@@ -1124,6 +1132,7 @@ impl Flow {
     /// is pending: shown as they are, not as fields.
     fn sent(&self) -> Option<(String, String)> {
         let pending = self.busy
+            || self.adopted.is_some()
             || matches!(
                 self.stalled,
                 Some(Stalled::Unconfirmed(_) | Stalled::NotStarted | Stalled::Lookup(_))
@@ -1210,14 +1219,15 @@ impl Flow {
 /// This computer's own Git name and email, either empty when unset or not
 /// read.
 fn computer_identity() -> (String, String) {
-    let read = |key| global_value(git(), key).unwrap_or_default();
+    let path = onboarding::probe::login_path();
+    let read = |key| global_value(git(&path), key).unwrap_or_default();
     (read("user.name"), read("user.email"))
 }
 
-/// Git, found as a terminal finds it.
-fn git() -> std::process::Command {
+/// Git, found on `path`, the login shell's, as a terminal finds it.
+fn git(path: &str) -> std::process::Command {
     let mut git = std::process::Command::new("git");
-    git.env("PATH", onboarding::probe::login_path());
+    git.env("PATH", path);
     git
 }
 
@@ -1262,8 +1272,9 @@ fn set_identity(connection: Connection, name: String, email: String, cx: &mut Co
 /// set stay, read as the values are written. Best effort: a failure is
 /// logged. Blocks; runs off the UI thread.
 fn fill_computer_identity(typed: (String, String)) {
-    for (key, value) in missing_identity(typed, |key| global_value(git(), key)) {
-        let written = git()
+    let path = onboarding::probe::login_path();
+    for (key, value) in missing_identity(typed, |key| global_value(git(&path), key)) {
+        let written = git(&path)
             .args(["config", "--global", "--", key, &value])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())

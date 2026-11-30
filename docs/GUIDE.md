@@ -37,8 +37,8 @@ start again.
 The first time the app opens, a short opening scene plays; any key, a click or
 **Skip** (bottom left) goes straight to setup, and **Interface size** stays at
 the bottom right throughout first run. When the system asks for reduced
-motion, or the app is drawn in software, as on WSL, the scene and screen
-fades are left out and spinners hold still, so the app stays responsive.
+motion, the scene and screen fades are left out. When the app is drawn in
+software, as on WSL, spinners also hold still, so the app stays responsive.
 
 Ordinary terminals and attached tmux sessions run on the same computer as the
 app. In a workspace with a profile, agents on the profile's other machines open

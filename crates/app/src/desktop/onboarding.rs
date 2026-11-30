@@ -361,10 +361,18 @@ impl Onboarding {
                 // The profile carried on with answers, whatever else does.
                 Some(id) if probe::answers(probe.client(), Some(id)) == Backbone::Running => Ok(()),
                 None if probe.backbone == Backbone::Running => Ok(()),
+                // Gone from a service that lists profiles: first run carries
+                // on without it, and asks for the profile again.
+                Some(id) if gone(&probe, id) => Ok(()),
                 // The computer has its first profile, which setup keeps;
-                // then the one carried on with must answer.
-                _ => set_up(&probe, &mut request, saved, flow::FIRST_NAME)
-                    .and_then(|first| ready(&probe, saved, saved.unwrap_or(&first.id))),
+                // then the one carried on with must answer, unless setup
+                // says it is gone.
+                _ => set_up(&probe, &mut request, saved, flow::FIRST_NAME).and_then(|first| {
+                    match saved {
+                        Some(id) if id != first.id && gone(&probe, id) => Ok(()),
+                        _ => ready(&probe, saved, saved.unwrap_or(&first.id)),
+                    }
+                }),
             };
             (result, request)
         });
@@ -1048,20 +1056,36 @@ fn set_up(
         .ok_or_else(|| "Agent Backbone's setup didn't say which profile it set up.".to_owned())
 }
 
+/// Whether the service lists its profiles, without `id`. Blocks.
+fn gone(probe: &Probe, id: &str) -> bool {
+    probe.client().is_some_and(|client| {
+        client
+            .list(&|| true)
+            .is_ok_and(|items| items.iter().all(|item| item.profile_id != id))
+    })
+}
+
 /// Wait until the profile `id` answers, or say why it doesn't. Blocks; runs
 /// off the UI thread.
 fn ready(probe: &Probe, saved: Option<&str>, id: &str) -> Result<(), String> {
-    let failure =
-        |otherwise: String| probe::saved_failure(probe.client(), saved).unwrap_or(otherwise);
+    // The profile's own reason, then the saved one's when that is another.
+    let failure = |otherwise: String| {
+        probe::saved_failure(probe.client(), Some(id))
+            .or_else(|| {
+                saved
+                    .filter(|saved| *saved != id)
+                    .and_then(|saved| probe::saved_failure(probe.client(), Some(saved)))
+            })
+            .unwrap_or(otherwise)
+    };
     match answered(probe, id) {
         Some(Backbone::Running) => Ok(()),
         // An older service answers too, and can't run this app's agents.
         Some(Backbone::Outdated(reason)) => Err(reason),
-        // The profile setup named says why it isn't served, else as above.
-        _ => Err(probe::saved_failure(probe.client(), Some(id)).unwrap_or_else(|| failure(format!(
+        _ => Err(failure(format!(
             "Agent Backbone was set up but did not answer (waited {} s). Its log is service.log in Agent Backbone's directory.",
             SERVICE_WAIT.as_secs()
-        )))),
+        ))),
     }
 }
 
