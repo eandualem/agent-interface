@@ -590,6 +590,11 @@ impl Connection {
         }))
         .map_err(|_| Error::Invalid)?;
         let response = self.write("POST", "/api/documents", Some(body), Some(request_id))?;
+        // A server error leaves the outcome unknown, whatever its message says;
+        // 503 and 507 refuse before anything is stored.
+        if response.status >= 500 && !matches!(response.status, 503 | 507) {
+            return Err(Error::Unavailable.into());
+        }
         added(&response)?;
         let reply: Reply = serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
         Ok(reply.record.id)

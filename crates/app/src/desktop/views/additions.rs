@@ -182,13 +182,10 @@ fn add_document(
     let publication = publication(recent, content, SystemTime::now());
     let result = connection.add_document(&title, &html, &publication.request_id);
     // A refusal, a conflict included, took nothing under this ID, so the
-    // next addition is a new request. A server error says nothing either way.
+    // next addition is a new request. A server error comes back unavailable.
     if matches!(
         result,
-        Ok(_)
-            | Err(AddError::Connection(
-                Error::Unavailable | Error::Invalid | Error::Refused(500..)
-            ))
+        Ok(_) | Err(AddError::Connection(Error::Unavailable | Error::Invalid))
     ) {
         if recent.len() == RECENT {
             recent.remove(0);
