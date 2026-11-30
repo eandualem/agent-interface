@@ -778,6 +778,11 @@ fn adding_a_document_keeps_the_services_reason() {
             (201, json!({"record": {"id": 7}, "created": true})),
             (422, refused),
             (403, json!({})),
+            // An ID first used before protocol 2 replays its stored answer.
+            (
+                200,
+                json!({"record": {"id": 7}, "created": false, "request_id": "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71"}),
+            ),
         ],
     );
     let connection = profile.connect().unwrap();
@@ -804,6 +809,14 @@ fn adding_a_document_keeps_the_services_reason() {
             "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71"
         ),
         Err(AddError::Connection(Error::Refused(403)))
+    );
+    assert_eq!(
+        connection.add_document(
+            "Overview",
+            "<h1>Overview</h1>",
+            "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71"
+        ),
+        Ok(7)
     );
     let requests = server.join().unwrap();
     let body = |request: &str| -> Value {

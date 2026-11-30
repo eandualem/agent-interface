@@ -89,8 +89,9 @@ fn private_http_fixture_checks_lost_reply_retry_and_stale_drafts() {
         assert!(headers.to_ascii_lowercase().contains(&header));
         drop(first); // Commit may have happened; deliberately lose the reply.
         let (mut retry, _) = listener.accept().unwrap();
-        let (_, retried) = request(&mut retry);
+        let (retry_headers, retried) = request(&mut retry);
         assert_eq!(original, retried);
+        assert!(retry_headers.to_ascii_lowercase().contains(&header));
         reply(&mut retry, 200, receipt("operation"));
         let (mut stale, _) = listener.accept().unwrap();
         request(&mut stale);

@@ -451,11 +451,14 @@ authenticates the OS account, not an individual process within that account.
 There is no TCP fallback. Every request for a profile carries
 `X-Backbone-Profile-ID`, and a
 request that changes a record may carry `X-Backbone-Request-ID`, so a repeat
-after a lost reply gets the first result. The app speaks Backbone protocol 2,
+after a lost reply gets the first result. A repeat counts only with the same
+method, target (query included) and body, and only for seven days after the
+ID's own time, so a retry resends the request unchanged. The app speaks Backbone protocol 2,
 in which this header is the only place for a request ID: a request body never
 carries one. A profile served under another protocol version is refused as
 unsupported. Conversation messages, redelivery, sheet feedback and Document
-publication send a UUIDv7 here. When Backbone answers `409 request_conflict`,
+publication send a UUIDv7 here; adding the same document again within six days
+reuses its ID, so a lost reply cannot publish it twice. When Backbone answers `409 request_conflict`,
 the ID was already used for a different request and nothing changed: a
 conversation message shows as not sent and takes a new ID for its next send. A failed entry keeps the service's
 `reason`, a sentence for a person that the workspace shows as given.

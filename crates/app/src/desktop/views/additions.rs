@@ -1,12 +1,17 @@
 //! Add a person's own skill folder or HTML document to the pane's profile.
 
-use std::{io::Read, path::Path};
+use std::{
+    io::Read,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use agent_interface_roster::{
     profiles::{AddError, Connection, Error},
     views::{DOCUMENT_HTML_LIMIT, ReportQuery},
 };
 use gpui::{Context, Div, PathPromptOptions, Stateful, div, prelude::*, px};
+use sha2::{Digest, Sha256};
 
 use super::ViewPane;
 use crate::desktop::{
@@ -28,7 +33,21 @@ pub(super) struct State {
     kind: Option<Kind>,
     running: bool,
     outcome: Option<Result<String, String>>,
+    last_document: Option<Publication>,
 }
+
+/// The last document publication. Adding the same title and HTML again, such
+/// as after a lost reply, resends it under the same request ID, so Backbone
+/// answers with the first result instead of publishing it twice.
+pub(super) struct Publication {
+    content: String,
+    request_id: String,
+    at: Instant,
+}
+
+/// Backbone keeps a request ID's first result for seven days; a day less
+/// leaves room for clock differences.
+const REUSE: Duration = Duration::from_secs(6 * 24 * 60 * 60);
 
 /// Shown only on a profile connection, whose provider accepts these additions.
 pub(super) fn button(
@@ -96,22 +115,23 @@ fn add(pane: &mut ViewPane, kind: Kind, path: std::path::PathBuf, cx: &mut Conte
     if pane.additions.running {
         return;
     }
-    pane.additions = State {
-        kind: Some(kind),
-        running: true,
-        outcome: None,
-    };
+    pane.additions.kind = Some(kind);
+    pane.additions.running = true;
+    pane.additions.outcome = None;
+    let mut last = pane.additions.last_document.take();
     let work = cx.background_executor().spawn(async move {
-        match kind {
+        let outcome = match kind {
             Kind::Skill => add_skill(&connection, &path),
-            Kind::Document => add_document(&connection, &path),
-        }
+            Kind::Document => add_document(&connection, &path, &mut last),
+        };
+        (outcome, last)
     });
     cx.spawn(async move |this, cx| {
-        let outcome = work.await;
+        let (outcome, last) = work.await;
         let _ = this.update(cx, |pane, cx| {
             pane.additions.running = false;
             pane.additions.outcome = Some(outcome);
+            pane.additions.last_document = last;
             // The new document is on the first page of all authors.
             if kind == Kind::Document && matches!(pane.reports.query, ReportQuery::Documents(..)) {
                 pane.reports.query = ReportQuery::Documents(None, None);
@@ -138,14 +158,43 @@ fn add_skill(connection: &Connection, path: &Path) -> Result<String, String> {
     Ok(text)
 }
 
-fn add_document(connection: &Connection, path: &Path) -> Result<String, String> {
+fn add_document(
+    connection: &Connection,
+    path: &Path,
+    last: &mut Option<Publication>,
+) -> Result<String, String> {
     let title = title(path)?;
     let html = html(path)?;
-    let request_id = uuid::Uuid::now_v7().simple().to_string();
-    connection
-        .add_document(&title, &html, &request_id)
-        .map_err(refusal)
-        .map(|_| format!("Added {title}."))
+    let content = format!(
+        "{:x}",
+        Sha256::new()
+            .chain_update(&title)
+            .chain_update([0])
+            .chain_update(&html)
+            .finalize()
+    );
+    let publication = publication(last.take(), content, Instant::now());
+    let result = connection.add_document(&title, &html, &publication.request_id);
+    *last = Some(publication);
+    result.map_err(refusal).map(|_| format!("Added {title}."))
+}
+
+/// The same content keeps the previous request ID while Backbone still holds
+/// its first result; anything else is a new publication.
+fn publication(last: Option<Publication>, content: String, now: Instant) -> Publication {
+    match last {
+        Some(previous)
+            if previous.content == content
+                && now.saturating_duration_since(previous.at) < REUSE =>
+        {
+            previous
+        }
+        _ => Publication {
+            content,
+            request_id: uuid::Uuid::now_v7().simple().to_string(),
+            at: now,
+        },
+    }
 }
 
 /// The file's name is the title; there is no form to ask for another.
@@ -208,5 +257,23 @@ mod tests {
         assert!(html(&file).unwrap_err().contains("UTF-8"));
         std::fs::write(&file, vec![b'a'; DOCUMENT_HTML_LIMIT + 1]).unwrap();
         assert!(html(&file).unwrap_err().contains("limit"));
+    }
+
+    #[test]
+    fn adding_the_same_document_again_reuses_its_request_id() {
+        let now = Instant::now();
+        let first = publication(None, "a".into(), now);
+        assert_eq!(first.request_id.len(), 32);
+        let id = first.request_id.clone();
+        let again = publication(Some(first), "a".into(), now);
+        assert_eq!(again.request_id, id);
+        let other = publication(Some(again), "b".into(), now);
+        assert_ne!(other.request_id, id);
+        let first = publication(None, "a".into(), now);
+        let id = first.request_id.clone();
+        assert_ne!(
+            publication(Some(first), "a".into(), now + REUSE).request_id,
+            id
+        );
     }
 }
