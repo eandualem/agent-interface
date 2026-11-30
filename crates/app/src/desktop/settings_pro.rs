@@ -7,7 +7,7 @@ use super::{
     name::{NameEvent, NameField},
     settings::Settings,
 };
-use crate::profiles::{Client, Error};
+use crate::profiles::{Client, Error, ProFailure};
 use agent_interface_roster::pro::{Code, Feature, Plan, Refusal, Standing, Status};
 use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
 
@@ -37,6 +37,8 @@ pub(super) struct Pro {
     note: Option<SharedString>,
     /// Forget was chosen once and waits for the second, confirming click.
     forgetting: bool,
+    /// Each status read's number; only the latest one is shown.
+    reads: u64,
     _events: Vec<Subscription>,
 }
 
@@ -65,13 +67,18 @@ impl Pro {
             busy: false,
             note: None,
             forgetting: false,
+            reads: 0,
             _events: events,
         };
         page.refresh(cx);
         page
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    /// Reads the plan again. A read started earlier is then ignored, and a
+    /// failed read keeps the plan already shown.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.reads += 1;
+        let read = self.reads;
         let client = self.client.clone();
         let work = cx.background_executor().spawn(async move {
             let client = client.or_else(super::onboarding::probe::profile_client)?;
@@ -81,13 +88,20 @@ impl Pro {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |page, cx| {
+                if page.reads != read {
+                    return;
+                }
                 page.load = match result {
                     None => Load::Absent,
                     Some((client, status)) => {
                         page.client = Some(client);
                         match status {
-                            Ok(status) => Load::Ready(status),
-                            Err(error) => Load::Failed(unavailable(&error)),
+                            Ok(status) => {
+                                super::pro_banner::show(&status, cx);
+                                Load::Ready(status)
+                            }
+                            Err(_) if matches!(page.load, Load::Ready(_)) => return,
+                            Err(failure) => Load::Failed(unavailable(&failure)),
                         }
                     }
                 };
@@ -98,8 +112,12 @@ impl Pro {
     }
 
     fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         self.step = Step::Email;
         self.note = None;
+        self.code.update(cx, |field, cx| field.clear(cx));
         window.focus(&self.email.read(cx).focus.clone(), cx);
         cx.notify();
     }
@@ -182,6 +200,9 @@ impl Pro {
     }
 
     fn forget(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         if !self.forgetting {
             self.forgetting = true;
             cx.notify();
@@ -201,7 +222,7 @@ impl Pro {
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, &[u8]) + 'static,
     ) {
-        let Some(client) = self.client.clone() else {
+        let Some(client) = self.client.clone().filter(|_| !self.busy) else {
             return;
         };
         self.busy = true;
@@ -215,9 +236,9 @@ impl Pro {
             let _ = this.update(cx, |page, cx| {
                 page.busy = false;
                 match result {
-                    Ok(Ok(body)) => done(page, &body),
-                    Ok(Err(refusal)) => page.note = Some(refused(&refusal).into()),
-                    Err(error) => page.note = Some(unavailable(&error)),
+                    Ok(body) => done(page, &body),
+                    Err(ProFailure::Refused(refusal)) => page.note = Some(refused(&refusal).into()),
+                    Err(failure) => page.note = Some(unavailable(&failure)),
                 }
                 page.refresh(cx);
                 cx.notify();
@@ -239,12 +260,20 @@ fn plausible_email(email: &str) -> bool {
         && !email.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-fn unavailable(error: &Error) -> SharedString {
-    match error {
-        Error::CommandFailed | Error::Profile(_) => {
+/// Why a `pro` command did not succeed, when Agent Backbone did not refuse it.
+fn unavailable(failure: &ProFailure) -> SharedString {
+    match failure {
+        ProFailure::Refused(refusal) => refused(refusal).into(),
+        ProFailure::Unreachable => {
+            "Agent Backbone's service isn't running. Start it, then try again.".into()
+        }
+        ProFailure::Unknown => "Agent Backbone didn't say whether that worked. Check the plan \
+            above before trying again."
+            .into(),
+        ProFailure::Failed(Error::CommandFailed | Error::Profile(_)) => {
             "This Agent Backbone has no Pro yet. Update it to sign up.".into()
         }
-        error => super::profile_picker::message(error),
+        ProFailure::Failed(error) => super::profile_picker::message(error),
     }
 }
 
@@ -315,8 +344,8 @@ fn standing(status: &Status) -> String {
         None => String::new(),
     };
     match (status.plan, status.standing, end) {
-        (Plan::Free, ..) => "One profile on one machine, with every feature. Pro adds more \
-            profiles, more machines and Connections with other people. Sign up with your email \
+        (Plan::Free, ..) => "One profile on one machine, with every feature but Connections. \
+            Pro adds more profiles, more machines and Connections with other people. Sign up with your email \
             for a free month of Pro."
             .into(),
         (Plan::Owner, ..) => "The owner's licence. It doesn't end.".into(),
@@ -427,11 +456,13 @@ impl Render for Pro {
                                 _ => page.verify(cx),
                             },
                         ))
-                    })
-                    .child(
+                    });
+                if !self.busy {
+                    actions = actions.child(
                         ui::text_action("pro-cancel", "Cancel")
                             .on_click(cx.listener(|page, _, _, cx| page.cancel(cx))),
                     );
+                }
                 if matches!(self.step, Step::Code(_)) && !self.busy {
                     actions = actions.child(
                         ui::text_action("pro-resend", "New code")

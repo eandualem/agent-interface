@@ -203,6 +203,13 @@ esac
         repeated.retry(&|| true),
         Err(Error::CommandFailed)
     ));
+    // A profile locked without Pro, under another name, is not the one made.
+    let locked = serde_json::json!({"state": "inactive", "profile_id": "9f8e7d6c5b4a",
+        "display_name": "Client work", "code": "pro_required", "reason": "Pro"});
+    fs::write(dir.path().join("calls.listed"), locked.to_string()).unwrap();
+    let mut settled = Operation::new(&client, prepared());
+    let receipt = settled.retry(&|| true).unwrap();
+    assert_eq!(receipt.status, Status::Failed);
     fs::remove_file(dir.path().join("calls.listed")).unwrap();
     let receipt = repeated.retry(&|| true).unwrap();
     assert_eq!(receipt.status, Status::Failed);

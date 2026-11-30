@@ -58,7 +58,7 @@ pub struct SettingsWindow {
     page: Page,
     /// Built when Profiles is first chosen, so other pages never ask Agent Backbone.
     profiles: Option<gpui::Entity<super::settings_profiles::Profiles>>,
-    /// Built each time Pro is chosen, so the plan shown is current.
+    /// Built when Pro is first chosen, so other pages never ask Agent Backbone.
     pro: Option<gpui::Entity<super::settings_pro::Pro>>,
     error: Option<String>,
     focus: gpui::FocusHandle,
@@ -148,13 +148,16 @@ pub fn may_quit(cx: &mut App) -> bool {
 
 /// Bring Settings forward on its Pro page, where sign-up is.
 pub fn show_pro(cx: &mut App) {
-    show(cx);
-    if let Some(handle) = cx.try_global::<Open>().map(|Open(handle)| *handle) {
-        let _ = handle.update(cx, |view, _, cx| {
-            view.select_page(Page::Pro, cx);
-            cx.notify();
-        });
-    }
+    // After the click that asked, so the workspace it came from can be read.
+    cx.defer(|cx| {
+        show(cx);
+        if let Some(handle) = cx.try_global::<Open>().map(|Open(handle)| *handle) {
+            let _ = handle.update(cx, |view, _, cx| {
+                view.select_page(Page::Pro, cx);
+                cx.notify();
+            });
+        }
+    });
 }
 
 /// Bring the Settings window forward, opening it if it is not open.
@@ -341,8 +344,13 @@ impl SettingsWindow {
         if self.page == Page::Profiles && self.page != page {
             self.leave_profiles(cx);
         }
-        if page != Page::Pro {
-            self.pro = None;
+        // The page is kept while Settings is open, so a sign-up under way
+        // keeps its place; coming back reads the plan again.
+        if page == Page::Pro
+            && self.page != page
+            && let Some(pro) = &self.pro
+        {
+            pro.update(cx, |pro, cx| pro.refresh(cx));
         }
         self.page = page;
     }

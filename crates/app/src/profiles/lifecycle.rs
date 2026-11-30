@@ -212,10 +212,12 @@ impl Operation {
             return Ok(false);
         };
         Ok(entries.iter().all(|entry| {
-            matches!(entry["state"].as_str(), Some("serving" | "failed"))
-                && entry["display_name"]
-                    .as_str()
-                    .is_some_and(|listed| listed != name)
+            matches!(
+                entry["state"].as_str(),
+                Some("serving" | "failed" | "inactive")
+            ) && entry["display_name"]
+                .as_str()
+                .is_some_and(|listed| listed != name)
         }))
     }
 

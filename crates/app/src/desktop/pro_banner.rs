@@ -43,6 +43,12 @@ pub fn start(cx: &mut App) {
     .detach();
 }
 
+/// Shows `status`, read elsewhere, such as by Settings › Pro after a change.
+pub fn show(status: &Status, cx: &mut App) {
+    cx.default_global::<Banner>().status = Some(status.clone());
+    cx.refresh_windows();
+}
+
 /// The sentence the banner shows, when Pro is in its last days.
 fn sentence(status: &Status) -> Option<String> {
     if !status.is_expiring() {

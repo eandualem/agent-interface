@@ -120,3 +120,16 @@ fn an_email_is_checked_only_for_its_shape() {
         assert!(!plausible_email(bad), "{bad}");
     }
 }
+
+#[test]
+fn a_command_that_did_not_answer_says_what_is_known() {
+    assert_eq!(
+        unavailable(&ProFailure::Unreachable),
+        "Agent Backbone's service isn't running. Start it, then try again."
+    );
+    assert!(unavailable(&ProFailure::Unknown).starts_with("Agent Backbone didn't say whether"));
+    assert_eq!(
+        unavailable(&ProFailure::Failed(Error::CommandFailed)),
+        "This Agent Backbone has no Pro yet. Update it to sign up."
+    );
+}

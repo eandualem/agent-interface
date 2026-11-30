@@ -485,9 +485,10 @@ Agent Backbone release.
 
 ## Pro
 
-Without signing up, one profile on one machine has every feature. Pro adds more
-profiles on a machine, more machines in a profile, and Connections with other
-people's profiles. Signing up needs only an email and gives a month of Pro free.
+Without signing up, one profile on one machine has every feature but
+Connections. Pro adds more profiles on a machine, more machines in a profile,
+and Connections with other people's profiles. Signing up needs only an email
+and gives a month of Pro free.
 Agent Backbone keeps the licence and decides what is allowed; Agent Interface
 shows the plan and asks Agent Backbone to sign up.
 
