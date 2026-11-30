@@ -183,7 +183,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         })
         .sum();
 
-    let server = TmuxServer::start().map_err(|error| format!("cannot start tmux: {error}"))?;
+    let server = start_registered(&root.0)?;
     let (tmpdir, socket_name) = server.address();
     let uid = fs::metadata(tmpdir)
         .map_err(|error| error.to_string())?
@@ -193,9 +193,6 @@ pub fn run(options: &Options) -> Result<(), String> {
         .map_err(|error| error.to_string())?
         .join(format!("tmux-{uid}"))
         .join(socket_name);
-    // So the guard can stop it, if a limit is crossed. `TmuxServer` names
-    // its socket as it starts the server, so this follows at once.
-    status::register(&root.0, &socket)?;
     let tmux = |args: &[&str]| server.run(args).map_err(|error| error.to_string());
     let server_pid: u32 = tmux(&["display-message", "-p", "#{pid}"])?
         .trim()
@@ -352,6 +349,64 @@ pub fn run(options: &Options) -> Result<(), String> {
     eprintln!("ready: {}", root.path("manifest.json").display());
 
     hold(&root, &run_id, &server, server_pid, &load, &started, sample)
+}
+
+/// Starts the run's private tmux server only once the guard lists its
+/// socket, so the guard can stop every server the run ever has.
+fn start_registered(root: &Path) -> Result<TmuxServer, String> {
+    TmuxServer::start_on_socket(|socket| {
+        let fail = |error: String| std::io::Error::other(error);
+        status::register(root, socket).map_err(fail)?;
+        let deadline = Instant::now() + status::STALE;
+        loop {
+            let acknowledged = status::fresh(root, host::monotonic_ns(), status::FRESH)
+                .map_err(fail)?["servers"]
+                .as_array()
+                .is_some_and(|servers| {
+                    servers
+                        .iter()
+                        .any(|server| server.as_str() == socket.to_str())
+                });
+            if acknowledged {
+                break;
+            }
+            if Instant::now() > deadline {
+                return Err(fail("the guard did not list the server's socket".into()));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // The private directory holding the socket's directory.
+        let tmpdir = socket
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| fail("a socket outside a private directory".into()))?;
+        let status = std::process::Command::new("tmux")
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .env("TMUX_TMPDIR", tmpdir)
+            .arg("-S")
+            .arg(socket)
+            .args([
+                "-f",
+                "/dev/null",
+                "new-session",
+                "-d",
+                "-s",
+                TmuxServer::SESSION,
+                "-x",
+                "200",
+                "-y",
+                "50",
+                "sh",
+            ])
+            .status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(fail(format!("tmux failed to start: {status}")))
+        }
+    })
+    .map_err(|error| format!("cannot start tmux: {error}"))
 }
 
 fn pane_json(pane: &Pane, started: bool) -> Value {
@@ -598,6 +653,59 @@ mod tests {
         assert!(Load::from(&options(&["--panes", "5-4"])).is_err());
         assert!(Load::from(&options(&["--mix", "vim"])).is_err());
         assert!(Load::from(&options(&["--tabs", "0"])).is_err());
+    }
+
+    #[test]
+    fn the_server_starts_only_once_the_guard_lists_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("root");
+        // Without a guard, no server starts.
+        assert!(start_registered(&root).is_err());
+        let guarding = root.clone();
+        let guard = std::thread::spawn(move || {
+            let options = Options::parse(&[
+                "--root".to_owned(),
+                guarding.to_string_lossy().into_owned(),
+                "--every-ms".into(),
+                "50".into(),
+                "--memory-floor-mib".into(),
+                "0".into(),
+                "--swap-growth-mib".into(),
+                "1000000".into(),
+            ])
+            .unwrap();
+            status::guard(&options)
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !root.join(status::FILE).exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let server = start_registered(&root).unwrap();
+        assert_eq!(
+            server
+                .run(&["list-sessions", "-F", "#{session_name}"])
+                .unwrap()
+                .trim(),
+            TmuxServer::SESSION
+        );
+        let (tmpdir, name) = server.address();
+        let uid = fs::metadata(tmpdir).unwrap().uid();
+        let socket = tmpdir
+            .canonicalize()
+            .unwrap()
+            .join(format!("tmux-{uid}"))
+            .join(name);
+        let listed = status::fresh(&root, host::monotonic_ns(), status::STALE).unwrap();
+        assert!(
+            listed["servers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|server| server.as_str() == socket.to_str())
+        );
+        fs::write(root.join(status::STOP), "").unwrap();
+        guard.join().unwrap().unwrap();
+        drop(server);
     }
 
     #[test]
