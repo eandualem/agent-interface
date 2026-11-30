@@ -114,6 +114,21 @@ pub enum Feature {
     Other,
 }
 
+impl Feature {
+    /// What needs Pro, in one sentence.
+    pub fn needs_pro(self) -> &'static str {
+        match self {
+            Feature::SecondProfile => "Another profile needs Pro.",
+            Feature::InactiveProfile => {
+                "This profile is locked without Pro. Your main profile stays fully usable."
+            }
+            Feature::Machines => "Adding a machine to a profile needs Pro.",
+            Feature::Connections => "Connections with other people need Pro.",
+            Feature::Other => "This needs Pro.",
+        }
+    }
+}
+
 /// A refusal's code. The app keys what it shows off the code and feature,
 /// never off the message.
 #[derive(Clone, Debug, PartialEq, Eq)]

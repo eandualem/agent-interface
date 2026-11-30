@@ -1505,3 +1505,23 @@ fn a_profile_locked_without_pro_is_listed_as_locked() {
     assert_eq!(items[1].display_name, "p-third");
     assert_eq!(items[1].reason.as_deref(), Some("Pro is needed to use it."));
 }
+
+#[test]
+fn an_addition_refused_for_want_of_pro_says_where_to_sign_up() {
+    let response = |body: Value| crate::transport::local::Response {
+        status: 403,
+        body: body.to_string().into_bytes(),
+        sheet_warnings: None,
+    };
+    let pro = response(
+        json!({"detail": {"code": "pro_required", "feature": "connections",
+        "message": "Backbone's own words"}}),
+    );
+    assert!(matches!(
+        added(&pro),
+        Err(AddError::Refused(why))
+            if why == "Connections with other people need Pro. Sign up in Settings › Pro."
+    ));
+    let other = response(json!({"detail": {"code": "forbidden", "message": "Not allowed."}}));
+    assert!(matches!(added(&other), Err(AddError::Refused(why)) if why == "Not allowed."));
+}

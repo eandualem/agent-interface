@@ -799,6 +799,15 @@ fn added(response: &local::Response) -> Result<(), AddError> {
     if (200..300).contains(&response.status) {
         return Ok(());
     }
+    // An action that needs Pro says which, and where to sign up.
+    if let Some(feature) =
+        crate::pro::Refusal::parse(&response.body).and_then(|refusal| refusal.pro_required())
+    {
+        return Err(AddError::Refused(format!(
+            "{} Sign up in Settings › Pro.",
+            feature.needs_pro()
+        )));
+    }
     let refusal: serde_json::Value = serde_json::from_slice(&response.body).unwrap_or_default();
     // The service's reason is the message beside its code.
     let detail = refusal["detail"]["message"].as_str().unwrap_or_default();

@@ -248,19 +248,6 @@ fn unavailable(error: &Error) -> SharedString {
     }
 }
 
-/// What needs Pro, in one sentence, for a `pro_required` refusal.
-pub(super) fn needs_pro(feature: Feature) -> &'static str {
-    match feature {
-        Feature::SecondProfile => "Another profile needs Pro.",
-        Feature::InactiveProfile => {
-            "This profile is locked without Pro. Your main profile stays fully usable."
-        }
-        Feature::Machines => "Adding a machine to a profile needs Pro.",
-        Feature::Connections => "Connections with other people need Pro.",
-        Feature::Other => "This needs Pro.",
-    }
-}
-
 /// The sentence a refusal from a `pro` command is shown with.
 fn refused(refusal: &Refusal) -> String {
     match &refusal.code {
@@ -288,7 +275,7 @@ fn refused(refusal: &Refusal) -> String {
             "Sign-up needs newer terms than this Agent Interface shows. Update Agent Interface, then sign up."
                 .into()
         }
-        Code::ProRequired => needs_pro(refusal.feature.unwrap_or(Feature::Other)).into(),
+        Code::ProRequired => refusal.feature.unwrap_or(Feature::Other).needs_pro().into(),
         Code::Other(code) => refusal
             .message
             .clone()

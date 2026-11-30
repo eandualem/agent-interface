@@ -501,7 +501,9 @@ machine.
 
 When Agent Backbone refuses a new profile for want of Pro, **New profile** says
 so and its button becomes **Sign up for Pro**, which opens Settings → Pro;
-afterwards, **Continue** asks again. In Pro's last 7 days a quiet banner in
+afterwards, **Continue** asks again. Other actions Agent Backbone refuses for
+want of Pro, such as a Connections request, say which feature needs Pro and to
+sign up in Settings → Pro. In Pro's last 7 days a quiet banner in
 each workspace window says when it ends; **×** hides it.
 
 When Pro ends, your main profile, the machine's first, stays fully usable.

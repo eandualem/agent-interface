@@ -1975,6 +1975,9 @@ caller still treats any non-zero exit as a failure.
 Settings › Pro reads the status each time the page opens. Sign-up passes the
 accepted terms version and time from settings. A profile create refused with
 `pro_required` is recorded with that code, and New Profile then offers sign-up.
+A refusal over the profile's socket with that code, such as a Connections
+request, reads as the feature's sentence and where to sign up, instead of the
+service's own message.
 `backbone profiles list --json` lists a profile kept but not served without Pro
 as `state: inactive`; the app shows it as `State::Locked`, not as failed or
 unknown. The last-7-days banner reads the status when the app opens and every
