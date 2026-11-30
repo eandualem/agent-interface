@@ -30,6 +30,14 @@ use gpui::Rgba;
 /// reading, so a slow worker holds back tmux instead of growing a queue.
 const QUEUE_LIMIT: usize = 4 * 1024 * 1024;
 
+/// The most output a pane holds while its new snapshot waits; beyond this,
+/// only a snapshot can show it.
+const HELD_LIMIT: usize = 1024 * 1024;
+
+/// How long geometry must stay quiet before a snapshot, matching the quiet
+/// interval exercised by the resize fidelity harness.
+const SETTLE: Duration = Duration::from_millis(100);
+
 /// How much of the client's output the reader reads at a time.
 const READ_SIZE: usize = 64 * 1024;
 
@@ -81,6 +89,11 @@ struct State {
     /// Whether the client has exited: the reader has queued everything it
     /// will.
     closed: bool,
+    /// A hidden desktop tile can wait for a fresh snapshot until it is shown.
+    hidden: bool,
+    /// Pane recoveries started, for tests that count snapshots.
+    #[cfg(test)]
+    recoveries: usize,
     /// Whether the panes are being dropped, so pending work is abandoned.
     cancelled: bool,
     /// The owned child has exited, after any ordered detach command.
@@ -291,6 +304,10 @@ struct LivePane {
     // pane's next output. tmux holds a partly received UTF-8 character there
     // without reporting it as pending, so that output can start inside one.
     expects_character_start: bool,
+    /// Output since a resize made an otherwise current pane stale, while its
+    /// new snapshot waits. If the client exits before that snapshot, it is
+    /// drawn at the new size as the best final frame there is.
+    held: Option<Vec<u8>>,
 }
 
 impl LivePane {
@@ -313,6 +330,7 @@ impl LivePane {
             needs_capture: false,
             recovery_deadline: None,
             expects_character_start,
+            held: None,
         })
     }
 
@@ -340,6 +358,13 @@ impl LivePane {
         }
         if self.captured || self.needs_capture {
             self.needs_capture |= !bytes.is_empty();
+            if let Some(held) = &mut self.held {
+                if held.len() + bytes.len() > HELD_LIMIT {
+                    self.held = None;
+                } else {
+                    held.extend_from_slice(bytes);
+                }
+            }
         } else {
             (_, self.needs_capture) = crate::stream::write_until_wrap(&mut self.terminal, bytes)
                 .map_err(|e| e.to_string())?;
@@ -353,8 +378,12 @@ struct WindowState {
     terminals: Vec<(PaneId, LivePane)>,
     geometry_changed: bool,
     settle_at: Option<Instant>,
+    /// Geometry alone made the view stale. New output or input needs the engine current.
+    idle_resize: bool,
     generation: u64,
     inputs: Vec<InputRequest>,
+    /// History reads, each answered once its pane is current.
+    reads: Vec<ReadRequest>,
     /// The colours last reported, and the panes they were reported to.
     reported: Option<(Colors, Vec<PaneId>)>,
 }
@@ -414,6 +443,36 @@ impl WindowState {
                     .reply
                     .send(Err("The input pane is no longer visible".into()));
             }
+            false
+        });
+    }
+
+    /// Answer each history read whose pane is current. A pane waiting for its
+    /// snapshot would answer from rows that snapshot is about to replace.
+    fn serve_ready_reads(&mut self) {
+        self.reads.retain(|request| {
+            let result = match self
+                .terminals
+                .iter_mut()
+                .find(|(id, _)| *id == request.pane)
+            {
+                Some((id, terminal))
+                    if terminal.needs_capture
+                        && self.layout.panes.iter().any(|pane| pane.id == *id) =>
+                {
+                    return true;
+                }
+                Some((_, terminal)) => {
+                    let mut screen = Screen::default();
+                    terminal
+                        .terminal
+                        .read_rows(request.rows.clone(), &mut screen)
+                        .map(|()| screen)
+                        .map_err(|error| error.to_string())
+                }
+                None => Err("The pane is no longer visible".into()),
+            };
+            let _ = request.reply.send(result);
             false
         });
     }
@@ -484,10 +543,45 @@ impl WindowState {
         }) && reported == self.layout.panes.len()
     }
 
+    /// Once no snapshot can be taken, draw each pane that only a resize made
+    /// stale at its new size, with the output it held. The result is close
+    /// to tmux's but not verified, which is better than the previous size's
+    /// frame without that output. Other stale panes are left as they were.
+    fn draw_held(&mut self, changed: &mut Vec<PaneId>) -> Result<(), String> {
+        for (id, terminal) in &mut self.terminals {
+            let Some(rect) = self.layout.panes.iter().find(|pane| pane.id == *id) else {
+                continue;
+            };
+            if !terminal.needs_capture {
+                continue;
+            }
+            let Some(held) = terminal.held.take() else {
+                continue;
+            };
+            terminal
+                .terminal
+                .resize(rect.cols, rect.rows)
+                .map_err(|e| e.to_string())?;
+            terminal.terminal.write(&held);
+            terminal.size = (rect.cols, rect.rows);
+            terminal.offset = (rect.left, rect.top);
+            terminal.needs_capture = false;
+            if !changed.contains(id) {
+                changed.push(*id);
+            }
+        }
+        Ok(())
+    }
+
     fn change_layout(&mut self, change: layout::Change, scrollback: usize) -> Result<(), String> {
+        let idle = self.terminals.iter().all(|(_, pane)| !pane.needs_capture);
+        self.idle_resize |= idle;
         for pane in &change.panes {
             if let Some((_, terminal)) = self.terminals.iter_mut().find(|(id, _)| *id == pane.id) {
                 terminal.needs_capture = true;
+                if idle {
+                    terminal.held = Some(Vec::new());
+                }
             } else {
                 self.terminals.push((
                     pane.id,
@@ -500,6 +594,7 @@ impl WindowState {
                         needs_capture: true,
                         recovery_deadline: None,
                         expects_character_start: false,
+                        held: None,
                     },
                 ));
             }
@@ -507,8 +602,7 @@ impl WindowState {
         self.layout = change;
         self.generation += 1;
         self.geometry_changed = true;
-        // Match the quiet interval exercised by the resize fidelity harness.
-        self.settle_at = Some(Instant::now() + Duration::from_millis(100));
+        self.settle_at = Some(Instant::now() + SETTLE);
         Ok(())
     }
 }
@@ -712,6 +806,24 @@ impl Panes {
             .map_err(|error| io::Error::other(format!("initializing terminal worker: {error}")))?
             .map_err(io::Error::other)?;
         Ok(panes)
+    }
+
+    /// Continue draining the control stream while the desktop tile is hidden.
+    /// Showing it wakes a worker whose next snapshot was deferred.
+    pub(crate) fn set_visible(&self, visible: bool) {
+        let mut state = self.shared.lock();
+        let hidden = !visible;
+        if state.hidden != hidden {
+            state.hidden = hidden;
+            if visible {
+                self.shared.changed.notify_all();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn recoveries(&self) -> usize {
+        self.shared.lock().recoveries
     }
 
     /// Takes the waiting update, if there is one.
@@ -1191,8 +1303,10 @@ fn work(
         terminals,
         geometry_changed: false,
         settle_at: None,
+        idle_resize: false,
         generation: 0,
         inputs: Vec::new(),
+        reads: Vec::new(),
         reported: None,
     };
     let _ = ready.send(Ok(()));
@@ -1200,6 +1314,7 @@ fn work(
     let mut capture_unavailable = false;
     let mut changed: Vec<PaneId> = layout.panes.iter().map(|pane| pane.id).collect();
     let mut state = shared.lock();
+    let mut hidden = state.hidden;
     loop {
         if state.cancelled || state.failure.is_some() {
             break;
@@ -1209,6 +1324,22 @@ fn work(
             window.encode_ready_inputs(&mut changed);
             state = shared.lock();
         }
+        if !window.reads.is_empty() {
+            window.serve_ready_reads();
+        }
+        if hidden
+            && !state.hidden
+            && window.idle_resize
+            && window
+                .terminals
+                .iter()
+                .any(|(_, terminal)| terminal.needs_capture)
+        {
+            // The first paint after showing declares the tile's size. Wait
+            // for the resize it may cause, so one snapshot serves both.
+            window.settle_at = Some(Instant::now() + SETTLE);
+        }
+        hidden = state.hidden;
         if let Some(colors) = state.colors {
             let lines = window.unreported_colors(colors);
             if !lines.is_empty() {
@@ -1221,9 +1352,15 @@ fn work(
             }
         }
         if capture_unavailable && state.closed && state.queue.is_empty() && !window.ready() {
-            // The new geometry cannot be verified without another capture.
-            // Preserve the previous display and report transport failure.
-            changed.clear();
+            if let Err(error) = window.draw_held(&mut changed) {
+                state.failure = Some(error);
+                break;
+            }
+            if !window.ready() {
+                // The new geometry cannot be verified without another capture.
+                // Preserve the previous display and report transport failure.
+                changed.clear();
+            }
         }
         if window
             .settle_at
@@ -1231,11 +1368,37 @@ fn work(
         {
             window.settle_at = None;
         }
+        // Waiting input or a history read goes first: its caller has one
+        // deadline however many other panes are stale.
+        let wanted = window
+            .inputs
+            .iter()
+            .map(|request| request.pane)
+            .chain(window.reads.iter().map(|request| request.pane))
+            .find(|pane| {
+                window
+                    .layout
+                    .panes
+                    .iter()
+                    .any(|visible| visible.id == *pane)
+                    && window
+                        .terminals
+                        .iter()
+                        .any(|(id, terminal)| id == pane && terminal.needs_capture)
+            });
         if !capture_unavailable
             && window.settle_at.is_none()
             && recovering.is_none()
             && let Some((pane, terminal)) = window.terminals.iter_mut().find(|(pane, terminal)| {
-                terminal.needs_capture
+                wanted.is_none_or(|wanted| wanted == *pane)
+                    && terminal.needs_capture
+                    // Finish an ongoing chain against its original deadline.
+                    // Queued input and the final update also need current state.
+                    && (!state.hidden
+                        || !window.idle_resize
+                        || state.closed
+                        || !window.inputs.is_empty()
+                        || terminal.recovery_deadline.is_some())
                     && window
                         .layout
                         .panes
@@ -1245,6 +1408,10 @@ fn work(
         {
             let prefix = buffers.map(|_| agent_interface_tmux::buffers::prefix());
             let (recovery, line) = Recovery::start(*pane, scrollback, prefix);
+            #[cfg(test)]
+            {
+                state.recoveries += 1;
+            }
             let leftover = buffers.map_or_else(Leftover::default, |socket| {
                 Leftover::new(socket, recovery.buffers())
             });
@@ -1434,18 +1601,14 @@ fn apply(
 ) -> Result<Option<PaneId>, String> {
     let terminals = &mut window.terminals;
     match event {
-        Event::Encode(request) => window.inputs.push(request),
+        Event::Encode(request) => {
+            window.idle_resize = false;
+            window.inputs.push(request);
+        }
         Event::Read(request) => {
-            let mut screen = Screen::default();
-            let result = match terminals.iter_mut().find(|(id, _)| *id == request.pane) {
-                Some((_, terminal)) => terminal
-                    .terminal
-                    .read_rows(request.rows, &mut screen)
-                    .map(|()| screen)
-                    .map_err(|error| error.to_string()),
-                None => Err("The pane is no longer visible".into()),
-            };
-            let _ = request.reply.send(result);
+            window.idle_resize = false;
+            window.reads.push(request);
+            window.serve_ready_reads();
         }
         Event::Layout(change) => {
             if change.window == window.layout.window {
@@ -1462,6 +1625,7 @@ fn apply(
             }
         }
         Event::Output(pane, bytes) => {
+            window.idle_resize = false;
             if let Some((recovery, _, _, _)) = recovering.as_mut()
                 && recovery.pane() == pane
             {
@@ -1701,12 +1865,15 @@ mod tests {
                     needs_capture: false,
                     recovery_deadline: None,
                     expects_character_start: false,
+                    held: None,
                 },
             )],
             geometry_changed: false,
             settle_at: None,
+            idle_resize: false,
             generation: 0,
             inputs: vec![],
+            reads: vec![],
             reported: None,
         };
         let mut spare = vec![];
@@ -1716,6 +1883,57 @@ mod tests {
         let screens = window.copy_screens([PaneId(1)], &mut spare).unwrap();
         assert!(!screens[0].1.cursor_in_viewport());
         assert!(!screens[0].1.cursor().visible);
+    }
+
+    #[test]
+    fn held_output_is_drawn_at_the_new_size_when_no_snapshot_can_be_taken() {
+        let live = |held: Option<&[u8]>| LivePane {
+            terminal: Terminal::new(10, 2, 0).unwrap(),
+            size: (10, 2),
+            offset: (0, 0),
+            captured: false,
+            needs_capture: true,
+            recovery_deadline: None,
+            expects_character_start: false,
+            held: held.map(<[u8]>::to_vec),
+        };
+        let rect = |id| layout::Pane {
+            id: PaneId(id),
+            left: 0,
+            top: 0,
+            cols: 20,
+            rows: 3,
+        };
+        let mut window = WindowState {
+            layout: layout::Change {
+                window: 0,
+                panes: vec![rect(1), rect(2)],
+            },
+            terminals: vec![
+                (PaneId(1), live(Some(b"final"))),
+                // Stale for another reason: its old frame stays as it was.
+                (PaneId(2), live(None)),
+            ],
+            geometry_changed: true,
+            settle_at: None,
+            idle_resize: false,
+            generation: 0,
+            inputs: vec![],
+            reads: vec![],
+            reported: None,
+        };
+        let mut changed = vec![];
+        window.draw_held(&mut changed).unwrap();
+        assert_eq!(changed, [PaneId(1)]);
+        let (_, drawn) = &window.terminals[0];
+        assert_eq!((drawn.size, drawn.needs_capture), ((20, 3), false));
+        let screens = window.copy_screens([PaneId(1)], &mut vec![]).unwrap();
+        let screen = &screens[0].1;
+        let row: String = (0..screen.cols())
+            .filter_map(|col| screen.cell(0, col).map(|(text, _)| text.to_owned()))
+            .collect();
+        assert!(row.starts_with("final"), "{row:?}");
+        assert!(window.terminals[1].1.needs_capture);
     }
 
     #[test]
@@ -1742,12 +1960,15 @@ mod tests {
                     needs_capture: false,
                     recovery_deadline: None,
                     expects_character_start: false,
+                    held: None,
                 },
             )],
             geometry_changed: false,
             settle_at: None,
+            idle_resize: false,
             generation: 0,
             inputs: vec![],
+            reads: vec![],
             reported: None,
         };
         assert!(window.holds(b"%1/0/1/10/2;/xterm"));
@@ -1989,6 +2210,7 @@ mod tests {
             needs_capture: false,
             recovery_deadline: None,
             expects_character_start: false,
+            held: None,
         };
         terminal
             .resume_after_recovery(b"restored\r\n", Some(expired))
@@ -2018,6 +2240,7 @@ mod tests {
             needs_capture: false,
             recovery_deadline: None,
             expects_character_start,
+            held: None,
         };
         // The last two bytes of a box-drawing line, U+2500, whose first byte
         // tmux's parser held when the snapshot was taken.
@@ -2297,6 +2520,150 @@ mod tests {
             ])
             .unwrap();
         wait_for_row(&panes, &woken, pane, &format!("BG ]11;rgb:{expected}"));
+    }
+
+    #[test]
+    fn idle_hidden_resizes_share_one_recovery_on_show() {
+        let server = TmuxServer::start().unwrap();
+        server
+            .run(&[
+                "respawn-pane",
+                "-k",
+                "-t",
+                TmuxServer::SESSION,
+                "exec sleep 60",
+            ])
+            .unwrap();
+        let layout = layout(&server);
+        let pane = layout.panes[0].id;
+        let client = server
+            .control(&[
+                "attach-session",
+                "-f",
+                "no-output,ignore-size,new-layouts",
+                "-t",
+                TmuxServer::SESSION,
+            ])
+            .unwrap();
+        let (wake, woken) = mpsc::channel();
+        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
+            let _ = wake.send(());
+        })
+        .unwrap();
+        wait_for_row(&panes, &woken, pane, "");
+        panes.set_visible(false);
+        let before = panes.recoveries();
+        for width in ["93", "107"] {
+            server
+                .run(&[
+                    "resize-window",
+                    "-t",
+                    TmuxServer::SESSION,
+                    "-x",
+                    width,
+                    "-y",
+                    "28",
+                ])
+                .unwrap();
+        }
+        // Allow geometry and its quiet interval to reach the idle worker.
+        assert!(woken.recv_timeout(Duration::from_millis(400)).is_err());
+        assert_eq!(panes.recoveries(), before);
+        panes.set_visible(true);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            woken
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            if panes.take_update().is_some_and(|update| {
+                update
+                    .layout
+                    .iter()
+                    .any(|p| p.id == pane && (p.cols, p.rows) == (107, 28))
+            }) {
+                break;
+            }
+        }
+        // Both resizes share one snapshot, taken at the final size.
+        assert_eq!(panes.recoveries(), before + 1);
+
+        // Output arriving after another hidden resize still reaches the worker.
+        panes.set_visible(false);
+        server
+            .run(&[
+                "resize-window",
+                "-t",
+                TmuxServer::SESSION,
+                "-x",
+                "94",
+                "-y",
+                "29",
+            ])
+            .unwrap();
+        panes.send_input(pane, b"streaming").unwrap();
+        wait_for_row(&panes, &woken, pane, "streaming");
+    }
+
+    /// A hidden pane stale from a resize, on a fresh fixture server.
+    fn hidden_after_resize(command: &str) -> (TmuxServer, Panes, mpsc::Receiver<()>, PaneId) {
+        let server = TmuxServer::start().unwrap();
+        server
+            .run(&["respawn-pane", "-k", "-t", TmuxServer::SESSION, command])
+            .unwrap();
+        let layout = layout(&server);
+        let pane = layout.panes[0].id;
+        let client = server
+            .control(&[
+                "attach-session",
+                "-f",
+                "no-output,ignore-size,new-layouts",
+                "-t",
+                TmuxServer::SESSION,
+            ])
+            .unwrap();
+        let (wake, woken) = mpsc::channel();
+        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
+            let _ = wake.send(());
+        })
+        .unwrap();
+        wait_for_row(&panes, &woken, pane, "");
+        panes.set_visible(false);
+        server
+            .run(&[
+                "resize-window",
+                "-t",
+                TmuxServer::SESSION,
+                "-x",
+                "107",
+                "-y",
+                "28",
+            ])
+            .unwrap();
+        // Allow geometry and its quiet interval to reach the idle worker.
+        assert!(woken.recv_timeout(Duration::from_millis(400)).is_err());
+        (server, panes, woken, pane)
+    }
+
+    #[test]
+    fn encoded_input_to_a_hidden_stale_pane_waits_for_its_snapshot() {
+        let (_server, panes, woken, pane) = hidden_after_resize("exec cat");
+        let before = panes.recoveries();
+        panes
+            .send_reserved_input(pane, Input::Paste("typed".into()), None)
+            .unwrap();
+        // Encoding waited for the pane's snapshot, then delivered the paste.
+        assert_eq!(panes.recoveries(), before + 1);
+        wait_for_row(&panes, &woken, pane, "typed");
+    }
+
+    #[test]
+    fn a_history_read_of_a_hidden_stale_pane_answers_after_its_snapshot() {
+        let (_server, panes, _woken, pane) = hidden_after_resize("exec sleep 60");
+        let before = panes.recoveries();
+        let screen = panes.read_rows(pane, 0..1).unwrap();
+        // The read did not answer from the rows the snapshot replaces.
+        assert_eq!(panes.recoveries(), before + 1);
+        assert_eq!(screen.cols(), 107);
     }
 
     #[test]

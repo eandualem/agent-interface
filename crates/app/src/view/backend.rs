@@ -33,6 +33,9 @@ pub(crate) trait Backend: Send + Sync {
 }
 
 impl Backend for Panes {
+    fn set_visible(&self, visible: bool) {
+        self.set_visible(visible);
+    }
     fn set_agent_default(&self, size: Option<(u16, u16)>) -> bool {
         self.set_agent_default(size)
     }
@@ -87,6 +90,9 @@ pub(crate) struct ReadOnly(pub Arc<Panes>);
 pub(crate) const READ_ONLY: &str = "This view is read-only.";
 
 impl Backend for ReadOnly {
+    fn set_visible(&self, visible: bool) {
+        self.0.set_visible(visible);
+    }
     fn take_update(&self) -> Option<Update> {
         // The program gets no clicks, so a drag selects and the wheel scrolls.
         let mut update = self.0.take_update()?;

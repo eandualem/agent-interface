@@ -157,7 +157,17 @@ On connection or recovery, the worker captures the pane's current state and
 only the history its local scrollback retains, then continues with subsequent
 output. Capture and restore segments share immutable hyperlink strings, avoiding
 per-segment copies of long targets. Initial snapshots are released after restoration. The reader queues
-output only for panes in its selected window. Recovery uses the state tmux
+output only for panes in its selected window. A hidden local tile keeps its
+control client and drains output. After an idle resize it defers a new
+snapshot until the tile is shown, produces more output, receives input or a
+history read, or its client exits. Showing the tile waits one quiet interval
+first, since the first paint can resize it again and one snapshot then serves
+both. Input and history reads for a stale pane wait until its snapshot
+arrives, and that pane is captured before other stale panes. Output arriving
+during the wait is held, up to 1 MB; if the client exits and no snapshot can
+be taken, the held output is drawn at the new size as the best final frame
+available.
+In-flight recovery and disconnect handling still run while hidden. Recovery uses the state tmux
 can report; it cannot reconstruct every historical parser or input mode.
 tmux does not report a partly received UTF-8 character as pending, so when the
 first output after a snapshot starts inside a character, the pane is rebuilt
