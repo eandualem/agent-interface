@@ -117,7 +117,10 @@ pub fn disk_free(path: &std::path::Path) -> Option<u64> {
     }
     // SAFETY: the call succeeded and wrote the structure of plain integers.
     let stats = unsafe { stats.assume_init() };
-    Some(u64::from(stats.f_bavail) * stats.f_frsize)
+    // `f_bavail` is a `u32` on macOS and already a `u64` on Linux.
+    #[allow(clippy::useless_conversion)]
+    let available = u64::from(stats.f_bavail);
+    Some(available * stats.f_frsize)
 }
 
 /// Process names that mean a large build or test run is running.
