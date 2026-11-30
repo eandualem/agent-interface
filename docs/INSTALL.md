@@ -263,6 +263,39 @@ and `${XDG_CONFIG_HOME:-~/.config}/agent-interface` on macOS and Linux alike, ar
 preserved. It refuses to overwrite an installation it does not recognize; move
 that installation yourself if you want to replace it.
 
+### Upgrading from Agent Interface 0.3.0
+
+Agent Interface 0.3.0 installed an earlier Agent Backbone, which this version
+can't work with. The installer leaves it in place, says an earlier Agent
+Backbone was found and doesn't install the current one. Remove it, then run the
+install command again:
+
+```sh
+backbone down                     # only if you started it with "backbone up --detach"
+backbone service uninstall        # removes its login service
+uv tool uninstall agent-backbone
+```
+
+Removing it stops the agents it runs. Its data stays in
+`~/.local/share/agent-backbone`. The current Agent Backbone keeps its own in
+`~/.local/share/backbone` and doesn't read the earlier folder, so first run sets
+up your profiles again.
+
+Agent Interface 0.3.0 also still opened a library and settings left by the
+earlier tmux-workspaces tool, in `${XDG_DATA_HOME:-~/.local/share}/tmux-workspaces`
+and `${XDG_CONFIG_HOME:-~/.config}/tmux-workspaces`, or named by
+`TMUX_WORKSPACES_DATA_DIR`. This version reads only its own folders. If yours
+are still there and the new ones don't exist yet, move them before opening the
+app:
+
+```sh
+mv ~/.local/share/tmux-workspaces ~/.local/share/agent-interface
+mv ~/.config/tmux-workspaces ~/.config/agent-interface
+```
+
+Or keep the library where it is and open it with **Open Library…**,
+`--data-dir` or `AGENT_INTERFACE_DATA_DIR`.
+
 You can open a library in another folder with **Open Library…** (Command-O, or
 Ctrl+Shift+O on Linux), **Open another** in Settings, `--data-dir` or
 `AGENT_INTERFACE_DATA_DIR`. These change only the library folder; settings stay
