@@ -254,9 +254,10 @@ memory footprint beside the host's available memory, which also moves with
 file cache.
 
 `stress run` starts only with a status under a second old that allows load. It
-plans only as many panes as fit within the reserve, spreading the reduction
-evenly so that every tab keeps at least one pane, and records any reduction in
-the manifest. Before each session it checks the status again and stops
+plans only as many panes as fit within the reserve, with 10 more left free so
+that a finished seed never leaves the guard holding new load, spreading the
+reduction evenly so that every tab keeps at least one pane, and records any
+reduction in the manifest. Before each session it checks the status again and stops
 creating sessions when the limits are reached. A run whose seeding stopped
 early says so in its manifest (`complete` is false); it is held and sampled,
 but `stress launch` starts no app against it. The app starts only on a status

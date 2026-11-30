@@ -24,6 +24,17 @@ const SOCKET_PATH: usize = 103;
 
 const PROFILE: &str = "5e7e55000438";
 
+/// Pseudo-terminals a plan cut short by the reserve leaves free above it,
+/// so a finished seed never leaves the guard holding new load, the app
+/// included.
+const PTY_HEADROOM: u64 = 10;
+
+/// The terminal panes a plan may use, given the guard's room above the
+/// reserve: less one for the server's own first session, and the headroom.
+fn planning_room(pty_room: u64) -> u64 {
+    pty_room.saturating_sub(1 + PTY_HEADROOM)
+}
+
 /// Options that shape the load, with their defaults.
 struct Load {
     workspaces: usize,
@@ -194,10 +205,9 @@ pub fn run(options: &Options) -> Result<(), String> {
         ));
     }
 
-    // The pane counts that fit the pseudo-terminal reserve, one being the
-    // server's own first session.
+    // The pane counts that fit the pseudo-terminal reserve, with headroom.
     let tabs = load.workspaces * load.tabs;
-    let room = guard["pty_room"].as_u64().unwrap_or(0).saturating_sub(1);
+    let room = planning_room(guard["pty_room"].as_u64().unwrap_or(0));
     let counts = seed::spread(tabs, load.panes, room)
         .ok_or_else(|| format!("{room} pseudo-terminals spare: not even one pane per tab fits"))?;
     let wanted: usize = (0..tabs)
@@ -917,6 +927,19 @@ mod tests {
             sockets.join(format!("ai-{pid}-0")).exists(),
             "the foreign fixture was swept"
         );
+    }
+
+    #[test]
+    fn a_capped_plan_leaves_the_guard_room_above_the_reserve() {
+        for pty_room in [21, 100, 590] {
+            let planned: usize = seed::spread(10, (4, 5), planning_room(pty_room))
+                .unwrap()
+                .iter()
+                .sum();
+            // The server's first session and every pane, out of the room.
+            let left = pty_room - 1 - planned as u64;
+            assert!(left >= PTY_HEADROOM, "{pty_room}: {left}");
+        }
     }
 
     #[test]
