@@ -168,7 +168,7 @@ fn create(path: &Path) -> Result<(), String> {
 
 /// Returns the columns and rows of the terminal on standard input, as `stty`
 /// reports them.
-fn terminal_size() -> Option<(usize, usize)> {
+pub(crate) fn terminal_size() -> Option<(usize, usize)> {
     let output = Command::new("stty")
         .arg("size")
         .stdin(Stdio::inherit())

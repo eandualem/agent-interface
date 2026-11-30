@@ -15,7 +15,9 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+base64.workspace = true
 libc.workspace = true
+signal-hook.workspace = true
 tempfile.workspace = true
 agent-interface-term = { path = "../term" }
 agent-interface-test-support = { path = "../test-support" }

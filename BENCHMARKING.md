@@ -83,6 +83,56 @@ time from a posted key to the first changed frame, with idle and busy panes.
 scrolling. The harness launches a separate Ghostty instance with isolated
 configuration for comparison.
 
+## Stress-test load
+
+The stress test loads the app with agent-style terminal output and large
+Documents. The harness generates both.
+
+`agent-output` runs inside a pane and writes what a full-screen agent
+interface writes. It draws on the alternate screen, redrawing the whole screen
+each frame inside a synchronized update (DEC mode 2026). Each frame has a
+spinner and a transcript of coloured Markdown and code streamed in a word at a
+time. The transcript includes wide, combining and emoji characters, and tool
+output that arrives in bursts. Every so often the generator leaves the alternate
+screen briefly and returns. For a given seed, rate and pane size the output is
+the same bytes in the same order; only its timing varies.
+
+```sh
+./target/release/agent-interface-bench agent-output --rate realistic
+./target/release/agent-interface-bench agent-output --rate accelerated --fps 0 --bytes-per-second 4000000
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--rate realistic` | 30 frames a second, text at a few hundred characters a second, bursts of 5 to 80 lines (the default) |
+| `--rate accelerated` | 120 frames a second, text a screenful at a time, bursts of 200 to 2,000 lines |
+| `--fps HZ` | Frames per second. The content still moves at the rate's own pace. `0` draws as fast as the pane accepts output |
+| `--bytes-per-second B` | The most bytes it writes per second (`0`, the default, sets no limit) |
+| `--seconds S` | How long it runs (`0`, the default, runs until stopped) |
+| `--seed N` | The content seed (`1`) |
+| `--cols N`, `--rows N` | A fixed screen size instead of the terminal's, which it otherwise follows through resizes |
+
+To detect a fresh paint, send a unique token as a line of input, for example
+`tmux send-keys -t PANE probe-42 Enter`. The generator draws the next frame at
+once. From then until the next token, its bottom row shows `mark seen-HASH`,
+where HASH is the token's 64-bit FNV-1a hash in 16 hexadecimal digits. The
+marker never contains the token, so echoed input cannot pass for a fresh
+paint; the generator also turns terminal echo off. Blank lines are ignored.
+While the generator is off the alternate screen, a new marker is printed as a
+line instead.
+
+`document` writes a self-contained HTML Document with long tables,
+highlighted code blocks, multilingual text and inline PNG images as `data:`
+URIs:
+
+```sh
+./target/release/agent-interface-bench document --out large.html --seed 1
+```
+
+The file is exactly `--bytes` long. The default, 4,193,280 bytes, is just under
+the 4 MiB (4,194,304-byte) limit on a Document's UTF-8 HTML, inline images
+included. Use a different `--seed` for each Document that must differ.
+
 ## Interpret and share results
 
 Each run writes a summary and raw samples to the selected directory. Retain

@@ -7,8 +7,10 @@
 
 #![deny(unsafe_code)]
 
+mod agent_output;
 mod child;
 mod compare;
+mod document;
 mod dump;
 mod engine;
 mod engines;
@@ -87,6 +89,23 @@ usage: agent-interface-bench fire|scroll-test [--seconds S] [--seed N] [--ready 
   once the first output is written; fire also takes --cols N --rows N (the
   terminal's size)
 
+usage: agent-interface-bench agent-output [options]
+  agent-style output for the stress test, run inside a pane: full-screen
+  redraws in synchronized updates on the alternate screen, streamed
+  Markdown and code, tool-output bursts; deterministic from the seed. Each
+  line TOKEN on standard input draws a frame at once with the marker
+  seen-HASH on its bottom row, HASH being TOKEN's 64-bit FNV-1a hash in hex
+  --rate NAME         realistic (30 fps) or accelerated (120 fps) (realistic)
+  --fps HZ            frames per second; 0 draws as fast as the pane takes them
+  --bytes-per-second B  most bytes written per second (0, no limit)
+  --seconds S         how long to run (0, until stopped)
+  --seed N            content seed (1)
+  --cols N --rows N   the screen size (the terminal's, following resizes)
+
+usage: agent-interface-bench document --out FILE [--bytes N] [--seed N]
+  a self-contained HTML Document of exactly N bytes (4193280, just under
+  the 4194304-byte Document limit) with tables, code and inline PNG images
+
 usage: agent-interface-bench probe-display --pid PID [options]   (macOS)
   lists the windows of process PID and captures one, printing frame intervals
   --seconds N         how long to capture (5)
@@ -119,6 +138,10 @@ fn main() -> ExitCode {
         Some("gate5") => Options::parse(&args[1..]).and_then(|options| gate5::run(&options)),
         Some("count") => Options::parse(&args[1..]).and_then(|options| producers::count(&options)),
         Some("fire") => Options::parse(&args[1..]).and_then(|options| producers::fire(&options)),
+        Some("agent-output") => {
+            Options::parse(&args[1..]).and_then(|options| agent_output::run(&options))
+        }
+        Some("document") => Options::parse(&args[1..]).and_then(|options| document::run(&options)),
         Some("scroll-test") => {
             Options::parse(&args[1..]).and_then(|options| producers::scroll_test(&options))
         }

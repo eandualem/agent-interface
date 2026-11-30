@@ -104,11 +104,11 @@ impl Rng {
     }
 
     /// Returns true `percent` times in a hundred.
-    fn chance(&mut self, percent: usize) -> bool {
+    pub(crate) fn chance(&mut self, percent: usize) -> bool {
         self.below(100) < percent
     }
 
-    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+    pub(crate) fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
         &items[self.below(items.len())]
     }
 }
@@ -169,7 +169,7 @@ const LOWER: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
 const HEX: &[u8] = b"0123456789abcdef";
 
 /// Pushes a word of 1 to 12 letters and returns its length.
-fn push_word(rng: &mut Rng, out: &mut Vec<u8>) -> usize {
+pub(crate) fn push_word(rng: &mut Rng, out: &mut Vec<u8>) -> usize {
     let len = rng.range(1, 12);
     let capital = rng.chance(10);
     for i in 0..len {
@@ -407,7 +407,7 @@ fn push_run(rng: &mut Rng, out: &mut Vec<u8>, first: u32, last: u32, len: usize)
 }
 
 /// Pushes one space-free piece of multilingual text and returns its width.
-fn push_unicode_segment(rng: &mut Rng, out: &mut Vec<u8>) -> usize {
+pub(crate) fn push_unicode_segment(rng: &mut Rng, out: &mut Vec<u8>) -> usize {
     match rng.below(100) {
         0..=24 => push_word(rng, out),
         25..=37 => push_latin_word(rng, out),

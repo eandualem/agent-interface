@@ -1214,7 +1214,8 @@ build-time advisory exception are described below.
 - **`base64` 0.23.1:** MIT OR Apache-2.0, pinned exactly. The roster sends a
   skill folder's files to the Rust Backbone service in Base64 and carries a
   remote terminal's data in Base64 frames, and the app reads the screencast
-  frames of agents' browsers from Base64.
+  frames of agents' browsers from Base64. The benchmark encodes the inline
+  images of its stress-test Documents with it.
 - **`serde`, `serde_json`, `uuid` and `tempfile`:** existing workspace
   dependencies also used by artifact metadata, publication IDs and atomic
   staging. `tempfile` 3.27.0 is a caret requirement, used in production by the
@@ -1276,7 +1277,8 @@ build-time advisory exception are described below.
 - **`thiserror` 2.0.21:** MIT OR Apache-2.0. The error types of `store`,
   `term` and `tmux`.
 - **`signal-hook` 0.4.5:** MIT OR Apache-2.0. Lets `test-support` stop the
-  private tmux servers of tests and benchmarks on an interrupt.
+  private tmux servers of tests and benchmarks on an interrupt. The
+  benchmark's agent-style output generator also watches for resizes with it.
 - **`x11rb` 0.13.2:** MIT OR Apache-2.0, pinned exactly, Linux only. Sets
   decoration hints on the app's own X11 windows.
 - **The benchmark's macOS display stack:** `block2` 0.6.2 (MIT),
