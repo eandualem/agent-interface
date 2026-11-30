@@ -39,6 +39,8 @@ pub(super) struct Pro {
     forgetting: bool,
     /// Each status read's number; only the latest one is shown.
     reads: u64,
+    /// A code was sent: the code field takes the keyboard when it is drawn.
+    focus_code: bool,
     _events: Vec<Subscription>,
 }
 
@@ -68,6 +70,7 @@ impl Pro {
             note: None,
             forgetting: false,
             reads: 0,
+            focus_code: false,
             _events: events,
         };
         page.refresh(cx);
@@ -77,6 +80,7 @@ impl Pro {
     /// Reads the plan again. A read started earlier is then ignored, and a
     /// failed read keeps the plan already shown.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.forgetting = false;
         self.reads += 1;
         let read = self.reads;
         let client = self.client.clone();
@@ -126,6 +130,7 @@ impl Pro {
         if self.busy {
             return;
         }
+        self.forgetting = false;
         self.step = Step::Idle;
         self.note = None;
         self.code.update(cx, |field, cx| field.clear(cx));
@@ -133,7 +138,7 @@ impl Pro {
     }
 
     /// Asks Agent Backbone to send a code to the typed email.
-    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn send(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.busy || self.email.read(cx).composing() {
             return;
         }
@@ -148,7 +153,6 @@ impl Pro {
             cx.notify();
             return;
         };
-        let code = self.code.read(cx).focus.clone();
         self.run(
             vec![
                 "signup".into(),
@@ -161,13 +165,13 @@ impl Pro {
             cx,
             move |page, _| {
                 page.step = Step::Code(email.clone());
+                page.focus_code = true;
                 page.note = Some(
                     format!("A 6-digit code is on its way to {email}. It works for 10 minutes.")
                         .into(),
                 );
             },
         );
-        window.focus(&code, cx);
     }
 
     /// Asks Agent Backbone to check the typed code.
@@ -210,7 +214,7 @@ impl Pro {
         }
         self.forgetting = false;
         self.run(vec!["forget".into()], cx, |page, _| {
-            page.note = Some("This account was forgotten on this machine.".into());
+            page.note = Some("The account was deleted, and Pro removed from this machine.".into());
         });
     }
 
@@ -273,7 +277,9 @@ fn unavailable(failure: &ProFailure) -> SharedString {
         ProFailure::Failed(Error::CommandFailed | Error::Profile(_)) => {
             "This Agent Backbone has no Pro yet. Update it to sign up.".into()
         }
-        ProFailure::Failed(error) => super::profile_picker::message(error),
+        // A request that ran out of time may still have been carried out.
+        ProFailure::Failed(Error::TimedOut) => unavailable(&ProFailure::Unknown),
+        ProFailure::Failed(_) => "Agent Backbone couldn't be asked. Try again.".into(),
     }
 }
 
@@ -380,6 +386,9 @@ fn limits(status: &Status) -> [(&'static str, String); 3] {
 
 impl Render for Pro {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.focus_code) {
+            window.focus(&self.code.read(cx).focus.clone(), cx);
+        }
         let (t, c) = (tokens(), colors());
         let mut body = div()
             .flex()

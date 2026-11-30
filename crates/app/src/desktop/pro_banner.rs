@@ -16,6 +16,9 @@ const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 struct Banner {
     status: Option<Status>,
     dismissed: bool,
+    /// Counts statuses shown from elsewhere, which a read started earlier
+    /// must not replace.
+    shown: u64,
 }
 impl Global for Banner {}
 
@@ -25,6 +28,7 @@ pub fn start(cx: &mut App) {
     cx.set_global(Banner::default());
     cx.spawn(async move |cx| {
         loop {
+            let before = cx.update(|cx| cx.default_global::<Banner>().shown);
             let status = cx
                 .background_executor()
                 .spawn(async {
@@ -33,9 +37,13 @@ pub fn start(cx: &mut App) {
                         .ok()
                 })
                 .await;
+            // A failed read keeps the status shown.
             cx.update(|cx| {
-                cx.default_global::<Banner>().status = status;
-                cx.refresh_windows();
+                let banner = cx.default_global::<Banner>();
+                if banner.shown == before && status.is_some() {
+                    banner.status = status;
+                    cx.refresh_windows();
+                }
             });
             cx.background_executor().timer(EVERY).await;
         }
@@ -45,7 +53,9 @@ pub fn start(cx: &mut App) {
 
 /// Shows `status`, read elsewhere, such as by Settings › Pro after a change.
 pub fn show(status: &Status, cx: &mut App) {
-    cx.default_global::<Banner>().status = Some(status.clone());
+    let banner = cx.default_global::<Banner>();
+    banner.status = Some(status.clone());
+    banner.shown += 1;
     cx.refresh_windows();
 }
 

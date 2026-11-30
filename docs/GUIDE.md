@@ -509,9 +509,9 @@ each workspace window says when it ends; **×** hides it.
 
 When Pro ends, your main profile, the machine's first, stays fully usable.
 Other profiles are locked and their sign-ins are signed out: they show as
-**Locked · Pro** in Settings → Profiles and in the profile picker. Machines
-stop joining profiles, and Connections stop. Nothing is deleted, and signing up
-again unlocks them.
+**Locked · Pro** in Settings → Profiles and in the profile picker. Machine links
+stop, and Connections stop. Nothing is deleted, and signing up again unlocks
+them.
 
 ## Rename and save changes
 

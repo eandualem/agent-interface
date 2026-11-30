@@ -67,6 +67,8 @@ enum Entry {
         display_name: Option<String>,
         #[serde(default, alias = "message")]
         reason: Option<String>,
+        #[serde(default, deserialize_with = "text")]
+        code: Option<String>,
         #[serde(default, deserialize_with = "accounts")]
         accounts: Option<Accounts>,
     },
@@ -89,6 +91,14 @@ fn accounts<'de, D: serde::Deserializer<'de>>(
     })
 }
 
+/// A string field, where a value of another type reads as not given.
+fn text<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(text) => Some(text),
+        _ => None,
+    })
+}
+
 impl Entry {
     fn profile(self) -> Result<Option<Profile>, Error> {
         let mut locked = false;
@@ -98,14 +108,17 @@ impl Entry {
                 profile_id,
                 display_name,
                 reason,
+                code,
                 accounts,
             } => {
-                locked = true;
+                // Only Pro locks a profile; another reason is a failure to serve it.
+                locked = code.as_deref().is_none_or(|code| code == "pro_required");
                 let name = display_name.unwrap_or_else(|| profile_id.clone());
                 let reason = reason.filter(|reason| {
                     !reason.trim().is_empty() && !reason.chars().any(char::is_control)
                 });
-                (profile_id, name, None, reason, None, accounts)
+                let failure = (!locked).then_some(Failure::Other);
+                (profile_id, name, None, reason, failure, accounts)
             }
             Self::Failed {
                 profile_id,

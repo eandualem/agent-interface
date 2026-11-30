@@ -1504,6 +1504,12 @@ fn a_profile_locked_without_pro_is_listed_as_locked() {
     assert_eq!(items[0].failure, None);
     assert_eq!(items[1].display_name, "p-third");
     assert_eq!(items[1].reason.as_deref(), Some("Pro is needed to use it."));
+    // Inactive for a reason other than Pro is a profile not served.
+    let other = serde_json::json!({"profiles": [{"state": "inactive", "profile_id": "p-4",
+        "code": "moved_away", "reason": "Moved."}]});
+    let items = list(other.to_string().as_bytes()).unwrap();
+    assert_eq!(items[0].state, State::Failed);
+    assert_eq!(items[0].failure, Some(Failure::Other));
 }
 
 #[test]

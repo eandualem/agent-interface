@@ -1201,8 +1201,8 @@ fn make(
                     return Err((
                         Stalled::NeedsPro,
                         None,
-                        "Another profile needs Pro. Sign up with your email for a free month \
-                             of Pro, then come back and continue.",
+                        "Another profile needs Pro. Sign up in Settings › Pro, then come back \
+                             and continue.",
                     ));
                 }
                 (Status::Failed, _) => {
