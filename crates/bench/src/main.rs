@@ -123,6 +123,7 @@ usage: agent-interface-bench stress run --root DIR [options]
                       shell,shell)
   --rate NAME         the generators' rate (realistic)
   --documents N       Documents served (one per tab); --document-bytes N
+  --protocol 1|2      the Backbone protocol the served profile speaks (2)
   --opencode PATH     turn shell panes into offline OpenCode sessions one at a
                       time, every --opencode-every S (10), while the guards
                       allow, at most --opencode-max N
@@ -136,7 +137,7 @@ usage: agent-interface-bench stress launch --root DIR [--app PATH] [options]   (
   and stops every registered tmux server and the app if the guard ends,
   falls silent or reports a crossed limit; without --app it supervises
   the guard alone; the app starts in the background, without focus
-  --commit SHA        the commit PATH was built from (found with git otherwise)
+  --commit SHA        the commit PATH was built from (required with --app)
   --observe yes       enable an observation build's receipts socket
   --wait-s S          how long to wait for the manifest (900)
   and stress guard's options, which it passes on
@@ -149,6 +150,14 @@ usage: agent-interface-bench stress guard --root DIR [options]
 usage: agent-interface-bench stress stop --root DIR
   a clean stop: every registered tmux server, then the app by its process
   ID; the run and its guard end; reports changes outside DIR
+
+usage: agent-interface-bench stress observe --root DIR [options]
+  sends each line of standard input to an observation build's receipts
+  socket and keeps its receipts: DIR/commands.jsonl and DIR/receipts.jsonl,
+  each line with observer_ns, this side's CLOCK_MONOTONIC time
+  --socket PATH       the socket (DIR/o/observe.sock)
+  --wait-s S          how long to wait for it (60)
+  --linger-s S        how long to keep receipts after the last command (2)
 
 usage: agent-interface-bench stress host
   one reading of the host's terminals, memory and swap, as JSON

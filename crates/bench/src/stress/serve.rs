@@ -31,13 +31,16 @@ pub struct Profile {
     pub instance: String,
     /// 16 hexadecimal digits.
     pub machine: String,
+    /// The Backbone protocol version it reports: 1, or 2 since the app moved
+    /// request IDs into a header.
+    pub protocol: u32,
 }
 
 impl Profile {
     /// The `GET /api/profile` reply, and the core of the CLI's entry.
     pub fn served(&self) -> Value {
         json!({
-            "protocol_version": 1,
+            "protocol_version": self.protocol,
             "profile_id": self.id,
             "instance_id": self.instance,
             "machine": {"id": self.machine},
@@ -331,15 +334,18 @@ fn answer(served: &Served, stream: UnixStream, log: &Mutex<File>) -> io::Result<
     };
     let (method, target) = (method.to_owned(), target.to_owned());
     let mut length = 0usize;
+    let mut request_id = None;
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header)? == 0 || header == "\r\n" || header == "\n" {
             break;
         }
-        if let Some((name, value)) = header.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            length = value.trim().parse().unwrap_or(0);
+        if let Some((name, value)) = header.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse().unwrap_or(0);
+            } else if name.eq_ignore_ascii_case("x-backbone-request-id") {
+                request_id = Some(value.trim().to_owned());
+            }
         }
     }
     // A body is read and ignored: the fixture accepts no writes.
@@ -371,6 +377,7 @@ fn answer(served: &Served, stream: UnixStream, log: &Mutex<File>) -> io::Result<
                 "target": target,
                 "status": status,
                 "bytes": body.len(),
+                "request_id": request_id,
             })
         );
     }
@@ -408,6 +415,7 @@ mod tests {
             id: "0a1b2c3d4e5f".into(),
             instance: "0190c3a2c1107a3b8c9d0e1f2a3b4c5d".into(),
             machine: "5f2c9e0d1b7a4e38".into(),
+            protocol: 2,
         };
         Served::new(profile, count, 20_000, 1).unwrap()
     }
@@ -450,9 +458,18 @@ mod tests {
     }
 
     #[test]
+    fn the_profile_reports_the_protocol_asked_for() {
+        let mut served = served(1);
+        assert_eq!(get(&served, "/api/profile").1["protocol_version"], 2);
+        served.profile.protocol = 1;
+        assert_eq!(get(&served, "/api/profile").1["protocol_version"], 1);
+        let entry = served.profile.entry(Path::new("/s"), Path::new("/t"));
+        assert_eq!(entry["protocol_version"], 1);
+    }
+
+    #[test]
     fn other_reads_get_an_empty_page() {
         let served = served(1);
-        assert_eq!(get(&served, "/api/profile").1["protocol_version"], 1);
         assert_eq!(get(&served, "/api/agents").1["items"], json!([]));
         assert_eq!(get(&served, "/api/conversations/x").0, 404);
         assert_eq!(served.respond("POST", "/api/documents").0, 404);
@@ -469,7 +486,7 @@ mod tests {
         let mut stream = UnixStream::connect(&socket).unwrap();
         stream
             .write_all(
-                b"GET /api/documents/1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                b"GET /api/documents/1 HTTP/1.1\r\nHost: localhost\r\nX-Backbone-Request-ID: r-1\r\nConnection: close\r\n\r\n",
             )
             .unwrap();
         let mut reply = Vec::new();
@@ -480,5 +497,17 @@ mod tests {
         assert!(head.contains(&format!("Content-Length: {}", body.len())));
         let detail: Value = serde_json::from_str(body).unwrap();
         assert_eq!(detail["html"].as_str().unwrap().len(), 20_000);
+        // The log line follows the reply.
+        let logged = directory.path().join("requests.jsonl");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while fs::read_to_string(&logged).unwrap().is_empty()
+            && std::time::Instant::now() < deadline
+        {
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let line: Value =
+            serde_json::from_str(fs::read_to_string(&logged).unwrap().trim()).unwrap();
+        assert_eq!(line["request_id"], "r-1");
+        assert_eq!(line["target"], "/api/documents/1");
     }
 }

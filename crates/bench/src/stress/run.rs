@@ -37,6 +37,7 @@ struct Load {
     opencode: Option<PathBuf>,
     opencode_max: usize,
     opencode_every: Duration,
+    protocol: u32,
 }
 
 impl Load {
@@ -84,6 +85,10 @@ impl Load {
             opencode: options.required("opencode").ok().map(PathBuf::from),
             opencode_max: options.get("opencode-max", usize::MAX)?,
             opencode_every: Duration::from_secs_f64(options.get("opencode-every", 10.0)?),
+            protocol: match options.get("protocol", 2)? {
+                version @ (1 | 2) => version,
+                other => return Err(format!("--protocol: cannot use {other}; give 1 or 2")),
+            },
         })
     }
 }
@@ -204,6 +209,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         id: PROFILE.into(),
         instance: "5e7e5500043800000000000000000001".into(),
         machine: "5e7e550004380001".into(),
+        protocol: load.protocol,
     };
     eprintln!(
         "generating {} Documents of {} bytes",
@@ -328,6 +334,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             "stopped_at": stopped_at,
             "rate": load.rate,
             "seed": load.seed,
+            "protocol": load.protocol,
         },
         "tmux": {
             "tmpdir": tmpdir,
@@ -653,6 +660,12 @@ mod tests {
         assert!(Load::from(&options(&["--panes", "5-4"])).is_err());
         assert!(Load::from(&options(&["--mix", "vim"])).is_err());
         assert!(Load::from(&options(&["--tabs", "0"])).is_err());
+        assert_eq!(load.protocol, 2);
+        assert_eq!(
+            Load::from(&options(&["--protocol", "1"])).unwrap().protocol,
+            1
+        );
+        assert!(Load::from(&options(&["--protocol", "3"])).is_err());
     }
 
     #[test]

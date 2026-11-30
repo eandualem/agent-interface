@@ -178,7 +178,10 @@ fn info_plist(bundle_id: &str) -> String {
 struct Build {
     app: PathBuf,
     sha: String,
+    /// The commit the app was built from, as given.
     commit: Option<String>,
+    /// The checkout's commit and state at launch, which may differ.
+    head: Option<String>,
     dirty: Option<bool>,
     checkout: Option<PathBuf>,
 }
@@ -210,12 +213,18 @@ pub fn launch(options: &Options) -> Result<(), String> {
             if app.starts_with("/Applications") || app.starts_with(home.join("Applications")) {
                 return Err("--app must be a build, not an installed app".into());
             }
-            let (commit, dirty, checkout) =
-                provenance(&app, options.required("commit").ok().map(str::to_owned));
+            // A checkout's current commit need not be the one a binary was
+            // built from, so the commit is given; the checkout is context.
+            let commit = options
+                .required("commit")
+                .map_err(|_| "--commit, the commit the app was built from, is required with --app")?
+                .to_owned();
+            let (head, dirty, checkout) = provenance(&app, None);
             Some(Build {
                 sha: sha256(&app)?,
                 app,
-                commit,
+                commit: Some(commit),
+                head,
                 dirty,
                 checkout,
             })
@@ -334,6 +343,7 @@ fn start_app(root: &Path, options: &Options, build: &Build) -> Result<(), String
         app,
         sha,
         commit,
+        head,
         dirty,
         checkout,
     } = build;
@@ -430,8 +440,9 @@ fn start_app(root: &Path, options: &Options, build: &Build) -> Result<(), String
         "app": app,
         "sha256": sha,
         "commit": commit,
-        "dirty": dirty,
         "checkout": checkout,
+        "checkout_head": head,
+        "checkout_dirty": dirty,
         "bundle": bundle,
         "bundle_id": bundle_id,
         "observe": observe,
@@ -442,7 +453,7 @@ fn start_app(root: &Path, options: &Options, build: &Build) -> Result<(), String
     fs::write(root.join("app.json"), format!("{record:#}\n")).map_err(|error| error.to_string())?;
     println!(
         "{}",
-        json!({"pid": pid, "sha256": record["sha256"], "commit": record["commit"], "dirty": dirty, "observe_socket": record["observe_socket"]})
+        json!({"pid": pid, "sha256": record["sha256"], "commit": record["commit"], "checkout_dirty": dirty, "observe_socket": record["observe_socket"]})
     );
     Ok(())
 }

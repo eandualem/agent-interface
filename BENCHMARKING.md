@@ -171,7 +171,7 @@ while you drive and measure the app. It has three parts:
 3. `stress stop` stops everything again.
 
 ```sh
-./target/release/agent-interface-bench stress launch --root /tmp/stress-1 --app ./target/release/agent-interface &
+./target/release/agent-interface-bench stress launch --root /tmp/stress-1 --app ./target/release/agent-interface --commit "$(git rev-parse HEAD)" &
 ./target/release/agent-interface-bench stress run --root /tmp/stress-1 &
 # ... drive and measure ...
 ./target/release/agent-interface-bench stress stop --root /tmp/stress-1
@@ -192,6 +192,8 @@ account, and proxies that refuse every connection, so it never calls a model.
 The fixture also serves a profile, a stand-in for Agent Backbone, on a private
 socket. It answers the app's reads with one large Document per tab, generated
 on request. A `backbone` command in the fixture lets the app find the profile.
+The profile speaks Backbone protocol 2 by default; `--protocol 1` serves app
+builds from before protocol 2.
 
 The directory's path must be short enough for the sockets inside it (about 60
 characters). `stress run` writes these files there:
@@ -256,8 +258,10 @@ runs the build with only the fixture's environment variables: a private home
 (`HOME` and `CFFIXED_USER_HOME`), private XDG directories, temporary folder
 and `TMUX_TMPDIR`, the fixture's `backbone` command, settings with logging off
 and setup done, and the fixture's library. `stress launch` records the
-build's SHA-256, the commit it was built from and whether its checkout had
-changes in `app.json`. It also snapshots the account's own app locations.
+build's SHA-256 and the commit it was built from, given with `--commit`, in
+`app.json`, with the checkout's own commit and state at launch for context.
+A build's checkout may have moved on since it was built, so the commit is
+never guessed. It also snapshots the account's own app locations.
 `stress stop` stops only that process, after checking it still runs the same
 executable, removes the bundle, and lists in `app-stop.json` any of those
 locations that changed. Record `app.json` with every result.
@@ -283,6 +287,12 @@ report the selected tab's state. Receipts mark when each command was received
 and applied, when a fresh-paint marker was first painted, and when a Document
 or Sheet was ready. A Document reported as `cached` was still on screen from
 before; one reported as `fresh` loaded again.
+
+`stress observe --root DIR` is a client for that socket. It sends each line
+of its standard input as a command and writes `commands.jsonl` and
+`receipts.jsonl` in the fixture directory. Each line carries `observer_ns`,
+the time it sent or received the line on the same clock, so a marker written
+to a pane can be timed against the paint receipt that reports it.
 
 Receipts time the app's own paint calls and page callbacks. They do not
 include the compositor, the display or the operating system's key handling,

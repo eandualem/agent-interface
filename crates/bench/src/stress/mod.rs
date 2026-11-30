@@ -10,11 +10,14 @@
 //! - `stress stop` stops that app by its exact process ID.
 //! - `stress guard` reads the host's terminal and memory counts where the
 //!   load's own process may not, and keeps the run within its limits.
+//! - `stress observe` sends commands to an observation build of the app and
+//!   keeps its receipts.
 //! - `stress host` prints one reading of the host, as the guards see it.
 
 mod guard;
 pub mod host;
 mod launch;
+mod observe;
 mod run;
 mod seed;
 mod serve;
@@ -31,12 +34,13 @@ pub fn main(args: &[String]) -> Result<(), String> {
         Some("launch") => launch::launch(&options()?),
         Some("stop") => launch::stop(&options()?),
         Some("guard") => status::guard(&options()?),
+        Some("observe") => observe::observe(&options()?),
         Some("host") => {
             let host = host::host();
             println!("{}", host_json(&host));
             Ok(())
         }
-        _ => Err("stress needs run, guard, launch, stop or host".into()),
+        _ => Err("stress needs run, guard, launch, stop, observe or host".into()),
     }
 }
 

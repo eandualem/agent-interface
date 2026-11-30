@@ -11,8 +11,8 @@
 //! Each private tmux server of the run is registered under `servers/` with
 //! its socket path. When a limit is crossed, the guard stops every
 //! registered server, each on its own socket, and the app `stress launch`
-//! started, by its exact process ID, and records what it did in
-//! `guard-teardown.json`.
+//! started, by its exact process ID. Every teardown is appended to
+//! `teardowns.jsonl`; the first is also kept as `guard-teardown.json`.
 
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
@@ -233,7 +233,8 @@ fn kill_server(socket: &Path) -> Value {
 }
 
 /// Stops every registered server, each on its own socket, then the app, and
-/// records why and what happened in `guard-teardown.json`.
+/// records why and what happened: appended to `teardowns.jsonl`, and in
+/// `guard-teardown.json` if no teardown came first.
 pub fn tear_down(root: &Path, reason: &str) -> Value {
     let servers: Vec<Value> = registered(root)
         .iter()
@@ -253,7 +254,17 @@ pub fn tear_down(root: &Path, reason: &str) -> Value {
         "servers": servers,
         "app": app,
     });
-    let _ = fs::write(root.join("guard-teardown.json"), format!("{record:#}\n"));
+    if let Ok(mut log) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join("teardowns.jsonl"))
+    {
+        let _ = std::io::Write::write_all(&mut log, format!("{record}\n").as_bytes());
+    }
+    let first = root.join("guard-teardown.json");
+    if !first.exists() {
+        let _ = fs::write(first, format!("{record:#}\n"));
+    }
     record
 }
 
@@ -454,6 +465,20 @@ mod tests {
         assert_eq!(record["servers"][0]["stopped"], true, "{record}");
         assert!(server.run(&["has-session"]).is_err());
         assert!(root.path().join("guard-teardown.json").exists());
+        // A later teardown keeps the first record and adds its own.
+        tear_down(root.path(), "again");
+        let first: Value = serde_json::from_str(
+            &fs::read_to_string(root.path().join("guard-teardown.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(first["reason"], "test");
+        assert_eq!(
+            fs::read_to_string(root.path().join("teardowns.jsonl"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
         assert_eq!(
             refuse(&socket.with_file_name("default")),
             Some("a default server")
