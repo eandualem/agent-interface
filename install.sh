@@ -430,56 +430,61 @@ if ! command -v tmux >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/tmux ] && [ ! -
 fi
 
 # Agent Backbone keeps its data in PostgreSQL 16 or later, reached over the
-# local socket as this user with a role that can create databases. Set that
-# up when it is missing. Like Agent Backbone below, a failure here is
-# reported and leaves the app installed.
-postgresql_socket() {
-    for socket_dir in ${PGHOST:-/var/run/postgresql /tmp}; do
-        [ -S "$socket_dir/.s.PGSQL.${PGPORT:-5432}" ] && return 0
+# default local socket as this user, with a role that can create databases.
+# On Linux, set that up when it is missing. A failure is reported and leaves
+# the app installed. PGHOST or PGPORT means PostgreSQL is managed by hand.
+postgresql_dirs='/var/run/postgresql /tmp'
+postgresql_ready() {
+    for socket_dir in $postgresql_dirs; do
+        [ -S "$socket_dir/.s.PGSQL.5432" ] || continue
+        if command -v pg_isready >/dev/null 2>&1; then
+            pg_isready -q -t 5 -h "$socket_dir" -p 5432 && return 0
+        else
+            return 0
+        fi
     done
     return 1
 }
 wait_for_postgresql() {
     waited=0
-    until postgresql_socket; do
+    until postgresql_ready; do
         [ "$waited" -lt 30 ] || return 1
         sleep 1
         waited=$((waited + 1))
     done
 }
+# This user signs in over the socket, the server is 16 or later and the role
+# can create databases.
+postgresql_usable() {
+    command -v psql >/dev/null 2>&1 || return 1
+    for socket_dir in $postgresql_dirs; do
+        [ -S "$socket_dir/.s.PGSQL.5432" ] || continue
+        [ "$(env -u PGHOSTADDR -u PGSERVICE -u PGDATABASE -u PGUSER psql -X -w -h "$socket_dir" -p 5432 -d postgres -tAc \
+            "select current_setting('server_version_num')::int >= 160000 and (rolcreatedb or rolsuper) from pg_roles where rolname = current_user" \
+            2>/dev/null)" = t ] && return 0
+    done
+    return 1
+}
 prepare_postgresql() {
     postgresql_help='Agent Backbone needs PostgreSQL 16 or later running, with a role for your user that can create databases. See "Connect Agent Backbone" in the installation guide, then run the installer again.'
+    [ -z "${PGHOST:-}${PGPORT:-}" ] || return 0
+    postgresql_usable && return 0
     if [ "$platform" = apple-darwin ]; then
-        # Homebrew's database makes the installing user its superuser.
-        postgresql_socket && return 0
-        if ! command -v brew >/dev/null 2>&1; then
-            printf '%s\n' "$postgresql_help" >&2
-            return 0
-        fi
-        if ! run_step 'Installing PostgreSQL' brew install postgresql@18 ||
-            ! run_step 'Starting PostgreSQL' brew services start postgresql@18 ||
-            ! wait_for_postgresql; then
-            printf '%s\n' "$postgresql_help" >&2
-        fi
+        printf '%s\n' "$postgresql_help" >&2
         return 0
     fi
-    postgresql_user=$(id -un)
-    if postgresql_socket && command -v psql >/dev/null 2>&1 &&
-        [ "$(psql -X -w -d postgres -tAc 'select rolcreatedb or rolsuper from pg_roles where rolname = current_user' 2>/dev/null)" = t ]; then
-        return 0
-    fi
-    printf '%s\n' 'Setting up PostgreSQL for Agent Backbone. sudo may ask for your Linux password.'
+    printf '%s\n' 'Setting up PostgreSQL for Agent Backbone. sudo may ask for a password.'
     if ! sudo -v; then
         printf '%s\n' "$postgresql_help" >&2
         return 0
     fi
-    if ! postgresql_socket; then
+    if ! postgresql_ready; then
         if command -v apt-get >/dev/null 2>&1; then
             run_step 'Refreshing package information' sudo apt-get update &&
                 run_step 'Installing PostgreSQL' sudo apt-get install -y postgresql
         elif command -v dnf >/dev/null 2>&1; then
             run_step 'Installing PostgreSQL' sudo dnf install -y postgresql-server &&
-                { [ -e /var/lib/pgsql/data/PG_VERSION ] ||
+                { sudo test -e /var/lib/pgsql/data/PG_VERSION ||
                     run_step 'Creating the PostgreSQL database' sudo postgresql-setup --initdb; }
         elif command -v zypper >/dev/null 2>&1; then
             run_step 'Installing PostgreSQL' sudo zypper --non-interactive install postgresql-server
@@ -492,13 +497,16 @@ prepare_postgresql() {
         fi
     fi
     # Make the role, or let an existing one create databases.
-    if ! (cd / && sudo -u postgres createuser --createdb -- "$postgresql_user") 2>/dev/null &&
-        ! printf '%s\n' 'ALTER ROLE :"name" CREATEDB;' |
-            (cd / && sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -v name="$postgresql_user"); then
-        printf '%s\n' "$postgresql_help" >&2
-        return 0
+    postgresql_user=$(id -un)
+    if ! (cd / && sudo runuser -u postgres -- createuser -w --createdb -- "$postgresql_user") 2>/dev/null; then
+        printf '%s\n' 'ALTER ROLE :"name" CREATEDB;' |
+            (cd / && sudo runuser -u postgres -- psql -X -w -q -v ON_ERROR_STOP=1 -v name="$postgresql_user") || :
     fi
-    printf '%s\n' 'PostgreSQL is ready for Agent Backbone.'
+    if postgresql_usable; then
+        printf '%s\n' 'PostgreSQL is ready for Agent Backbone.'
+    else
+        printf '%s\n' "$postgresql_help" >&2
+    fi
 }
 
 # Agent Backbone, from its signed release. The app is installed whatever

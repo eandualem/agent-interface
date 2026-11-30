@@ -226,22 +226,27 @@ finishes with only the app installed and says Agent Backbone was not
 installed.
 
 Agent Backbone keeps its data in PostgreSQL 16 or later, which it reaches over
-PostgreSQL's local socket as your user, with no password; it creates its own
-databases. When no PostgreSQL answers there, the installer sets one up before
-installing Agent Backbone. On Linux it installs the distribution's PostgreSQL
+PostgreSQL's default local socket as your user, with no password; it creates
+its own databases. On Linux, when that isn't set up, the installer does it
+before installing Agent Backbone: it installs the distribution's PostgreSQL
 with `apt-get`, `dnf` or `zypper`, starts it at boot with
 `systemctl enable --now postgresql`, and gives your user a role that can
-create databases, asking for your password through sudo. On macOS it runs
-`brew install postgresql@18` and `brew services start postgresql@18`, which
-needs [Homebrew](https://brew.sh). If this can't be done, the installer says
-so and finishes; set PostgreSQL up yourself, then run the installer again. On
-Ubuntu that is:
+create databases, asking for a password through sudo. This needs systemd,
+which Ubuntu under WSL turns on by default. The installer leaves PostgreSQL
+alone when `PGHOST` or `PGPORT` is set. If PostgreSQL can't be set up, and
+on macOS, the installer says so and finishes; set PostgreSQL up yourself,
+then run the installer again. On Ubuntu that is:
 
 ```sh
 sudo apt install postgresql
 sudo systemctl enable --now postgresql
 sudo -u postgres createuser --createdb "$USER"
 ```
+
+If your role already exists, give it the right to create databases instead:
+`sudo -u postgres psql -c "ALTER ROLE \"$USER\" CREATEDB"`. On macOS with
+[Homebrew](https://brew.sh), run `brew install postgresql@18` and
+`brew services start postgresql@18`.
 
 Running the installer again updates Agent Backbone to its latest release. It never
 installs a version older than the one installed, also after `backbone
