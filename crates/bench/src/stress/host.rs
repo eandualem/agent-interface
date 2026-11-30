@@ -140,6 +140,29 @@ pub fn process(pid: u32) -> Option<Process> {
     platform::process(pid)
 }
 
+/// When process `pid` started, in microseconds since the Unix epoch on
+/// macOS and in clock ticks since boot on Linux: with the process ID, it
+/// tells one process from a later one given the same ID.
+pub fn started(pid: u32) -> Option<u64> {
+    platform::bsd_info(pid).map(|(started, _)| started)
+}
+
+/// This process and the processes it descends from, which a count of
+/// builds leaves out: the harness may itself run under `cargo`.
+fn ancestors() -> &'static [u32] {
+    static ANCESTORS: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+    ANCESTORS.get_or_init(|| {
+        let mut chain = vec![std::process::id()];
+        while let Some((_, parent)) = chain.last().and_then(|&pid| platform::bsd_info(pid)) {
+            if parent <= 1 || chain.contains(&parent) {
+                break;
+            }
+            chain.push(parent);
+        }
+        chain
+    })
+}
+
 /// This process's effective user ID.
 pub fn uid() -> u32 {
     // SAFETY: `geteuid` only reads the process's credentials.
@@ -282,7 +305,11 @@ mod platform {
             .min(pids.len());
         let mut name = [0u8; 64];
         let mut builds = 0;
+        let ancestors = super::ancestors();
         for &pid in &pids[..listed] {
+            if u32::try_from(pid).is_ok_and(|pid| ancestors.contains(&pid)) {
+                continue;
+            }
             // SAFETY: `name` has room for the bytes passed.
             let length =
                 unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
@@ -346,6 +373,33 @@ mod platform {
             unsafe { libc::proc_pidpath(id, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
         let length = usize::try_from(length).ok().filter(|&length| length > 0)?;
         Some(std::ffi::OsStr::from_bytes(&buffer[..length]).into())
+    }
+
+    /// Process `pid`'s start time, in microseconds since the Unix epoch,
+    /// and its parent's process ID.
+    pub fn bsd_info(pid: u32) -> Option<(u64, u32)> {
+        let id = libc::c_int::try_from(pid).ok()?;
+        let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+        let size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        // SAFETY: `info` has room for the `size` bytes requested.
+        let read = unsafe {
+            libc::proc_pidinfo(
+                id,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            )
+        };
+        if read != size {
+            return None;
+        }
+        // SAFETY: the call wrote the whole structure of plain integers.
+        let info = unsafe { info.assume_init() };
+        Some((
+            info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+            info.pbi_ppid,
+        ))
     }
 
     /// The number of open file descriptors of process `pid`.
@@ -427,13 +481,29 @@ mod platform {
 
     pub fn builds() -> Option<u64> {
         let entries = fs::read_dir("/proc").ok()?;
+        let ancestors = super::ancestors();
         Some(
             entries
                 .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_str()
+                        .and_then(|name| name.parse::<u32>().ok())
+                        .is_some_and(|pid| !ancestors.contains(&pid))
+                })
                 .filter_map(|entry| fs::read_to_string(entry.path().join("comm")).ok())
                 .filter(|name| super::builds_code(name.trim()))
                 .count() as u64,
         )
+    }
+
+    /// Process `pid`'s start time, in clock ticks since boot, and its
+    /// parent's process ID.
+    pub fn bsd_info(pid: u32) -> Option<(u64, u32)> {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+        Some((fields.get(19)?.parse().ok()?, fields.get(1)?.parse().ok()?))
     }
 
     pub fn executable(pid: u32) -> Option<std::path::PathBuf> {
@@ -543,6 +613,24 @@ mod tests {
             files.len() > 1_024,
             "the open-file limit is too low to test"
         );
+    }
+
+    #[test]
+    fn a_process_is_known_by_its_start_and_its_ancestors_are_not_builds() {
+        let me = std::process::id();
+        let first = started(me).unwrap();
+        assert_eq!(started(me), Some(first));
+        let mut child = std::process::Command::new("sleep")
+            .arg("1")
+            .spawn()
+            .unwrap();
+        assert!(started(child.id()).unwrap() >= first);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(started(child.id()), None);
+        // The test runs under cargo, which must not count against itself.
+        assert!(ancestors().contains(&me));
+        assert!(ancestors().len() > 1);
     }
 
     #[test]

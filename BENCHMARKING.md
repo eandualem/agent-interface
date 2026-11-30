@@ -244,7 +244,10 @@ Neither `stress run` nor the app starts while one runs, since a large build
 would distort the measurements, and while the app runs, a build or test run
 that starts on the machine ends the run at once: the stress test yields to
 it. During a run with the app, a pressure or build count that cannot be read
-also ends the run. For a run with the app, the status records the app's own
+also ends the run. So a run with the app needs a machine where no `cargo`
+runs at all, editor checks included, and is started from the built
+`agent-interface-bench`, not with `cargo run`. The harness's own process and
+the processes it was started from are not counted. For a run with the app, the status records the app's own
 memory footprint beside the host's available memory, which also moves with
 file cache.
 

@@ -458,7 +458,16 @@ fn start_app(root: &Path, options: &Options, build: &Build) -> Result<(), String
     }
     let pid_file = root.join("app.pid");
     let script = format!(
-        "#!/bin/sh\necho $$ > {}\nexec /usr/bin/env -i {} {} --data-dir {} > {} 2>&1\n",
+        "#!/bin/sh\n\
+         # A start given up on, or a stop asked for, runs nothing.\n\
+         for marker in {}; do [ -e \"$marker\" ] && exit 0; done\n\
+         echo $$ > {}\n\
+         exec /usr/bin/env -i {} {} --data-dir {} > {} 2>&1\n",
+        [super::status::STOP, "stop.json", ABANDONED]
+            .iter()
+            .map(|name| quote(&root.join(name).to_string_lossy()))
+            .collect::<Vec<_>>()
+            .join(" "),
         quote(&pid_file.to_string_lossy()),
         variables
             .iter()
@@ -492,6 +501,7 @@ fn start_app(root: &Path, options: &Options, build: &Build) -> Result<(), String
         "bundle": bundle,
         "bundle_id": bundle_id,
         "outside_before": before,
+        "created_unix_us": unix_us(),
     });
     write_whole(&root.join("app-pending.json"), &format!("{pending:#}\n"))?;
     let launched = host::monotonic_ns();
@@ -536,6 +546,8 @@ fn start_app(root: &Path, options: &Options, build: &Build) -> Result<(), String
         "observe": observe,
         "observe_socket": observe.then(|| root.join("o/observe.sock")),
         "launched_monotonic_s": launched as f64 / 1e9,
+        // With the process ID, tells the app from a later process.
+        "started": host::started(pid),
         "outside_before": before,
     });
     write_whole(&root.join("app.json"), &format!("{record:#}\n"))?;
@@ -581,27 +593,40 @@ pub fn stop_app(root: &Path) -> Result<Value, String> {
     let (record, file) = app_record(root)?;
     let pid = record["pid"]
         .as_u64()
-        .and_then(|pid| u32::try_from(pid).ok())
-        .ok_or("the app record has no process ID")?;
+        .and_then(|pid| u32::try_from(pid).ok());
     let app = PathBuf::from(record["app"].as_str().ok_or("the app record has no app")?);
-    // The same executable, unchanged since launch.
-    let same = host::executable(pid).is_some_and(|path| path == app)
-        && sha256(&app).ok().as_deref() == record["sha256"].as_str();
-    let how = match host::executable(pid) {
-        None => "already gone",
-        Some(path) if !same => {
+    // The same process: its executable, and when it started, as recorded at
+    // launch, or after the pending record for an app never fully recorded.
+    let same = |pid: u32| {
+        host::executable(pid).is_some_and(|path| path == app)
+            && match (record["started"].as_u64(), host::started(pid)) {
+                (Some(recorded), Some(started)) => recorded == started,
+                (None, Some(started)) => {
+                    !cfg!(target_os = "macos")
+                        || record["created_unix_us"]
+                            .as_u64()
+                            .is_some_and(|created| started >= created)
+                }
+                _ => false,
+            }
+    };
+    let how = match pid.map(|pid| (pid, host::executable(pid))) {
+        // The launcher never ran the app.
+        None => "never started",
+        Some((_, None)) => "already gone",
+        Some((pid, Some(path))) if !same(pid) => {
             return Err(format!(
                 "process {pid} now runs {}, not the recorded app; nothing stopped",
                 path.display()
             ));
         }
-        Some(_) => {
+        Some((pid, Some(_))) => {
             kill("-TERM", pid);
             let deadline = Instant::now() + Duration::from_secs(10);
             while host::executable(pid).is_some() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            if host::executable(pid).is_some_and(|path| path == app) {
+            if same(pid) {
                 kill("-KILL", pid);
                 "killed after 10 s"
             } else {
@@ -633,8 +658,25 @@ pub fn stop_app(root: &Path) -> Result<Value, String> {
     Ok(report)
 }
 
+/// The marker that tells the bundle's launcher not to start the app.
+const ABANDONED: &str = "start-abandoned";
+
+/// How long a teardown waits for the launcher of a pending app to record
+/// its process ID.
+const LAUNCHER: Duration = Duration::from_secs(5);
+
+/// Microseconds since the Unix epoch.
+fn unix_us() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_micros() as u64)
+}
+
 /// The app's record: `app.json` once launch recorded it, otherwise the
-/// pending record with the process ID the bundle wrote to `app.pid`.
+/// pending record with the process ID the bundle wrote to `app.pid`. A
+/// pending start without one is marked abandoned, so its launcher will not
+/// start the app, and given a moment to record a process ID it already
+/// had; without one, the record has no `pid`.
 fn app_record(root: &Path) -> Result<(Value, PathBuf), String> {
     let recorded = root.join("app.json");
     if recorded.exists() {
@@ -642,11 +684,23 @@ fn app_record(root: &Path) -> Result<(Value, PathBuf), String> {
     }
     let pending = root.join("app-pending.json");
     let mut record = read_json(&pending)?;
-    let pid = fs::read_to_string(root.join("app.pid"))
-        .ok()
-        .and_then(|text| text.trim().parse::<u32>().ok())
-        .ok_or("the app had not started")?;
-    record["pid"] = json!(pid);
+    let read_pid = || {
+        fs::read_to_string(root.join("app.pid"))
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+    };
+    let mut pid = read_pid();
+    if pid.is_none() {
+        let _ = fs::write(root.join(ABANDONED), "");
+        let deadline = Instant::now() + LAUNCHER;
+        while pid.is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+            pid = read_pid();
+        }
+    }
+    if let Some(pid) = pid {
+        record["pid"] = json!(pid);
+    }
     Ok((record, pending))
 }
 
@@ -738,7 +792,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         assert!(app_record(root.path()).is_err());
         write_whole(&root.path().join("app-pending.json"), "{\"app\":\"/x\"}").unwrap();
-        assert!(app_record(root.path()).unwrap_err().contains("not started"));
+        // No process ID: the start is marked abandoned for its launcher.
+        let (record, _) = app_record(root.path()).unwrap();
+        assert!(record.get("pid").is_none());
+        assert!(root.path().join(ABANDONED).exists());
         fs::write(root.path().join("app.pid"), "4242\n").unwrap();
         let (record, file) = app_record(root.path()).unwrap();
         assert_eq!(record["pid"], 4242);
@@ -752,13 +809,42 @@ mod tests {
     fn a_process_that_is_not_the_app_is_never_stopped() {
         let root = tempfile::tempdir().unwrap();
         // This test process, recorded as some other executable.
-        let record = json!({"pid": std::process::id(), "app": "/bin/true", "sha256": "0"});
+        let record =
+            json!({"pid": std::process::id(), "app": "/bin/true", "sha256": "0", "started": 1});
         write_whole(&root.path().join("app.json"), &record.to_string()).unwrap();
         assert!(
             stop_app(root.path())
                 .unwrap_err()
                 .contains("nothing stopped")
         );
+    }
+
+    #[test]
+    fn a_later_process_with_the_app_s_id_is_never_stopped() {
+        let root = tempfile::tempdir().unwrap();
+        let me = std::process::id();
+        let executable = host::executable(me).unwrap();
+        // The right executable but another start: a reused process ID.
+        let record = json!({"pid": me, "app": executable, "started": 1});
+        write_whole(&root.path().join("app.json"), &record.to_string()).unwrap();
+        assert!(
+            stop_app(root.path())
+                .unwrap_err()
+                .contains("nothing stopped")
+        );
+    }
+
+    #[test]
+    fn an_app_that_never_started_leaves_nothing_behind() {
+        let root = tempfile::tempdir().unwrap();
+        let bundle = root.path().join(BUNDLE);
+        fs::create_dir_all(&bundle).unwrap();
+        let pending = json!({"app": "/x", "bundle": bundle, "bundle_id": "test"});
+        write_whole(&root.path().join("app-pending.json"), &pending.to_string()).unwrap();
+        let report = stop_app(root.path()).unwrap();
+        assert_eq!(report["stopped"], "never started");
+        assert!(!bundle.exists());
+        assert!(!root.path().join("app-pending.json").exists());
     }
 
     #[test]

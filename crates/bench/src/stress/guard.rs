@@ -74,6 +74,9 @@ impl Guards {
         let Some(free) = host.ptys_free() else {
             return Verdict::Hold("the pseudo-terminal counts cannot be read".into());
         };
+        if host.memory_pressure.is_none() && cfg!(target_os = "macos") {
+            return Verdict::Hold("memory pressure cannot be read".into());
+        }
         if host.disk_free_bytes.is_none() {
             return Verdict::Hold("free disk cannot be read".into());
         }

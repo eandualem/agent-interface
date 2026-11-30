@@ -136,13 +136,16 @@ usage: agent-interface-bench stress launch --root DIR [--app PATH] [options]   (
   with its own identifier (recording its SHA-256 and commit in DIR/app.json),
   and stops every registered tmux server and the app if the guard ends,
   falls silent or reports a crossed limit; without --app it supervises
-  the guard alone; the app starts in the background, without focus
+  the guard alone. The app is asked to open in the background, but its
+  window may come forward. It starts only while no build runs (cargo,
+  compilers and linkers count), and a build that starts during the run
+  ends it, so run this from a built binary, not with cargo run
   --commit SHA        the commit PATH was built from (required with --app)
   --observe yes       enable an observation build's receipts socket
-  --wait-s S          how long to wait for the manifest (900)
+  --wait-s S          how long to wait for the manifest and then for the
+                      app to be allowed to start (900)
   --bench-commit SHA  the commit this program was built from, for the record
-  and stress guard's options, which it passes on; the app waits until no
-  compiler or linker runs
+  and stress guard's options, which it passes on
 
 usage: agent-interface-bench stress guard --root DIR [options]
   keeps DIR/guard-status.json current and tears the run down at a limit
