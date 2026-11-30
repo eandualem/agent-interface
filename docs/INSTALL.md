@@ -213,9 +213,11 @@ service that runs your agents. On Linux it installs the `backbone` program as
 `~/.local/bin/backbone`. On macOS it installs the app bundle
 `~/Applications/Agent Backbone.app`, and makes `~/.local/bin/backbone` a
 symbolic link to the program inside, so the `backbone` command and the service
-are one program. The installer downloads the latest Backbone release's
-manifest and its signature, and the newly installed app checks that signature
-against the release key built into the app. The installer then downloads that
+are one program. On both, it puts Agent Backbone's licence, `LICENSE`, and the
+licences of the software it includes, `THIRD-PARTY-NOTICES`, in
+`${XDG_DATA_HOME:-~/.local/share}/agent-backbone`. The installer downloads the
+latest Backbone release's manifest and its signature, and the newly installed
+app checks that signature against the release key built into the app. The installer then downloads that
 version's archive, and the app checks its SHA-256 against the signed manifest
 before it puts Backbone in place. Until the first Agent Backbone release is
 published, the installer reports that the release manifest cannot be
@@ -291,7 +293,16 @@ sandbox configuration.
 These commands leave your data and terminal sessions intact, and leave Agent
 Backbone installed. If you remove Backbone's `~/.local/bin/backbone` yourself,
 and on macOS its bundle `~/Applications/Agent Backbone.app`, also remove the
-installer's marker beside the program, `~/.local/bin/.agent-interface-backbone`.
+installer's marker beside the program, `~/.local/bin/.agent-interface-backbone`,
+and the two licence files. Remove only those files: the folder that holds them
+can also hold an earlier Agent Backbone's data.
+
+```sh
+rm -f "$HOME/.local/bin/.agent-interface-backbone"
+rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/agent-backbone/LICENSE" \
+  "${XDG_DATA_HOME:-$HOME/.local/share}/agent-backbone/THIRD-PARTY-NOTICES"
+```
+
 See the
 [user guide](GUIDE.md) for library and settings locations.
 

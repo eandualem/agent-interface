@@ -689,7 +689,8 @@ if '--write-out' in args:
                        else "backbone")
             with tarfile.open(release / name, "w:gz") as tar:
                 for member, text, mode in ((program, f"#!/bin/sh\necho 'backbone {version}'\n", 0o755),
-                                           ("LICENSE", "MIT\n", 0o644)):
+                                           ("LICENSE", "MIT\n", 0o644),
+                                           ("THIRD-PARTY-NOTICES", "Notices\n", 0o644)):
                     info = tarfile.TarInfo(member)
                     data = text.encode()
                     info.size, info.mode = len(data), mode
@@ -737,6 +738,9 @@ if '--write-out' in args:
             "backbone-v0.2.0/backbone-0.2.0-x86_64-unknown-linux-gnu.tar.gz"])
         self.assertEqual(sorted(path.name for path in self.backbone.parent.iterdir()),
                          [".agent-interface-backbone", "agent-interface", "backbone"])
+        share = self.home / ".local/share/agent-backbone"
+        self.assertEqual((share / "LICENSE").read_text(), "MIT\n")
+        self.assertEqual((share / "THIRD-PARTY-NOTICES").read_text(), "Notices\n")
 
     def test_backbone_bad_signature_is_downloaded_again_once(self):
         self.backbone_releases()

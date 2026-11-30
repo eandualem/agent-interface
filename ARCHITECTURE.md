@@ -1446,16 +1446,26 @@ its manifest changed.
 3. `install` verifies the manifest again, checks the archive's SHA-256 against
    it and puts Backbone in place, by the layout of the target's archive.
 
-On Linux the archive holds exactly `backbone` and `LICENSE`, as regular files.
-`install` unpacks `backbone` and renames it over `~/.local/bin/backbone` from a
-temporary file in that directory, so nothing partial is ever in place.
+Every archive holds `LICENSE` and `THIRD-PARTY-NOTICES` at its top level, and
+`install` refuses one without both. Before it writes the marker, `install`
+puts each text in `${XDG_DATA_HOME:-~/.local/share}/agent-backbone`, readable
+by all, by a rename over the earlier copy from a temporary file in that folder.
+It writes nothing else there and removes nothing from it: the earlier Python
+Backbone kept its data in the same folder. The texts are never written inside
+the program's folder or the bundle, whose signature would then no longer
+hold.
+
+On Linux the archive holds exactly `backbone` and the two texts, as regular
+files. `install` unpacks `backbone` and renames it over `~/.local/bin/backbone`
+from a temporary file in that directory, so nothing partial is ever in place.
 
 On macOS, a target ending in `-apple-darwin`, Backbone is a signed app bundle,
 so that macOS keeps one named Local Network permission for it across upgrades.
-The archive holds `Agent Backbone.app/` and `LICENSE`. `install` accepts only
-folders and regular files under `Agent Backbone.app/`, each once and by a
-plain relative path, and refuses links, other entry types, absolute paths,
-`.` or `..` components and anything else at the root.
+The archive holds `Agent Backbone.app/` and the two texts. `install` accepts
+only the texts as regular files, and folders and regular files under
+`Agent Backbone.app/`, each once and by a plain relative path, and refuses
+links, other entry types, absolute paths, `.` or `..` components and anything
+else at the root.
 `Agent Backbone.app/Contents/MacOS/backbone` must be present. Files keep the
 archive's permission bits, without setuid, setgid or sticky bits, so the
 program stays executable and the bundle's signature holds; the installer never
@@ -1466,12 +1476,13 @@ writes inside a placed bundle and never signs it. In order, `install`:
    stay;
 2. unpacks the bundle into a new such folder, so a refused archive changes
    nothing more;
-3. writes the marker;
-4. renames a bundle already in place into that folder, and the new bundle to
+3. puts the texts in place;
+4. writes the marker;
+5. renames a bundle already in place into that folder, and the new bundle to
    `~/Applications/Agent Backbone.app`;
-5. renames a new symbolic link to the bundle's program over
+6. renames a new symbolic link to the bundle's program over
    `~/.local/bin/backbone`;
-6. removes the folder, and the previous bundle with it.
+7. removes the folder, and the previous bundle with it.
 
 The release key's signature of the manifest is the root of trust. The archive
 is trusted only through the digest the signed manifest names, and nothing in
