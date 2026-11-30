@@ -13,8 +13,12 @@ pub struct Host {
     pub monotonic_ns: u64,
     /// The most pseudo-terminals the system allows at once.
     pub pty_limit: Option<u64>,
-    /// Pseudo-terminal devices present: a conservative count of those in use.
+    /// Pseudo-terminal devices present, numbered ones: a conservative count
+    /// of those in use.
     pub ptys_used: Option<u64>,
+    /// Every pseudo-terminal device node present, the legacy lettered ones
+    /// too, where they exist.
+    pub pty_nodes: Option<u64>,
     /// Memory free for use without paging anything out, in bytes: free and
     /// inactive pages on macOS, `MemAvailable` on Linux.
     pub available_memory_bytes: Option<u64>,
@@ -25,9 +29,11 @@ pub struct Host {
 }
 
 impl Host {
-    /// Pseudo-terminals still free, when both counts are known.
+    /// Pseudo-terminals still free, when the counts are known, taking the
+    /// larger count of those in use.
     pub fn ptys_free(&self) -> Option<u64> {
-        Some(self.pty_limit?.saturating_sub(self.ptys_used?))
+        let used = self.ptys_used?.max(self.pty_nodes.unwrap_or(0));
+        Some(self.pty_limit?.saturating_sub(used))
     }
 }
 
@@ -67,6 +73,7 @@ pub fn host() -> Host {
         monotonic_ns: monotonic_ns(),
         pty_limit: platform::pty_limit(),
         ptys_used: platform::ptys_used(),
+        pty_nodes: platform::pty_nodes(),
         available_memory_bytes: platform::memory().map(|(available, _)| available),
         free_memory_bytes: platform::memory().map(|(_, free)| free),
         swap_used_bytes: platform::swap_used(),
@@ -76,6 +83,12 @@ pub fn host() -> Host {
 /// Reads process `pid`'s resource use now; `None` once it has gone.
 pub fn process(pid: u32) -> Option<Process> {
     platform::process(pid)
+}
+
+/// This process's effective user ID.
+pub fn uid() -> u32 {
+    // SAFETY: `geteuid` only reads the process's credentials.
+    unsafe { libc::geteuid() }
 }
 
 /// The executable process `pid` runs, while it runs.
@@ -139,6 +152,21 @@ mod platform {
 
     pub fn ptys_used() -> Option<u64> {
         numbered("/dev", "ttys")
+    }
+
+    pub fn pty_nodes() -> Option<u64> {
+        let entries = std::fs::read_dir("/dev").ok()?;
+        Some(
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| name.len() > 4 && name.starts_with("ttys"))
+                })
+                .count() as u64,
+        )
     }
 
     /// Available and free memory in bytes.
@@ -276,6 +304,10 @@ mod platform {
         number("/proc/sys/kernel/pty/nr")
     }
 
+    pub fn pty_nodes() -> Option<u64> {
+        None
+    }
+
     fn meminfo(field: &str) -> Option<u64> {
         let text = fs::read_to_string("/proc/meminfo").ok()?;
         let line = text.lines().find(|line| line.starts_with(field))?;
@@ -331,6 +363,8 @@ mod tests {
         assert!(host.monotonic_ns > 0);
         assert!(host.pty_limit.is_some_and(|limit| limit > 0));
         assert!(host.ptys_used.is_some());
+        #[cfg(target_os = "macos")]
+        assert!(host.pty_nodes >= host.ptys_used);
         assert!(host.available_memory_bytes.is_some_and(|bytes| bytes > 0));
         assert!(host.swap_used_bytes.is_some());
         let me = process(std::process::id()).unwrap();

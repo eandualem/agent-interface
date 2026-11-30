@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -174,10 +174,31 @@ fn info_plist(bundle_id: &str) -> String {
     )
 }
 
-/// `stress launch --root DIR --app PATH`: see the module documentation.
+/// An app build, checked before anything starts.
+struct Build {
+    app: PathBuf,
+    sha: String,
+    commit: Option<String>,
+    dirty: Option<bool>,
+    checkout: Option<PathBuf>,
+}
+
+/// `stress launch --root DIR --app PATH`: creates DIR, starts `stress guard`
+/// on it as a child, waits for the run's manifest, starts the app, and then
+/// supervises: if the guard ends, falls silent or reports a crossed limit,
+/// it stops every registered tmux server and the app. A clean stop (a
+/// `stop` file, the run's `stop.json` or an interrupt) stops them in the
+/// same order.
 pub fn launch(options: &Options) -> Result<(), String> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::status::{self, Watch};
+
     let root = PathBuf::from(options.required("root")?);
-    let manifest = read_json(&root.join("manifest.json"))?;
+    if !root.is_absolute() {
+        return Err("--root must be an absolute path".into());
+    }
     let app = PathBuf::from(options.required("app")?)
         .canonicalize()
         .map_err(|error| format!("--app: {error}"))?;
@@ -185,13 +206,112 @@ pub fn launch(options: &Options) -> Result<(), String> {
     if app.starts_with("/Applications") || app.starts_with(home.join("Applications")) {
         return Err("--app must be a build, not an installed app".into());
     }
-    if root.join("app.json").exists() {
-        return Err("this fixture already has an app; stop it first".into());
-    }
-    let observe = options.get("observe", "no".to_owned())? == "yes";
-    let sha = sha256(&app)?;
     let (commit, dirty, checkout) =
         provenance(&app, options.required("commit").ok().map(str::to_owned));
+    let build = Build {
+        sha: sha256(&app)?,
+        app,
+        commit,
+        dirty,
+        checkout,
+    };
+    let wait = Duration::from_secs_f64(options.get("wait-s", 900.0)?);
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .map_err(|error| format!("--root {} must be new: {error}", root.display()))?;
+    let interrupted = Arc::new(AtomicBool::new(false));
+    for signal in [
+        signal_hook::consts::SIGINT,
+        signal_hook::consts::SIGTERM,
+        signal_hook::consts::SIGHUP,
+    ] {
+        signal_hook::flag::register(signal, Arc::clone(&interrupted))
+            .map_err(|error| error.to_string())?;
+    }
+    let mut guard = spawn_guard(&root, options)?;
+    let started = Instant::now();
+    let mut app_started = false;
+    loop {
+        if interrupted.load(Ordering::Relaxed) && !root.join(status::STOP).exists() {
+            let _ = fs::write(root.join(status::STOP), "");
+        }
+        let stop_asked = root.join(status::STOP).exists() || root.join("stop.json").exists();
+        let exited = guard.try_wait().ok().flatten().map(|exit| exit.success());
+        let mut reading = status::fresh(&root, host::monotonic_ns(), status::STALE);
+        // The guard writes its first status a moment after it starts.
+        if reading.is_err() && exited.is_none() && started.elapsed() < Duration::from_secs(3) {
+            reading = Ok(json!({"state": "ok"}));
+        }
+        let failure = match status::watch(exited, reading, stop_asked) {
+            Watch::Continue => None,
+            Watch::Clean => {
+                status::tear_down(&root, "a clean stop");
+                let _ = guard.wait();
+                return Ok(());
+            }
+            Watch::TearDown(reason) => Some(reason),
+        };
+        let failure = failure.or_else(|| {
+            if app_started || !root.join("manifest.json").exists() {
+                (!app_started && started.elapsed() > wait)
+                    .then(|| format!("no manifest within {} s", wait.as_secs()))
+            } else {
+                match start_app(&root, options, &build) {
+                    Ok(()) => {
+                        app_started = true;
+                        None
+                    }
+                    Err(error) => Some(format!("the app did not start: {error}")),
+                }
+            }
+        });
+        if let Some(reason) = failure {
+            let _ = guard.kill();
+            let _ = guard.wait();
+            status::tear_down(&root, &format!("supervisor: {reason}"));
+            return Err(reason);
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Starts `stress guard` on `root` with the limits given to `launch`.
+fn spawn_guard(root: &Path, options: &Options) -> Result<std::process::Child, String> {
+    let mut command = Command::new(std::env::current_exe().map_err(|error| error.to_string())?);
+    command.args(["stress", "guard", "--root"]).arg(root);
+    for name in [
+        "run",
+        "pty-reserve",
+        "memory-floor-mib",
+        "swap-growth-mib",
+        "every-ms",
+    ] {
+        if let Ok(value) = options.required(name) {
+            command.arg(format!("--{name}")).arg(value);
+        }
+    }
+    let log = fs::File::create(root.join("guard.log")).map_err(|error| error.to_string())?;
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(log)
+        .spawn()
+        .map_err(|error| format!("cannot start the guard: {error}"))
+}
+
+/// Starts the app against the fixture in `root` through a disposable bundle,
+/// once the run's manifest exists, and records it in `app.json`.
+fn start_app(root: &Path, options: &Options, build: &Build) -> Result<(), String> {
+    let observe = options.get("observe", "no".to_owned())? == "yes";
+    let Build {
+        app,
+        sha,
+        commit,
+        dirty,
+        checkout,
+    } = build;
+    let manifest = read_json(&root.join("manifest.json"))?;
     let run: String = manifest["run"].as_str().unwrap_or("stress").to_owned();
     let suffix: String = run
         .chars()
@@ -267,7 +387,7 @@ pub fn launch(options: &Options) -> Result<(), String> {
         if let Some(pid) = fs::read_to_string(&pid_file)
             .ok()
             .and_then(|text| text.trim().parse::<u32>().ok())
-            && host::executable(pid).is_some_and(|path| path == app)
+            && host::executable(pid).is_some_and(|path| &path == app)
         {
             break pid;
         }
@@ -308,14 +428,20 @@ fn kill(signal: &str, pid: u32) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// `stress stop --root DIR`: stops the app `launch` started, as
-/// [`stop_app`] does, and prints what it did.
+/// `stress stop --root DIR`: a clean stop. Every registered tmux server
+/// stops, then the app, as [`stop_app`] stops it, and the run and its guard
+/// end.
 pub fn stop(options: &Options) -> Result<(), String> {
     let root = PathBuf::from(options.required("root")?);
-    let report = stop_app(&root)?;
+    // The run, the guard and the supervisor all end on this file.
+    fs::write(root.join(super::status::STOP), "").map_err(|error| error.to_string())?;
+    let record = super::status::tear_down(&root, "stress stop");
+    let outside = read_json(&root.join("app-stop.json"))
+        .map(|report| report["outside_changed"].clone())
+        .unwrap_or(Value::Null);
     println!(
         "{}",
-        json!({"pid": report["pid"], "stopped": report["stopped"], "outside_changed": report["outside_changed"]})
+        json!({"servers": record["servers"], "app": record["app"], "outside_changed": outside})
     );
     Ok(())
 }

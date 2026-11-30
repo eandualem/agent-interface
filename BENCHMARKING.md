@@ -162,21 +162,19 @@ Document tells an observation build when it has loaded and drawn (see
 ## Run the stress test
 
 The stress fixture builds a load like a heavy day of real use and holds it
-while you drive and measure the app. It has four parts:
+while you drive and measure the app. It has three parts:
 
-1. `stress guard` creates the fixture directory and keeps the run within the
-   host's limits.
-2. `stress run` builds the load there and keeps it running.
-3. `stress launch` starts an app build against that load.
-4. `stress stop` stops that app again.
+1. `stress launch` creates the fixture directory and supervises the run. It
+   starts `stress guard`, which keeps the run within the host's limits, and
+   once the load is ready it starts an app build against it.
+2. `stress run` builds the load in that directory and keeps it running.
+3. `stress stop` stops everything again.
 
 ```sh
-./target/release/agent-interface-bench stress guard --root /tmp/stress-1 &
-./target/release/agent-interface-bench stress run --root /tmp/stress-1
-./target/release/agent-interface-bench stress launch --root /tmp/stress-1 --app ./target/release/agent-interface
+./target/release/agent-interface-bench stress launch --root /tmp/stress-1 --app ./target/release/agent-interface &
+./target/release/agent-interface-bench stress run --root /tmp/stress-1 &
 # ... drive and measure ...
 ./target/release/agent-interface-bench stress stop --root /tmp/stress-1
-touch /tmp/stress-1/stop
 ```
 
 ### The load
@@ -214,13 +212,16 @@ own process, without starting `ps`, `sysctl` or similar programs.
 
 ### The guard
 
-`stress guard` keeps the host usable. Run it where the host's terminal and
-memory counts can be read. Some sandboxes allow the load but not these reads.
-Every 250 ms (`--every-ms`) it reads them and replaces `guard-status.json` in
-the fixture directory. The file records the time, the counts, the limits and
+`stress guard` keeps the host usable. `stress launch` starts it and passes on
+its options; it can also run alone, for a run without an app. Run it where the
+host's terminal and memory counts can be read. Some sandboxes allow the load
+but not these reads. Every 250 ms (`--every-ms`) it reads them and replaces
+`guard-status.json` in the fixture directory. The file records the time, the counts, the limits and
 whether they allow load, with the reason when they do not. The limits are:
 
-- At least `--pty-reserve` (100) pseudo-terminals stay free.
+- At least `--pty-reserve` (100) pseudo-terminals stay free. Terminals in use
+  are counted conservatively: the larger of the numbered device nodes and all
+  of them, legacy ones included.
 - Available memory stays above `--memory-floor-mib` (3072), and swap use grows
   by no more than `--swap-growth-mib` (0) from the start.
 
@@ -229,15 +230,21 @@ plans only as many panes as fit within the reserve, spreading the reduction
 evenly so that every tab keeps at least one pane, and records any reduction in
 the manifest. Before each session it checks the status again and stops
 creating sessions when the limits are reached. It adds an OpenCode session
-only while the status allows load, and stops the run if the status goes
-stale or reports a crossed limit.
+only while the status allows load. It adds nothing once the status is more
+than a second old, and stops the run, with its tmux server, once the status
+is more than two seconds old or reports a crossed limit or an ended guard.
 
 The guard also acts on its own. If free pseudo-terminals fall below the
 reserve, or available memory keeps falling below the floor, it stops every
 private tmux server the run registered under `servers/`, each on its own
 socket, and the app `stress launch` started. It records this in
-`guard-teardown.json`. When the run stops, `stop.json` says why. The guard
-ends once `stop.json` appears.
+`guard-teardown.json`. A missing guard never means no limits: if the guard
+ends or stops updating its status for more than two seconds without a stop
+being asked for, `stress launch` stops the same servers and the app itself.
+Tools that start their own tmux servers for a run register each one first,
+with its socket path, under `servers/`. `stress stop`, a `stop` file, the
+run's `stop.json` or an interrupt of `stress launch` stop everything in the
+same order. When the run stops, `stop.json` says why.
 
 ### Isolation
 

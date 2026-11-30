@@ -4,20 +4,22 @@
 //! counts. The guard runs where it can: every quarter second it reads them,
 //! checks them against the limits, and replaces `guard-status.json` in the
 //! fixture directory. Whatever adds load first checks that file: it must be
-//! under a second old, allow load, and leave room for what is added. A stale
-//! file means stop.
+//! under a second old, allow load, and leave room for what is added. A
+//! status more than two seconds old, or one saying the guard has ended or a
+//! limit is crossed, means stop.
 //!
-//! The guard also acts on its own. When a limit is crossed, it stops every
-//! private tmux server registered under `servers/` in the fixture directory,
-//! each on its exact socket, and the app `stress launch` started, by its
-//! exact process ID, and records what it did in `guard-teardown.json`.
+//! Each private tmux server of the run is registered under `servers/` with
+//! its socket path. When a limit is crossed, the guard stops every
+//! registered server, each on its own socket, and the app `stress launch`
+//! started, by its exact process ID, and records what it did in
+//! `guard-teardown.json`.
 
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use agent_interface_test_support::ServerRef;
 use serde_json::{Value, json};
 
 use super::guard::{Guards, Verdict};
@@ -27,28 +29,51 @@ use crate::options::Options;
 /// The status file, in the fixture directory.
 pub const FILE: &str = "guard-status.json";
 
-/// How old a status may be and still count.
+/// How old a status may be for load to be added.
 pub const FRESH: Duration = Duration::from_secs(1);
 
-/// Where `stress run` registers each private tmux server, one JSON file per
-/// server with its `tmpdir` and `socket_name`.
+/// How old a status may be before everything stops.
+pub const STALE: Duration = Duration::from_secs(2);
+
+/// Where each private tmux server of the run is registered, one JSON file
+/// per server holding its `socket` path.
 pub const SERVERS: &str = "servers";
 
+/// A file in the fixture directory that asks everything to stop.
+pub const STOP: &str = "stop";
+
+/// The guard's limits, from the command line.
+pub fn limits(options: &Options, start: &Host) -> Result<Guards, String> {
+    let mib = |name: &str, default: u64| options.get(name, default).map(|value: u64| value << 20);
+    Ok(Guards::new(
+        options.get("pty-reserve", 100)?,
+        mib("memory-floor-mib", 3_072)?,
+        mib("swap-growth-mib", 0)?,
+        start,
+    ))
+}
+
 /// The status for one reading.
-fn status(host: &Host, guards: &Guards, verdict: &Verdict) -> Value {
-    let (state, reason) = match verdict {
-        Verdict::Room => ("ok", None),
-        Verdict::Hold(reason) => ("hold", Some(reason)),
-        Verdict::TearDown(reason) => ("violated", Some(reason)),
-    };
+fn status(
+    run: &str,
+    host: &Host,
+    guards: &Guards,
+    state: &str,
+    reason: Option<&str>,
+    servers: &[PathBuf],
+) -> Value {
     let utc = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |time| time.as_secs_f64());
     json!({
         "monotonic_ns": host.monotonic_ns,
         "unix_s": utc,
+        "run": run,
+        "state": state,
+        "reason": reason,
         "pty_limit": host.pty_limit,
         "ptys_used": host.ptys_used,
+        "pty_nodes": host.pty_nodes,
         "ptys_free": host.ptys_free(),
         "pty_reserve": guards.pty_reserve,
         "pty_room": guards.pty_room(host),
@@ -58,160 +83,289 @@ fn status(host: &Host, guards: &Guards, verdict: &Verdict) -> Value {
         "swap_used_bytes": host.swap_used_bytes,
         "swap_baseline_bytes": guards.swap_baseline,
         "swap_growth_bytes": guards.swap_growth,
-        "state": state,
-        "reason": reason,
+        "servers": servers,
     })
 }
 
-/// Replaces the status file in one step, so a reader never sees half of it.
-fn write(root: &Path, status: &Value) -> Result<(), String> {
-    let temporary = root.join(format!("{FILE}.new"));
-    fs::write(&temporary, format!("{status}\n")).map_err(|error| error.to_string())?;
-    fs::rename(&temporary, root.join(FILE)).map_err(|error| error.to_string())
+/// The state and reason for `verdict`.
+fn state(verdict: &Verdict) -> (&'static str, Option<&str>) {
+    match verdict {
+        Verdict::Room => ("ok", None),
+        Verdict::Hold(reason) => ("hold", Some(reason)),
+        Verdict::TearDown(reason) => ("violated", Some(reason)),
+    }
 }
 
-/// The current status, if it is fresh at `now_ns` (`CLOCK_MONOTONIC`).
-pub fn fresh(root: &Path, now_ns: u64) -> Result<Value, String> {
+/// Replaces `name` in `directory` in one step, so a reader never sees half
+/// of it.
+fn replace(directory: &Path, name: &str, value: &Value) -> Result<(), String> {
+    let temporary = directory.join(format!("{name}.new"));
+    fs::write(&temporary, format!("{value}\n")).map_err(|error| error.to_string())?;
+    fs::rename(&temporary, directory.join(name)).map_err(|error| error.to_string())
+}
+
+/// The current status, if it is no older than `within` at `now_ns`
+/// (`CLOCK_MONOTONIC`).
+pub fn fresh(root: &Path, now_ns: u64, within: Duration) -> Result<Value, String> {
     let text = fs::read_to_string(root.join(FILE)).map_err(|_| "no guard status".to_owned())?;
     let status: Value =
         serde_json::from_str(&text).map_err(|_| "an unreadable guard status".to_owned())?;
-    let at = status["monotonic_ns"].as_u64().unwrap_or(0);
-    let age = now_ns.saturating_sub(at);
-    if age > FRESH.as_nanos() as u64 {
+    let age = now_ns.saturating_sub(status["monotonic_ns"].as_u64().unwrap_or(0));
+    if age > within.as_nanos() as u64 {
         return Err(format!("a guard status {} ms old", age / 1_000_000));
     }
     Ok(status)
 }
 
 /// Whether the guard allows `adding` more pseudo-terminals now: an error
-/// says why not. `Ok(false)` when it holds the load without stopping it.
+/// says why everything must stop. `Ok(false)` when it holds the load.
 pub fn allows(root: &Path, adding: u64, now_ns: u64) -> Result<bool, String> {
-    let status = fresh(root, now_ns)?;
-    match status["state"].as_str() {
+    let status = fresh(root, now_ns, STALE)?;
+    let state = status["state"].as_str();
+    if matches!(state, Some("ok" | "hold"))
+        && now_ns.saturating_sub(status["monotonic_ns"].as_u64().unwrap_or(0))
+            > FRESH.as_nanos() as u64
+    {
+        return Ok(false);
+    }
+    match state {
         Some("ok") => Ok(status["pty_room"].as_u64().unwrap_or(0) >= adding),
         Some("hold") => Ok(false),
         _ => Err(format!(
-            "the guard reports {}",
-            status["reason"].as_str().unwrap_or("a violation")
+            "the guard is {}: {}",
+            state.unwrap_or("unknown"),
+            status["reason"].as_str().unwrap_or("no reason given")
         )),
     }
 }
 
-/// Registers `server` under `root` so the guard can stop it.
-pub fn register(root: &Path, tmpdir: &Path, socket_name: &str) -> Result<(), String> {
+/// Registers the private tmux server on `socket` under `root`, so the guard
+/// can stop it. Tools that start a server themselves register it first.
+pub fn register(root: &Path, socket: &Path) -> Result<(), String> {
     let directory = root.join(SERVERS);
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&directory)
         .map_err(|error| error.to_string())?;
-    let entry = json!({"tmpdir": tmpdir, "socket_name": socket_name});
-    fs::write(
-        directory.join(format!("{socket_name}.json")),
-        format!("{entry}\n"),
+    let name = socket
+        .file_name()
+        .map_or("server".into(), |name| name.to_string_lossy().into_owned());
+    replace(
+        &directory,
+        &format!("{name}.json"),
+        &json!({"socket": socket}),
     )
-    .map_err(|error| error.to_string())
 }
 
-/// Stops every registered server, each on its own socket, and the app.
-fn tear_down(root: &Path, reason: &str) -> Value {
-    let mut servers = Vec::new();
-    if let Ok(entries) = fs::read_dir(root.join(SERVERS)) {
-        for entry in entries.filter_map(Result::ok) {
-            let Ok(text) = fs::read_to_string(entry.path()) else {
-                continue;
-            };
-            let Ok(server) = serde_json::from_str::<Value>(&text) else {
-                continue;
-            };
-            let tmpdir = PathBuf::from(server["tmpdir"].as_str().unwrap_or_default());
-            let name = server["socket_name"].as_str().unwrap_or_default();
-            // `ServerRef` accepts only a private server's own directory and
-            // socket name, so this can never reach another server.
-            let result =
-                ServerRef::new(&tmpdir, name).and_then(|server| server.run(&["kill-server"]));
-            servers.push(json!({"socket_name": name, "stopped": result.is_ok(), "error": result.err().map(|error| error.to_string())}));
-        }
+/// The sockets registered under `root`.
+fn registered(root: &Path) -> Vec<PathBuf> {
+    let mut sockets: Vec<PathBuf> = fs::read_dir(root.join(SERVERS))
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry
+                        .path()
+                        .extension()
+                        .is_some_and(|extension| extension == "json")
+                })
+                .filter_map(|entry| fs::read_to_string(entry.path()).ok())
+                .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
+                .filter_map(|value| value["socket"].as_str().map(PathBuf::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    sockets.sort();
+    sockets
+}
+
+/// Why the guard may not stop the server on `socket`, if it may not: it
+/// stops only an absolute socket of this user that is no default server.
+fn refuse(socket: &Path) -> Option<&'static str> {
+    if !socket.is_absolute() {
+        return Some("not an absolute path");
     }
-    let app = super::launch::stop_app(root);
-    json!({
+    if socket.file_name().is_some_and(|name| name == "default") {
+        return Some("a default server");
+    }
+    let metadata = fs::symlink_metadata(socket).ok()?;
+    if !metadata.file_type().is_socket() {
+        return Some("not a socket");
+    }
+    (metadata.uid() != host::uid()).then_some("another user's")
+}
+
+/// Stops the server on `socket` with `kill-server` on that socket alone.
+fn kill_server(socket: &Path) -> Value {
+    if let Some(reason) = refuse(socket) {
+        return json!({"socket": socket, "stopped": false, "refused": reason});
+    }
+    if !socket.exists() {
+        return json!({"socket": socket, "stopped": false, "gone": true});
+    }
+    let status = Command::new("tmux")
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .arg("-S")
+        .arg(socket)
+        .arg("kill-server")
+        .status();
+    json!({"socket": socket, "stopped": status.is_ok_and(|status| status.success())})
+}
+
+/// Stops every registered server, each on its own socket, then the app, and
+/// records why and what happened in `guard-teardown.json`.
+pub fn tear_down(root: &Path, reason: &str) -> Value {
+    let servers: Vec<Value> = registered(root)
+        .iter()
+        .map(|socket| kill_server(socket))
+        .collect();
+    let app = if root.join("app.json").exists() {
+        match super::launch::stop_app(root) {
+            Ok(report) => json!({"pid": report["pid"], "stopped": report["stopped"]}),
+            Err(error) => json!({"error": error}),
+        }
+    } else {
+        Value::Null
+    };
+    let record = json!({
         "monotonic_ns": host::monotonic_ns(),
         "reason": reason,
         "servers": servers,
-        "app": match app {
-            Ok(how) => json!(how),
-            Err(error) => json!({"error": error}),
-        },
-    })
+        "app": app,
+    });
+    let _ = fs::write(root.join("guard-teardown.json"), format!("{record:#}\n"));
+    record
 }
 
-/// `stress guard --root DIR`: creates DIR and guards it until the run's
-/// `stop.json` appears there, or a limit is crossed.
+/// `stress guard --root DIR`: guards DIR, creating it if needed, until a
+/// `stop` file or the run's `stop.json` appears there, or a limit is crossed.
 pub fn guard(options: &Options) -> Result<(), String> {
     let root = PathBuf::from(options.required("root")?);
     if !root.is_absolute() {
         return Err("--root must be an absolute path".into());
     }
+    let run: String = options.get(
+        "run",
+        root.file_name()
+            .map_or("stress".into(), |name| name.to_string_lossy().into_owned()),
+    )?;
     let every = Duration::from_millis(options.get("every-ms", 250)?);
-    let mib = |name: &str, default: u64| options.get(name, default).map(|value: u64| value << 20);
     let start = host::host();
-    let mut guards = Guards::new(
-        options.get("pty-reserve", 100)?,
-        mib("memory-floor-mib", 3_072)?,
-        mib("swap-growth-mib", 0)?,
-        &start,
-    );
+    let mut guards = limits(options, &start)?;
     if let Verdict::Hold(reason) | Verdict::TearDown(reason) = guards.check(&start) {
         return Err(format!("not guarding: {reason}"));
     }
     fs::DirBuilder::new()
+        .recursive(true)
         .mode(0o700)
         .create(&root)
-        .map_err(|error| format!("--root {} must be new: {error}", root.display()))?;
-    eprintln!("guarding {}", root.display());
+        .map_err(|error| format!("--root {}: {error}", root.display()))?;
     loop {
         let host = host::host();
         let verdict = guards.check(&host);
-        write(&root, &status(&host, &guards, &verdict))?;
+        let servers = registered(&root);
+        let (state, reason) = state(&verdict);
+        replace(
+            &root,
+            FILE,
+            &status(&run, &host, &guards, state, reason, &servers),
+        )?;
         if let Verdict::TearDown(reason) = &verdict {
-            let record = tear_down(&root, reason);
-            fs::write(root.join("guard-teardown.json"), format!("{record:#}\n"))
-                .map_err(|error| error.to_string())?;
+            tear_down(&root, reason);
             return Err(format!("tore the run down: {reason}"));
         }
-        if root.join("stop.json").exists() {
+        if root.join(STOP).exists() || root.join("stop.json").exists() {
+            let ended = host::host();
+            replace(
+                &root,
+                FILE,
+                &status(
+                    &run,
+                    &ended,
+                    &guards,
+                    "exited",
+                    Some("the run stopped"),
+                    &servers,
+                ),
+            )?;
             return Ok(());
         }
         std::thread::sleep(every);
     }
 }
 
+/// What a supervisor does next about its guard.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Watch {
+    Continue,
+    /// The run ended as asked: stop the app and end.
+    Clean,
+    /// Something failed: stop everything now.
+    TearDown(String),
+}
+
+/// Decides what the supervisor does, from whether its guard process has
+/// ended (and whether it succeeded), the guard's status, and whether a stop
+/// was asked for. A guard that is missing, silent or failed never means
+/// that load may continue.
+pub fn watch(guard_exit: Option<bool>, status: Result<Value, String>, stop_asked: bool) -> Watch {
+    match guard_exit {
+        Some(true) if stop_asked => return Watch::Clean,
+        Some(_) => return Watch::TearDown("the guard ended".into()),
+        None => {}
+    }
+    match status {
+        Err(reason) => Watch::TearDown(reason),
+        Ok(status) => match status["state"].as_str() {
+            Some("ok" | "hold") => Watch::Continue,
+            Some("exited") if stop_asked => Watch::Clean,
+            state => Watch::TearDown(format!(
+                "the guard is {}: {}",
+                state.unwrap_or("unknown"),
+                status["reason"].as_str().unwrap_or("no reason given")
+            )),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_interface_test_support::TmuxServer;
 
     fn reading(used: u64) -> Host {
         Host {
             monotonic_ns: 5_000_000_000,
             pty_limit: Some(999),
             ptys_used: Some(used),
+            pty_nodes: Some(used + 6),
             available_memory_bytes: Some(8 << 30),
             free_memory_bytes: Some(1 << 30),
             swap_used_bytes: Some(1 << 30),
         }
     }
 
+    fn write(root: &Path, host: &Host, guards: &mut Guards) {
+        let verdict = guards.check(host);
+        let (state, reason) = state(&verdict);
+        replace(root, FILE, &status("r", host, guards, state, reason, &[])).unwrap();
+    }
+
     #[test]
-    fn a_fresh_ok_status_allows_what_fits_and_a_stale_one_stops() {
+    fn a_fresh_ok_status_allows_what_fits_against_the_larger_count() {
         let root = tempfile::tempdir().unwrap();
         let start = reading(300);
         let mut guards = Guards::new(100, 3 << 30, 0, &start);
-        let verdict = guards.check(&start);
-        write(root.path(), &status(&start, &guards, &verdict)).unwrap();
+        write(root.path(), &start, &mut guards);
         let at = start.monotonic_ns;
-        assert_eq!(allows(root.path(), 599, at + 1), Ok(true));
-        assert_eq!(allows(root.path(), 600, at + 1), Ok(false));
-        assert!(allows(root.path(), 1, at + 2_000_000_000).is_err());
+        // 999 - (300 + 6) - 100.
+        assert_eq!(allows(root.path(), 593, at + 1), Ok(true));
+        assert_eq!(allows(root.path(), 594, at + 1), Ok(false));
+        // Older than a second: nothing is added; older than two: stop.
+        assert_eq!(allows(root.path(), 1, at + 1_500_000_000), Ok(false));
+        assert!(allows(root.path(), 1, at + 2_500_000_000).is_err());
         assert!(allows(&root.path().join("absent"), 1, at).is_err());
     }
 
@@ -221,10 +375,70 @@ mod tests {
         let start = reading(300);
         let mut guards = Guards::new(100, 3 << 30, 0, &start);
         let crossed = reading(950);
-        let verdict = guards.check(&crossed);
-        assert!(matches!(verdict, Verdict::TearDown(_)));
-        write(root.path(), &status(&crossed, &guards, &verdict)).unwrap();
+        write(root.path(), &crossed, &mut guards);
         let refusal = allows(root.path(), 1, crossed.monotonic_ns).unwrap_err();
         assert!(refusal.contains("below the reserve"), "{refusal}");
+    }
+
+    #[test]
+    fn the_supervisor_tears_down_on_every_failure_and_only_then() {
+        let ok = || Ok(json!({"state": "ok"}));
+        assert_eq!(watch(None, ok(), false), Watch::Continue);
+        assert_eq!(
+            watch(None, Ok(json!({"state": "hold"})), false),
+            Watch::Continue
+        );
+        // The guard killed, or failed.
+        assert!(matches!(
+            watch(Some(false), ok(), false),
+            Watch::TearDown(_)
+        ));
+        assert!(matches!(watch(Some(false), ok(), true), Watch::TearDown(_)));
+        // The guard ended on its own, with no stop asked for.
+        assert!(matches!(watch(Some(true), ok(), false), Watch::TearDown(_)));
+        // A stale or missing status.
+        assert!(matches!(
+            watch(None, Err("old".into()), false),
+            Watch::TearDown(_)
+        ));
+        // A violation, or a guard that says it ended unasked.
+        assert!(matches!(
+            watch(None, Ok(json!({"state": "violated", "reason": "x"})), false),
+            Watch::TearDown(_)
+        ));
+        assert!(matches!(
+            watch(None, Ok(json!({"state": "exited"})), false),
+            Watch::TearDown(_)
+        ));
+        // A clean stop.
+        assert_eq!(watch(Some(true), ok(), true), Watch::Clean);
+        assert_eq!(
+            watch(None, Ok(json!({"state": "exited"})), true),
+            Watch::Clean
+        );
+    }
+
+    #[test]
+    fn teardown_stops_a_registered_private_server_and_refuses_a_default_one() {
+        let root = tempfile::tempdir().unwrap();
+        let server = TmuxServer::start().unwrap();
+        let (tmpdir, name) = server.address();
+        let uid = fs::metadata(tmpdir).unwrap().uid();
+        let socket = tmpdir
+            .canonicalize()
+            .unwrap()
+            .join(format!("tmux-{uid}"))
+            .join(name);
+        register(root.path(), &socket).unwrap();
+        assert_eq!(registered(root.path()), vec![socket.clone()]);
+        let record = tear_down(root.path(), "test");
+        assert_eq!(record["servers"][0]["stopped"], true, "{record}");
+        assert!(server.run(&["has-session"]).is_err());
+        assert!(root.path().join("guard-teardown.json").exists());
+        assert_eq!(
+            refuse(&socket.with_file_name("default")),
+            Some("a default server")
+        );
+        assert_eq!(refuse(Path::new("relative")), Some("not an absolute path"));
     }
 }

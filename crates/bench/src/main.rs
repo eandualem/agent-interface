@@ -113,7 +113,7 @@ usage: agent-interface-bench document --out FILE [--bytes N] [--seed N]
   the 4194304-byte Document limit) with tables, code and inline PNG images
 
 usage: agent-interface-bench stress run --root DIR [options]
-  builds the stress load in the new directory DIR and holds it until DIR/stop
+  builds the stress load in DIR and holds it until DIR/stop
   exists or it is interrupted: a private tmux server with a session per
   pane, a library bound to them, a served profile with large Documents; it
   samples to DIR/resources.jsonl and keeps the guards
@@ -126,17 +126,28 @@ usage: agent-interface-bench stress run --root DIR [options]
   --opencode PATH     turn shell panes into offline OpenCode sessions one at a
                       time, every --opencode-every S (10), while the guards
                       allow, at most --opencode-max N
-  --pty-reserve N (100)  --memory-floor-mib N (3072)  --swap-growth-mib N (0)
   --sample-ms N (1000)   --run NAME (DIR's name)   --seed N (1)
+  DIR must hold a current status from stress guard, which sets the limits
 
 usage: agent-interface-bench stress launch --root DIR --app PATH [options]   (macOS)
-  starts the app build PATH against the fixture through a disposable bundle
-  with its own identifier, recording its SHA-256 and commit in DIR/app.json
+  creates DIR and supervises the run: starts stress guard on it, waits for
+  the run's manifest, starts the app build PATH through a disposable bundle
+  with its own identifier (recording its SHA-256 and commit in DIR/app.json),
+  and stops every registered tmux server and the app if the guard ends,
+  falls silent or reports a crossed limit
   --commit SHA        the commit PATH was built from (found with git otherwise)
   --observe yes       enable an observation build's receipts socket
+  --wait-s S          how long to wait for the manifest (900)
+  and stress guard's options, which it passes on
+
+usage: agent-interface-bench stress guard --root DIR [options]
+  keeps DIR/guard-status.json current and tears the run down at a limit
+  --pty-reserve N (100)  --memory-floor-mib N (3072)  --swap-growth-mib N (0)
+  --every-ms N (250)     --run NAME (DIR's name)
 
 usage: agent-interface-bench stress stop --root DIR
-  stops that app by its process ID and reports changes outside DIR
+  a clean stop: every registered tmux server, then the app by its process
+  ID; the run and its guard end; reports changes outside DIR
 
 usage: agent-interface-bench stress host
   one reading of the host's terminals, memory and swap, as JSON
@@ -156,11 +167,12 @@ fn stop_started_programs() {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The gates start private tmux servers, which an interrupt must stop too.
-    if args
-        .first()
-        .is_some_and(|command| command.starts_with("gate") || command == "stress")
-        && let Err(error) =
-            agent_interface_test_support::stop_servers_when_interrupted(stop_started_programs)
+    if args.first().is_some_and(|command| {
+        // `stress launch` supervises its guard and stops the run itself.
+        command.starts_with("gate")
+            || (command == "stress" && args.get(1).is_none_or(|sub| sub != "launch"))
+    }) && let Err(error) =
+        agent_interface_test_support::stop_servers_when_interrupted(stop_started_programs)
     {
         eprintln!("cannot handle interrupts: {error}");
         return ExitCode::FAILURE;

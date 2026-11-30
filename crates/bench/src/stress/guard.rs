@@ -170,6 +170,16 @@ mod tests {
     }
 
     #[test]
+    fn the_larger_pty_count_counts() {
+        let start = Host {
+            pty_nodes: Some(320),
+            ..host(300, 8 * GIB, GIB)
+        };
+        let guards = Guards::new(100, 3 * GIB, 0, &start);
+        assert_eq!(guards.pty_room(&start), 999 - 320 - 100);
+    }
+
+    #[test]
     fn unreadable_counts_hold() {
         let start = host(300, 8 * GIB, GIB);
         let mut guards = Guards::new(100, 3 * GIB, 0, &start);

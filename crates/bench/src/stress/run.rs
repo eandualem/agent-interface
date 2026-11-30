@@ -158,7 +158,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     }
     // `stress guard` creates the directory and keeps its status; nothing
     // starts without a fresh status that allows load.
-    let guard = status::fresh(&root.0, start)
+    let guard = status::fresh(&root.0, start, status::FRESH)
         .map_err(|reason| format!("not starting: {reason}; run `stress guard --root` first"))?;
     if guard["state"] != "ok" {
         return Err(format!(
@@ -185,8 +185,6 @@ pub fn run(options: &Options) -> Result<(), String> {
 
     let server = TmuxServer::start().map_err(|error| format!("cannot start tmux: {error}"))?;
     let (tmpdir, socket_name) = server.address();
-    // So the guard can stop it, if a limit is crossed.
-    status::register(&root.0, tmpdir, socket_name)?;
     let uid = fs::metadata(tmpdir)
         .map_err(|error| error.to_string())?
         .uid();
@@ -195,6 +193,9 @@ pub fn run(options: &Options) -> Result<(), String> {
         .map_err(|error| error.to_string())?
         .join(format!("tmux-{uid}"))
         .join(socket_name);
+    // So the guard can stop it, if a limit is crossed. `TmuxServer` names
+    // its socket as it starts the server, so this follows at once.
+    status::register(&root.0, &socket)?;
     let tmux = |args: &[&str]| server.run(args).map_err(|error| error.to_string());
     let server_pid: u32 = tmux(&["display-message", "-p", "#{pid}"])?
         .trim()
@@ -397,7 +398,7 @@ fn hold(
             .map(|text| text.trim().to_owned())
             .unwrap_or_else(|_| "run".into());
         // The host as the guard last read it.
-        let guard = match status::fresh(&root.0, host::monotonic_ns()) {
+        let guard = match status::fresh(&root.0, host::monotonic_ns(), status::STALE) {
             Ok(guard) => guard,
             Err(reason) => break format!("stopping: {reason}"),
         };
@@ -465,7 +466,7 @@ fn hold(
             "hold" => {}
             _ => break format!("the guard reports {}", guard["reason"]),
         }
-        if root.path("stop").exists() {
+        if root.path(status::STOP).exists() {
             break "a stop file".into();
         }
         std::thread::sleep(sample.saturating_sub(tick.elapsed()));
