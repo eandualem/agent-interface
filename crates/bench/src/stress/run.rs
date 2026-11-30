@@ -578,10 +578,14 @@ fn hold(
                 "swap_used_bytes": guard["swap_used_bytes"],
             })
         );
-        let clients = server
-            .run(&["list-clients", "-F", "#{client_control_mode}"])
-            .map(|text| text.lines().count())
-            .ok();
+        // A server that does not answer in time ends the run, which then
+        // tears it down, rather than holding the run in the query.
+        let clients = match ask(server, &["list-clients", "-F", "#{client_control_mode}"]) {
+            Err(Silent) => {
+                break format!("the tmux server did not answer within {} s", ASK.as_secs());
+            }
+            Ok(text) => text.map(|text| text.lines().count()),
+        };
         let mut processes = vec![("tmux", server_pid, clients)];
         if let Some(pid) = app_pid(root) {
             processes.push(("app", pid, None));
@@ -659,26 +663,74 @@ fn app_pid(root: &Root) -> Option<u32> {
         .and_then(|pid| u32::try_from(pid).ok())
 }
 
+/// How long the run waits for its tmux server to answer a query.
+const ASK: Duration = Duration::from_secs(2);
+
+/// A query that got no answer in time.
+#[derive(Debug, PartialEq, Eq)]
+struct Silent;
+
+/// Runs one tmux query on `server`, with test-support's isolation, for at
+/// most [`ASK`]: its output, `None` if it failed, or [`Silent`].
+fn ask(server: &TmuxServer, args: &[&str]) -> Result<Option<String>, Silent> {
+    let mut command = std::process::Command::new("/bin/sh");
+    command.arg("-c").arg(server.shell_command(args));
+    bounded(command, ASK)
+}
+
+/// Runs `command` for at most `within`.
+fn bounded(mut command: std::process::Command, within: Duration) -> Result<Option<String>, Silent> {
+    let Ok(mut child) = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return Ok(None);
+    };
+    let deadline = Instant::now() + within;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut text = String::new();
+                if let Some(mut stdout) = child.stdout.take() {
+                    let _ = std::io::Read::read_to_string(&mut stdout, &mut text);
+                }
+                return Ok(status.success().then_some(text));
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Silent);
+            }
+        }
+    }
+}
+
 /// How many of `sessions` still run their program: a live pane process.
 fn running(server: &TmuxServer, sessions: &[&Pane]) -> usize {
     sessions
         .iter()
         .filter(|pane| {
-            server
-                .run(&[
+            ask(
+                server,
+                &[
                     "display-message",
                     "-p",
                     "-t",
                     &format!("={}:", pane.session),
                     "#{pane_dead} #{pane_pid}",
-                ])
-                .ok()
-                .and_then(|text| {
-                    let (dead, pid) = text.trim().split_once(' ')?;
-                    let pid: u32 = pid.parse().ok()?;
-                    Some(dead == "0" && host::process(pid).is_some())
-                })
-                .unwrap_or(false)
+                ],
+            )
+            .ok()
+            .flatten()
+            .and_then(|text| {
+                let (dead, pid) = text.trim().split_once(' ')?;
+                let pid: u32 = pid.parse().ok()?;
+                Some(dead == "0" && host::process(pid).is_some())
+            })
+            .unwrap_or(false)
         })
         .count()
 }
@@ -687,18 +739,21 @@ fn opencode_pids(server: &TmuxServer, sessions: &[&Pane]) -> Vec<u32> {
     sessions
         .iter()
         .filter_map(|pane| {
-            server
-                .run(&[
+            ask(
+                server,
+                &[
                     "display-message",
                     "-p",
                     "-t",
                     &format!("={}:", pane.session),
                     "#{pane_pid}",
-                ])
-                .ok()?
-                .trim()
-                .parse()
-                .ok()
+                ],
+            )
+            .ok()
+            .flatten()?
+            .trim()
+            .parse()
+            .ok()
         })
         .collect()
 }
@@ -940,6 +995,20 @@ mod tests {
             let left = pty_room - 1 - planned as u64;
             assert!(left >= PTY_HEADROOM, "{pty_room}: {left}");
         }
+    }
+
+    #[test]
+    fn a_query_that_hangs_is_given_up_on() {
+        let mut hang = std::process::Command::new("sleep");
+        hang.arg("10");
+        let started = Instant::now();
+        assert_eq!(bounded(hang, Duration::from_millis(200)), Err(Silent));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let mut echo = std::process::Command::new("echo");
+        echo.arg("hi");
+        assert_eq!(bounded(echo, ASK), Ok(Some("hi\n".into())));
+        let server = TmuxServer::start().unwrap();
+        assert!(ask(&server, &["list-sessions"]).unwrap().is_some());
     }
 
     #[test]
