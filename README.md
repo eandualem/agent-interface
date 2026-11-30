@@ -29,7 +29,7 @@ which one needs you, and read their reports and documents beside the work.
 ## One system for agent work
 
 Agent Interface and Agent Backbone
-work together. Backbone turns agents across CLIs and projects into one team, with
+work together. Agent Backbone turns agents across CLIs and projects into one team, with
 names, safe messages, live state and continuity. Agent Interface is where you work
 with that team.
 
@@ -46,7 +46,7 @@ with that team.
 - **Workspaces that come back.** Tabs and split panes are saved in workspaces.
   Jump (⌘K) finds tabs, panes, agents and commands.
 
-Without Backbone, Agent Interface is still a native workspace for tmux.
+Without Agent Backbone, Agent Interface is still a native workspace for tmux.
 
 ```mermaid
 flowchart LR
@@ -64,8 +64,8 @@ On Linux, install the [runtime libraries](docs/INSTALL.md#runtime-prerequisites)
 
 **1. Install Agent Interface.** The installer downloads the compiled app from the
 [latest release](https://github.com/eandualem/agent-interface/releases) and checks
-its checksum. No Rust installation is required. It does not install Agent
-Backbone yet; see [connecting Agent Backbone](docs/INSTALL.md#connect-agent-backbone).
+its checksum. No Rust installation is required. It also installs Agent Backbone
+from its signed release; see [connecting Agent Backbone](docs/INSTALL.md#connect-agent-backbone).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh | sh
@@ -100,7 +100,7 @@ The [user guide](docs/GUIDE.md) covers every view, shortcut and setting.
 ## Documentation
 
 - [User guide](docs/GUIDE.md): workspaces, sessions, agent views, reports, shortcuts and libraries.
-- [Installation](docs/INSTALL.md): packages, prerequisites, Backbone connection, updates and removal.
+- [Installation](docs/INSTALL.md): packages, prerequisites, Agent Backbone connection, updates and removal.
 - [Architecture](ARCHITECTURE.md): processes, crate boundaries, data flow and dependencies.
 - [Security](SECURITY.md): the security model, how the app is tested, open security work and how to report a vulnerability.
 - [Themes](docs/THEMES.md): the theme file format and design tokens.

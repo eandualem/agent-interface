@@ -1,6 +1,6 @@
 # Agent Interface defines claude, codex and agy in a fish terminal it starts,
 # through --init-command, after the person's own configuration. Typed by hand
-# at a terminal, each one asks whether to start a Backbone agent instead.
+# at a terminal, each one asks whether to start an Agent Backbone agent instead.
 
 function __agent_interface_guard
     set -l tool $argv[1]
@@ -13,7 +13,7 @@ function __agent_interface_guard
         command $tool $argv
         return
     end
-    read -l -P "You are starting $label outside Backbone: no skills, policies or messaging. Start it as a Backbone agent here instead? [Y/n] " answer
+    read -l -P "You are starting $label outside Agent Backbone: no skills, policies or messaging. Start it as an Agent Backbone agent here instead? [Y/n] " answer
     or return 130
     if string match -qr '^[Nn]' -- $answer
         command $tool $argv

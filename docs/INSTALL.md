@@ -216,26 +216,26 @@ symbolic link to the program inside, so the `backbone` command and the service
 are one program. On both, it puts Agent Backbone's licence, `LICENSE`, and the
 licences of the software it includes, `THIRD-PARTY-NOTICES`, in
 `${XDG_DATA_HOME:-~/.local/share}/agent-backbone`. The installer downloads the
-latest Backbone release's manifest and its signature, and the newly installed
+latest Agent Backbone release's manifest and its signature, and the newly installed
 app checks that signature against the release key built into the app. The
 installer then downloads that version's archive, and the app checks its SHA-256
-against the signed manifest before it puts Backbone in place. Until the first
+against the signed manifest before it puts Agent Backbone in place. Until the first
 Agent Backbone release is published, the installer reports that the release
 manifest cannot be downloaded, tries once more five seconds later, then
 finishes with only the app installed and says Agent Backbone was not
 installed.
 
-Running the installer again updates Backbone to its latest release. It never
+Running the installer again updates Agent Backbone to its latest release. It never
 installs a version older than the one installed, also after `backbone
-upgrade` updated it. If Backbone's release is refused or can't be downloaded,
+upgrade` updated it. If Agent Backbone's release is refused or can't be downloaded,
 the app stays installed and the installer says what happened; run the
 installer again to retry. `--archive` installs only the app archive you give
-it; run the installer without `--archive` to install Backbone.
+it; run the installer without `--archive` to install Agent Backbone.
 
 If `~/.local/bin/backbone` or, on macOS, `~/Applications/Agent Backbone.app`
 exists and this installer didn't put it there, or the earlier Agent Backbone's
 login service is defined, the installer changes none of them and doesn't
-install Backbone. It says an earlier Backbone was found and
+install Agent Backbone. It says an earlier Agent Backbone was found and
 left in place, and finishes installing the app.
 
 With the service installed, open Agent Interface. It first asks you to accept
@@ -292,7 +292,7 @@ runtime libraries. Uninstalling this app does not remove it or change other apps
 sandbox configuration.
 
 These commands leave your data and terminal sessions intact, and leave Agent
-Backbone installed. If you remove Backbone's `~/.local/bin/backbone` yourself,
+Backbone installed. If you remove Agent Backbone's `~/.local/bin/backbone` yourself,
 and on macOS its bundle `~/Applications/Agent Backbone.app`, also remove the
 installer's marker beside the program, `~/.local/bin/.agent-interface-backbone`,
 and the two licence files. Remove only those files: the folder that holds them

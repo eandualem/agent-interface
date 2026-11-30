@@ -335,9 +335,9 @@ fn timeline(
             .child(swatch(c.attention, "waiting or blocked"))
             .child(swatch(c.line_strong, "idle"))
             .child(if *complete {
-                "states as Backbone observed them; brief changes between looks can be missed"
+                "states as Agent Backbone observed them; brief changes between looks can be missed"
             } else {
-                "states as Backbone observed them; the oldest observations were not read, so \
+                "states as Agent Backbone observed them; the oldest observations were not read, so \
                  states early in the hour may be missing"
             }),
         History::Failed(error) => legend.child(

@@ -335,14 +335,16 @@ impl Error {
     /// Safe, fixed text for the person.
     pub fn message(self) -> &'static str {
         match self {
-            Self::Unavailable => "Backbone could not provide this conversation.",
-            Self::Forbidden => "Backbone did not let this app open this conversation.",
-            Self::UnknownArtifact => "Backbone has no record of this item.",
-            Self::Unreadable => "Backbone returned an unreadable conversation.",
+            Self::Unavailable => "Agent Backbone could not provide this conversation.",
+            Self::Forbidden => "Agent Backbone did not let this app open this conversation.",
+            Self::UnknownArtifact => "Agent Backbone has no record of this item.",
+            Self::Unreadable => "Agent Backbone returned an unreadable conversation.",
             Self::Connection(
                 crate::profiles::Error::BindingRequired | crate::profiles::Error::BindingMismatch,
-            ) => "The Backbone profile binding was refused. Reconnect to the original profile.",
-            Self::Connection(_) => "The original Backbone profile is unavailable.",
+            ) => {
+                "The Agent Backbone profile binding was refused. Reconnect to the original profile."
+            }
+            Self::Connection(_) => "The original Agent Backbone profile is unavailable.",
         }
     }
 }
@@ -578,7 +580,7 @@ fn outcome(response: Result<crate::transport::local::Response, Error>) -> Outcom
                 error: reply.error.unwrap_or_default(),
                 message: reply
                     .message
-                    .unwrap_or_else(|| "Backbone refused the message.".to_owned()),
+                    .unwrap_or_else(|| "Agent Backbone refused the message.".to_owned()),
             }
         }
         _ => Outcome::Unknown,

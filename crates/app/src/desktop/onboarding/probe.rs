@@ -249,7 +249,7 @@ pub fn answers(client: Option<crate::profiles::Client>) -> Backbone {
     };
     let items = match client.list(&live) {
         Ok(items) => items,
-        Err(_) => return Backbone::Unreachable("Backbone did not list its profiles"),
+        Err(_) => return Backbone::Unreachable("Agent Backbone did not list its profiles"),
     };
     let Some(served) = items.iter().find(|item| item.state == State::Ready) else {
         return Backbone::NotSetUp;

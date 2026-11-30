@@ -1,12 +1,13 @@
 # Agent Interface defines claude, codex and agy in a terminal it starts, after
 # the person's own start-up files. Typed by hand at a terminal, each one asks
-# whether to start a Backbone agent instead. Read by bash and zsh.
+# whether to start an Agent Backbone agent instead. Read by bash and zsh.
 # `${1+"$@"}` because bash before 4.4 calls an empty "$@" unbound under `set -u`.
 
 function __agent_interface_guard {
   local tool=$1 runtime=$2 label=$3 answer name backbone
   shift 3
-  backbone=$(command -v backbone 2>/dev/null)
+  # `|| :` so a shell with errexit set doesn't exit when it isn't found.
+  backbone=$(command -v backbone 2>/dev/null) || :
   # An agent's own session, a script or pipe, or a machine without the
   # backbone program runs the tool as typed.
   if [ -n "${BACKBONE_AGENT-}" ] || [ ! -t 0 ] || [ ! -t 1 ] ||
@@ -14,7 +15,7 @@ function __agent_interface_guard {
     command "$tool" ${1+"$@"}
     return
   fi
-  printf '%s' "You are starting $label outside Backbone: no skills, policies or messaging. Start it as a Backbone agent here instead? [Y/n] "
+  printf '%s' "You are starting $label outside Agent Backbone: no skills, policies or messaging. Start it as an Agent Backbone agent here instead? [Y/n] "
   IFS= read -r answer || { echo; return 130; }
   case $answer in
     [Nn]*)

@@ -677,8 +677,8 @@ fn guard_asks_before_an_agent_starts_outside_backbone(shell: &Path) {
         }
         server.run(&["send-keys", "-t", target, "Enter"]).unwrap();
     };
-    let question = "outside Backbone: no skills, policies or messaging. \
-        Start it as a Backbone agent here instead? [Y/n]";
+    let question = "outside Agent Backbone: no skills, policies or messaging. \
+        Start it as an Agent Backbone agent here instead? [Y/n]";
 
     // The person's start-up files ran, and the guard was defined after them.
     send("echo \"ready $STARTUP_MARK\"");

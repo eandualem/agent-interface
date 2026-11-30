@@ -390,7 +390,7 @@ fn starting_a_stopped_agent_uses_the_bound_route_and_reports_the_outcome() {
     assert_eq!(
         connection.start_agent("worker", false),
         Outcome::Refused(
-            "The agent could not start. Check its saved configuration in Backbone.".into()
+            "The agent could not start. Check its saved configuration in Agent Backbone.".into()
         )
     );
     assert!(matches!(

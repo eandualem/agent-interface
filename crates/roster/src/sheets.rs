@@ -54,17 +54,17 @@ impl Error {
     pub fn message(&self) -> &'static str {
         match self {
             Self::ProviderChanged => {
-                "The Backbone connection changed. Keep this draft and reconnect to its original provider."
+                "The Agent Backbone connection changed. Keep this draft and reconnect to its original provider."
             }
             Self::BindingRefused => {
                 "The original profile binding was refused. Keep the draft and reconnect to that profile."
             }
-            Self::Unavailable => "Backbone did not complete this Sheets read.",
+            Self::Unavailable => "Agent Backbone did not complete this Sheets read.",
             Self::Invalid => {
                 "This request is invalid or exceeds the supported size. The draft is unchanged."
             }
             Self::Unreadable => {
-                "Backbone returned an unreadable Sheets response. Existing data is unchanged."
+                "Agent Backbone returned an unreadable Sheets response. Existing data is unchanged."
             }
             Self::Stale { .. } => {
                 "A newer revision exists. Your draft is retained; review the new revision before explicitly reapplying it."
@@ -74,21 +74,21 @@ impl Error {
             }
             Self::Refused(404) => "This workbook is unavailable.",
             Self::Refused(401 | 403) => {
-                "Backbone refused this operation with the current identity."
+                "Agent Backbone refused this operation with the current identity."
             }
             Self::Refused(413) | Self::RangeTooLarge | Self::ResponseTooLarge => {
                 "This data exceeds the supported size. The draft is unchanged."
             }
             Self::Refused(422) => {
-                "Backbone could not validate or calculate this change. The draft is unchanged."
+                "Agent Backbone could not validate or calculate this change. The draft is unchanged."
             }
             Self::Refused(503) => {
-                "Backbone is busy calculating another workbook. Keep the draft and retry later."
+                "Agent Backbone is busy calculating another workbook. Keep the draft and retry later."
             }
             Self::Refused(507) => {
                 "Retained Sheets storage is full. Existing history and this draft are unchanged."
             }
-            Self::Refused(_) => "Backbone refused this operation. The draft is unchanged.",
+            Self::Refused(_) => "Agent Backbone refused this operation. The draft is unchanged.",
             Self::Unknown => {
                 "The reply was lost or unreadable. The change may have committed. Retry the same saved request to learn its outcome."
             }

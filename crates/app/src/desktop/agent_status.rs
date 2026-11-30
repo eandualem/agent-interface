@@ -328,10 +328,10 @@ pub(super) const TOLERANCE: std::time::Duration = std::time::Duration::from_secs
 pub(super) fn not_answering(read: Option<std::time::Instant>) -> String {
     match read {
         Some(read) => format!(
-            "Backbone is not answering · last read {} ago",
+            "Agent Backbone is not answering · last read {} ago",
             super::views::ago_now(read.elapsed().as_secs_f64())
         ),
-        None => "Backbone is not answering".into(),
+        None => "Agent Backbone is not answering".into(),
     }
 }
 
@@ -1328,11 +1328,11 @@ mod tests {
         assert!(!agents.not_answering());
         agents.update_bound(good);
         assert!(!agents.not_answering());
-        assert_eq!(not_answering(None), "Backbone is not answering");
+        assert_eq!(not_answering(None), "Agent Backbone is not answering");
         let read = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(150));
         assert_eq!(
             not_answering(read),
-            "Backbone is not answering · last read 2m ago"
+            "Agent Backbone is not answering · last read 2m ago"
         );
     }
 

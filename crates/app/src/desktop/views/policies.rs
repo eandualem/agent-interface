@@ -195,7 +195,7 @@ pub(super) fn page<'a>(
         card,
         text: match &source.text {
             Some(text) => reader::Text::Ready(text),
-            None => reader::Text::Failed("Backbone could not read this file."),
+            None => reader::Text::Failed("Agent Backbone could not read this file."),
         },
     }
 }

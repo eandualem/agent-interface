@@ -319,7 +319,7 @@ fn outcome(changed: Result<Change, AddError>) -> String {
 /// What a change needs to take effect on macOS: the paragraph, and the
 /// commands it names, each shown with Copy.
 const MACOS_RESTART: (&str, &[&str]) = (
-    "The change takes effect when the service next starts. If Backbone runs as an installed login service, run \"backbone service restart\": running agents keep running. If you started it with \"backbone up --detach\", run \"backbone down\", then \"backbone up --detach\": running agents keep running.",
+    "The change takes effect when the service next starts. If Agent Backbone runs as an installed login service, run \"backbone service restart\": running agents keep running. If you started it with \"backbone up --detach\", run \"backbone down\", then \"backbone up --detach\": running agents keep running.",
     &[
         "backbone service restart",
         "backbone down",
@@ -328,7 +328,7 @@ const MACOS_RESTART: (&str, &[&str]) = (
 );
 /// The same on every other system, where only a stop and a start apply.
 const OTHER_RESTART: (&str, &[&str]) = (
-    "The change takes effect when the service next starts. If you started Backbone with \"backbone up --detach\", run \"backbone down\", then \"backbone up --detach\": running agents keep running. If Backbone runs as an installed login service, those commands do not apply, and restarting it may stop the running agents on this machine.",
+    "The change takes effect when the service next starts. If you started Agent Backbone with \"backbone up --detach\", run \"backbone down\", then \"backbone up --detach\": running agents keep running. If Agent Backbone runs as an installed login service, those commands do not apply, and restarting it may stop the running agents on this machine.",
     &["backbone down", "backbone up --detach"],
 );
 /// The notice this build shows. Both are compiled in, so tests read both.

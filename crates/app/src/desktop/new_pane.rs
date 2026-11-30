@@ -1259,7 +1259,7 @@ impl Render for NewPane {
                 None
             }
         } else if self.mode == Mode::Agents && count == 0 {
-            Some("No agent matches. Backbone may not have answered yet.".to_owned())
+            Some("No agent matches. Agent Backbone may not have answered yet.".to_owned())
         } else {
             None
         };

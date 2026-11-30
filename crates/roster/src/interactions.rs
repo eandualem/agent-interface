@@ -27,14 +27,14 @@ impl Error {
     /// Safe text for an unavailable or stale view.
     pub fn message(self) -> &'static str {
         match self {
-            Self::Unavailable => "Backbone could not provide the interaction history.",
-            Self::Missing => "This message is no longer retained by Backbone.",
-            Self::Forbidden => "Backbone did not let this app read the interaction history.",
-            Self::Unreadable => "Backbone returned unreadable interaction history.",
+            Self::Unavailable => "Agent Backbone could not provide the interaction history.",
+            Self::Missing => "This message is no longer retained by Agent Backbone.",
+            Self::Forbidden => "Agent Backbone did not let this app read the interaction history.",
+            Self::Unreadable => "Agent Backbone returned unreadable interaction history.",
             Self::Connection(
                 crate::profiles::Error::BindingRequired | crate::profiles::Error::BindingMismatch,
-            ) => "The original Backbone profile binding was refused.",
-            Self::Connection(_) => "The original Backbone profile is unavailable.",
+            ) => "The original Agent Backbone profile binding was refused.",
+            Self::Connection(_) => "The original Agent Backbone profile is unavailable.",
         }
     }
 }

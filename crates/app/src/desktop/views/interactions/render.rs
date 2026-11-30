@@ -983,7 +983,7 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                         .id(SharedString::from(format!("interaction-quiet-{n}")))
                         .role(gpui::accesskit::Role::ListItem)
                         .aria_label(format!(
-                            "{} to {}: {} without captured Backbone messages; observed {}",
+                            "{} to {}: {} without captured Agent Backbone messages; observed {}",
                             time(*start),
                             time(*end),
                             duration(end - start),
@@ -1003,7 +1003,7 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                             ),
                         ))
                         .child(format!(
-                            "{}–{} · {} without captured Backbone messages · {}",
+                            "{}–{} · {} without captured Agent Backbone messages · {}",
                             time(*start),
                             time(*end),
                             duration(end - start),
