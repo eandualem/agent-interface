@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory(prefix="connections-smoke-", dir="/tmp") as dir
             status = 200
             if path == "/health":
                 # The version check the app makes before each connection.
-                body = dict(status="ok", version="0.1.0")
+                body = dict(status="ok", version="0.2.0")
             elif path == "/api/profile":
                 body = served
             elif path.startswith(("/api/peer-connections", "/api/conversations")):
