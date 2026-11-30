@@ -78,7 +78,10 @@ impl Load {
             tabs,
             panes,
             kinds,
-            rate: options.get("rate", "realistic".to_owned())?,
+            rate: match options.get("rate", "realistic".to_owned())?.as_str() {
+                rate @ ("realistic" | "accelerated") => rate.to_owned(),
+                other => return Err(format!("--rate: cannot use {other:?}")),
+            },
             seed: options.get("seed", 1)?,
             documents: options.get("documents", (workspaces * tabs) as u64)?,
             document_bytes: options.get("document-bytes", document::DEFAULT_BYTES)?,
@@ -116,9 +119,14 @@ impl Root {
         Ok(path)
     }
 
+    /// Writes `name` whole: a reader sees the old file or the new one,
+    /// never part of either.
     fn write(&self, name: &str, text: &str) -> Result<(), String> {
         let path = self.path(name);
-        fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))
+        let temporary = self.path(&format!("{name}.new"));
+        fs::write(&temporary, text)
+            .and_then(|()| fs::rename(&temporary, &path))
+            .map_err(|error| format!("{}: {error}", path.display()))
     }
 
     fn append(&self, name: &str) -> Result<File, String> {
@@ -195,23 +203,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         })
         .sum();
 
-    let server = start_registered(&root.0)?;
-    let (tmpdir, socket_name) = server.address();
-    let uid = fs::metadata(tmpdir)
-        .map_err(|error| error.to_string())?
-        .uid();
-    let socket = tmpdir
-        .canonicalize()
-        .map_err(|error| error.to_string())?
-        .join(format!("tmux-{uid}"))
-        .join(socket_name);
-    let tmux = |args: &[&str]| server.run(args).map_err(|error| error.to_string());
-    let server_pid: u32 = tmux(&["display-message", "-p", "#{pid}"])?
-        .trim()
-        .parse()
-        .map_err(|_| "cannot read the tmux server's process ID".to_owned())?;
-
-    // The served profile and the `backbone` command that finds it.
+    // Documents first, before any load, checking the guard between batches.
     let profile = Profile {
         id: PROFILE.into(),
         instance: "5e7e5500043800000000000000000001".into(),
@@ -227,25 +219,24 @@ pub fn run(options: &Options) -> Result<(), String> {
         load.documents,
         load.document_bytes,
         load.seed,
+        &|| {
+            status::fresh(&root.0, host::monotonic_ns(), status::STALE).and_then(
+                |guard| match guard["state"].as_str() {
+                    Some("ok" | "hold") => Ok(()),
+                    _ => Err(format!("the guard reports {}", guard["reason"])),
+                },
+            )
+        },
     )?;
     let revisions: Vec<Value> = served
         .revisions
         .iter()
         .map(|revision| json!({"id": revision.id, "bytes": revision.bytes, "sha256": revision.sha256}))
         .collect();
-    let profile_dir = root.directory(&format!("b/profiles/{PROFILE}"))?;
-    let served_socket = profile_dir.join("api.sock");
-    serve::listen(
-        Arc::new(served),
-        &served_socket,
-        root.append("requests.jsonl")?,
-    )
-    .map_err(|error| format!("cannot serve the profile: {error}"))?;
-    let bin = root.directory("bin")?;
-    let entry = profile.entry(&served_socket, &socket);
-    serve::write_cli(&bin, &profile, &entry).map_err(|error| error.to_string())?;
 
-    // The app's private home, settings and library.
+    // The private home, settings and directories, before the server, which
+    // runs with them rather than this process's environment.
+    let bin = root.directory("bin")?;
     let home = root.directory("home")?;
     let path = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display());
     root.write(
@@ -260,6 +251,38 @@ pub fn run(options: &Options) -> Result<(), String> {
     for name in ["data", "state", "cache", "run", "tmp", "o", "work"] {
         root.directory(name)?;
     }
+
+    let server = start_registered(&root.0)?;
+    let (tmpdir, socket_name) = server.address();
+    let uid = fs::metadata(tmpdir)
+        .map_err(|error| error.to_string())?
+        .uid();
+    let socket = tmpdir
+        .canonicalize()
+        .map_err(|error| error.to_string())?
+        .join(format!("tmux-{uid}"))
+        .join(socket_name);
+    let tmux = |args: &[&str]| server.run(args).map_err(|error| error.to_string());
+    let server_pid: u32 = tmux(&["display-message", "-p", "#{pid}"])?
+        .trim()
+        .parse()
+        .map_err(|_| "cannot read the tmux server's process ID".to_owned())?;
+    // With its process ID, so a server that stops answering can be killed.
+    status::register(&root.0, &socket, Some(server_pid))?;
+    // Enough history for the scrollback activity's lines, on this server.
+    tmux(&["set-option", "-g", "history-limit", "100000"])?;
+
+    // The served profile and the `backbone` command that finds it.
+    let profile_dir = root.directory(&format!("b/profiles/{PROFILE}"))?;
+    let served_socket = profile_dir.join("api.sock");
+    serve::listen(
+        Arc::new(served),
+        &served_socket,
+        root.append("requests.jsonl")?,
+    )
+    .map_err(|error| format!("cannot serve the profile: {error}"))?;
+    let entry = profile.entry(&served_socket, &socket);
+    serve::write_cli(&bin, &profile, &entry).map_err(|error| error.to_string())?;
     let seeded = seed::plan(
         load.workspaces,
         load.tabs,
@@ -274,8 +297,19 @@ pub fn run(options: &Options) -> Result<(), String> {
     let bench = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut started = Vec::new();
     let mut stopped_at = None;
+    // Sessions made since the status's reading, which its room does not
+    // count yet.
+    let mut sampled = None;
+    let mut since = 0;
     for (number, pane) in seeded.panes.iter().enumerate() {
-        match status::allows(&root.0, 1, host::monotonic_ns()) {
+        let reading = status::fresh(&root.0, host::monotonic_ns(), status::STALE)
+            .map(|guard| guard["monotonic_ns"].as_u64())
+            .unwrap_or_default();
+        if reading != sampled {
+            sampled = reading;
+            since = 0;
+        }
+        match status::allows(&root.0, 1 + since, host::monotonic_ns()) {
             Ok(true) => {}
             Ok(false) => {
                 stopped_at = Some(format!("the guard's limits, after {number} sessions"));
@@ -309,6 +343,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             &command,
         ])?;
         started.push(pane);
+        since += 1;
     }
 
     let environment = json!({
@@ -338,6 +373,9 @@ pub fn run(options: &Options) -> Result<(), String> {
             "panes_wanted": wanted,
             "panes_planned": seeded.panes.len(),
             "panes_started": started.len(),
+            // A run whose seeding stopped early is held and sampled, but
+            // `stress launch` starts no app against it.
+            "complete": stopped_at.is_none(),
             "stopped_at": stopped_at,
             "rate": load.rate,
             "seed": load.seed,
@@ -365,22 +403,32 @@ pub fn run(options: &Options) -> Result<(), String> {
     hold(&root, &run_id, &server, server_pid, &load, &started, sample)
 }
 
+/// The tmux program on this process's `PATH`, which the server's own
+/// cleared environment does not carry.
+fn tmux_program() -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|directory| directory.join("tmux"))
+        .find(|candidate| candidate.is_file())
+}
+
 /// Starts the run's private tmux server only once the guard lists its
 /// socket, so the guard can stop every server the run ever has.
 fn start_registered(root: &Path) -> Result<TmuxServer, String> {
     TmuxServer::start_on_socket(|socket| {
         let fail = |error: String| std::io::Error::other(error);
-        status::register(root, socket).map_err(fail)?;
+        status::register(root, socket, None).map_err(fail)?;
         let deadline = Instant::now() + status::STALE;
         loop {
-            let acknowledged = status::fresh(root, host::monotonic_ns(), status::FRESH)
-                .map_err(fail)?["servers"]
-                .as_array()
-                .is_some_and(|servers| {
-                    servers
-                        .iter()
-                        .any(|server| server.as_str() == socket.to_str())
-                });
+            let guard = status::fresh(root, host::monotonic_ns(), status::FRESH).map_err(fail)?;
+            // Listed by a guard that also allows load.
+            if guard["state"] != "ok" {
+                return Err(fail(format!("the guard reports {}", guard["reason"])));
+            }
+            let acknowledged = guard["servers"].as_array().is_some_and(|servers| {
+                servers
+                    .iter()
+                    .any(|server| server.as_str() == socket.to_str())
+            });
             if acknowledged {
                 break;
             }
@@ -394,26 +442,48 @@ fn start_registered(root: &Path) -> Result<TmuxServer, String> {
             .parent()
             .and_then(Path::parent)
             .ok_or_else(|| fail("a socket outside a private directory".into()))?;
-        let status = std::process::Command::new("tmux")
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .env("TMUX_TMPDIR", tmpdir)
-            .arg("-S")
-            .arg(socket)
-            .args([
-                "-f",
-                "/dev/null",
-                "new-session",
-                "-d",
-                "-s",
-                TmuxServer::SESSION,
-                "-x",
-                "200",
-                "-y",
-                "50",
-                "sh",
-            ])
-            .status()?;
+        // The server, and every pane it starts, sees only the fixture's
+        // home and directories, never this process's environment.
+        let private = |name: &str| -> std::io::Result<PathBuf> {
+            let path = root.join(name);
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&path)?;
+            Ok(path)
+        };
+        let status = std::process::Command::new(
+            tmux_program().ok_or_else(|| fail("tmux is not on PATH".into()))?,
+        )
+        .env_clear()
+        .env("HOME", private("home")?)
+        .env("TMPDIR", private("tmp")?)
+        .env("XDG_CONFIG_HOME", private("config")?)
+        .env("XDG_DATA_HOME", private("data")?)
+        .env("XDG_STATE_HOME", private("state")?)
+        .env("XDG_CACHE_HOME", private("cache")?)
+        .env("XDG_RUNTIME_DIR", private("run")?)
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("SHELL", "/bin/sh")
+        .env("LANG", "en_US.UTF-8")
+        .env("TMUX_TMPDIR", tmpdir)
+        .current_dir(private("work")?)
+        .arg("-S")
+        .arg(socket)
+        .args([
+            "-f",
+            "/dev/null",
+            "new-session",
+            "-d",
+            "-s",
+            TmuxServer::SESSION,
+            "-x",
+            "200",
+            "-y",
+            "50",
+            "sh",
+        ])
+        .status()?;
         if status.success() {
             Ok(())
         } else {
@@ -522,10 +592,12 @@ fn hold(
         match state.as_str() {
             // An OpenCode session replaces a shell, in the same terminal.
             "ok" => {
+                // Checked again just before, on a status under a second old.
                 if let Some(opencode_path) = &load.opencode
                     && opencode.len() < load.opencode_max
                     && last_opencode.elapsed() >= load.opencode_every
                     && let Some(next) = candidates.get(opencode.len())
+                    && status::allows(&root.0, 0, host::monotonic_ns()) == Ok(true)
                 {
                     start_opencode(server, root, opencode_path, next, opencode.len())?;
                     opencode.push(next);
@@ -673,6 +745,7 @@ mod tests {
             1
         );
         assert!(Load::from(&options(&["--protocol", "3"])).is_err());
+        assert!(Load::from(&options(&["--rate", "fast; rm"])).is_err());
     }
 
     #[test]
@@ -730,6 +803,19 @@ mod tests {
         fs::write(root.join(status::STOP), "").unwrap();
         guard.join().unwrap().unwrap();
         drop(server);
+    }
+
+    #[test]
+    fn files_are_replaced_whole() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = Root(directory.path().to_owned());
+        root.write("manifest.json", "{\"a\":1}").unwrap();
+        root.write("manifest.json", "{\"a\":2}").unwrap();
+        assert_eq!(
+            fs::read_to_string(root.path("manifest.json")).unwrap(),
+            "{\"a\":2}"
+        );
+        assert!(!root.path("manifest.json.new").exists());
     }
 
     #[test]

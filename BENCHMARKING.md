@@ -135,11 +135,15 @@ there:
 Paste and key bursts, and resizing panes, come from the harness driving the
 panes rather than from the generator.
 
-To detect a fresh paint, send a unique token as a line of input, for example
-`tmux -S SOCKET send-keys -t PANE probe-42 Enter`. The generator draws the
-next frame at once. From then until the next token, its bottom row shows
-`mark seen-HASH`,
-where HASH is the token's 64-bit FNV-1a hash in 16 hexadecimal digits. The
+To detect a fresh paint, send a unique token as a line of input, on the
+pane's private server, for example:
+
+```sh
+env -u TMUX -u TMUX_PANE TMUX_TMPDIR=PRIVATE_DIR tmux -S SOCKET send-keys -t PANE probe-42 Enter
+```
+
+The generator draws the next frame at once. From then until the next token,
+its bottom row shows `mark seen-HASH`, where HASH is the token's 64-bit FNV-1a hash in 16 hexadecimal digits. The
 marker never contains the token, so echoed input cannot pass for a fresh
 paint; the generator also turns terminal echo off. Blank lines are ignored.
 While the generator is off the alternate screen, a new marker is printed as a
@@ -170,8 +174,13 @@ while you drive and measure the app. It has three parts:
 2. `stress run` builds the load in that directory and keeps it running.
 3. `stress stop` stops everything again.
 
+Build the app and the harness from the same commit, then start the
+supervisor and, once `guard-status.json` exists, the load:
+
 ```sh
+LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo build --release --locked -p agent-interface-app -p agent-interface-bench
 ./target/release/agent-interface-bench stress launch --root /tmp/stress-1 --app ./target/release/agent-interface --commit "$(git rev-parse HEAD)" &
+until [ -f /tmp/stress-1/guard-status.json ]; do sleep 0.2; done
 ./target/release/agent-interface-bench stress run --root /tmp/stress-1 &
 # ... drive and measure ...
 ./target/release/agent-interface-bench stress stop --root /tmp/stress-1
@@ -230,9 +239,12 @@ whether they allow load, with the reason when they do not. The limits are:
   macOS memory pressure stays at or below `--memory-pressure-max` (1, normal).
 - At least `--disk-floor-gib` (15) GiB of disk stay free.
 
-The status also counts running compilers and linkers. Neither `stress run`
-nor the app starts while one runs, since a large build would distort the
-measurements. For a run with the app, the status records the app's own
+The status also counts running builds: `cargo`, compilers and linkers.
+Neither `stress run` nor the app starts while one runs, since a large build
+would distort the measurements, and while the app runs, a build or test run
+that starts on the machine ends the run at once: the stress test yields to
+it. During a run with the app, a pressure or build count that cannot be read
+also ends the run. For a run with the app, the status records the app's own
 memory footprint beside the host's available memory, which also moves with
 file cache.
 
@@ -240,7 +252,10 @@ file cache.
 plans only as many panes as fit within the reserve, spreading the reduction
 evenly so that every tab keeps at least one pane, and records any reduction in
 the manifest. Before each session it checks the status again and stops
-creating sessions when the limits are reached. It adds an OpenCode session
+creating sessions when the limits are reached. A run whose seeding stopped
+early says so in its manifest (`complete` is false); it is held and sampled,
+but `stress launch` starts no app against it. The app starts only on a status
+under a second old that allows load, with no build running. It adds an OpenCode session
 only while the status allows load. It adds nothing once the status is more
 than a second old, and stops the run, with its tmux server, once the status
 is more than two seconds old or reports a crossed limit or an ended guard.
@@ -254,15 +269,23 @@ socket, and the app `stress launch` started. It records this in
 ends or stops updating its status for more than two seconds without a stop
 being asked for, `stress launch` stops the same servers and the app itself.
 Tools that start their own tmux servers for a run register each one first,
-with its socket path, under `servers/`. `stress stop`, a `stop` file, the
+with its socket path and, once known, its process ID, under `servers/`. The
+guard stops only a socket in a private directory inside the fixture directory
+or made by the test fixtures under `/tmp`, runs `kill-server` there with that
+directory as `TMUX_TMPDIR`, and kills a server that does not answer within
+5 seconds by its process ID, once that is verified to be tmux. `stress launch`
+records the app as pending before Launch Services starts it, so a teardown
+also stops an app that started but was never fully recorded, after checking
+its executable and SHA-256. `stress stop`, a `stop` file, the
 run's `stop.json` or an interrupt of `stress launch` stop everything in the
 same order. When the run stops, `stop.json` says why.
 
 ### Isolation
 
 `stress launch` refuses an installed app. It starts the build through Launch
-Services from a disposable bundle with its own bundle identifier, in the
-background so it does not take focus. Without `--app`, it supervises the
+Services from a disposable bundle with its own bundle identifier, asking for
+it to open in the background. The app activates itself as it starts, so its
+window may still come forward. Without `--app`, it supervises the
 guard alone, for a run of tmux load with no app. The bundle
 runs the build with only the fixture's environment variables: a private home
 (`HOME` and `CFFIXED_USER_HOME`), private XDG directories, temporary folder
@@ -286,7 +309,9 @@ described next.
 ### Receipts from an observation build
 
 An observation build is a test-only build of the app with hooks that report
-from inside the app. It is not part of the product. `stress launch --observe
+from inside the app. It is not part of the product or of this repository:
+`stress observe` and `--observe yes` are only clients for such a build made
+outside the tree. `stress launch --observe
 yes` turns its hooks on. The app then listens on `o/observe.sock` in the
 fixture directory. A client writes commands, one per line as `SEQ VERB ARGS`,
 and reads receipts as JSON lines, each with `mono`, nanoseconds of

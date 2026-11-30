@@ -140,6 +140,7 @@ usage: agent-interface-bench stress launch --root DIR [--app PATH] [options]   (
   --commit SHA        the commit PATH was built from (required with --app)
   --observe yes       enable an observation build's receipts socket
   --wait-s S          how long to wait for the manifest (900)
+  --bench-commit SHA  the commit this program was built from, for the record
   and stress guard's options, which it passes on; the app waits until no
   compiler or linker runs
 

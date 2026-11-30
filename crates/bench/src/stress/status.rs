@@ -164,6 +164,10 @@ pub fn fresh(root: &Path, now_ns: u64, within: Duration) -> Result<Value, String
 /// says why everything must stop. `Ok(false)` when it holds the load.
 pub fn allows(root: &Path, adding: u64, now_ns: u64) -> Result<bool, String> {
     let status = fresh(root, now_ns, STALE)?;
+    // Nothing is added once a stop is asked for.
+    if root.join(STOP).exists() || root.join("stop.json").exists() {
+        return Ok(false);
+    }
     let state = status["state"].as_str();
     if matches!(state, Some("ok" | "hold"))
         && now_ns.saturating_sub(status["monotonic_ns"].as_u64().unwrap_or(0))
@@ -184,7 +188,7 @@ pub fn allows(root: &Path, adding: u64, now_ns: u64) -> Result<bool, String> {
 
 /// Registers the private tmux server on `socket` under `root`, so the guard
 /// can stop it. Tools that start a server themselves register it first.
-pub fn register(root: &Path, socket: &Path) -> Result<(), String> {
+pub fn register(root: &Path, socket: &Path, pid: Option<u32>) -> Result<(), String> {
     let directory = root.join(SERVERS);
     fs::DirBuilder::new()
         .recursive(true)
@@ -197,7 +201,7 @@ pub fn register(root: &Path, socket: &Path) -> Result<(), String> {
     replace(
         &directory,
         &format!("{name}.json"),
-        &json!({"socket": socket}),
+        &json!({"socket": socket, "pid": pid}),
     )
 }
 
@@ -219,8 +223,22 @@ fn socket_of(registration: &Value) -> Option<PathBuf> {
 }
 
 /// The sockets registered under `root`.
+/// A registered server: its socket, and its process ID once known.
+struct Registration {
+    socket: PathBuf,
+    pid: Option<u32>,
+}
+
+/// The sockets registered under `root`.
 fn registered(root: &Path) -> Vec<PathBuf> {
-    let mut sockets: Vec<PathBuf> = fs::read_dir(root.join(SERVERS))
+    registrations(root)
+        .into_iter()
+        .map(|registration| registration.socket)
+        .collect()
+}
+
+fn registrations(root: &Path) -> Vec<Registration> {
+    let mut servers: Vec<Registration> = fs::read_dir(root.join(SERVERS))
         .map(|entries| {
             entries
                 .filter_map(Result::ok)
@@ -232,22 +250,52 @@ fn registered(root: &Path) -> Vec<PathBuf> {
                 })
                 .filter_map(|entry| fs::read_to_string(entry.path()).ok())
                 .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
-                .filter_map(|value| socket_of(&value))
+                .filter_map(|value| {
+                    Some(Registration {
+                        socket: socket_of(&value)?,
+                        pid: value["pid"]
+                            .as_u64()
+                            .and_then(|pid| u32::try_from(pid).ok()),
+                    })
+                })
                 .collect()
         })
         .unwrap_or_default();
-    sockets.sort();
-    sockets
+    servers.sort_by(|a, b| a.socket.cmp(&b.socket));
+    servers
+}
+
+/// The private directory holding `socket` in its `tmux-UID` directory, as
+/// tmux lays sockets out.
+fn private_directory(socket: &Path) -> Option<&Path> {
+    socket.parent()?.parent()
 }
 
 /// Why the guard may not stop the server on `socket`, if it may not: it
-/// stops only an absolute socket of this user that is no default server.
-fn refuse(socket: &Path) -> Option<&'static str> {
+/// stops only an absolute socket of this user that is no default server,
+/// in a private directory of the run: inside `root`, or one the test
+/// fixtures made in `/tmp`.
+fn refuse(socket: &Path, root: &Path) -> Option<&'static str> {
     if !socket.is_absolute() {
         return Some("not an absolute path");
     }
     if socket.file_name().is_some_and(|name| name == "default") {
         return Some("a default server");
+    }
+    let Some(private) =
+        private_directory(socket).and_then(|directory| directory.canonicalize().ok())
+    else {
+        return Some("not in a private directory");
+    };
+    let in_root = root
+        .canonicalize()
+        .is_ok_and(|root| private.starts_with(root));
+    let fixtures = private
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with("ai-tmux-"))
+        && private.parent() == Path::new("/tmp").canonicalize().ok().as_deref();
+    if !in_root && !fixtures {
+        return Some("outside the run's private directories");
     }
     let metadata = fs::symlink_metadata(socket).ok()?;
     if !metadata.file_type().is_socket() {
@@ -256,33 +304,76 @@ fn refuse(socket: &Path) -> Option<&'static str> {
     (metadata.uid() != host::uid()).then_some("another user's")
 }
 
-/// Stops the server on `socket` with `kill-server` on that socket alone.
-fn kill_server(socket: &Path) -> Value {
-    if let Some(reason) = refuse(socket) {
+/// How long `kill-server` may take before the server is killed by its
+/// process ID instead.
+const KILL_SERVER: Duration = Duration::from_secs(5);
+
+/// Stops the server on `socket` with `kill-server` on that socket alone,
+/// in its own private directory; if that does not finish in time, kills
+/// process `pid` once it is verified to be tmux.
+fn kill_server(socket: &Path, pid: Option<u32>, root: &Path) -> Value {
+    if let Some(reason) = refuse(socket, root) {
         return json!({"socket": socket, "stopped": false, "refused": reason});
     }
     if !socket.exists() {
         return json!({"socket": socket, "stopped": false, "gone": true});
     }
-    let status = Command::new("tmux")
+    let mut command = Command::new("tmux");
+    command
         .env_remove("TMUX")
         .env_remove("TMUX_PANE")
+        .env(
+            "TMUX_TMPDIR",
+            private_directory(socket).unwrap_or(Path::new("/nonexistent")),
+        )
         .arg("-S")
         .arg(socket)
         .arg("kill-server")
-        .status();
-    json!({"socket": socket, "stopped": status.is_ok_and(|status| status.success())})
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let deadline = std::time::Instant::now() + KILL_SERVER;
+    let finished = match command.spawn() {
+        Err(_) => false,
+        Ok(mut child) => loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.success(),
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
+                }
+            }
+        },
+    };
+    if finished {
+        return json!({"socket": socket, "stopped": true});
+    }
+    let killed = pid.filter(|&pid| {
+        host::executable(pid)
+            .is_some_and(|path| path.file_name().is_some_and(|name| name == "tmux"))
+    });
+    let signalled = killed.is_some_and(|pid| {
+        Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+            .is_ok_and(|status| status.success())
+    });
+    json!({"socket": socket, "stopped": signalled, "killed_pid": killed})
 }
 
 /// Stops every registered server, each on its own socket, then the app, and
 /// records why and what happened: appended to `teardowns.jsonl`, and in
 /// `guard-teardown.json` if no teardown came first.
 pub fn tear_down(root: &Path, reason: &str) -> Value {
-    let servers: Vec<Value> = registered(root)
+    let servers: Vec<Value> = registrations(root)
         .iter()
-        .map(|socket| kill_server(socket))
+        .map(|server| kill_server(&server.socket, server.pid, root))
         .collect();
-    let app = if root.join("app.json").exists() {
+    let app = if root.join("app.json").exists() || root.join("app-pending.json").exists() {
         match super::launch::stop_app(root) {
             Ok(report) => json!({"pid": report["pid"], "stopped": report["stopped"]}),
             Err(error) => json!({"error": error}),
@@ -340,10 +431,12 @@ pub fn guard(options: &Options) -> Result<(), String> {
         .map_err(|error| format!("--root {}: {error}", root.display()))?;
     loop {
         let host = read_host(&root);
+        // While the app runs, the guard yields to any build at once.
+        guards.app_run = root.join("app.json").exists() || root.join("app-pending.json").exists();
         let verdict = guards.check(&host);
         let servers = registered(&root);
         let (state, reason) = state(&verdict);
-        replace(
+        let written = replace(
             &root,
             FILE,
             &status(
@@ -355,10 +448,16 @@ pub fn guard(options: &Options) -> Result<(), String> {
                 &servers,
                 app_usage(&root),
             ),
-        )?;
+        );
         if let Verdict::TearDown(reason) = &verdict {
             tear_down(&root, reason);
             return Err(format!("tore the run down: {reason}"));
+        }
+        // A status no one can read guards nothing.
+        if let Err(error) = written {
+            let reason = format!("the guard status cannot be written: {error}");
+            tear_down(&root, &reason);
+            return Err(reason);
         }
         if root.join(STOP).exists() || root.join("stop.json").exists() {
             let ended = read_host(&root);
@@ -461,6 +560,9 @@ mod tests {
         assert_eq!(allows(root.path(), 1, at + 1_500_000_000), Ok(false));
         assert!(allows(root.path(), 1, at + 2_500_000_000).is_err());
         assert!(allows(&root.path().join("absent"), 1, at).is_err());
+        // Nothing is added once a stop is asked for.
+        fs::write(root.path().join(STOP), "").unwrap();
+        assert_eq!(allows(root.path(), 1, at + 1), Ok(false));
     }
 
     #[test]
@@ -523,7 +625,7 @@ mod tests {
             .unwrap()
             .join(format!("tmux-{uid}"))
             .join(name);
-        register(root.path(), &socket).unwrap();
+        register(root.path(), &socket, None).unwrap();
         assert_eq!(registered(root.path()), vec![socket.clone()]);
         let record = tear_down(root.path(), "test");
         assert_eq!(record["servers"][0]["stopped"], true, "{record}");
@@ -544,10 +646,22 @@ mod tests {
             2
         );
         assert_eq!(
-            refuse(&socket.with_file_name("default")),
+            refuse(&socket.with_file_name("default"), root.path()),
             Some("a default server")
         );
-        assert_eq!(refuse(Path::new("relative")), Some("not an absolute path"));
+        assert_eq!(
+            refuse(Path::new("relative"), root.path()),
+            Some("not an absolute path")
+        );
+        // A socket of the same user elsewhere is not the run's.
+        let elsewhere = tempfile::tempdir().unwrap();
+        let foreign = elsewhere.path().join("tmux-1/s");
+        fs::create_dir_all(foreign.parent().unwrap()).unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(&foreign).unwrap();
+        assert_eq!(
+            refuse(&foreign, root.path()),
+            Some("outside the run's private directories")
+        );
         // The other form of registration names the same socket.
         let address = json!({"tmpdir": tmpdir, "socket_name": name});
         assert_eq!(socket_of(&address), Some(socket));
@@ -555,5 +669,24 @@ mod tests {
             socket_of(&json!({"tmpdir": "/tmp", "socket_name": "../x"})),
             None
         );
+    }
+
+    #[test]
+    fn a_server_that_does_not_answer_does_not_stall_the_teardown() {
+        let root = tempfile::tempdir().unwrap();
+        // A socket in the run that accepts but never answers, as a hung
+        // server would.
+        let socket = root.path().join("private/tmux-1/hung");
+        fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let _accepting = std::thread::spawn(move || {
+            let held: Vec<_> = listener.incoming().take(1).collect();
+            std::thread::sleep(Duration::from_secs(30));
+            drop(held);
+        });
+        let started = std::time::Instant::now();
+        let record = kill_server(&socket, None, root.path());
+        assert!(started.elapsed() < KILL_SERVER + Duration::from_secs(2));
+        assert_eq!(record["stopped"], false, "{record}");
     }
 }

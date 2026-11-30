@@ -91,6 +91,9 @@ impl Revision {
 
 const AUTHOR_ID: &str = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0";
 
+/// The most Documents a profile serves.
+pub const MAX_DOCUMENTS: u64 = 1_000;
+
 /// Everything the profile serves.
 pub struct Served {
     pub profile: Profile,
@@ -107,11 +110,28 @@ impl Served {
     /// Serves `count` Documents of `bytes` bytes each, revision IDs 1 to
     /// `count`, each generated from `seed` plus its ID. Each is generated
     /// once here for its digest and then dropped.
-    pub fn new(profile: Profile, count: u64, bytes: usize, seed: u64) -> Result<Self, String> {
+    pub fn new(
+        profile: Profile,
+        count: u64,
+        bytes: usize,
+        seed: u64,
+        check: &dyn Fn() -> Result<(), String>,
+    ) -> Result<Self, String> {
+        if count > MAX_DOCUMENTS {
+            return Err(format!("--documents: at most {MAX_DOCUMENTS}"));
+        }
+        if bytes > document::LIMIT {
+            return Err(format!(
+                "--document-bytes: at most the app's limit, {}",
+                document::LIMIT
+            ));
+        }
         let workers = thread::available_parallelism().map_or(4, usize::from);
         let ids: Vec<u64> = (1..=count).collect();
         let mut revisions = Vec::new();
+        // A batch at a time, checking between batches that the run may go on.
         for chunk in ids.chunks(workers.max(1)) {
+            check()?;
             let made: Vec<Result<Revision, String>> = thread::scope(|scope| {
                 let handles: Vec<_> = chunk
                     .iter()
@@ -324,17 +344,34 @@ pub fn listen(served: Arc<Served>, path: &Path, log: File) -> io::Result<()> {
 
 /// Reads one request from `stream`, answers it and closes the connection.
 fn answer(served: &Served, stream: UnixStream, log: &Mutex<File>) -> io::Result<()> {
-    let started = monotonic_ns();
+    // Every connection is logged, whatever became of it.
+    let mut record = json!({"monotonic_ns": monotonic_ns()});
+    let result = exchange(served, stream, &mut record);
+    record["done_ns"] = json!(monotonic_ns());
+    if let Err(error) = &result {
+        record["error"] = json!(error.to_string());
+    }
+    if let Ok(mut log) = log.lock() {
+        // One write, so a reader never sees half a line.
+        log.write_all(format!("{record}\n").as_bytes())?;
+    }
+    result
+}
+
+/// Reads one request, answers it, and notes what happened in `record`.
+fn exchange(served: &Served, stream: UnixStream, record: &mut Value) -> io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?).take(64 * 1024);
     let mut line = String::new();
     reader.read_line(&mut line)?;
     let mut parts = line.split_whitespace();
     let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
+        record["error"] = json!("no request line");
         return Ok(());
     };
     let (method, target) = (method.to_owned(), target.to_owned());
+    record["method"] = json!(method);
+    record["target"] = json!(target);
     let mut length = 0usize;
-    let mut request_id = None;
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header)? == 0 || header == "\r\n" || header == "\n" {
@@ -344,7 +381,7 @@ fn answer(served: &Served, stream: UnixStream, log: &Mutex<File>) -> io::Result<
             if name.eq_ignore_ascii_case("content-length") {
                 length = value.trim().parse().unwrap_or(0);
             } else if name.eq_ignore_ascii_case("x-backbone-request-id") {
-                request_id = Some(value.trim().to_owned());
+                record["request_id"] = json!(value.trim());
             }
         }
     }
@@ -355,6 +392,8 @@ fn answer(served: &Served, stream: UnixStream, log: &Mutex<File>) -> io::Result<
         &mut io::sink(),
     )?;
     let (status, body) = served.respond(&method, &target);
+    record["status"] = json!(status);
+    record["bytes"] = json!(body.len());
     let reason = if status == 200 { "OK" } else { "Error" };
     let mut stream = stream;
     stream.write_all(
@@ -365,23 +404,7 @@ fn answer(served: &Served, stream: UnixStream, log: &Mutex<File>) -> io::Result<
         .as_bytes(),
     )?;
     stream.write_all(&body)?;
-    stream.flush()?;
-    if let Ok(mut log) = log.lock() {
-        let _ = writeln!(
-            log,
-            "{}",
-            json!({
-                "monotonic_ns": started,
-                "done_ns": monotonic_ns(),
-                "method": method,
-                "target": target,
-                "status": status,
-                "bytes": body.len(),
-                "request_id": request_id,
-            })
-        );
-    }
-    Ok(())
+    stream.flush()
 }
 
 /// Writes the `backbone` command the app runs to find the profile: it
@@ -417,7 +440,7 @@ mod tests {
             machine: "5f2c9e0d1b7a4e38".into(),
             protocol: 2,
         };
-        Served::new(profile, count, 20_000, 1).unwrap()
+        Served::new(profile, count, 20_000, 1, &|| Ok(())).unwrap()
     }
 
     fn get(served: &Served, target: &str) -> (u16, Value) {
@@ -468,6 +491,20 @@ mod tests {
     }
 
     #[test]
+    fn documents_are_bounded_and_stop_when_the_run_must() {
+        let profile = served(1).profile;
+        let ok = || Ok(());
+        assert!(Served::new(profile.clone(), MAX_DOCUMENTS + 1, 1_000, 1, &ok).is_err());
+        assert!(Served::new(profile.clone(), 1, document::LIMIT + 1, 1, &ok).is_err());
+        let stop = || Err("the guard reports a breach".to_owned());
+        assert!(
+            Served::new(profile, 2, 20_000, 1, &stop)
+                .err()
+                .is_some_and(|error| error.contains("breach"))
+        );
+    }
+
+    #[test]
     fn other_reads_get_an_empty_page() {
         let served = served(1);
         assert_eq!(get(&served, "/api/agents").1["items"], json!([]));
@@ -500,7 +537,7 @@ mod tests {
         // The log line follows the reply.
         let logged = directory.path().join("requests.jsonl");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while fs::read_to_string(&logged).unwrap().is_empty()
+        while !fs::read_to_string(&logged).unwrap().ends_with('\n')
             && std::time::Instant::now() < deadline
         {
             thread::sleep(std::time::Duration::from_millis(10));

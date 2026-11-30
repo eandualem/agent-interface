@@ -30,7 +30,8 @@ pub struct Host {
     pub load_average: Option<[f64; 3]>,
     /// macOS memory pressure: 1 is normal, 2 warning, 4 critical.
     pub memory_pressure: Option<u32>,
-    /// Running compiler and linker processes, a sign of a large build.
+    /// Running build, compiler and linker processes, `cargo` included, as
+    /// its test runs are builds too.
     pub builds: Option<u64>,
     /// Free disk for an unprivileged user where the fixture lives, in bytes;
     /// [`host`] leaves it unread.
@@ -109,8 +110,9 @@ pub fn disk_free(path: &std::path::Path) -> Option<u64> {
     Some(u64::from(stats.f_bavail) * stats.f_frsize)
 }
 
-/// Process names that mean a large build is running.
-const BUILD_PROGRAMS: [&str; 8] = [
+/// Process names that mean a large build or test run is running.
+const BUILD_PROGRAMS: [&str; 9] = [
+    "cargo",
     "rustc",
     "zig",
     "clang",
@@ -267,13 +269,17 @@ mod platform {
     pub fn builds() -> Option<u64> {
         // SAFETY: a null buffer asks only for the number of processes.
         let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-        let count = usize::try_from(count).ok()?;
+        // No processes at all means the list could not be read.
+        let count = usize::try_from(count).ok().filter(|&count| count > 0)?;
         // Room for processes started since.
         let mut pids = vec![0 as libc::pid_t; count + 64];
         let size = libc::c_int::try_from(pids.len() * size_of::<libc::pid_t>()).ok()?;
         // SAFETY: `pids` has room for `size` bytes.
         let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
-        let listed = usize::try_from(listed).ok()?.min(pids.len());
+        let listed = usize::try_from(listed)
+            .ok()
+            .filter(|&listed| listed > 0)?
+            .min(pids.len());
         let mut name = [0u8; 64];
         let mut builds = 0;
         for &pid in &pids[..listed] {
@@ -343,11 +349,13 @@ mod platform {
     }
 
     /// The number of open file descriptors of process `pid`.
-    fn fds(pid: libc::c_int) -> Option<u64> {
+    pub(super) fn fds(pid: libc::c_int) -> Option<u64> {
         let entry = size_of::<libc::proc_fdinfo>();
-        let mut buffer: Vec<libc::proc_fdinfo> = Vec::with_capacity(1_024);
-        loop {
-            let size = libc::c_int::try_from(buffer.capacity() * entry).ok()?;
+        let mut entries = 1_024;
+        // A list that keeps filling a growing buffer is given up on.
+        for _ in 0..8 {
+            let mut buffer = vec![0u8; entries * entry];
+            let size = libc::c_int::try_from(buffer.len()).ok()?;
             // SAFETY: `buffer` has room for `size` bytes.
             let read = unsafe {
                 libc::proc_pidinfo(
@@ -365,8 +373,9 @@ mod platform {
             if read < size {
                 return Some(read as u64 / entry as u64);
             }
-            buffer.reserve(buffer.capacity());
+            entries *= 2;
         }
+        None
     }
 }
 
@@ -512,12 +521,28 @@ mod tests {
             "cc1",
             "ld",
             "swift-frontend",
+            "cargo",
         ] {
             assert!(builds_code(name), "{name}");
         }
-        for name in ["tmux", "cargo", "lldb", "zsh"] {
+        for name in ["tmux", "cargo-watch", "lldb", "zsh"] {
             assert!(!builds_code(name), "{name}");
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn more_than_a_thousand_open_files_are_counted() {
+        let files: Vec<std::fs::File> = (0..1_100)
+            .map_while(|_| std::fs::File::open("/dev/null").ok())
+            .collect();
+        let pid = libc::c_int::try_from(std::process::id()).unwrap();
+        let counted = platform::fds(pid).unwrap();
+        assert!(counted >= files.len() as u64, "{counted} < {}", files.len());
+        assert!(
+            files.len() > 1_024,
+            "the open-file limit is too low to test"
+        );
     }
 
     #[test]

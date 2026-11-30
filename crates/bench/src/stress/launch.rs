@@ -247,7 +247,10 @@ pub fn launch(options: &Options) -> Result<(), String> {
     let mut guard = spawn_guard(&root, options, build.is_some())?;
     // What a person or tool driving the run needs to check what guards it.
     let bench = std::env::current_exe().map_err(|error| error.to_string())?;
-    let (bench_commit, bench_dirty, _) = provenance(&bench, None);
+    // As for the app, the commit is the one given; the checkout's own state
+    // is context, since it may have moved on since the build.
+    let (bench_head, bench_dirty, _) = provenance(&bench, None);
+    let bench_commit = options.required("bench-commit").ok();
     let supervisor = json!({
         "supervisor_pid": std::process::id(),
         "guard_pid": guard.id(),
@@ -257,14 +260,15 @@ pub fn launch(options: &Options) -> Result<(), String> {
         "bench": bench,
         "bench_sha256": sha256(&bench)?,
         "bench_commit": bench_commit,
-        "bench_dirty": bench_dirty,
+        "bench_checkout_head": bench_head,
+        "bench_checkout_dirty": bench_dirty,
     });
     fs::write(root.join("supervisor.json"), format!("{supervisor:#}\n"))
         .map_err(|error| error.to_string())?;
     println!("{supervisor}");
     let started = Instant::now();
     let mut app_started = false;
-    let mut waiting_for_builds = false;
+    let mut waiting_for: Option<String> = None;
     loop {
         if interrupted.load(Ordering::Relaxed) && !root.join(status::STOP).exists() {
             let _ = fs::write(root.join(status::STOP), "");
@@ -289,25 +293,38 @@ pub fn launch(options: &Options) -> Result<(), String> {
             let Some(build) = &build else {
                 return None;
             };
-            if app_started || !root.join("manifest.json").exists() {
-                (!app_started && started.elapsed() > wait)
-                    .then(|| format!("no manifest within {} s", wait.as_secs()))
-            } else if let Some(builds) = running_builds(&root) {
-                // The app starts only once no large build competes with it.
-                if !waiting_for_builds {
-                    eprintln!("waiting for {builds} build processes to finish");
-                    waiting_for_builds = true;
+            if app_started {
+                return None;
+            }
+            match seeded(&root) {
+                Err(error) => Some(error),
+                Ok(None) => (started.elapsed() > wait)
+                    .then(|| format!("no manifest within {} s", wait.as_secs())),
+                Ok(Some(false)) => {
+                    Some("the run's seeding stopped early; the app does not start".into())
                 }
-                (started.elapsed() > wait)
-                    .then(|| format!("a build was still running after {} s", wait.as_secs()))
-            } else {
-                match start_app(&root, options, build) {
-                    Ok(()) => {
-                        app_started = true;
-                        None
+                Ok(Some(true)) => match launch_gate(&root, host::monotonic_ns()) {
+                    // Hold, pressure or a build: wait for the guard to allow it.
+                    Err(reason) => {
+                        if waiting_for.as_deref() != Some(reason.as_str()) {
+                            eprintln!("waiting to start the app: {reason}");
+                            waiting_for = Some(reason.clone());
+                        }
+                        (started.elapsed() > wait).then(|| {
+                            format!(
+                                "the app could not start within {} s: {reason}",
+                                wait.as_secs()
+                            )
+                        })
                     }
-                    Err(error) => Some(format!("the app did not start: {error}")),
-                }
+                    Ok(()) => match start_app(&root, options, build) {
+                        Ok(()) => {
+                            app_started = true;
+                            None
+                        }
+                        Err(error) => Some(format!("the app did not start: {error}")),
+                    },
+                },
             }
         });
         if let Some(reason) = failure {
@@ -320,14 +337,38 @@ pub fn launch(options: &Options) -> Result<(), String> {
     }
 }
 
-/// The build processes the guard last counted, unless there are none.
-fn running_builds(root: &Path) -> Option<u64> {
-    let status = super::status::fresh(root, host::monotonic_ns(), super::status::STALE).ok();
-    // An unknown count counts as a build.
-    let builds = status
-        .and_then(|status| status["builds"].as_u64())
-        .unwrap_or(1);
-    (builds > 0).then_some(builds)
+/// Whether the run's manifest exists, and if so whether its seeding
+/// finished; an error if it cannot be read.
+fn seeded(root: &Path) -> Result<Option<bool>, String> {
+    let path = root.join("manifest.json");
+    if !path.exists() {
+        return Ok(None);
+    }
+    let manifest = read_json(&path)?;
+    Ok(Some(manifest["plan"]["complete"].as_bool() == Some(true)))
+}
+
+/// Whether the app may start now, at `now_ns`: a status under a second old
+/// that allows load, with no build running. The error says what it waits
+/// for.
+fn launch_gate(root: &Path, now_ns: u64) -> Result<(), String> {
+    use super::status;
+    if root.join(status::STOP).exists() || root.join("stop.json").exists() {
+        return Err("a stop was asked for".into());
+    }
+    let reading = status::fresh(root, now_ns, status::FRESH)?;
+    if reading["state"] != "ok" {
+        return Err(format!(
+            "the guard is {}: {}",
+            reading["state"].as_str().unwrap_or("unknown"),
+            reading["reason"].as_str().unwrap_or("no reason given")
+        ));
+    }
+    match reading["builds"].as_u64() {
+        Some(0) => Ok(()),
+        Some(builds) => Err(format!("{builds} build processes are running")),
+        None => Err("the build processes cannot be counted".into()),
+    }
 }
 
 /// Starts `stress guard` on `root` with the limits given to `launch`.
@@ -437,6 +478,22 @@ fn start_app(root: &Path, options: &Options, build: &Build) -> Result<(), String
     fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755))
         .map_err(|error| error.to_string())?;
 
+    // The executable may have changed while the run waited to start it.
+    if sha256(app)? != *sha {
+        return Err(format!("{} changed since it was checked", app.display()));
+    }
+    // Recorded before Launch Services starts anything, so a teardown can
+    // find an app that starts but is never fully recorded.
+    let pending = json!({
+        "run": run,
+        "app": app,
+        "sha256": sha,
+        "commit": commit,
+        "bundle": bundle,
+        "bundle_id": bundle_id,
+        "outside_before": before,
+    });
+    write_whole(&root.join("app-pending.json"), &format!("{pending:#}\n"))?;
     let launched = host::monotonic_ns();
     let status = Command::new("/usr/bin/open")
         // In the background, so the app never takes focus from a person
@@ -460,6 +517,9 @@ fn start_app(root: &Path, options: &Options, build: &Build) -> Result<(), String
         if Instant::now() > deadline {
             return Err("the app did not start within 20 s; see app.log".into());
         }
+        if root.join(super::status::STOP).exists() || root.join("stop.json").exists() {
+            return Err("a stop was asked for while the app started".into());
+        }
         std::thread::sleep(Duration::from_millis(100));
     };
     let record = json!({
@@ -478,7 +538,8 @@ fn start_app(root: &Path, options: &Options, build: &Build) -> Result<(), String
         "launched_monotonic_s": launched as f64 / 1e9,
         "outside_before": before,
     });
-    fs::write(root.join("app.json"), format!("{record:#}\n")).map_err(|error| error.to_string())?;
+    write_whole(&root.join("app.json"), &format!("{record:#}\n"))?;
+    let _ = fs::remove_file(root.join("app-pending.json"));
     println!(
         "{}",
         json!({"pid": pid, "sha256": record["sha256"], "commit": record["commit"], "checkout_dirty": dirty, "observe_socket": record["observe_socket"]})
@@ -517,17 +578,20 @@ pub fn stop(options: &Options) -> Result<(), String> {
 /// process still runs the same executable; removes the bundle; and records
 /// in `app-stop.json` any change outside the fixture, which it returns.
 pub fn stop_app(root: &Path) -> Result<Value, String> {
-    let record = read_json(&root.join("app.json"))?;
+    let (record, file) = app_record(root)?;
     let pid = record["pid"]
         .as_u64()
         .and_then(|pid| u32::try_from(pid).ok())
-        .ok_or("app.json has no process ID")?;
-    let app = PathBuf::from(record["app"].as_str().ok_or("app.json has no app")?);
+        .ok_or("the app record has no process ID")?;
+    let app = PathBuf::from(record["app"].as_str().ok_or("the app record has no app")?);
+    // The same executable, unchanged since launch.
+    let same = host::executable(pid).is_some_and(|path| path == app)
+        && sha256(&app).ok().as_deref() == record["sha256"].as_str();
     let how = match host::executable(pid) {
         None => "already gone",
-        Some(path) if path != app => {
+        Some(path) if !same => {
             return Err(format!(
-                "process {pid} now runs {}, not the app; nothing stopped",
+                "process {pid} now runs {}, not the recorded app; nothing stopped",
                 path.display()
             ));
         }
@@ -546,8 +610,10 @@ pub fn stop_app(root: &Path) -> Result<Value, String> {
         }
     };
     let bundle_id = record["bundle_id"].as_str().unwrap_or_default().to_owned();
-    if let Some(bundle) = record["bundle"].as_str() {
-        let _ = fs::remove_dir_all(bundle);
+    // Only the fixture's own bundle, whatever the record says.
+    let bundle = root.join(BUNDLE);
+    if record["bundle"].as_str() == Some(bundle.to_string_lossy().as_ref()) {
+        let _ = fs::remove_dir_all(&bundle);
     }
     let before: BTreeMap<String, Value> =
         serde_json::from_value(record["outside_before"].clone()).unwrap_or_default();
@@ -562,9 +628,34 @@ pub fn stop_app(root: &Path) -> Result<Value, String> {
     });
     fs::write(root.join("app-stop.json"), format!("{report:#}\n"))
         .map_err(|error| error.to_string())?;
-    fs::rename(root.join("app.json"), root.join("app-stopped.json"))
-        .map_err(|error| error.to_string())?;
+    fs::rename(&file, root.join("app-stopped.json")).map_err(|error| error.to_string())?;
+    let _ = fs::remove_file(root.join("app-pending.json"));
     Ok(report)
+}
+
+/// The app's record: `app.json` once launch recorded it, otherwise the
+/// pending record with the process ID the bundle wrote to `app.pid`.
+fn app_record(root: &Path) -> Result<(Value, PathBuf), String> {
+    let recorded = root.join("app.json");
+    if recorded.exists() {
+        return Ok((read_json(&recorded)?, recorded));
+    }
+    let pending = root.join("app-pending.json");
+    let mut record = read_json(&pending)?;
+    let pid = fs::read_to_string(root.join("app.pid"))
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
+        .ok_or("the app had not started")?;
+    record["pid"] = json!(pid);
+    Ok((record, pending))
+}
+
+/// Replaces `path` in one step.
+fn write_whole(path: &Path, text: &str) -> Result<(), String> {
+    let temporary = path.with_extension("new");
+    fs::write(&temporary, text)
+        .and_then(|()| fs::rename(&temporary, path))
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 #[cfg(test)]
@@ -594,6 +685,80 @@ mod tests {
         assert!(dirty.is_some());
         let (given, _, _) = provenance(&app, Some("abc".into()));
         assert_eq!(given.unwrap(), "abc");
+    }
+
+    #[test]
+    fn only_a_complete_manifest_starts_the_app() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(seeded(root.path()), Ok(None));
+        let write = |complete: bool| {
+            let manifest = json!({"plan": {"complete": complete}});
+            fs::write(root.path().join("manifest.json"), manifest.to_string()).unwrap();
+        };
+        write(false);
+        assert_eq!(seeded(root.path()), Ok(Some(false)));
+        write(true);
+        assert_eq!(seeded(root.path()), Ok(Some(true)));
+        fs::write(root.path().join("manifest.json"), "{\"plan\":").unwrap();
+        assert!(seeded(root.path()).is_err());
+    }
+
+    #[test]
+    fn the_app_starts_only_on_a_fresh_ok_status_with_no_build() {
+        use super::super::status::FILE;
+        let root = tempfile::tempdir().unwrap();
+        let at = 10_000_000_000u64;
+        let status = |state: &str, builds: Value| {
+            let reading =
+                json!({"monotonic_ns": at, "state": state, "reason": "r", "builds": builds});
+            fs::write(root.path().join(FILE), reading.to_string()).unwrap();
+        };
+        assert!(launch_gate(root.path(), at).is_err());
+        status("ok", json!(0));
+        assert_eq!(launch_gate(root.path(), at + 1), Ok(()));
+        // More than a second old.
+        assert!(launch_gate(root.path(), at + 1_500_000_000).is_err());
+        status("hold", json!(0));
+        assert!(launch_gate(root.path(), at).is_err());
+        status("ok", json!(2));
+        assert!(
+            launch_gate(root.path(), at)
+                .unwrap_err()
+                .contains("2 build")
+        );
+        status("ok", Value::Null);
+        assert!(launch_gate(root.path(), at).is_err());
+        status("ok", json!(0));
+        fs::write(root.path().join(super::super::status::STOP), "").unwrap();
+        assert!(launch_gate(root.path(), at).unwrap_err().contains("stop"));
+    }
+
+    #[test]
+    fn a_pending_app_is_found_by_its_process_id() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(app_record(root.path()).is_err());
+        write_whole(&root.path().join("app-pending.json"), "{\"app\":\"/x\"}").unwrap();
+        assert!(app_record(root.path()).unwrap_err().contains("not started"));
+        fs::write(root.path().join("app.pid"), "4242\n").unwrap();
+        let (record, file) = app_record(root.path()).unwrap();
+        assert_eq!(record["pid"], 4242);
+        assert_eq!(file, root.path().join("app-pending.json"));
+        // A recorded app takes precedence.
+        write_whole(&root.path().join("app.json"), "{\"pid\":7}").unwrap();
+        assert_eq!(app_record(root.path()).unwrap().0["pid"], 7);
+    }
+
+    #[test]
+    fn a_process_that_is_not_the_app_is_never_stopped() {
+        let root = tempfile::tempdir().unwrap();
+        // This test process, recorded as some other executable.
+        let record = json!({"pid": std::process::id(), "app": "/bin/true", "sha256": "0"});
+        write_whole(&root.path().join("app.json"), &record.to_string()).unwrap();
+        assert!(
+            stop_app(root.path())
+                .unwrap_err()
+                .contains("nothing stopped")
+        );
     }
 
     #[test]
