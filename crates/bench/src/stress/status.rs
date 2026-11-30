@@ -355,13 +355,52 @@ fn tmux_on(socket: &Path) -> Command {
 }
 
 /// What answers on a socket.
+#[derive(Debug, PartialEq, Eq)]
 enum Answer {
-    /// No server: the command failed at once.
-    None,
+    /// No server: tmux said so at once.
+    NoServer,
     /// A server with this process ID.
     Pid(u32),
     /// Something that did not answer in time.
     Silent,
+    /// The question could not be asked or its reply read.
+    Failed(String),
+}
+
+/// The record for a server `answer` settles without `kill-server`, or none
+/// when `kill-server` should run: for the registered server, for a server
+/// whose process ID was not yet recorded (`refuse` has already confined it
+/// to the run's own directories), or for one that did not answer.
+fn settled(answer: &Answer, server: &Registration) -> Option<Value> {
+    let socket = &server.socket;
+    match answer {
+        Answer::NoServer => Some(json!({"socket": socket, "stopped": false, "gone": true})),
+        Answer::Failed(reason) => {
+            Some(json!({"socket": socket, "stopped": false, "gone": false, "error": reason}))
+        }
+        Answer::Pid(pid) => {
+            let known = server.pid.is_none_or(|registered| {
+                registered == *pid
+                    && server
+                        .started
+                        .is_none_or(|started| host::started(*pid) == Some(started))
+            });
+            (!known).then(|| {
+                json!({"socket": socket, "stopped": false, "refused": "another server answers", "answered_pid": pid})
+            })
+        }
+        // kill-server times out too, and then only the recorded process,
+        // with its recorded start, may be killed.
+        Answer::Silent => None,
+    }
+}
+
+/// The reply of `display-message -p '#{pid}'`.
+fn reply(text: &str) -> Answer {
+    text.trim().parse().map_or_else(
+        |_| Answer::Failed(format!("an unreadable reply: {:?}", text.trim())),
+        Answer::Pid,
+    )
 }
 
 /// Asks the server on `socket` for its process ID, waiting at most `within`.
@@ -372,8 +411,9 @@ fn answering(socket: &Path, within: Duration) -> Answer {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    let Ok(mut child) = command.spawn() else {
-        return Answer::None;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => return Answer::Failed(format!("tmux cannot be started: {error}")),
     };
     let deadline = std::time::Instant::now() + within;
     loop {
@@ -383,9 +423,10 @@ fn answering(socket: &Path, within: Duration) -> Answer {
                 if let Some(mut stdout) = child.stdout.take() {
                     let _ = std::io::Read::read_to_string(&mut stdout, &mut text);
                 }
-                return text.trim().parse().map_or(Answer::None, Answer::Pid);
+                return reply(&text);
             }
-            Ok(Some(_)) | Err(_) => return Answer::None,
+            Ok(Some(_)) => return Answer::NoServer,
+            Err(error) => return Answer::Failed(format!("tmux could not be waited for: {error}")),
             Ok(None) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -418,20 +459,8 @@ fn kill_server(server: &Registration, root: &Path) -> Value {
         return json!({"socket": socket, "stopped": false, "gone": true});
     }
     // The server answering on the socket must be the one registered.
-    match answering(socket, ANSWER) {
-        Answer::None => return json!({"socket": socket, "stopped": false, "gone": true}),
-        Answer::Pid(pid) => {
-            let known = server.pid == Some(pid)
-                && server
-                    .started
-                    .is_none_or(|started| host::started(pid) == Some(started));
-            if !known {
-                return json!({"socket": socket, "stopped": false, "refused": "another server answers", "answered_pid": pid});
-            }
-        }
-        // Silent: kill-server below times out too, and then the recorded
-        // process may be killed.
-        Answer::Silent => {}
+    if let Some(record) = settled(&answering(socket, ANSWER), server) {
+        return record;
     }
     let mut command = tmux_on(socket);
     command
@@ -833,6 +862,50 @@ mod tests {
         assert!(started.elapsed() < ANSWER + KILL_SERVER + Duration::from_secs(2));
         assert_eq!(record["stopped"], false, "{record}");
         assert_eq!(record["killed_pid"], Value::Null, "{record}");
+    }
+
+    #[test]
+    fn each_answer_settles_the_teardown_its_own_way() {
+        let server = |pid: Option<u32>| Registration {
+            socket: PathBuf::from("/s"),
+            pid,
+            started: None,
+        };
+        assert_eq!(
+            settled(&Answer::NoServer, &server(None)).unwrap()["gone"],
+            true
+        );
+        let failed = settled(&Answer::Failed("x".into()), &server(None)).unwrap();
+        assert_eq!(
+            (failed["stopped"].clone(), failed["gone"].clone()),
+            (json!(false), json!(false))
+        );
+        assert_eq!(failed["error"], "x");
+        // Registered before its process ID was known: stopped on its socket.
+        assert_eq!(settled(&Answer::Pid(7), &server(None)), None);
+        assert_eq!(settled(&Answer::Pid(7), &server(Some(7))), None);
+        assert!(settled(&Answer::Pid(8), &server(Some(7))).is_some());
+        assert_eq!(settled(&Answer::Silent, &server(None)), None);
+        assert_eq!(reply("123\n"), Answer::Pid(123));
+        assert!(matches!(reply("not a pid"), Answer::Failed(_)));
+    }
+
+    #[test]
+    fn a_server_registered_before_its_process_id_is_still_stopped() {
+        let root = tempfile::tempdir().unwrap();
+        let server = TmuxServer::start().unwrap();
+        let (tmpdir, name) = server.address();
+        let uid = fs::metadata(tmpdir).unwrap().uid();
+        let socket = tmpdir
+            .canonicalize()
+            .unwrap()
+            .join(format!("tmux-{uid}"))
+            .join(name);
+        own(root.path(), tmpdir).unwrap();
+        register(root.path(), &socket, None).unwrap();
+        let record = tear_down(root.path(), "test");
+        assert_eq!(record["servers"][0]["stopped"], true, "{record}");
+        assert!(server.run(&["has-session"]).is_err());
     }
 
     #[test]

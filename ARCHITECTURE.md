@@ -1282,7 +1282,9 @@ build-time advisory exception are described below.
   `term` and `tmux`.
 - **`signal-hook` 0.4.5:** MIT OR Apache-2.0. Lets `test-support` stop the
   private tmux servers of tests and benchmarks on an interrupt. The
-  benchmark's agent-style output generator also watches for resizes with it.
+  benchmark's agent-style output generator also watches for resizes with it,
+  and `stress launch` notes SIGINT, SIGTERM and SIGHUP with it, to stop the
+  run it supervises in order.
 - **`x11rb` 0.13.2:** MIT OR Apache-2.0, pinned exactly, Linux only. Sets
   decoration hints on the app's own X11 windows.
 - **The benchmark's macOS display stack:** `block2` 0.6.2 (MIT),
