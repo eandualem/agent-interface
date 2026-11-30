@@ -14,7 +14,9 @@
 //!    and puts Backbone in place by renames. On Linux it unpacks `backbone`
 //!    into `~/.local/bin`. On macOS it unpacks `Agent Backbone.app` into
 //!    `~/Applications`, and makes `~/.local/bin/backbone` a symbolic link to
-//!    the program inside.
+//!    the program inside. On both, it puts the archive's `LICENSE` and
+//!    `THIRD-PARTY-NOTICES` in `agent-backbone` under `XDG_DATA_HOME` when
+//!    that is an absolute path, else under `~/.local/share`.
 //!
 //! The target decides the layout: a target ending in `-apple-darwin` has
 //! the bundle. The installer owns Backbone while a marker it writes beside
@@ -83,6 +85,13 @@ const BUNDLE_PROGRAM: &str = "Contents/MacOS/backbone";
 
 /// The prefix of the folder a bundle is unpacked into, in `~/Applications`.
 const STAGING: &str = ".agent-backbone.";
+
+/// The texts every archive holds at its top level, which are installed
+/// into [`Places::share`], never inside the program or the bundle.
+const TEXTS: [&str; 2] = ["LICENSE", "THIRD-PARTY-NOTICES"];
+
+/// The contents of [`TEXTS`], in the same order.
+type Texts = [Vec<u8>; 2];
 
 /// Runs the command `arguments` give, trusting the release key built into
 /// this build. The app binary calls this.
@@ -218,9 +227,9 @@ fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, Failu
 /// How a target's archive is laid out, and so how Backbone is put in place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Layout {
-    /// `backbone` and `LICENSE`; `backbone` goes in `~/.local/bin`.
+    /// `backbone` and the [`TEXTS`]; `backbone` goes in `~/.local/bin`.
     Program,
-    /// `Agent Backbone.app/` and `LICENSE`; the bundle goes in
+    /// `Agent Backbone.app/` and the [`TEXTS`]; the bundle goes in
     /// `~/Applications`, and `~/.local/bin/backbone` links to its program.
     Bundle,
 }
@@ -235,31 +244,39 @@ impl Layout {
     }
 }
 
-/// Where Backbone goes, and where an earlier Backbone's login service is
-/// defined.
+/// Where Backbone and its [`TEXTS`] go, and where an earlier Backbone's
+/// login service is defined.
 struct Places {
     bin: PathBuf,
     applications: PathBuf,
+    share: PathBuf,
     earlier_services: [PathBuf; 2],
 }
 
 impl Places {
     fn from_env() -> Result<Places, Failure> {
+        Places::from_variables(|name| std::env::var_os(name))
+    }
+
+    /// The places that the environment `variable` gives name.
+    fn from_variables(variable: impl Fn(&str) -> Option<OsString>) -> Result<Places, Failure> {
         let absolute = |name| {
-            std::env::var_os(name)
+            variable(name)
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
         };
         let home =
             absolute("HOME").ok_or_else(|| Failure::failed("HOME is not an absolute path"))?;
         let config = absolute("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
-        Ok(Places::new(&home, &config))
+        let data = absolute("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
+        Ok(Places::new(&home, &config, &data))
     }
 
-    fn new(home: &Path, config: &Path) -> Places {
+    fn new(home: &Path, config: &Path, data: &Path) -> Places {
         Places {
             bin: home.join(".local/bin"),
             applications: home.join("Applications"),
+            share: data.join("agent-backbone"),
             // The earlier, Python service's, on macOS and on Linux. The Rust
             // service's are named agent-backbone-rs and are not in the way.
             earlier_services: [
@@ -522,20 +539,21 @@ fn refused(refusal: Refusal) -> Failure {
 /// Unpacks `backbone` from `archive` beside its destination and renames it
 /// into place.
 ///
-/// The marker is written first, so an interruption leaves either no
-/// program, or one this installer owns: the one it replaced, which the
-/// marker already covered, or the new one.
+/// The texts, then the marker, are written first, so an interruption
+/// leaves either no program, or one this installer owns: the one it
+/// replaced, which the marker already covered, or the new one.
 fn place(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failure> {
     fs::create_dir_all(&places.bin).map_err(Failure::failed)?;
     let mut program = tempfile::Builder::new()
         .prefix(".backbone.")
         .tempfile_in(&places.bin)
         .map_err(Failure::failed)?;
-    unpack(archive, program.as_file_mut())?;
+    let texts = unpack(archive, program.as_file_mut())?;
     let file = program.as_file();
     file.set_permissions(fs::Permissions::from_mode(0o755))
         .and_then(|()| file.sync_all())
         .map_err(Failure::failed)?;
+    write_texts(places, &texts)?;
     let first = !places.program().exists();
     write_marker(places, version, Layout::Program)?;
     if let Err(error) = program.persist(places.program()) {
@@ -549,15 +567,16 @@ fn place(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failu
         .map_err(Failure::failed)
 }
 
-/// Copies `backbone` from `archive` to `out`.
-/// The archive holds exactly `backbone` and `LICENSE`, as regular files
+/// Copies `backbone` from `archive` to `out`, and returns the [`TEXTS`].
+/// The archive holds exactly `backbone` and the texts, as regular files
 /// with no folder above them; anything else is refused.
-fn unpack(archive: &[u8], out: &mut File) -> Result<(), Failure> {
+fn unpack(archive: &[u8], out: &mut File) -> Result<Texts, Failure> {
     let refused =
         |why: String| Failure::Refused(format!("Agent Backbone's archive was refused: {why}."));
     let unreadable = |error: io::Error| refused(format!("it cannot be read: {error}"));
     let mut entries = tar::Archive::new(flate2::read::GzDecoder::new(archive));
-    let (mut program, mut license) = (false, false);
+    let mut program = false;
+    let mut texts: [Option<Vec<u8>>; 2] = Default::default();
     for entry in entries.entries().map_err(unreadable)? {
         let mut entry = entry.map_err(unreadable)?;
         let path = entry.path_bytes().into_owned();
@@ -565,26 +584,27 @@ fn unpack(archive: &[u8], out: &mut File) -> Result<(), Failure> {
         if !entry.header().entry_type().is_file() {
             return Err(refused(format!("{name:?} is not a regular file")));
         }
-        match &path[..] {
-            b"backbone" if !program => {
+        let text = TEXTS.iter().position(|text| text.as_bytes() == path);
+        match (&path[..], text) {
+            (b"backbone", _) if !program => {
                 copy(&mut entry, out)?;
                 program = true;
             }
-            b"LICENSE" if !license => {
-                io::copy(&mut entry, &mut io::sink()).map_err(unreadable)?;
-                license = true;
+            (_, Some(index)) if texts[index].is_none() => {
+                texts[index] = Some(read_text(&mut entry)?);
             }
             _ => {
                 return Err(refused(format!(
-                    "it holds {name:?}, which is not one of its two files"
+                    "it holds {name:?}, which is not one of its three files"
                 )));
             }
         }
     }
-    if program && license {
-        Ok(())
-    } else {
-        Err(refused("it does not hold both backbone and LICENSE".into()))
+    match (program, texts) {
+        (true, [Some(license), Some(notices)]) => Ok([license, notices]),
+        _ => Err(refused(
+            "it does not hold all of backbone, LICENSE and THIRD-PARTY-NOTICES".into(),
+        )),
     }
 }
 
@@ -592,10 +612,10 @@ fn unpack(archive: &[u8], out: &mut File) -> Result<(), Failure> {
 /// destination, renames it into place, then links `~/.local/bin/backbone`
 /// to its program by renaming a new link over it.
 ///
-/// The marker is written first, so an interruption leaves Backbone
-/// installed, or something [`installed`] owns and counts as no version,
-/// which a rerun completes. A bundle already in place is renamed into the
-/// folder, and removed with it.
+/// The texts, then the marker, are written first, so an interruption
+/// leaves Backbone installed, or something [`installed`] owns and counts
+/// as no version, which a rerun completes. A bundle already in place is
+/// renamed into the folder, and removed with it.
 fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failure> {
     for directory in [&places.bin, &places.applications] {
         fs::create_dir_all(directory).map_err(Failure::failed)?;
@@ -605,7 +625,8 @@ fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<()
         .prefix(STAGING)
         .tempdir_in(&places.applications)
         .map_err(Failure::failed)?;
-    unpack_bundle(archive, staging.path())?;
+    let texts = unpack_bundle(archive, staging.path())?;
+    write_texts(places, &texts)?;
     let (link, bundle) = (places.program(), places.bundle());
     let replaced = exists(&bundle)?.is_some();
     let first = !replaced && exists(&link)?.is_none();
@@ -653,19 +674,21 @@ fn sweep(applications: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Unpacks `Agent Backbone.app` from `archive` into `directory`.
-/// The archive holds `LICENSE`, and folders and regular files under
+/// Unpacks `Agent Backbone.app` from `archive` into `directory`, and
+/// returns the [`TEXTS`].
+/// The archive holds the texts, and folders and regular files under
 /// `Agent Backbone.app/`, the program among them, each once, by plain
 /// relative paths; anything else is refused. Files keep the archive's
-/// permissions, without setuid, setgid or sticky bits. `LICENSE` is read,
-/// not written.
-fn unpack_bundle(archive: &[u8], directory: &Path) -> Result<(), Failure> {
+/// permissions, without setuid, setgid or sticky bits. The texts are read,
+/// not written into `directory`.
+fn unpack_bundle(archive: &[u8], directory: &Path) -> Result<Texts, Failure> {
     let refused =
         |why: String| Failure::Refused(format!("Agent Backbone's archive was refused: {why}."));
     let unreadable = |error: io::Error| refused(format!("it cannot be read: {error}"));
     let program_path = format!("{BUNDLE}/{BUNDLE_PROGRAM}");
     let mut entries = tar::Archive::new(flate2::read::GzDecoder::new(archive));
-    let (mut seen, mut program, mut license) = (HashSet::new(), false, false);
+    let (mut seen, mut program) = (HashSet::new(), false);
+    let mut texts: [Option<Vec<u8>>; 2] = Default::default();
     for entry in entries.entries().map_err(unreadable)? {
         let mut entry = entry.map_err(unreadable)?;
         let path = entry.path_bytes().into_owned();
@@ -685,18 +708,20 @@ fn unpack_bundle(archive: &[u8], directory: &Path) -> Result<(), Failure> {
             .iter()
             .all(|part| !part.is_empty() && *part != b"." && *part != b".." && !part.contains(&0));
         let inside = parts[0] == BUNDLE.as_bytes() && (kind.is_dir() || parts.len() > 1);
-        let is_license = parts == [b"LICENSE"] && kind.is_file();
-        if !plain || !(inside || is_license) {
+        let text = TEXTS
+            .iter()
+            .position(|text| parts == [text.as_bytes()])
+            .filter(|_| kind.is_file());
+        if !plain || !(inside || text.is_some()) {
             return Err(refused(format!(
-                "it holds {name:?}, which is not LICENSE or inside {BUNDLE}"
+                "it holds {name:?}, which is not LICENSE, THIRD-PARTY-NOTICES or inside {BUNDLE}"
             )));
         }
         if !seen.insert(relative.to_vec()) {
             return Err(refused(format!("it holds {name:?} more than once")));
         }
-        if is_license {
-            io::copy(&mut entry, &mut io::sink()).map_err(unreadable)?;
-            license = true;
+        if let Some(index) = text {
+            texts[index] = Some(read_text(&mut entry)?);
             continue;
         }
         let out = directory.join(OsStr::from_bytes(relative));
@@ -732,13 +757,48 @@ fn unpack_bundle(archive: &[u8], directory: &Path) -> Result<(), Failure> {
             .map_err(Failure::failed)?;
         program |= relative == program_path.as_bytes();
     }
-    if program && license {
-        Ok(())
-    } else {
-        Err(refused(format!(
-            "it does not hold both LICENSE and {program_path}"
-        )))
+    match (program, texts) {
+        (true, [Some(license), Some(notices)]) => Ok([license, notices]),
+        _ => Err(refused(format!(
+            "it does not hold all of LICENSE, THIRD-PARTY-NOTICES and {program_path}"
+        ))),
     }
+}
+
+/// Reads one of the [`TEXTS`] from an archive's entry.
+fn read_text(entry: &mut impl Read) -> Result<Vec<u8>, Failure> {
+    let mut text = Vec::new();
+    entry.read_to_end(&mut text).map_err(|error| {
+        Failure::Refused(format!(
+            "Agent Backbone's archive was refused: it cannot be read: {error}."
+        ))
+    })?;
+    Ok(text)
+}
+
+/// Puts each of the [`TEXTS`] in the share folder, with mode 0644, by a
+/// rename over its earlier copy. Nothing else in the folder is touched: it
+/// can hold the earlier Backbone's data.
+fn write_texts(places: &Places, texts: &Texts) -> Result<(), Failure> {
+    fs::create_dir_all(&places.share).map_err(Failure::failed)?;
+    // Opened first, so a folder that cannot be synced changes nothing.
+    let folder = File::open(&places.share).map_err(Failure::failed)?;
+    for (name, bytes) in TEXTS.iter().zip(texts) {
+        let mut file = tempfile::Builder::new()
+            .prefix(".agent-interface-backbone.")
+            .tempfile_in(&places.share)
+            .map_err(Failure::failed)?;
+        file.write_all(bytes)
+            .and_then(|()| {
+                file.as_file()
+                    .set_permissions(fs::Permissions::from_mode(0o644))
+            })
+            .and_then(|()| file.as_file().sync_all())
+            .map_err(Failure::failed)?;
+        file.persist(places.share.join(name))
+            .map_err(|error| Failure::failed(error.error))?;
+    }
+    folder.sync_all().map_err(Failure::failed)
 }
 
 /// Copies an archive's entry to `out`: an entry that cannot be read is
@@ -804,7 +864,11 @@ mod tests {
     impl Fixture {
         fn new() -> Fixture {
             let root = tempfile::tempdir().unwrap();
-            let places = Places::new(&root.path().join("home"), &root.path().join("config"));
+            let places = Places::new(
+                &root.path().join("home"),
+                &root.path().join("config"),
+                &root.path().join("data"),
+            );
             let keys = KeyPair::generate_unencrypted_keypair().unwrap();
             let key = keys.pk.to_base64();
             Fixture {
@@ -903,7 +967,28 @@ mod tests {
         fn applications(&self) -> Vec<String> {
             names(&self.places.applications)
         }
+
+        /// The names in the share folder.
+        fn share(&self) -> Vec<String> {
+            names(&self.places.share)
+        }
+
+        /// Asserts that the share folder holds the fixture's texts.
+        fn assert_texts(&self) {
+            for (name, bytes) in TEXTS.iter().zip([&b"MIT"[..], NOTICES]) {
+                let path = self.places.share.join(name);
+                assert_eq!(fs::read(&path).unwrap(), bytes, "{name}");
+                assert_eq!(
+                    fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                    0o644,
+                    "{name}"
+                );
+            }
+        }
     }
+
+    /// The fixture's third-party notices.
+    const NOTICES: &[u8] = b"Third-party notices\n";
 
     fn names(directory: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(directory)
@@ -993,11 +1078,16 @@ mod tests {
                 b"signed",
             ),
             (Regular, "LICENSE", 0o644, b"MIT"),
+            (Regular, "THIRD-PARTY-NOTICES", 0o644, NOTICES),
         ]
     }
 
     fn good(program: &[u8]) -> Vec<(&str, &[u8])> {
-        vec![("backbone", program), ("LICENSE", b"MIT")]
+        vec![
+            ("backbone", program),
+            ("LICENSE", b"MIT"),
+            ("THIRD-PARTY-NOTICES", NOTICES),
+        ]
     }
 
     fn manifest_only(command: &Command) -> Command {
@@ -1094,6 +1184,7 @@ mod tests {
             Ok(format!("0.2.0\nbackbone-0.2.0-{TARGET}.tar.gz\n"))
         );
         assert_eq!(fixture.run(&first), Ok("0.2.0\n".into()));
+        fixture.assert_texts();
         let installed = fixture.places.program();
         assert_eq!(fs::read(&installed).unwrap(), program("0.2.0"));
         assert_eq!(
@@ -1156,16 +1247,37 @@ mod tests {
         let fixture = Fixture::new();
         let program = program("0.2.0");
         let program = &program[..];
+        let with = |entry: (&'static str, &'static [u8])| {
+            let mut entries = good(program);
+            entries.push(entry);
+            entries
+        };
+        let without = |name: &str| {
+            let mut entries = good(program);
+            entries.retain(|entry| entry.0 != name);
+            entries
+        };
         for entries in [
-            vec![("backbone", program)],
-            vec![("backbone", program), ("LICENSE", b"MIT"), ("extra", b"")],
-            vec![("bin/backbone", program), ("LICENSE", b"MIT")],
-            vec![("../backbone", program), ("LICENSE", b"MIT")],
-            vec![("link:LICENSE", b""), ("backbone", program)],
+            without("LICENSE"),
+            without("THIRD-PARTY-NOTICES"),
+            with(("extra", b"")),
+            with(("backbone", b"")),
+            with(("LICENSE", b"MIT")),
+            with(("THIRD-PARTY-NOTICES", NOTICES)),
             vec![
-                ("backbone", program),
-                ("backbone", program),
+                ("bin/backbone", program),
                 ("LICENSE", b"MIT"),
+                ("THIRD-PARTY-NOTICES", NOTICES),
+            ],
+            vec![
+                ("../backbone", program),
+                ("LICENSE", b"MIT"),
+                ("THIRD-PARTY-NOTICES", NOTICES),
+            ],
+            vec![
+                ("link:LICENSE", b""),
+                ("backbone", program),
+                ("THIRD-PARTY-NOTICES", NOTICES),
             ],
         ] {
             let failure = fixture
@@ -1173,6 +1285,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(failure.status(), status::REFUSED, "{entries:?}: {failure}");
             assert_eq!(fixture.bin(), Vec::<String>::new(), "{entries:?}");
+            assert_eq!(fixture.share(), Vec::<String>::new(), "{entries:?}");
         }
     }
 
@@ -1321,8 +1434,9 @@ mod tests {
         assert_eq!(fixture.run(&first), Ok("0.2.0\n".into()));
         fixture.assert_bundle("0.2.0");
         assert_eq!(fixture.applications(), [BUNDLE]);
+        // The texts go in the share folder, never in the signed bundle.
+        fixture.assert_texts();
         let bundle = fixture.places.bundle();
-        // LICENSE is not written.
         assert_eq!(names(&bundle), ["Contents"]);
         assert_eq!(
             names(&bundle.join("Contents")),
@@ -1436,6 +1550,13 @@ mod tests {
                 b"",
             )),
             with((Regular, "LICENSE", 0o644, b"MIT")),
+            with((Regular, "THIRD-PARTY-NOTICES", 0o644, NOTICES)),
+            with((Directory, "THIRD-PARTY-NOTICES/a/", 0o755, b"")),
+            {
+                let mut entries = without("THIRD-PARTY-NOTICES");
+                entries.push((Directory, "THIRD-PARTY-NOTICES/", 0o755, b""));
+                entries
+            },
             with((
                 Regular,
                 "Agent Backbone.app/Contents/Info.plist/extra",
@@ -1458,6 +1579,7 @@ mod tests {
             ],
             without(PROGRAM),
             without("LICENSE"),
+            without("THIRD-PARTY-NOTICES"),
             program_folder,
             nul,
         ] {
@@ -1466,7 +1588,107 @@ mod tests {
             assert_eq!(failure.status(), status::REFUSED, "{entries:?}: {failure}");
             assert_eq!(fixture.bin(), Vec::<String>::new(), "{entries:?}");
             assert_eq!(fixture.applications(), Vec::<String>::new(), "{entries:?}");
+            assert_eq!(fixture.share(), Vec::<String>::new(), "{entries:?}");
         }
+    }
+
+    #[test]
+    fn the_texts_replace_their_earlier_copies_and_nothing_else() {
+        let fixture = Fixture::new();
+        let share = &fixture.places.share;
+        // The earlier Backbone kept its data in this folder.
+        fs::create_dir_all(share).unwrap();
+        fs::write(share.join("backbone.db"), b"data").unwrap();
+        for name in TEXTS {
+            fs::write(share.join(name), b"old").unwrap();
+        }
+        fixture.installed("0.2.0");
+        fixture.assert_texts();
+        for name in TEXTS {
+            fs::write(share.join(name), b"old").unwrap();
+        }
+        fixture.installed("0.3.0");
+        fixture.assert_texts();
+        assert_eq!(fs::read(share.join("backbone.db")).unwrap(), b"data");
+        assert_eq!(
+            fixture.share(),
+            ["LICENSE", "THIRD-PARTY-NOTICES", "backbone.db"]
+        );
+    }
+
+    #[test]
+    fn a_text_that_cannot_be_written_places_nothing() {
+        for target in [TARGET, APPLE] {
+            let fixture = Fixture::new();
+            // A folder where LICENSE goes: the rename over it fails.
+            let folder = fixture.places.share.join("LICENSE");
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("kept"), b"kept").unwrap();
+            let release = match target {
+                TARGET => fixture.release("0.2.0", &good(&program("0.2.0"))),
+                _ => fixture.bundle_release("0.2.0"),
+            };
+            let failure = fixture.run(&release).unwrap_err();
+            assert_eq!(failure.status(), status::FAILED, "{target}: {failure}");
+            assert_eq!(fixture.bin(), Vec::<String>::new(), "{target}");
+            assert_eq!(fixture.applications(), Vec::<String>::new(), "{target}");
+            assert_eq!(fixture.share(), ["LICENSE"], "{target}");
+            assert_eq!(names(&folder), ["kept"], "{target}");
+        }
+    }
+
+    #[test]
+    fn a_share_folder_that_cannot_be_synced_keeps_its_texts() {
+        for target in [TARGET, APPLE] {
+            let fixture = Fixture::new();
+            let share = &fixture.places.share;
+            fs::create_dir_all(share).unwrap();
+            for name in TEXTS {
+                fs::write(share.join(name), b"old").unwrap();
+            }
+            // Writable and searchable, but it cannot be opened to sync it.
+            fs::set_permissions(share, fs::Permissions::from_mode(0o300)).unwrap();
+            let readable = File::open(share).is_ok();
+            let release = match target {
+                TARGET => fixture.release("0.2.0", &good(&program("0.2.0"))),
+                _ => fixture.bundle_release("0.2.0"),
+            };
+            let result = fixture.run(&release);
+            fs::set_permissions(share, fs::Permissions::from_mode(0o755)).unwrap();
+            if readable {
+                // Run as root, which opens it anyway.
+                continue;
+            }
+            let failure = result.unwrap_err();
+            assert_eq!(failure.status(), status::FAILED, "{target}: {failure}");
+            for name in TEXTS {
+                assert_eq!(fs::read(share.join(name)).unwrap(), b"old", "{target}");
+            }
+            assert_eq!(fixture.bin(), Vec::<String>::new(), "{target}");
+        }
+    }
+
+    #[test]
+    fn the_share_folder_follows_xdg_data_home() {
+        let places = |data: Option<&str>| {
+            Places::from_variables(|name| match name {
+                "HOME" => Some("/home/a".into()),
+                "XDG_DATA_HOME" => data.map(OsString::from),
+                _ => None,
+            })
+            .unwrap()
+            .share
+        };
+        assert_eq!(
+            places(None),
+            Path::new("/home/a/.local/share/agent-backbone")
+        );
+        assert_eq!(places(Some("/data")), Path::new("/data/agent-backbone"));
+        // A relative value is ignored, as the XDG specification says.
+        assert_eq!(
+            places(Some("data")),
+            Path::new("/home/a/.local/share/agent-backbone")
+        );
     }
 
     #[test]
