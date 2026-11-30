@@ -294,6 +294,12 @@ mv "$data/tmux-workspaces" "$data/agent-interface"
 mv "$config/tmux-workspaces" "$config/agent-interface"
 ```
 
+Shells still running from the earlier folder don't follow the move by
+themselves. To keep them, open the moved library once with
+`--reconnect-shells-from` naming the earlier folder, as
+[Open a shell or attach a session](GUIDE.md#open-a-shell-or-attach-a-session)
+describes.
+
 Or keep the library where it is and open it with **Open Library…**,
 `--data-dir` or `AGENT_INTERFACE_DATA_DIR`.
 
