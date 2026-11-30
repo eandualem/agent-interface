@@ -478,7 +478,8 @@ fn open_browser_with_status(
         }),
         ..Default::default()
     };
-    cx.open_window(options, |_, cx| {
+    cx.open_window(options, |window, cx| {
+        onboarding::note_renderer(window, cx);
         cx.new(|cx| {
             let mut browser = Browser {
                 source: Some(source),

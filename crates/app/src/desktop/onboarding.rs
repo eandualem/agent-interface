@@ -46,17 +46,39 @@ pub fn first_run(preferences: &Settings) -> bool {
     !preferences.setup_done
 }
 
-/// The system asks for less motion: no scene, and screens change at once.
-/// Read once, the first time it is asked.
+/// The window is drawn by a software renderer, such as lavapipe on WSL.
+static SOFTWARE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Note whether `window` is drawn in software. Each frame then costs the
+/// processor, which typing and clicks wait on, so motion stops app-wide:
+/// no scene or fades, and spinners hold still.
+pub(in crate::desktop) fn note_renderer(window: &Window, cx: &mut gpui::App) {
+    if window
+        .gpu_specs()
+        .is_some_and(|specs| specs.is_software_emulated)
+    {
+        tracing::info!(
+            event = "software_renderer",
+            "Drawn in software: motion is off"
+        );
+        SOFTWARE.store(true, std::sync::atomic::Ordering::Relaxed);
+        cx.set_reduce_motion(true);
+    }
+}
+
+/// The system asks for less motion, or the window is drawn in software: no
+/// scene, and screens change at once. The system's choice is read once,
+/// the first time it is asked.
 pub(in crate::desktop) fn reduce_motion() -> bool {
     static REDUCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *REDUCE.get_or_init(|| {
-        cfg!(target_os = "macos")
-            && std::process::Command::new("/usr/bin/defaults")
-                .args(["read", "com.apple.universalaccess", "reduceMotion"])
-                .output()
-                .is_ok_and(|output| output.stdout.trim_ascii() == b"1")
-    })
+    SOFTWARE.load(std::sync::atomic::Ordering::Relaxed)
+        || *REDUCE.get_or_init(|| {
+            cfg!(target_os = "macos")
+                && std::process::Command::new("/usr/bin/defaults")
+                    .args(["read", "com.apple.universalaccess", "reduceMotion"])
+                    .output()
+                    .is_ok_and(|output| output.stdout.trim_ascii() == b"1")
+        })
 }
 
 /// Apply a settings change everywhere and save it.
@@ -105,6 +127,8 @@ enum Stage {
 #[derive(Clone, PartialEq, Eq)]
 enum Service {
     Checking,
+    /// The app is starting it, for a first run that closed partway.
+    Starting,
     Ready,
     /// It couldn't, and why, in technical words for Details.
     Failed(String),
@@ -142,6 +166,14 @@ pub(in crate::desktop) struct Onboarding {
     resume: Option<String>,
     /// The request making it, when the app closed before it was made.
     resume_request: Option<(String, Option<(String, String)>)>,
+    /// The Git name and email typed for the profile made before.
+    resume_identity: Option<(String, String)>,
+    /// The service was started once for a first run carried on with; only
+    /// Try again repeats it.
+    repaired: bool,
+    /// That start's setup request, while setup says the same request may
+    /// follow: Try again sends it again. It is kept in memory only.
+    setup_request: Option<String>,
     /// The guide's pane asked for, and why it didn't open if it didn't.
     opening: Option<(Open, Option<&'static str>)>,
     directory: Option<PathBuf>,
@@ -156,6 +188,7 @@ impl Onboarding {
             .setup_request
             .clone()
             .map(|key| (key, preferences.setup_identity.clone()));
+        let resume_identity = resume.as_ref().and(preferences.setup_identity.clone());
         // A profile made before is carried on with straight away, no scene.
         let intro = !preferences.intro_seen
             && resume.is_none()
@@ -184,6 +217,9 @@ impl Onboarding {
             leaving: None,
             resume,
             resume_request,
+            resume_identity,
+            repaired: false,
+            setup_request: None,
             opening: None,
             directory,
         };
@@ -275,9 +311,11 @@ impl Onboarding {
         cx.notify();
     }
 
-    /// Go on to the first profile once Agent Backbone is here. Its setup
-    /// runs when the person names that profile, and keeps a profile this
-    /// computer already has.
+    /// Go on to the first profile once Agent Backbone is here and nothing is
+    /// missing. Its setup runs when the person names that profile, and keeps
+    /// a profile this computer already has. A first run that closed partway
+    /// carries on with what it made, so a service that doesn't answer is
+    /// started first, with Agent Backbone's own setup.
     fn start_service(&mut self, cx: &mut Context<Self>) {
         let Some(probe) = self.probe.clone() else {
             return;
@@ -292,11 +330,54 @@ impl Onboarding {
             self.service = Service::Failed(reason.clone());
             return;
         }
-        self.service = Service::Ready;
-        if self.flow.is_none() {
-            self.pending_flow = probe.client();
+        let resuming = self.resume.is_some() || self.resume_request.is_some();
+        if !resuming || matches!(probe.backbone, Backbone::Running) {
+            self.service = Service::Ready;
+            // The flow takes the computer as it is once nothing is missing.
+            if self.flow.is_none() && missing(&probe).is_empty() {
+                self.pending_flow = probe.client();
+            }
+            cx.notify();
+            return;
         }
-        cx.notify();
+        // Repair runs once; if the service still doesn't answer, say so.
+        if self.repaired {
+            self.service = Service::Failed(match &probe.backbone {
+                Backbone::Unreachable(reason) => {
+                    format!("Agent Backbone stopped answering after it was started ({reason}).")
+                }
+                _ => "Agent Backbone stopped answering after it was started.".to_owned(),
+            });
+            return;
+        }
+        self.repaired = true;
+        self.service = Service::Starting;
+        let mut request = self.setup_request.take();
+        let saved = self.resume.clone();
+        let work = cx.background_executor().spawn(async move {
+            // The computer has its first profile, which setup keeps.
+            let result = start(&probe, &mut request, saved.as_deref(), flow::FIRST_NAME);
+            (result, request)
+        });
+        cx.spawn(async move |view, cx| {
+            let (result, request) = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.setup_request = request;
+                match result {
+                    Ok(_) => {
+                        view.service = Service::Ready;
+                        view.check(cx);
+                    }
+                    Err(reason) => {
+                        // The reason may be the service's own words, which stay out of the log.
+                        tracing::warn!(event = "setup_service_failed", "Agent service not started");
+                        view.service = Service::Failed(reason);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Make the first profile's flow, or carry on with the one made before.
@@ -329,6 +410,15 @@ impl Onboarding {
             window.focus(&flow.read(cx).focus_handle(cx), cx);
         }
         let events = cx.subscribe_in(&flow, window, move |view, _, event, _, cx| match event {
+            // Setup made or kept it: carry on with it after a restart.
+            flow::Event::Adopted(id, typed) => {
+                let (id, typed) = (id.clone(), typed.clone());
+                remember(|settings| {
+                    settings.setup_profile = Some(id);
+                    settings.setup_request = None;
+                    settings.setup_identity = typed;
+                });
+            }
             flow::Event::Bind(selected) => {
                 let id = selected.item().profile_id.clone();
                 remember(|settings| {
@@ -364,7 +454,11 @@ impl Onboarding {
             flow::Event::Close => {}
         });
         if let Some(id) = self.resume.take() {
-            flow.update(cx, |flow, cx| flow.resume_saved(id, cx));
+            let typed = self.resume_identity.take();
+            flow.update(cx, |flow, cx| {
+                flow.carry_identity(typed, cx);
+                flow.resume_saved(id, cx)
+            });
         } else if let Some((key, typed)) = self.resume_request.take() {
             flow.update(cx, |flow, cx| flow.resume_request(key, typed, cx));
         }
@@ -588,6 +682,7 @@ impl Onboarding {
                     ui::text_action("service-again", "Check again").on_click(cx.listener(
                         |view, _, _, cx| {
                             view.service = Service::Checking;
+                            view.repaired = false;
                             view.check(cx);
                         },
                     )),
@@ -607,6 +702,7 @@ impl Onboarding {
                 ui::setup_button("service-again", "Try again", true, false).on_click(cx.listener(
                     |view, _, _, cx| {
                         view.service = Service::Checking;
+                        view.repaired = false;
                         view.details = false;
                         view.check(cx);
                     },
@@ -912,21 +1008,20 @@ fn forget_request(settings: &mut Settings) {
     settings.setup_identity = None;
 }
 
-/// Start the agent service, or set it up, and wait for it to answer.
-/// Setup decides what this computer is: it keeps a profile it has, or makes
-/// the first one and starts this installation's service. `request` is this
+/// Set this computer up with a first profile named `name`, or keep the one
+/// it has, and return that profile once the service answers for it. Setup
+/// decides what this computer is: it keeps a profile it has, or makes the
+/// first one and starts this installation's service. `request` is this
 /// run's setup request, kept for Try again while setup says it may follow.
 /// When nothing answers, the service's own failure of `saved`, the first
 /// profile made before, is shown, or with nothing saved the first failed
 /// profile's. Blocks; runs off the UI thread.
-/// Set this computer up with a first profile named `name`, or keep the one it
-/// has, and return that profile's ID once the service answers.
 fn start(
     probe: &Probe,
     request: &mut Option<String>,
     saved: Option<&str>,
     name: &str,
-) -> Result<String, String> {
+) -> Result<install::FirstProfile, String> {
     let Some(backbone) = probe.path("backbone") else {
         return Err("Agent Backbone isn't installed on this computer.".into());
     };
@@ -936,31 +1031,26 @@ fn start(
     let profile = install::initialize_backbone(backbone, &probe.path_env, request, name)
         .map_err(failure)?
         .ok_or_else(|| "Agent Backbone's setup didn't say which profile it set up.".to_owned())?;
-    answered().map(|()| profile).ok_or_else(|| {
-        failure(format!(
+    match answered(probe, &profile.id) {
+        Some(Backbone::Running) => Ok(profile),
+        // An older service answers too, and can't run this app's agents.
+        Some(Backbone::Outdated(reason)) => Err(reason),
+        _ => Err(failure(format!(
             "Agent Backbone was set up but did not answer (waited {} s). Its log is service.log in Agent Backbone's directory.",
             SERVICE_WAIT.as_secs()
-        ))
-    })
+        ))),
+    }
 }
 
-/// Wait for the agent service to answer, for up to [`SERVICE_WAIT`]. An
-/// older service answers too; the check that follows says so.
-fn answered() -> Option<()> {
+/// Wait for the profile `id` to answer, for up to [`SERVICE_WAIT`], asked
+/// with the client the first profile is bound with.
+fn answered(probe: &Probe, id: &str) -> Option<Backbone> {
     let deadline = Instant::now() + SERVICE_WAIT;
-    // Ask the login shell where Backbone is once, not on every attempt.
-    let mut client = None;
     while Instant::now() < deadline {
-        if client.is_none() {
-            client = probe::profile_client();
+        match probe::answers(probe.client(), Some(id)) {
+            answer @ (Backbone::Running | Backbone::Outdated(_)) => return Some(answer),
+            _ => std::thread::sleep(SERVICE_POLL),
         }
-        if matches!(
-            probe::answers(client.clone()),
-            Backbone::Running | Backbone::Outdated(_)
-        ) {
-            return Some(());
-        }
-        std::thread::sleep(SERVICE_POLL);
     }
     None
 }

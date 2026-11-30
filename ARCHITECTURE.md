@@ -305,7 +305,11 @@ It opens with a scene of about five seconds, played once: the app's face
 laughs, looks around and winks into the icon, with the same keyframes as the
 website, then shrinks and rises to the top of the first-run column, where it
 stays while each screen's words change under it. Any key, a click or Skip jumps
-to its handoff, and a system that asks for reduced motion opens without it. The
+to its handoff, and a system that asks for reduced motion opens without it. So
+does a window drawn in software (gpui's `is_software_emulated`, such as
+lavapipe on WSL): every frame then costs the processor that typing and clicks
+wait on, so the app turns motion off everywhere (`App::set_reduce_motion`),
+with no scene or fades and spinners at rest. The
 scene is a pure function of time, redrawn every frame, so tests check its beats
 and that its last frame is the app icon. Its clock starts on the second painted
 frame, so a slow first frame cannot eat the laugh.
@@ -318,8 +322,9 @@ shells can supply PATH too. Standard installation directories, including
 OpenCode's `~/.opencode/bin`, are appended without overriding the shell's PATH
 order. The shell has an eight-second deadline; its output goes to a temporary
 file instead of a pipe, with positional reads limited to 256 KiB. Backbone
-counts as answering when the first profile it serves lists, shows, connects and
-returns its roster; these reads change nothing. The scene waits on the icon at its
+counts as answering when the first profile it serves (after setup, the one
+setup named) lists, shows, connects and returns its roster; these reads change
+nothing. The scene waits on the icon at its
 handoff until the check has answered, and the tagline then reads "Getting
 things ready…".
 
@@ -340,10 +345,20 @@ after lost output, an answer its exit code contradicts, or `outcome_unknown` or
 same ID, up to three sends. Any other answer is shown in setup's own words,
 such as how to start the service (`service_unavailable`, which names
 `backbone up --detach`) or PostgreSQL; when setup says the same request may
-follow, Try again sends it again, else a new one. The service is then given
-30 seconds to answer. If it still does not answer, "Agents can't start yet" offers Try again
-and Continue with terminals; Details holds the technical reason and where the
-service's log is. Without a `backbone` command nothing has failed: "Agent
+follow, Try again sends it again, else a new one; setup that never ran, such
+as a `backbone` that can't start, changed nothing, so Try again makes a new
+request. The profile setup named is then given 30 seconds to answer; an older
+service that answers says to upgrade. A failure stays on the name screen, in
+setup's words, with Try again and Continue with terminals.
+
+A first run that closed partway carries on with what it saved: the profile
+setup named, with any Git name and email typed for it, or an earlier
+version's create request. When the service doesn't answer then, first run
+runs the same `initialize` first, which keeps the profile; if the service
+still doesn't answer, "Agents can't start yet" offers Try again and Continue
+with terminals, and Details holds the technical reason and where the
+service's log is. An earlier version's request that the service refused for
+want of Pro goes on with the profile this computer has. Without a `backbone` command nothing has failed: "Agent
 Backbone isn't installed" offers Continue with terminals and Check again. tmux and Git, when missing, are one screen with one Install
 button. They install through the system's own installer: Apple's command line
 tools or Homebrew on macOS, and on Linux the package manager behind `pkexec`'s
@@ -359,11 +374,17 @@ The first profile's screens are New profile's `Flow` in first-run mode
 selected so typing replaces it, and no way back, since there is nothing to go
 back to. Under the name, a line shows the Git name and email the profile's
 agents will commit as: this computer's own (`git config --global`), never
-another profile's. With both set and unchanged, the app sets them inside the
-new profile once it is running, as it does with a typed pair. Change opens two
-fields; left empty, the profile starts with none. Continue creates the profile, which the
-service serves at once, and runs the authenticated selection, as New profile
-does. Profile requests
+another profile's. First run asks for none: on a computer without both, the
+line reads "Git name and email, optional", and Add opens two fields. Once the
+profile runs, the app sets the computer's pair, or a typed one, inside a
+profile with its own accounts; a profile on the machine user's accounts
+commits with this computer's settings, so a typed pair fills only the ones
+the computer lacks. A profile setup kept keeps its own Git settings unless a
+pair was typed. Continue runs setup (above) and the authenticated selection on
+the profile setup named, as New profile does with the one it creates; no
+second profile is asked for, as that needs Pro. New profile shows the
+computer's pair with Change, and opens the fields when the computer has no
+pair. Profile requests
 keep their journal in the library folder, so creation makes that folder (0700,
 as the library does) when first run reaches it before the window's library
 has. The workspace window then binds the library's untouched starting
@@ -373,7 +394,10 @@ more), as soon as its library has loaded.
 The orchestrator's screen (`profile_management/choices.rs` in guide mode) has its
 name, the tool it runs in and Start. Each tool card says whether that tool is
 signed in in the profile, will ask for sign-in when it starts, or needs installing.
-Install uses the tool's official installer and the login shell's PATH. The first choice is a signed-in tool, else an installed one.
+Only the tools setup starts an orchestrator in are shown: Claude Code, Codex
+and Antigravity CLI. Install, for Claude Code and Codex, uses the tool's
+official installer and the login shell's PATH; OpenCode, which setup can't
+start, is not offered. The first choice is a signed-in tool, else an installed one.
 Folder, instructions, model, greeting and orchestrator sit under More options; the
 orchestrator switch starts on for a profile's first agent. The
 orchestrator starts as `orchestrator`, working in `~/Agents/orchestrator`, which setup creates

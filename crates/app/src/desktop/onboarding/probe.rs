@@ -79,7 +79,7 @@ impl Probe {
             backbone: Backbone::NotSetUp,
         };
         // The same executable and PATH a second login shell would find.
-        probe.backbone = answers(probe.client());
+        probe.backbone = answers(probe.client(), None);
         probe
     }
 
@@ -236,11 +236,11 @@ fn path_lookup(path_env: &str, home: Option<&Path>) -> (Vec<(&'static str, PathB
     (found, path_env)
 }
 
-/// Whether the first profile Agent Backbone serves answers, read through its
-/// verified connection with a client already found, so the login shell is
-/// not asked again. First run makes the Default profile. Blocks for a
-/// moment; call off the UI thread.
-pub fn answers(client: Option<crate::profiles::Client>) -> Backbone {
+/// Whether `profile`, else the first profile Agent Backbone serves, answers,
+/// read through its verified connection with a client already found, so the
+/// login shell is not asked again. Blocks for a moment; call off the UI
+/// thread.
+pub fn answers(client: Option<crate::profiles::Client>, profile: Option<&str>) -> Backbone {
     use agent_interface_roster::profiles::State;
     const UNANSWERED: &str = "The first serving profile is not answering";
     let live = || true;
@@ -251,7 +251,9 @@ pub fn answers(client: Option<crate::profiles::Client>) -> Backbone {
         Ok(items) => items,
         Err(_) => return Backbone::Unreachable("Agent Backbone did not list its profiles"),
     };
-    let Some(served) = items.iter().find(|item| item.state == State::Ready) else {
+    let Some(served) = items.iter().find(|item| {
+        item.state == State::Ready && profile.is_none_or(|profile| item.profile_id == profile)
+    }) else {
         return Backbone::NotSetUp;
     };
     let connected = client
@@ -504,7 +506,7 @@ mod tests {
         let client = stub(&root, &listed.to_string(), &shown.to_string());
         // Its socket isn't there, so it doesn't answer, and the next is not asked.
         assert_eq!(
-            answers(Some(client)),
+            answers(Some(client), None),
             Backbone::Unreachable("The first serving profile is not answering")
         );
         assert_eq!(

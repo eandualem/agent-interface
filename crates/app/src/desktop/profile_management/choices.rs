@@ -1194,7 +1194,9 @@ fn guide_card(
     signed_in: bool,
     installing: Option<&Option<String>>,
 ) -> (&'static str, bool, bool, Option<&'static str>) {
-    let installable = probe::TOOLS.iter().any(|(id, ..)| *id == runtime.id);
+    // Only a tool setup can start the orchestrator in is worth installing here.
+    let installable = SETUP_RUNTIMES.contains(&runtime.id.as_str())
+        && probe::TOOLS.iter().any(|(id, ..)| *id == runtime.id);
     match installing {
         Some(None) => ("Installing…", false, true, None),
         Some(Some(_)) => ("Couldn't install", true, false, Some("Try again")),

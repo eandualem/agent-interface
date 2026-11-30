@@ -270,15 +270,18 @@ left in place, and finishes installing the app.
 
 With the service installed, open Agent Interface. It first asks you to accept
 its Terms of Service and Privacy Policy, which also cover Agent Backbone, then
-continues with onboarding. Onboarding offers to install Git, tmux or an
-agent tool when one is missing, then asks you to name your first profile, with
-your Git name and email if you want them, and sets Agent Backbone up with that
-profile; each agent tool signs in inside its own terminal. Without
+continues with onboarding. Onboarding offers to install Git or tmux when one
+is missing, then asks you to name your first profile, with your Git name and
+email if you want to add them, and sets Agent Backbone up with that profile.
+On a computer that already has a profile, onboarding goes on with that one,
+whatever name you type. Then it starts your orchestrator in Claude Code, Codex
+or Antigravity CLI, offering to install Claude Code or Codex when it is
+missing; each agent tool signs in inside its own terminal. Without
 Agent Backbone, Agent Interface works as a native workspace for tmux: first run
 says **Agent Backbone isn't installed**, **Continue with terminals** opens the
 workspace, and **Check again** continues setup once it is installed. When Agent
 Backbone is installed but can't be set up, the profile step says why, with
-**Try again**.
+**Try again** and **Continue with terminals**.
 
 The app finds the profiles Agent Backbone serves through its `backbone` command
 and connects to each over the private Unix socket the service reports. The

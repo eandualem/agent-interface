@@ -160,6 +160,31 @@ fn a_guide_starts_only_in_the_tools_setup_starts() {
 }
 
 #[test]
+fn the_guide_offers_to_install_only_tools_setup_starts() {
+    let tool = |id: &str| {
+        json!({"id": id, "display_name": id, "available": false,
+            "setup_supported": true, "models": [], "efforts": [],
+            "authentication": "unknown"})
+    };
+    let ids = ["claude", "codex", "opencode", "antigravity"];
+    let catalog = catalog(&json!({"schema_version": 1, "items": ids.map(tool)}));
+    let offered = catalog
+        .items()
+        .iter()
+        .filter(|runtime| guide_card(runtime, false, None).3 == Some("Install"))
+        .map(|runtime| runtime.id.as_str())
+        .collect::<Vec<_>>();
+    // OpenCode installs, but setup can't start the orchestrator in it.
+    assert_eq!(offered, ["claude", "codex"]);
+    assert!(
+        offered
+            .iter()
+            .all(|id| SETUP_RUNTIMES.contains(id)
+                && probe::TOOLS.iter().any(|(tool, ..)| tool == id))
+    );
+}
+
+#[test]
 fn unavailable_setup_is_not_selectable_and_no_optional_action_is_implied() {
     let mut wire = runtimes();
     let prepared = freeze(REQUEST, &profile(), &catalog(&wire), choice()).unwrap();

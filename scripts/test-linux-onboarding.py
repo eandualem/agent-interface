@@ -5,7 +5,8 @@ At 100 % it then adds an agent on another machine of the profile from Settings.
 
 Uses the real native app and a stand-in for the Rust Agent Backbone service
 (scripts/tests/fixtures/fake_backbone.py), whose machine serves no profile
-yet: first run sets it up with setup's `initialize`. No agent executable,
+yet: first run's Continue sets it up with setup's `initialize`, under the
+name typed, and goes on with the profile setup made. No agent executable,
 model, real provider, user home or shared tmux server is used. Run under xvfb-run +
 dbus-run-session, as a normal user. At 100 % the opening scene plays and
 settles into the first question; at 150 % it has already been seen.
@@ -202,23 +203,25 @@ with tempfile.TemporaryDirectory(prefix="onboarding-", dir="/tmp") as directory:
             main = wait_for(lambda: next(iter(app_windows()), None), "the app's window")
             command("xdotool", "mousemove", "--window", main, "5", "5")
 
-            # This computer has everything, so nothing is asked of it: setup's
-            # initialize makes its first profile while the scene (or, once seen,
-            # first run itself) goes straight to naming the first profile.
+            # This computer has everything, so nothing is asked of it: the scene
+            # (or, once seen, first run itself) goes straight to naming the
+            # first profile, and nothing is set up before it is named.
             wait_for(lambda: re.search(r"first\s+profile", text(main)), "Name your first profile", timeout=60)
-            setups = [entry["request"] for entry in log("setup.jsonl")]
-            assert [r["action"] for r in setups] == ["initialize"], setups
-            # The whole body, field for field as the service's fixture, but
-            # its own request ID.
-            assert setups[0].keys() == INITIALIZE.keys(), setups
-            assert fresh_request_id(setups[0]["request_id"]), setups
-            assert same({**setups[0], "request_id": INITIALIZE["request_id"]}, INITIALIZE), setups
+            assert log("setup.jsonl") == [], "set up before the profile was named"
             value = capture(main, "profile")
             assert "Agent Backbone" not in value, "the service was named on screen"
             assert "Personal" in value, "the suggested name"
 
             click(main, "Continue")
             wait_for(lambda: re.search(r"your\s+orchestrator", text(main)), "Start your orchestrator", timeout=60)
+            setups = [entry["request"] for entry in log("setup.jsonl")]
+            assert [r["action"] for r in setups] == ["initialize"], setups
+            # The whole body, field for field as the service's fixture, but
+            # its own request ID and the name typed.
+            assert setups[0].keys() == INITIALIZE.keys(), setups
+            assert fresh_request_id(setups[0]["request_id"]), setups
+            assert same({**setups[0], "request_id": INITIALIZE["request_id"]},
+                        {**INITIALIZE, "profile_name": "Personal"}), setups
             # Each tool's card says whether it is signed in; nothing else opens.
             # Both tools' account reads answer first (what each said is
             # asserted below); OCR reads the plain cards reliably, but the
@@ -230,16 +233,17 @@ with tempfile.TemporaryDirectory(prefix="onboarding-", dir="/tmp") as directory:
             wait_for(lambda: re.search(r"Sign\s+in\s+when\s+it\s+starts", text(main)),
                      "the tools' sign-ins", timeout=60)
             assert list(app_windows()) == [main], "first run opened or closed a window"
-            # The service makes the profile and serves it at once: one create,
-            # nothing to start.
+            # Setup made the one profile, and first run went on with it: no
+            # second profile was asked of the service.
             created = log("create.jsonl")
-            assert len(created) == 1, created
-            assert created[0]["entry"]["display_name"] == "Personal", created
-            profile_id = created[0]["entry"]["profile_id"]
-            # Personal is the machine's second profile, so it keeps its own
-            # accounts, which hold no login yet: both tools ask for a sign-in
-            # when they start.
-            assert created[0]["entry"]["accounts"] == "own", created
+            assert created == [], created
+            profiles = json.loads((root / "fake/state.json").read_text())["profiles"]
+            assert [p["display_name"] for p in profiles] == ["Personal"], profiles
+            profile_id = profiles[0]["profile_id"]
+            # The machine's first profile uses the machine user's accounts,
+            # which hold no login here: both tools ask for a sign-in when they
+            # start.
+            assert profiles[0]["accounts"] == "machine_user", profiles
             accounts = {entry["path"].split("runtime=")[1]: entry.get("said") for entry in log("http.jsonl")
                         if entry["profile"] == profile_id and entry["path"].startswith("/api/profile/accounts/status")}
             assert accounts == {"claude": "missing", "codex": "missing"}, accounts
@@ -344,10 +348,10 @@ with tempfile.TemporaryDirectory(prefix="onboarding-", dir="/tmp") as directory:
 
             (OUTPUT / "requests.json").write_text(json.dumps(dict(created=created, setup=setups, starts=starts), indent=2) + "\n")
             (OUTPUT / "result.json").write_text(json.dumps(dict(scale=SCALE, passed=True, checks=[
-                "nothing asked of a ready computer", "setup's initialize on a fresh machine",
-                "first profile made and served by the service",
+                "nothing asked of a ready computer", "nothing set up before the profile is named",
+                "setup's initialize with the name typed", "no second profile asked for",
                 "private library folder", "one window throughout",
-                "sign-ins on the tool cards, from the profile's own accounts",
+                "sign-ins on the tool cards, from the machine user's accounts",
                 "orchestrator on the first tool that can run",
                 "orchestrator's setup request", "setup remembered as done",
                 "one workspace bound to the profile",

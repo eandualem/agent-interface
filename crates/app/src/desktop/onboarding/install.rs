@@ -124,7 +124,7 @@ pub fn initialize_backbone(
     path_env: &str,
     request: &mut Option<String>,
     profile_name: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<FirstProfile>, String> {
     let request_id = request
         .get_or_insert_with(|| uuid::Uuid::now_v7().simple().to_string())
         .clone();
@@ -133,6 +133,16 @@ pub fn initialize_backbone(
         *request = None;
     }
     result.map_err(|stopped| stopped.said)
+}
+
+/// The profile setup made or kept, as its result names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FirstProfile {
+    /// `data.profile.profile_id`.
+    pub id: String,
+    /// The computer had it already (`existing_preserved`): its own settings
+    /// stay as they are.
+    pub kept: bool,
 }
 
 /// Why `initialize` stopped, and whether the same request may follow it.
@@ -164,14 +174,23 @@ fn initialize(
     path_env: &str,
     request_id: &str,
     profile_name: &str,
-) -> Result<Option<String>, Stopped> {
+) -> Result<Option<FirstProfile>, Stopped> {
     let request = initialize_request(request_id, profile_name).to_string();
     let deadline = Instant::now() + SETUP_LIMIT;
     let mut last = None;
+    // Whether setup ran with this request: until it has, a failure here is
+    // known to have changed nothing, and Try again makes a new request.
+    let mut reached = false;
     for _ in 0..SENDS {
-        // What came of a send that failed or ran out of time isn't known.
-        let sent = send(backbone, path_env, &request, request_id, deadline)
-            .map_err(|said| Stopped { said, again: true })?;
+        // What came of a send that ran out of time isn't known.
+        let sent =
+            send(backbone, path_env, &request, request_id, deadline).map_err(|(said, ran)| {
+                Stopped {
+                    said,
+                    again: reached || ran,
+                }
+            })?;
+        reached = true;
         let Some(answer) = sent else {
             // No readable answer: the same request finds out what came of it.
             continue;
@@ -182,7 +201,12 @@ fn initialize(
             answer.code.as_str(),
             answer.retry.as_str(),
         ) {
-            ("completed", "initialized" | "existing_preserved", _) => return Ok(answer.profile),
+            ("completed", "initialized" | "existing_preserved", _) => {
+                return Ok(answer.profile.map(|id| FirstProfile {
+                    id,
+                    kept: answer.code == "existing_preserved",
+                }));
+            }
             // Sent, with what came of it not known, or stopped before it
             // changed anything: the same request again.
             (_, "outcome_unknown" | "setup_failed", "same_request") => {}
@@ -244,20 +268,22 @@ impl Answer {
 }
 
 /// Send `request` with `backbone setup --file F --jsonl` and read its
-/// answer. `None` when what it printed is not one.
+/// answer. `None` when what it printed is not one. A failure says whether
+/// setup ran.
 fn send(
     backbone: &Path,
     path_env: &str,
     request: &str,
     request_id: &str,
     deadline: Instant,
-) -> Result<Option<Answer>, String> {
+) -> Result<Option<Answer>, (String, bool)> {
+    let local = |said: &str| (said.to_owned(), false);
     let mut file = tempfile::NamedTempFile::new()
-        .map_err(|_| "Setup could not create a temporary file.".to_owned())?;
+        .map_err(|_| local("Setup could not create a temporary file."))?;
     std::io::Write::write_all(&mut file, request.as_bytes())
-        .map_err(|_| "Setup could not write its request.".to_owned())?;
+        .map_err(|_| local("Setup could not write its request."))?;
     let output =
-        tempfile::tempfile().map_err(|_| "Setup could not create a temporary file.".to_owned())?;
+        tempfile::tempfile().map_err(|_| local("Setup could not create a temporary file."))?;
     let mut child = Command::new(backbone)
         .args(["setup", "--file"])
         .arg(file.path())
@@ -267,11 +293,16 @@ fn send(
         .stdout(
             output
                 .try_clone()
-                .map_err(|_| "Setup could not create a temporary file.".to_owned())?,
+                .map_err(|_| local("Setup could not create a temporary file."))?,
         )
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|error| format!("Agent Backbone's setup could not start: {error}."))?;
+        .map_err(|error| {
+            (
+                format!("Agent Backbone's setup could not start: {error}."),
+                false,
+            )
+        })?;
     let exit = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status.code(),
@@ -279,7 +310,10 @@ fn send(
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("Agent Backbone's setup took too long and was stopped.".into());
+                return Err((
+                    "Agent Backbone's setup took too long and was stopped.".into(),
+                    true,
+                ));
             }
         }
     };
@@ -802,6 +836,10 @@ mod tests {
         );
         assert_eq!(sent(&directory).len(), 3);
         assert_eq!(request.as_deref(), Some(ID));
+        // Setup that never ran changed nothing: Try again makes a new request.
+        let mut request = Some(ID.to_owned());
+        assert!(run(Path::new("/nonexistent/backbone"), &mut request).is_err());
+        assert_eq!(request, None);
     }
 
     /// First run's `initialize` against a real Agent Backbone service: the
@@ -900,7 +938,7 @@ mod tests {
         let deadline = Instant::now() + super::super::SERVICE_WAIT;
         let mut answered = false;
         while !answered && Instant::now() < deadline {
-            let answers = super::super::probe::answers(Some(client.clone()));
+            let answers = super::super::probe::answers(Some(client.clone()), None);
             println!("the Default profile: {answers:?}");
             answered = answers == super::super::probe::Backbone::Running;
             if !answered {
