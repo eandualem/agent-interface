@@ -33,10 +33,10 @@ pub(super) struct State {
     kind: Option<Kind>,
     running: bool,
     outcome: Option<Result<String, String>>,
-    last_document: Option<Publication>,
+    documents: Vec<Publication>,
 }
 
-/// The last document publication that Backbone took or did not answer.
+/// A recent document publication that Backbone took or did not answer.
 /// Adding the same title and HTML again, such as after a lost reply, resends
 /// it under the same request ID, so Backbone answers with the first result
 /// instead of publishing it twice.
@@ -51,6 +51,9 @@ pub(super) struct Publication {
 /// Backbone keeps a request ID's first result for seven days; a day less
 /// leaves room for clock differences.
 const REUSE: Duration = Duration::from_secs(6 * 24 * 60 * 60);
+
+/// How many recent publications keep their request IDs.
+const RECENT: usize = 32;
 
 /// Shown only on a profile connection, whose provider accepts these additions.
 pub(super) fn button(
@@ -121,20 +124,20 @@ fn add(pane: &mut ViewPane, kind: Kind, path: std::path::PathBuf, cx: &mut Conte
     pane.additions.kind = Some(kind);
     pane.additions.running = true;
     pane.additions.outcome = None;
-    let mut last = pane.additions.last_document.take();
+    let mut documents = std::mem::take(&mut pane.additions.documents);
     let work = cx.background_executor().spawn(async move {
         let outcome = match kind {
             Kind::Skill => add_skill(&connection, &path),
-            Kind::Document => add_document(&connection, &path, &mut last),
+            Kind::Document => add_document(&connection, &path, &mut documents),
         };
-        (outcome, last)
+        (outcome, documents)
     });
     cx.spawn(async move |this, cx| {
-        let (outcome, last) = work.await;
+        let (outcome, documents) = work.await;
         let _ = this.update(cx, |pane, cx| {
             pane.additions.running = false;
             pane.additions.outcome = Some(outcome);
-            pane.additions.last_document = last;
+            pane.additions.documents = documents;
             // The new document is on the first page of all authors.
             if kind == Kind::Document && matches!(pane.reports.query, ReportQuery::Documents(..)) {
                 pane.reports.query = ReportQuery::Documents(None, None);
@@ -164,7 +167,7 @@ fn add_skill(connection: &Connection, path: &Path) -> Result<String, String> {
 fn add_document(
     connection: &Connection,
     path: &Path,
-    last: &mut Option<Publication>,
+    recent: &mut Vec<Publication>,
 ) -> Result<String, String> {
     let title = title(path)?;
     let html = html(path)?;
@@ -176,30 +179,35 @@ fn add_document(
             .chain_update(&html)
             .finalize()
     );
-    let publication = publication(last.take(), content, SystemTime::now());
+    let publication = publication(recent, content, SystemTime::now());
     let result = connection.add_document(&title, &html, &publication.request_id);
     // A refusal, a conflict included, took nothing under this ID, so the
-    // next addition is a new request.
+    // next addition is a new request. A server error says nothing either way.
     if matches!(
         result,
-        Ok(_) | Err(AddError::Connection(Error::Unavailable | Error::Invalid))
+        Ok(_)
+            | Err(AddError::Connection(
+                Error::Unavailable | Error::Invalid | Error::Refused(500..)
+            ))
     ) {
-        *last = Some(publication);
+        if recent.len() == RECENT {
+            recent.remove(0);
+        }
+        recent.push(publication);
     }
     result.map_err(refusal).map(|_| format!("Added {title}."))
 }
 
-/// The same content keeps the previous request ID while Backbone still holds
+/// Take the recent publication of the same content while Backbone still holds
 /// its first result; anything else is a new publication.
-fn publication(last: Option<Publication>, content: String, now: SystemTime) -> Publication {
-    match last {
-        Some(previous)
-            if previous.content == content
-                && now.duration_since(previous.at).is_ok_and(|age| age < REUSE) =>
-        {
-            previous
-        }
-        _ => Publication {
+fn publication(recent: &mut Vec<Publication>, content: String, now: SystemTime) -> Publication {
+    recent.retain(|previous| now.duration_since(previous.at).is_ok_and(|age| age < REUSE));
+    match recent
+        .iter()
+        .position(|previous| previous.content == content)
+    {
+        Some(index) => recent.remove(index),
+        None => Publication {
             content,
             request_id: uuid::Uuid::now_v7().simple().to_string(),
             at: now,
@@ -272,22 +280,26 @@ mod tests {
     #[test]
     fn adding_the_same_document_again_reuses_its_request_id() {
         let now = SystemTime::now();
-        let first = publication(None, "a".into(), now);
-        let id = uuid::Uuid::parse_str(&first.request_id).unwrap();
+        let mut recent = Vec::new();
+        let a = publication(&mut recent, "a".into(), now);
+        let id = uuid::Uuid::parse_str(&a.request_id).unwrap();
         assert_eq!(
             (id.get_version_num(), id.simple().to_string()),
-            (7, first.request_id.clone())
+            (7, a.request_id.clone())
         );
-        let id = first.request_id.clone();
-        let again = publication(Some(first), "a".into(), now);
-        assert_eq!(again.request_id, id);
-        let other = publication(Some(again), "b".into(), now);
-        assert_ne!(other.request_id, id);
-        let first = publication(None, "a".into(), now);
-        let id = first.request_id.clone();
+        let first = a.request_id.clone();
+        recent.push(a);
+        // Another document in between does not displace it.
+        let b = publication(&mut recent, "b".into(), now);
+        assert_ne!(b.request_id, first);
+        recent.push(b);
+        assert_eq!(publication(&mut recent, "a".into(), now).request_id, first);
+        let a = publication(&mut recent, "a".into(), now);
+        let first = a.request_id.clone();
+        recent.push(a);
         assert_ne!(
-            publication(Some(first), "a".into(), now + REUSE).request_id,
-            id
+            publication(&mut recent, "a".into(), now + REUSE).request_id,
+            first
         );
     }
 }
