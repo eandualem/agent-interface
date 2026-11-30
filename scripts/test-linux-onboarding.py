@@ -25,6 +25,8 @@ import tempfile
 import time
 import tomllib
 
+from accepted_terms import accepted_terms
+
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = Path(os.environ.get("ONBOARDING_TEST_BINARY", str(ROOT / "target/debug/agent-interface"))).resolve()
 SCALE = int(os.environ.get("ONBOARDING_TEST_SCALE", "100"))
@@ -84,7 +86,7 @@ with tempfile.TemporaryDirectory(prefix="onboarding-", dir="/tmp") as directory:
     settings.mkdir(parents=True)
     seen = "true" if SCALE != 100 else "false"
     (settings / "settings.toml").write_text(
-        f'theme = "dark"\ninterface_size = {SCALE}\n[setup]\nintro_seen = {seen}\ndone = false\n')
+        f'theme = "dark"\ninterface_size = {SCALE}\n[setup]\nintro_seen = {seen}\ndone = false\n' + accepted_terms())
     # A fresh install: the workspace window makes the library folder as it opens.
     library = root / "data/agent-interface"
     bin_dir = root / ".local/bin"

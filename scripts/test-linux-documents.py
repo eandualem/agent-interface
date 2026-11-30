@@ -21,6 +21,8 @@ import threading
 import time
 import tomllib
 
+from accepted_terms import accepted_terms
+
 ROOT = Path(__file__).resolve().parents[1]
 SCALE = int(os.environ.get("DOCUMENT_TEST_SCALE", "100"))
 DPI = int(os.environ.get("DOCUMENT_TEST_DPI", "96"))
@@ -55,7 +57,7 @@ with tempfile.TemporaryDirectory(prefix="document-smoke-") as directory:
     (root / "tmux").mkdir(mode=0o700)
     settings = root / "config/agent-interface"
     settings.mkdir(parents=True)
-    (settings / "settings.toml").write_text(f'interface_size = {SCALE}\n[setup]\nintro_seen = true\ndone = true\n')
+    (settings / "settings.toml").write_text(f'interface_size = {SCALE}\n[setup]\nintro_seen = true\ndone = true\n' + accepted_terms())
     # A stand-in for the Rust service: a `backbone` command that lists one
     # served profile, whose private socket below answers the reads.
     provider = root / "backbone"

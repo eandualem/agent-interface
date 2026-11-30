@@ -261,7 +261,10 @@ pub fn run(options: &Options) -> Result<(), String> {
     root.directory("config/agent-interface")?;
     root.write(
         "config/agent-interface/settings.toml",
-        "logging = \"off\"\n[setup]\nintro_seen = true\ndone = true\n",
+        &format!(
+            "logging = \"off\"\n[setup]\nintro_seen = true\ndone = true\n\n[terms]\nversion = \"{}\"\naccepted_at = \"2026-01-01T00:00:00Z\"\n",
+            terms_version()?
+        ),
     )?;
     for name in ["data", "state", "cache", "run", "tmp", "o", "work"] {
         root.directory(name)?;
@@ -822,6 +825,16 @@ fn start_opencode(
         .map_err(|error| format!("cannot start OpenCode in {}: {error}", pane.session))
 }
 
+/// The terms version the app asks for, read from its source, so the
+/// fixture's app opens past the terms screen.
+fn terms_version() -> Result<&'static str, String> {
+    include_str!("../../../app/src/desktop/terms.rs")
+        .lines()
+        .find_map(|line| line.strip_prefix("pub const VERSION: &str = \""))
+        .and_then(|rest| rest.strip_suffix("\";"))
+        .ok_or_else(|| "the app's terms version was not found".to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1014,5 +1027,11 @@ mod tests {
     #[test]
     fn quoting_survives_single_quotes() {
         assert_eq!(quote("it's"), r"'it'\''s'");
+    }
+
+    #[test]
+    fn the_fixture_accepts_the_terms_in_force() {
+        let version = terms_version().unwrap();
+        assert!(!version.is_empty() && !version.contains('"'));
     }
 }

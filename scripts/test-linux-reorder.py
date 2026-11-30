@@ -16,6 +16,8 @@ import tempfile
 import time
 import tomllib
 
+from accepted_terms import accepted_terms
+
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "target/linux-desktop-smoke/reorder"
 OUTPUT.mkdir(parents=True, exist_ok=True)
@@ -50,7 +52,7 @@ with tempfile.TemporaryDirectory(prefix="agent-interface-reorder-") as directory
     (root / "tmux").mkdir(mode=0o700)
     settings = root / "config/agent-interface"
     settings.mkdir(parents=True)
-    (settings / "settings.toml").write_text('[setup]\nintro_seen = true\ndone = true\n')
+    (settings / "settings.toml").write_text('[setup]\nintro_seen = true\ndone = true\n' + accepted_terms())
     library = root / "library"
     library.mkdir()
     model = {"version": 2, "focus": False, "selected": "000000000001", "workspaces": [

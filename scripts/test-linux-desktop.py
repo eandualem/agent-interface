@@ -15,6 +15,8 @@ import tempfile
 import time
 import tomllib
 
+from accepted_terms import accepted_terms
+
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--no-compositor", action="store_true", help="Exercise opaque captions without compositing support")
@@ -47,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix="agent-interface-desktop-") as directory
     settings = root / "config/agent-interface"
     settings.mkdir(parents=True)
     theme = "light" if args.light else "dark"
-    (settings / "settings.toml").write_text(f'theme = "{theme}"\n')
+    (settings / "settings.toml").write_text(f'theme = "{theme}"\n' + accepted_terms())
     library = root / "library"
     library.mkdir()
 

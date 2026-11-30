@@ -27,6 +27,8 @@ import tempfile
 import threading
 import time
 
+from accepted_terms import accepted_terms
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "crates/roster/src/profiles/access/fixtures"
 BROWSER_FIXTURES = ROOT / "crates/roster/src/profiles/browsers/fixtures"
@@ -206,7 +208,7 @@ with tempfile.TemporaryDirectory(prefix="access-smoke-", dir="/tmp") as director
     (root / "tmux").mkdir(mode=0o700)
     settings = root / "config/agent-interface"
     settings.mkdir(parents=True)
-    (settings / "settings.toml").write_text("[setup]\nintro_seen = true\ndone = true\n")
+    (settings / "settings.toml").write_text("[setup]\nintro_seen = true\ndone = true\n" + accepted_terms())
     # A stand-in for the service: a `backbone` command that lists one served
     # profile, whose private socket below answers the reads and changes.
     profile = root / "backbone/profiles" / PROFILE
