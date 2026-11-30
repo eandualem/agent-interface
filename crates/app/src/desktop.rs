@@ -42,6 +42,7 @@ mod profile_management;
 mod profile_picker;
 mod profile_shells;
 mod settings;
+mod settings_pro;
 mod settings_profiles;
 mod settings_window;
 mod shortcuts;

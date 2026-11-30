@@ -50,6 +50,7 @@ enum Page {
     Shortcuts,
     Agents,
     Profiles,
+    Pro,
 }
 
 pub struct SettingsWindow {
@@ -57,6 +58,8 @@ pub struct SettingsWindow {
     page: Page,
     /// Built when Profiles is first chosen, so other pages never ask Agent Backbone.
     profiles: Option<gpui::Entity<super::settings_profiles::Profiles>>,
+    /// Built each time Pro is chosen, so the plan shown is current.
+    pro: Option<gpui::Entity<super::settings_pro::Pro>>,
     error: Option<String>,
     focus: gpui::FocusHandle,
     /// The command waiting for its new keys, and why the last keys were refused.
@@ -143,6 +146,17 @@ pub fn may_quit(cx: &mut App) -> bool {
         .unwrap_or(true)
 }
 
+/// Bring Settings forward on its Pro page, where sign-up is.
+pub fn show_pro(cx: &mut App) {
+    show(cx);
+    if let Some(handle) = cx.try_global::<Open>().map(|Open(handle)| *handle) {
+        let _ = handle.update(cx, |view, _, cx| {
+            view.select_page(Page::Pro, cx);
+            cx.notify();
+        });
+    }
+}
+
 /// Bring the Settings window forward, opening it if it is not open.
 pub fn show(cx: &mut App) {
     let origin = super::settings_profiles::Origin::capture(cx);
@@ -219,6 +233,7 @@ pub fn show(cx: &mut App) {
                 origin,
                 page: Page::Appearance,
                 profiles: None,
+                pro: None,
                 error: None,
                 focus: cx.focus_handle(),
                 recording: None,
@@ -325,6 +340,9 @@ impl SettingsWindow {
     fn select_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page == Page::Profiles && self.page != page {
             self.leave_profiles(cx);
+        }
+        if page != Page::Pro {
+            self.pro = None;
         }
         self.page = page;
     }
@@ -1387,6 +1405,7 @@ impl Render for SettingsWindow {
             (Page::Shortcuts, "Shortcuts", "keyboard"),
             (Page::Agents, "Agents", "bot"),
             (Page::Profiles, "Profiles", "layers"),
+            (Page::Pro, "Pro", "sparkles"),
         ];
         let mut nav = div()
             .w(px(t.size.settings_nav))
@@ -1447,6 +1466,13 @@ impl Render for SettingsWindow {
                     })
                     .clone();
                 div().flex().flex_col().pt(px(t.space.s12)).child(profiles)
+            }
+            Page::Pro => {
+                let pro = self
+                    .pro
+                    .get_or_insert_with(|| cx.new(|cx| super::settings_pro::Pro::new(window, cx)))
+                    .clone();
+                div().flex().flex_col().pt(px(t.space.s12)).child(pro)
             }
         };
         let body = ui::text(
