@@ -372,11 +372,16 @@ fn refuse_registry(registry: &Path) -> Result<(), String> {
 /// that allows load, with no build running. The error says what it waits
 /// for.
 fn launch_gate(root: &Path, now_ns: u64) -> Result<(), String> {
+    launch_gate_at(root, now_ns, &host::shell_registry())
+}
+
+/// [`launch_gate`], with the shell registry at `registry`.
+fn launch_gate_at(root: &Path, now_ns: u64, registry: &Path) -> Result<(), String> {
     use super::status;
     if root.join(status::STOP).exists() || root.join("stop.json").exists() {
         return Err("a stop was asked for".into());
     }
-    shared_registry()?;
+    refuse_registry(registry)?;
     let reading = status::fresh(root, now_ns, status::FRESH)?;
     if reading["state"] != "ok" {
         return Err(format!(
@@ -838,30 +843,43 @@ mod tests {
     fn the_app_starts_only_on_a_fresh_ok_status_with_no_build() {
         use super::super::status::FILE;
         let root = tempfile::tempdir().unwrap();
+        // Absent, whatever this account holds at the real path.
+        let registry = root.path().join("no-registry");
         let at = 10_000_000_000u64;
         let status = |state: &str, builds: Value| {
             let reading =
                 json!({"monotonic_ns": at, "state": state, "reason": "r", "builds": builds});
             fs::write(root.path().join(FILE), reading.to_string()).unwrap();
         };
-        assert!(launch_gate(root.path(), at).is_err());
+        assert!(launch_gate_at(root.path(), at, &registry).is_err());
         status("ok", json!(0));
-        assert_eq!(launch_gate(root.path(), at + 1), Ok(()));
+        assert_eq!(launch_gate_at(root.path(), at + 1, &registry), Ok(()));
         // More than a second old.
-        assert!(launch_gate(root.path(), at + 1_500_000_000).is_err());
+        assert!(launch_gate_at(root.path(), at + 1_500_000_000, &registry).is_err());
         status("hold", json!(0));
-        assert!(launch_gate(root.path(), at).is_err());
+        assert!(launch_gate_at(root.path(), at, &registry).is_err());
         status("ok", json!(2));
         assert!(
-            launch_gate(root.path(), at)
+            launch_gate_at(root.path(), at, &registry)
                 .unwrap_err()
                 .contains("2 build")
         );
         status("ok", Value::Null);
-        assert!(launch_gate(root.path(), at).is_err());
+        assert!(launch_gate_at(root.path(), at, &registry).is_err());
         status("ok", json!(0));
+        fs::create_dir(&registry).unwrap();
+        assert!(
+            launch_gate_at(root.path(), at, &registry)
+                .unwrap_err()
+                .contains("isolated")
+        );
+        fs::remove_dir(&registry).unwrap();
         fs::write(root.path().join(super::super::status::STOP), "").unwrap();
-        assert!(launch_gate(root.path(), at).unwrap_err().contains("stop"));
+        assert!(
+            launch_gate_at(root.path(), at, &registry)
+                .unwrap_err()
+                .contains("stop")
+        );
     }
 
     #[test]
