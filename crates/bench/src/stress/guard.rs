@@ -1,6 +1,6 @@
 //! The stress test's guards, which keep the host usable while it runs: a
-//! reserve of free pseudo-terminals, and a floor of available memory with no
-//! growth in swap use. They are checked before load is added and throughout
+//! reserve of free pseudo-terminals, a floor of available memory with no
+//! growth in swap use and no memory pressure, and a floor of free disk. They are checked before load is added and throughout
 //! the run.
 
 use super::host::Host;
@@ -27,6 +27,11 @@ pub struct Guards {
     pub swap_growth: u64,
     /// Swap use at the start of the run.
     pub swap_baseline: u64,
+    /// Free disk that must remain, in bytes (`--disk-floor-gib`).
+    pub disk_floor: u64,
+    /// The highest macOS memory pressure level allowed
+    /// (`--memory-pressure-max`); 1 is normal.
+    pub pressure_max: u32,
     /// Available memory at the previous check below the floor, to tell
     /// whether it keeps falling.
     below_floor: Option<u64>,
@@ -39,6 +44,8 @@ impl Guards {
             memory_floor,
             swap_growth,
             swap_baseline: start.swap_used_bytes.unwrap_or(0),
+            disk_floor: 15 << 30,
+            pressure_max: 1,
             below_floor: None,
         }
     }
@@ -60,6 +67,25 @@ impl Guards {
             return Verdict::TearDown(format!(
                 "{free} pseudo-terminals free, below the reserve of {}",
                 self.pty_reserve
+            ));
+        }
+        // macOS reports 1 for normal pressure; other systems report none.
+        if let Some(level) = host.memory_pressure
+            && level > self.pressure_max
+        {
+            return Verdict::TearDown(format!(
+                "memory pressure level {level}, above {}",
+                self.pressure_max
+            ));
+        }
+        let Some(disk) = host.disk_free_bytes else {
+            return Verdict::Hold("free disk cannot be read".into());
+        };
+        if disk < self.disk_floor {
+            return Verdict::TearDown(format!(
+                "{} GiB of disk free, below the floor of {} GiB",
+                disk >> 30,
+                self.disk_floor >> 30
             ));
         }
         let Some(available) = host.available_memory_bytes else {
@@ -86,7 +112,7 @@ impl Guards {
             return Verdict::Hold("swap use cannot be read".into());
         };
         if swap > self.swap_baseline + self.swap_growth {
-            return Verdict::Hold(format!(
+            return Verdict::TearDown(format!(
                 "swap use grew {} MiB since the run began",
                 (swap - self.swap_baseline) >> 20
             ));
@@ -110,6 +136,8 @@ mod tests {
             ptys_used: Some(used),
             available_memory_bytes: Some(available),
             swap_used_bytes: Some(swap),
+            memory_pressure: Some(1),
+            disk_free_bytes: Some(100 * GIB),
             ..Host::default()
         }
     }
@@ -156,7 +184,28 @@ mod tests {
     }
 
     #[test]
-    fn swap_growth_beyond_the_allowance_holds() {
+    fn pressure_and_disk_below_their_floor_tear_down() {
+        let start = host(300, 8 * GIB, GIB);
+        let mut guards = Guards::new(100, 3 * GIB, 0, &start);
+        let pressed = Host {
+            memory_pressure: Some(2),
+            ..start
+        };
+        assert!(matches!(guards.check(&pressed), Verdict::TearDown(_)));
+        let full = Host {
+            disk_free_bytes: Some(14 * GIB),
+            ..start
+        };
+        assert!(matches!(guards.check(&full), Verdict::TearDown(_)));
+        let unknown = Host {
+            disk_free_bytes: None,
+            ..start
+        };
+        assert!(matches!(guards.check(&unknown), Verdict::Hold(_)));
+    }
+
+    #[test]
+    fn swap_growth_beyond_the_allowance_tears_down() {
         let start = host(300, 8 * GIB, GIB);
         let mut guards = Guards::new(100, 3 * GIB, 64 << 20, &start);
         assert_eq!(
@@ -165,7 +214,7 @@ mod tests {
         );
         assert!(matches!(
             guards.check(&host(300, 8 * GIB, GIB + (65 << 20))),
-            Verdict::Hold(_)
+            Verdict::TearDown(_)
         ));
     }
 

@@ -171,6 +171,13 @@ pub fn run(options: &Options) -> Result<(), String> {
             guard["reason"]
         ));
     }
+    // A large build would compete with the load and distort what it shows.
+    if guard["builds"].as_u64() != Some(0) {
+        return Err(format!(
+            "not starting: {} build processes are running",
+            guard["builds"]
+        ));
+    }
 
     // The pane counts that fit the pseudo-terminal reserve, one being the
     // server's own first session.
@@ -685,6 +692,10 @@ mod tests {
                 "0".into(),
                 "--swap-growth-mib".into(),
                 "1000000".into(),
+                "--disk-floor-gib".into(),
+                "0".into(),
+                "--memory-pressure-max".into(),
+                "4".into(),
             ])
             .unwrap();
             status::guard(&options)

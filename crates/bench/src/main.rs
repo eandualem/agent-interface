@@ -140,12 +140,18 @@ usage: agent-interface-bench stress launch --root DIR [--app PATH] [options]   (
   --commit SHA        the commit PATH was built from (required with --app)
   --observe yes       enable an observation build's receipts socket
   --wait-s S          how long to wait for the manifest (900)
-  and stress guard's options, which it passes on
+  and stress guard's options, which it passes on; the app waits until no
+  compiler or linker runs
 
 usage: agent-interface-bench stress guard --root DIR [options]
   keeps DIR/guard-status.json current and tears the run down at a limit
-  --pty-reserve N (100)  --memory-floor-mib N (3072)  --swap-growth-mib N (0)
+  --pty-reserve N (100)  --memory-floor-mib N (3072; 1536 under stress launch
+  with --app)  --swap-growth-mib N (0)  --disk-floor-gib N (15)
+  --memory-pressure-max N (1, normal; 2 is warning, 4 critical)
   --every-ms N (250)     --run NAME (DIR's name)
+  it tears the run down on too few terminals or too little disk, on memory
+  pressure above normal, on any swap growth beyond the allowance, or on
+  available memory still falling below the floor
 
 usage: agent-interface-bench stress stop --root DIR
   a clean stop: every registered tmux server, then the app by its process

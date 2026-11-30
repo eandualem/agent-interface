@@ -28,6 +28,13 @@ pub struct Host {
     pub swap_used_bytes: Option<u64>,
     /// The 1-, 5- and 15-minute load averages.
     pub load_average: Option<[f64; 3]>,
+    /// macOS memory pressure: 1 is normal, 2 warning, 4 critical.
+    pub memory_pressure: Option<u32>,
+    /// Running compiler and linker processes, a sign of a large build.
+    pub builds: Option<u64>,
+    /// Free disk for an unprivileged user where the fixture lives, in bytes;
+    /// [`host`] leaves it unread.
+    pub disk_free_bytes: Option<u64>,
 }
 
 impl Host {
@@ -80,7 +87,43 @@ pub fn host() -> Host {
         free_memory_bytes: platform::memory().map(|(_, free)| free),
         swap_used_bytes: platform::swap_used(),
         load_average: load_average(),
+        memory_pressure: platform::memory_pressure(),
+        builds: platform::builds(),
+        disk_free_bytes: None,
     }
+}
+
+/// Free disk for an unprivileged user on the file system holding `path`.
+pub fn disk_free(path: &std::path::Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY: `path` is a valid C string and `stats` has room for one
+    // `statvfs`.
+    let status = unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) };
+    if status != 0 {
+        return None;
+    }
+    // SAFETY: the call succeeded and wrote the structure of plain integers.
+    let stats = unsafe { stats.assume_init() };
+    Some(u64::from(stats.f_bavail) * stats.f_frsize)
+}
+
+/// Process names that mean a large build is running.
+const BUILD_PROGRAMS: [&str; 8] = [
+    "rustc",
+    "zig",
+    "clang",
+    "cc1",
+    "cc1plus",
+    "ld",
+    "ld64",
+    "swift-frontend",
+];
+
+/// Whether a process named `name` is part of a build.
+fn builds_code(name: &str) -> bool {
+    BUILD_PROGRAMS.contains(&name) || name.starts_with("clang-")
 }
 
 fn load_average() -> Option<[f64; 3]> {
@@ -216,6 +259,37 @@ mod platform {
         sysctl::<libc::xsw_usage>(c"vm.swapusage").map(|usage| usage.xsu_used)
     }
 
+    pub fn memory_pressure() -> Option<u32> {
+        sysctl::<libc::c_int>(c"kern.memorystatus_vm_pressure_level")
+            .and_then(|level| u32::try_from(level).ok())
+    }
+
+    pub fn builds() -> Option<u64> {
+        // SAFETY: a null buffer asks only for the number of processes.
+        let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+        let count = usize::try_from(count).ok()?;
+        // Room for processes started since.
+        let mut pids = vec![0 as libc::pid_t; count + 64];
+        let size = libc::c_int::try_from(pids.len() * size_of::<libc::pid_t>()).ok()?;
+        // SAFETY: `pids` has room for `size` bytes.
+        let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
+        let listed = usize::try_from(listed).ok()?.min(pids.len());
+        let mut name = [0u8; 64];
+        let mut builds = 0;
+        for &pid in &pids[..listed] {
+            // SAFETY: `name` has room for the bytes passed.
+            let length =
+                unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
+            if let Ok(length) = usize::try_from(length)
+                && length > 0
+                && super::builds_code(&String::from_utf8_lossy(&name[..length]))
+            {
+                builds += 1;
+            }
+        }
+        Some(builds)
+    }
+
     pub fn process(pid: u32) -> Option<Process> {
         let id = libc::c_int::try_from(pid).ok()?;
         let mut task = MaybeUninit::<libc::proc_taskinfo>::zeroed();
@@ -338,6 +412,21 @@ mod platform {
         Some(meminfo("SwapTotal:")?.saturating_sub(meminfo("SwapFree:")?))
     }
 
+    pub fn memory_pressure() -> Option<u32> {
+        None
+    }
+
+    pub fn builds() -> Option<u64> {
+        let entries = fs::read_dir("/proc").ok()?;
+        Some(
+            entries
+                .filter_map(Result::ok)
+                .filter_map(|entry| fs::read_to_string(entry.path().join("comm")).ok())
+                .filter(|name| super::builds_code(name.trim()))
+                .count() as u64,
+        )
+    }
+
     pub fn executable(pid: u32) -> Option<std::path::PathBuf> {
         fs::read_link(format!("/proc/{pid}/exe")).ok()
     }
@@ -381,6 +470,10 @@ mod tests {
             host.load_average
                 .is_some_and(|load| load.iter().all(|value| *value >= 0.0))
         );
+        assert!(host.builds.is_some());
+        #[cfg(target_os = "macos")]
+        assert!(host.memory_pressure.is_some_and(|level| level >= 1));
+        assert!(disk_free(std::path::Path::new("/")).is_some_and(|bytes| bytes > 0));
         let me = process(std::process::id()).unwrap();
         assert!(me.rss_bytes.is_some_and(|bytes| bytes > 0));
         assert!(me.threads.is_some_and(|threads| threads >= 1));
@@ -407,6 +500,24 @@ mod tests {
     fn available_memory_counts_speculative_pages_once() {
         // Free pages include the speculative ones; only inactive are added.
         assert_eq!(platform::available_pages(10, 5), 15);
+    }
+
+    #[test]
+    fn compilers_and_linkers_count_as_builds() {
+        for name in [
+            "rustc",
+            "zig",
+            "clang",
+            "clang-17",
+            "cc1",
+            "ld",
+            "swift-frontend",
+        ] {
+            assert!(builds_code(name), "{name}");
+        }
+        for name in ["tmux", "cargo", "lldb", "zsh"] {
+            assert!(!builds_code(name), "{name}");
+        }
     }
 
     #[test]

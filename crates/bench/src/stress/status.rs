@@ -45,12 +45,48 @@ pub const STOP: &str = "stop";
 /// The guard's limits, from the command line.
 pub fn limits(options: &Options, start: &Host) -> Result<Guards, String> {
     let mib = |name: &str, default: u64| options.get(name, default).map(|value: u64| value << 20);
-    Ok(Guards::new(
+    let mut guards = Guards::new(
         options.get("pty-reserve", 100)?,
         mib("memory-floor-mib", 3_072)?,
         mib("swap-growth-mib", 0)?,
         start,
-    ))
+    );
+    guards.disk_floor = options.get("disk-floor-gib", 15u64)? << 30;
+    guards.pressure_max = options.get("memory-pressure-max", 1)?;
+    Ok(guards)
+}
+
+/// The host now, with the free disk where `root` is, or would be.
+fn read_host(root: &Path) -> Host {
+    let mut reading = host::host();
+    reading.disk_free_bytes = root
+        .ancestors()
+        .find(|path| path.exists())
+        .and_then(host::disk_free);
+    reading
+}
+
+/// The app `stress launch` started in `root`, and its own memory: the
+/// system's available memory also moves with file cache.
+fn app_usage(root: &Path) -> Value {
+    let Some(pid) = fs::read_to_string(root.join("app.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|record| record["pid"].as_u64())
+        .and_then(|pid| u32::try_from(pid).ok())
+    else {
+        return Value::Null;
+    };
+    match host::process(pid) {
+        Some(process) => json!({
+            "pid": pid,
+            "phys_footprint_bytes": process.footprint_bytes,
+            "rss_bytes": process.rss_bytes,
+            "cpu_s": process.cpu_s,
+            "threads": process.threads,
+        }),
+        None => json!({"pid": pid, "running": false}),
+    }
 }
 
 /// The status for one reading.
@@ -61,6 +97,7 @@ fn status(
     state: &str,
     reason: Option<&str>,
     servers: &[PathBuf],
+    app: Value,
 ) -> Value {
     let utc = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -84,6 +121,11 @@ fn status(
         "swap_baseline_bytes": guards.swap_baseline,
         "swap_growth_bytes": guards.swap_growth,
         "load_average": host.load_average,
+        "memory_pressure": host.memory_pressure,
+        "builds": host.builds,
+        "disk_free_bytes": host.disk_free_bytes,
+        "disk_floor_bytes": guards.disk_floor,
+        "app": app,
         "servers": servers,
     })
 }
@@ -286,7 +328,7 @@ pub fn guard(options: &Options) -> Result<(), String> {
             .map_or("stress".into(), |name| name.to_string_lossy().into_owned()),
     )?;
     let every = Duration::from_millis(options.get("every-ms", 250)?);
-    let start = host::host();
+    let start = read_host(&root);
     let mut guards = limits(options, &start)?;
     if let Verdict::Hold(reason) | Verdict::TearDown(reason) = guards.check(&start) {
         return Err(format!("not guarding: {reason}"));
@@ -297,21 +339,29 @@ pub fn guard(options: &Options) -> Result<(), String> {
         .create(&root)
         .map_err(|error| format!("--root {}: {error}", root.display()))?;
     loop {
-        let host = host::host();
+        let host = read_host(&root);
         let verdict = guards.check(&host);
         let servers = registered(&root);
         let (state, reason) = state(&verdict);
         replace(
             &root,
             FILE,
-            &status(&run, &host, &guards, state, reason, &servers),
+            &status(
+                &run,
+                &host,
+                &guards,
+                state,
+                reason,
+                &servers,
+                app_usage(&root),
+            ),
         )?;
         if let Verdict::TearDown(reason) = &verdict {
             tear_down(&root, reason);
             return Err(format!("tore the run down: {reason}"));
         }
         if root.join(STOP).exists() || root.join("stop.json").exists() {
-            let ended = host::host();
+            let ended = read_host(&root);
             replace(
                 &root,
                 FILE,
@@ -322,6 +372,7 @@ pub fn guard(options: &Options) -> Result<(), String> {
                     "exited",
                     Some("the run stopped"),
                     &servers,
+                    app_usage(&root),
                 ),
             )?;
             return Ok(());
@@ -379,13 +430,21 @@ mod tests {
             free_memory_bytes: Some(1 << 30),
             swap_used_bytes: Some(1 << 30),
             load_average: Some([1.0, 2.0, 3.0]),
+            memory_pressure: Some(1),
+            builds: Some(0),
+            disk_free_bytes: Some(100 << 30),
         }
     }
 
     fn write(root: &Path, host: &Host, guards: &mut Guards) {
         let verdict = guards.check(host);
         let (state, reason) = state(&verdict);
-        replace(root, FILE, &status("r", host, guards, state, reason, &[])).unwrap();
+        replace(
+            root,
+            FILE,
+            &status("r", host, guards, state, reason, &[], Value::Null),
+        )
+        .unwrap();
     }
 
     #[test]

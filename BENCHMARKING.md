@@ -224,8 +224,17 @@ whether they allow load, with the reason when they do not. The limits are:
 - At least `--pty-reserve` (100) pseudo-terminals stay free. Terminals in use
   are counted conservatively: the larger of the numbered device nodes and all
   of them, legacy ones included.
-- Available memory stays above `--memory-floor-mib` (3072), and swap use grows
-  by no more than `--swap-growth-mib` (0) from the start.
+- Available memory stays above `--memory-floor-mib`: 3072 without an app, 1536
+  by default for a run with the app, which needs memory of its own to start.
+- Swap use grows by no more than `--swap-growth-mib` (0) from the start, and
+  macOS memory pressure stays at or below `--memory-pressure-max` (1, normal).
+- At least `--disk-floor-gib` (15) GiB of disk stay free.
+
+The status also counts running compilers and linkers. Neither `stress run`
+nor the app starts while one runs, since a large build would distort the
+measurements. For a run with the app, the status records the app's own
+memory footprint beside the host's available memory, which also moves with
+file cache.
 
 `stress run` starts only with a status under a second old that allows load. It
 plans only as many panes as fit within the reserve, spreading the reduction
@@ -236,8 +245,9 @@ only while the status allows load. It adds nothing once the status is more
 than a second old, and stops the run, with its tmux server, once the status
 is more than two seconds old or reports a crossed limit or an ended guard.
 
-The guard also acts on its own. If free pseudo-terminals fall below the
-reserve, or available memory keeps falling below the floor, it stops every
+The guard also acts on its own. If free pseudo-terminals or disk fall below
+their floor, swap grows, memory pressure rises, or available memory keeps
+falling below the floor, it stops every
 private tmux server the run registered under `servers/`, each on its own
 socket, and the app `stress launch` started. It records this in
 `guard-teardown.json`. A missing guard never means no limits: if the guard

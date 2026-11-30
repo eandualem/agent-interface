@@ -244,7 +244,7 @@ pub fn launch(options: &Options) -> Result<(), String> {
         signal_hook::flag::register(signal, Arc::clone(&interrupted))
             .map_err(|error| error.to_string())?;
     }
-    let mut guard = spawn_guard(&root, options)?;
+    let mut guard = spawn_guard(&root, options, build.is_some())?;
     // What a person or tool driving the run needs to check what guards it.
     let bench = std::env::current_exe().map_err(|error| error.to_string())?;
     let (bench_commit, bench_dirty, _) = provenance(&bench, None);
@@ -264,6 +264,7 @@ pub fn launch(options: &Options) -> Result<(), String> {
     println!("{supervisor}");
     let started = Instant::now();
     let mut app_started = false;
+    let mut waiting_for_builds = false;
     loop {
         if interrupted.load(Ordering::Relaxed) && !root.join(status::STOP).exists() {
             let _ = fs::write(root.join(status::STOP), "");
@@ -291,6 +292,14 @@ pub fn launch(options: &Options) -> Result<(), String> {
             if app_started || !root.join("manifest.json").exists() {
                 (!app_started && started.elapsed() > wait)
                     .then(|| format!("no manifest within {} s", wait.as_secs()))
+            } else if let Some(builds) = running_builds(&root) {
+                // The app starts only once no large build competes with it.
+                if !waiting_for_builds {
+                    eprintln!("waiting for {builds} build processes to finish");
+                    waiting_for_builds = true;
+                }
+                (started.elapsed() > wait)
+                    .then(|| format!("a build was still running after {} s", wait.as_secs()))
             } else {
                 match start_app(&root, options, build) {
                     Ok(()) => {
@@ -311,15 +320,34 @@ pub fn launch(options: &Options) -> Result<(), String> {
     }
 }
 
+/// The build processes the guard last counted, unless there are none.
+fn running_builds(root: &Path) -> Option<u64> {
+    let status = super::status::fresh(root, host::monotonic_ns(), super::status::STALE).ok();
+    // An unknown count counts as a build.
+    let builds = status
+        .and_then(|status| status["builds"].as_u64())
+        .unwrap_or(1);
+    (builds > 0).then_some(builds)
+}
+
 /// Starts `stress guard` on `root` with the limits given to `launch`.
-fn spawn_guard(root: &Path, options: &Options) -> Result<std::process::Child, String> {
+/// A run with the app has a lower memory floor by default, since starting
+/// the app itself takes memory, often in file cache that frees on demand.
+const APP_MEMORY_FLOOR_MIB: &str = "1536";
+
+fn spawn_guard(root: &Path, options: &Options, app: bool) -> Result<std::process::Child, String> {
     let mut command = Command::new(std::env::current_exe().map_err(|error| error.to_string())?);
     command.args(["stress", "guard", "--root"]).arg(root);
+    if app && options.required("memory-floor-mib").is_err() {
+        command.args(["--memory-floor-mib", APP_MEMORY_FLOOR_MIB]);
+    }
     for name in [
         "run",
         "pty-reserve",
         "memory-floor-mib",
         "swap-growth-mib",
+        "disk-floor-gib",
+        "memory-pressure-max",
         "every-ms",
     ] {
         if let Ok(value) = options.required(name) {
