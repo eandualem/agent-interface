@@ -129,12 +129,13 @@ usage: agent-interface-bench stress run --root DIR [options]
   --sample-ms N (1000)   --run NAME (DIR's name)   --seed N (1)
   DIR must hold a current status from stress guard, which sets the limits
 
-usage: agent-interface-bench stress launch --root DIR --app PATH [options]   (macOS)
+usage: agent-interface-bench stress launch --root DIR [--app PATH] [options]   (macOS)
   creates DIR and supervises the run: starts stress guard on it, waits for
   the run's manifest, starts the app build PATH through a disposable bundle
   with its own identifier (recording its SHA-256 and commit in DIR/app.json),
   and stops every registered tmux server and the app if the guard ends,
-  falls silent or reports a crossed limit
+  falls silent or reports a crossed limit; without --app it supervises
+  the guard alone; the app starts in the background, without focus
   --commit SHA        the commit PATH was built from (found with git otherwise)
   --observe yes       enable an observation build's receipts socket
   --wait-s S          how long to wait for the manifest (900)

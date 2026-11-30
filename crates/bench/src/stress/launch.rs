@@ -199,21 +199,27 @@ pub fn launch(options: &Options) -> Result<(), String> {
     if !root.is_absolute() {
         return Err("--root must be an absolute path".into());
     }
-    let app = PathBuf::from(options.required("app")?)
-        .canonicalize()
-        .map_err(|error| format!("--app: {error}"))?;
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    if app.starts_with("/Applications") || app.starts_with(home.join("Applications")) {
-        return Err("--app must be a build, not an installed app".into());
-    }
-    let (commit, dirty, checkout) =
-        provenance(&app, options.required("commit").ok().map(str::to_owned));
-    let build = Build {
-        sha: sha256(&app)?,
-        app,
-        commit,
-        dirty,
-        checkout,
+    // Without `--app`, it supervises the guard alone and starts no app.
+    let build = match options.required("app") {
+        Err(_) => None,
+        Ok(app) => {
+            let app = PathBuf::from(app)
+                .canonicalize()
+                .map_err(|error| format!("--app: {error}"))?;
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+            if app.starts_with("/Applications") || app.starts_with(home.join("Applications")) {
+                return Err("--app must be a build, not an installed app".into());
+            }
+            let (commit, dirty, checkout) =
+                provenance(&app, options.required("commit").ok().map(str::to_owned));
+            Some(Build {
+                sha: sha256(&app)?,
+                app,
+                commit,
+                dirty,
+                checkout,
+            })
+        }
     };
     let wait = Duration::from_secs_f64(options.get("wait-s", 900.0)?);
     fs::DirBuilder::new()
@@ -270,11 +276,14 @@ pub fn launch(options: &Options) -> Result<(), String> {
             Watch::TearDown(reason) => Some(reason),
         };
         let failure = failure.or_else(|| {
+            let Some(build) = &build else {
+                return None;
+            };
             if app_started || !root.join("manifest.json").exists() {
                 (!app_started && started.elapsed() > wait)
                     .then(|| format!("no manifest within {} s", wait.as_secs()))
             } else {
-                match start_app(&root, options, &build) {
+                match start_app(&root, options, build) {
                     Ok(()) => {
                         app_started = true;
                         None
@@ -392,7 +401,9 @@ fn start_app(root: &Path, options: &Options, build: &Build) -> Result<(), String
 
     let launched = host::monotonic_ns();
     let status = Command::new("/usr/bin/open")
-        .args(["-n", "-F"])
+        // In the background, so the app never takes focus from a person
+        // working on the machine.
+        .args(["-g", "-n", "-F"])
         .arg(&bundle)
         .status()
         .map_err(|error| format!("cannot run open: {error}"))?;

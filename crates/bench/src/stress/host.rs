@@ -26,6 +26,8 @@ pub struct Host {
     /// speculative pages.
     pub free_memory_bytes: Option<u64>,
     pub swap_used_bytes: Option<u64>,
+    /// The 1-, 5- and 15-minute load averages.
+    pub load_average: Option<[f64; 3]>,
 }
 
 impl Host {
@@ -77,7 +79,15 @@ pub fn host() -> Host {
         available_memory_bytes: platform::memory().map(|(available, _)| available),
         free_memory_bytes: platform::memory().map(|(_, free)| free),
         swap_used_bytes: platform::swap_used(),
+        load_average: load_average(),
     }
+}
+
+fn load_average() -> Option<[f64; 3]> {
+    let mut load = [0.0; 3];
+    // SAFETY: `load` has room for the three values requested.
+    let read = unsafe { libc::getloadavg(load.as_mut_ptr(), 3) };
+    (read == 3).then_some(load)
 }
 
 /// Reads process `pid`'s resource use now; `None` once it has gone.
@@ -367,6 +377,10 @@ mod tests {
         assert!(host.pty_nodes >= host.ptys_used);
         assert!(host.available_memory_bytes.is_some_and(|bytes| bytes > 0));
         assert!(host.swap_used_bytes.is_some());
+        assert!(
+            host.load_average
+                .is_some_and(|load| load.iter().all(|value| *value >= 0.0))
+        );
         let me = process(std::process::id()).unwrap();
         assert!(me.rss_bytes.is_some_and(|bytes| bytes > 0));
         assert!(me.threads.is_some_and(|threads| threads >= 1));

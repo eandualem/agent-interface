@@ -249,7 +249,9 @@ same order. When the run stops, `stop.json` says why.
 ### Isolation
 
 `stress launch` refuses an installed app. It starts the build through Launch
-Services from a disposable bundle with its own bundle identifier. The bundle
+Services from a disposable bundle with its own bundle identifier, in the
+background so it does not take focus. Without `--app`, it supervises the
+guard alone, for a run of tmux load with no app. The bundle
 runs the build with only the fixture's environment variables: a private home
 (`HOME` and `CFFIXED_USER_HOME`), private XDG directories, temporary folder
 and `TMUX_TMPDIR`, the fixture's `backbone` command, settings with logging off

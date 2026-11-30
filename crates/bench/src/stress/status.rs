@@ -83,6 +83,7 @@ fn status(
         "swap_used_bytes": host.swap_used_bytes,
         "swap_baseline_bytes": guards.swap_baseline,
         "swap_growth_bytes": guards.swap_growth,
+        "load_average": host.load_average,
         "servers": servers,
     })
 }
@@ -361,6 +362,7 @@ mod tests {
             available_memory_bytes: Some(8 << 30),
             free_memory_bytes: Some(1 << 30),
             swap_used_bytes: Some(1 << 30),
+            load_average: Some([1.0, 2.0, 3.0]),
         }
     }
 
