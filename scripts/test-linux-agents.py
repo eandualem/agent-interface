@@ -136,7 +136,7 @@ with tempfile.TemporaryDirectory(prefix="agents-smoke-", dir="/tmp") as director
     # profile, whose private socket below answers the reads.
     profile = root / "backbone/profiles" / PROFILE
     profile.mkdir(mode=0o700, parents=True)
-    served = dict(protocol_version=1, profile_id=PROFILE,
+    served = dict(protocol_version=2, profile_id=PROFILE,
                   instance_id="0190c3a2c1107a3b8c9d0e1f2a3b4c5d", machine=dict(id=HERE))
     entry = dict(served, state="serving", display_name="Work", home=True,
                  socket=str(profile / "api.sock"), tmux_socket=str(root / "tmux/profile.sock"),

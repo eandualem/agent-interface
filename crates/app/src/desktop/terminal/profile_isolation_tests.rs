@@ -83,7 +83,7 @@ fn equal_terminal_ids_keep_streams_and_input_isolated_when_one_profile_stops() {
         .unwrap()
     );
     let make_target = |label: &str, own_socket: PathBuf, foreign_socket: PathBuf| {
-        let identity = json!({"protocol_version":1,"profile_id":format!("profile-{label}"),
+        let identity = json!({"protocol_version":2,"profile_id":format!("profile-{label}"),
             "instance_id":format!("instance-{label}"), "machine":{"id":format!("machine-{label}")}});
         let (directory, connection, server) = provider_with_tmux(
             label,
@@ -234,7 +234,7 @@ fn bound_shell_attaches_to_the_provider_session_and_never_creates_one() {
             },
         )
     };
-    let identity = json!({"protocol_version":1,"profile_id":"profile-a",
+    let identity = json!({"protocol_version":2,"profile_id":"profile-a",
         "instance_id":"instance-a","machine":{"id":"machine-a"}});
     let shell = json!({"schema_version":1,"profile_id":"profile-a",
         "instance_id":"instance-a",
@@ -288,7 +288,7 @@ fn a_run_view_on_its_profile_server_is_shown_read_only() {
         .unwrap()
         .trim()
         .into();
-    let identity = json!({"protocol_version":1,"profile_id":"profile-a",
+    let identity = json!({"protocol_version":2,"profile_id":"profile-a",
         "instance_id":"instance-a","machine":{"id":"machine-a"}});
     let (_directory, connection, provider) = provider_with_tmux(
         "a",

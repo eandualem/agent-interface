@@ -141,8 +141,9 @@ fn add_skill(connection: &Connection, path: &Path) -> Result<String, String> {
 fn add_document(connection: &Connection, path: &Path) -> Result<String, String> {
     let title = title(path)?;
     let html = html(path)?;
+    let request_id = uuid::Uuid::now_v7().simple().to_string();
     connection
-        .add_document(&title, &html)
+        .add_document(&title, &html, &request_id)
         .map_err(refusal)
         .map(|_| format!("Added {title}."))
 }

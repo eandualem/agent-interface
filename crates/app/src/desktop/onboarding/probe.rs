@@ -475,7 +475,7 @@ mod tests {
             Some("Its folder is not readable.")
         );
         // With a profile served, no failed one explains setup.
-        let served = serde_json::json!({"state": "serving", "protocol_version": 1,
+        let served = serde_json::json!({"state": "serving", "protocol_version": 2,
             "profile_id": "0a1b2c3d4e61", "display_name": "Work",
             "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d", "machine": {"id": "5f2c9e0d1b7a4e38"},
             "socket": root.join("api.sock"), "tmux_socket": root.join("tmux.sock"),
@@ -491,7 +491,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let root = root.path().canonicalize().unwrap();
         let entry = |id: &str| {
-            serde_json::json!({"state": "serving", "protocol_version": 1, "profile_id": id,
+            serde_json::json!({"state": "serving", "protocol_version": 2, "profile_id": id,
                 "display_name": id, "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
                 "machine": {"id": "5f2c9e0d1b7a4e38"}, "socket": root.join(format!("{id}.sock")),
                 "tmux_socket": root.join("tmux.sock"), "credential_reference": {"type": "socket"}})

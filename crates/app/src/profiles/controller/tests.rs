@@ -54,7 +54,7 @@ if [ -f "$ROOT/exit" ]; then exit "$(/bin/cat "$ROOT/exit")"; fi
         fs::write(
             self.root.path().join("reply"),
             serde_json::to_vec(&serde_json::json!({
-                "state": "serving", "protocol_version": 1, "profile_id": "0a1b2c3d4e5f",
+                "state": "serving", "protocol_version": 2, "profile_id": "0a1b2c3d4e5f",
                 "display_name": "Example", "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
                 "machine": {"id": "5f2c9e0d1b7a4e38"}, "socket": "/run/profile/api.sock",
                 "tmux_socket": "/run/profile/tmux.sock", "credential_reference": {"type": "socket"}

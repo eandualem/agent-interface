@@ -84,7 +84,9 @@ fn private_http_fixture_checks_lost_reply_retry_and_stale_drafts() {
         assert!(headers.starts_with(&format!("POST /api/sheets/{}/feedback HTTP/1.1", id(1))));
         let value: serde_json::Value = serde_json::from_slice(&original).unwrap();
         assert!(value["author"].is_null());
-        assert_eq!(value["request_id"], json!(id(7)));
+        assert_eq!(value.get("request_id"), None);
+        let header = format!("x-backbone-request-id: {}", id(7));
+        assert!(headers.to_ascii_lowercase().contains(&header));
         drop(first); // Commit may have happened; deliberately lose the reply.
         let (mut retry, _) = listener.accept().unwrap();
         let (_, retried) = request(&mut retry);

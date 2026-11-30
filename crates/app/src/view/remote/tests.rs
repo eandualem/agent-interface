@@ -72,7 +72,7 @@ fn fixture(
     let socket = dir.path().join("api.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
-    let info = json!({"state":"serving","protocol_version":1,"profile_id":"fixture-profile","display_name":"Fixture","instance_id":"instance-a","machine":{"id":"local","name":"Mac"},"home":true,"socket":socket,"tmux_socket":dir.path().join("unused.sock"),"credential_reference":{"type":"socket"}});
+    let info = json!({"state":"serving","protocol_version":2,"profile_id":"fixture-profile","display_name":"Fixture","instance_id":"instance-a","machine":{"id":"local","name":"Mac"},"home":true,"socket":socket,"tmux_socket":dir.path().join("unused.sock"),"credential_reference":{"type":"socket"}});
     let profile = Profile::parse(&serde_json::to_vec(&info).unwrap()).unwrap();
     let server = thread::spawn(move || {
         let version = agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string();

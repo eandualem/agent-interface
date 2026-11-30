@@ -12,10 +12,10 @@ pub(super) fn connection(
     thread::JoinHandle<()>,
 ) {
     let (directory, listener, socket) = crate::transport::tests::local_listener();
-    let identity = json!({"protocol_version":1,"profile_id":label,
+    let identity = json!({"protocol_version":2,"profile_id":label,
         "instance_id":"instance","machine":{"id":"machine"}});
     let profile = Profile::parse(
-        &serde_json::to_vec(&json!({"state":"serving","protocol_version":1,
+        &serde_json::to_vec(&json!({"state":"serving","protocol_version":2,
         "profile_id":label,"display_name":label,"instance_id":"instance",
         "machine":{"id":"machine"},"socket":&socket,
         "tmux_socket":directory.path().join("tmux.sock"),

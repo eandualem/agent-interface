@@ -463,7 +463,7 @@ pub(in crate::desktop::profile_management) fn served_socket(
     let listener = UnixListener::bind(&path).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     let entry = serde_json::json!({
-        "state": "serving", "protocol_version": 1, "backbone_version": "0.1.0",
+        "state": "serving", "protocol_version": 2, "backbone_version": "0.1.0",
         "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
         "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"}, "home": true,
@@ -540,7 +540,7 @@ pub(in crate::desktop::profile_management) fn served_socket(
 /// The profile handshake's answer, for the socket above.
 pub(in crate::desktop::profile_management) fn served_identity() -> serde_json::Value {
     serde_json::json!({
-        "protocol_version": 1, "backbone_version": "0.1.0",
+        "protocol_version": 2, "backbone_version": "0.1.0",
         "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
         "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"}, "home": true

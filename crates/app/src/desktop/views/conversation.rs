@@ -1109,6 +1109,12 @@ impl Conversation {
                         Delivery::Unconfirmed(message)
                     }
                     stored::Outcome::Refused { message, .. } => Delivery::NotSent(message),
+                    // Nothing was stored under this ID, so sending again takes a new one.
+                    stored::Outcome::Conflict => {
+                        conversation.messages[index].request_id =
+                            uuid::Uuid::now_v7().simple().to_string();
+                        Delivery::NotSent("Backbone did not take it. Nothing was sent.".into())
+                    }
                     stored::Outcome::AlreadyPending | stored::Outcome::Unknown => {
                         Delivery::Unconfirmed("Backbone did not confirm it.".into())
                     }
@@ -1148,6 +1154,9 @@ impl Conversation {
                         Redelivery::Queued(std::time::Instant::now())
                     }
                     stored::Outcome::Refused { message, .. } => Redelivery::Note(message),
+                    stored::Outcome::Conflict => {
+                        Redelivery::Note("Backbone did not take the retry. Try again.".into())
+                    }
                     stored::Outcome::Unknown => {
                         Redelivery::Note("Backbone did not confirm the retry.".into())
                     }

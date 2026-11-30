@@ -751,7 +751,7 @@ fn handshake_rejects_another_profile_machine_or_run_and_an_unsupported_service()
             wrong("instance_id", json!("0190c3a2c1107a3b8c9d0e1f2a3b4c5e")),
             (404, json!({})),
             (409, required),
-            wrong("protocol_version", json!(2)),
+            wrong("protocol_version", json!(3)),
         ],
     );
     assert_eq!(profile.connect().err(), Some(Error::BindingMismatch));
@@ -782,15 +782,27 @@ fn adding_a_document_keeps_the_services_reason() {
     );
     let connection = profile.connect().unwrap();
     assert_eq!(
-        connection.add_document("Overview", "<h1>Overview</h1>"),
+        connection.add_document(
+            "Overview",
+            "<h1>Overview</h1>",
+            "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71"
+        ),
         Ok(7)
     );
     assert_eq!(
-        connection.add_document("Overview", "<h1>Overview</h1>"),
+        connection.add_document(
+            "Overview",
+            "<h1>Overview</h1>",
+            "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71"
+        ),
         Err(AddError::Refused("HTML exceeds the limit".into()))
     );
     assert_eq!(
-        connection.add_document("Overview", "<h1>Overview</h1>"),
+        connection.add_document(
+            "Overview",
+            "<h1>Overview</h1>",
+            "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71"
+        ),
         Err(AddError::Connection(Error::Refused(403)))
     );
     let requests = server.join().unwrap();
@@ -809,14 +821,16 @@ fn adding_a_document_keeps_the_services_reason() {
         )
     );
     assert_eq!(document["supersedes_id"], Value::Null);
-    let retried = body(&requests[2]);
-    assert_eq!(document["request_id"], retried["request_id"]);
-    assert_eq!(document["request_id"].as_str().unwrap().len(), 68);
+    // The request ID travels in its header, never in the body.
+    assert_eq!(document.get("request_id"), None);
+    assert!(
+        requests[1].contains("\r\nx-backbone-request-id: 019a8f3e7c2b7d4e9a1f2b3c4d5e6f71\r\n")
+    );
 }
 
 fn served_entry(socket: &str) -> Value {
     json!({
-        "state": "serving", "protocol_version": 1, "backbone_version": "0.1.0",
+        "state": "serving", "protocol_version": 2, "backbone_version": "0.1.0",
         "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
         "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"}, "home": true,

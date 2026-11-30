@@ -12,11 +12,11 @@ use std::{
 };
 
 fn identity(label: &str) -> Value {
-    json!({"protocol_version":1,"profile_id":format!("profile-{label}"),
+    json!({"protocol_version":2,"profile_id":format!("profile-{label}"),
         "instance_id":format!("instance-{label}"),"machine":{"id":format!("machine-{label}")}})
 }
 fn client(directory: &Path, label: &str, connection: &Connection) -> Client {
-    let record = json!({"state":"serving","protocol_version":1,
+    let record = json!({"state":"serving","protocol_version":2,
         "profile_id":connection.identity().profile_id,"display_name":"same label",
         "instance_id":format!("instance-{label}"),"machine":{"id":connection.identity().installation_id},
         "socket":directory.join("api.sock"),"tmux_socket":connection.tmux_socket(),
