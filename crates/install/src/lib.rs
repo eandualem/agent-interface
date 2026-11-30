@@ -1593,7 +1593,9 @@ mod tests {
         // The earlier Backbone kept its data in this folder.
         fs::create_dir_all(share).unwrap();
         fs::write(share.join("backbone.db"), b"data").unwrap();
-        fs::write(share.join("LICENSE"), b"old").unwrap();
+        for name in TEXTS {
+            fs::write(share.join(name), b"old").unwrap();
+        }
         fixture.installed("0.2.0");
         fixture.assert_texts();
         fixture.installed("0.3.0");

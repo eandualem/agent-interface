@@ -1448,12 +1448,12 @@ its manifest changed.
 
 Every archive holds `LICENSE` and `THIRD-PARTY-NOTICES` at its top level, and
 `install` refuses one without both. Before it writes the marker, `install`
-puts each text in `${XDG_DATA_HOME:-~/.local/share}/agent-backbone`, readable
-by all, by a rename over the earlier copy from a temporary file in that folder.
-It writes nothing else there and removes nothing from it: the earlier Python
-Backbone kept its data in the same folder. The texts are never written inside
-the program's folder or the bundle, whose signature would then no longer
-hold.
+puts each text in `agent-backbone` under `XDG_DATA_HOME` when that is an
+absolute path, else under `~/.local/share`, readable by all, by a rename over
+the earlier copy from a temporary file in that folder. It writes nothing else
+there and removes nothing from it: the earlier Python Backbone kept its data
+in the same folder. The texts are never written inside the program's folder or
+the bundle, whose signature would then no longer hold.
 
 On Linux the archive holds exactly `backbone` and the two texts, as regular
 files. `install` unpacks `backbone` and renames it over `~/.local/bin/backbone`
