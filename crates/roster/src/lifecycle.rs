@@ -134,11 +134,11 @@ pub(crate) fn stop_response(name: &str, reply: Result<(u16, Vec<u8>), ()>) -> Ac
                 return ActionOutcome::Refused(reason);
             }
             ActionOutcome::Refused(match status {
-                401 | 403 => "Backbone refused access to stop this agent.".into(),
+                401 | 403 => "Agent Backbone refused access to stop this agent.".into(),
                 404 => format!("{name} is not registered or not running."),
                 409 => "This agent's registration changed. Refresh and try again.".into(),
                 503 => "The agent's machine could not be reached.".into(),
-                _ => format!("Backbone could not stop {name} ({status})."),
+                _ => format!("Agent Backbone could not stop {name} ({status})."),
             })
         }
         Ok(_) | Err(()) => ActionOutcome::Unknown,
@@ -157,12 +157,12 @@ pub(crate) fn restart_response(name: &str, reply: Result<(u16, Vec<u8>), ()>) ->
                 return ActionOutcome::Refused(reason);
             }
             ActionOutcome::Refused(match status {
-                401 | 403 => "Backbone refused access to restart this agent.".into(),
+                401 | 403 => "Agent Backbone refused access to restart this agent.".into(),
                 404 => format!("{name} is not a registered agent."),
                 409 => format!("{name} already has a restart in progress."),
-                422 => "Backbone refused the restart request.".into(),
+                422 => "Agent Backbone refused the restart request.".into(),
                 503 => "The agent's machine could not be reached.".into(),
-                _ => format!("Backbone could not restart {name} ({status})."),
+                _ => format!("Agent Backbone could not restart {name} ({status})."),
             })
         }
         Ok(_) | Err(()) => ActionOutcome::Unknown,
@@ -177,16 +177,18 @@ pub(crate) fn start_outcome(
 ) -> Outcome {
     let refused = |message: &str| Outcome::Refused(message.into());
     // Backbone reports a missing saved conversation like any other refusal.
-    let not_resumed = "Backbone could not resume this agent. If it has no saved conversation, \
+    let not_resumed = "Agent Backbone could not resume this agent. If it has no saved conversation, \
         Start new opens a new one; otherwise check its saved folder, runtime and model.";
     let reply = match reply {
         Ok(reply) => reply,
-        Err(Some(401 | 403)) => return refused("Backbone refused access to start this agent."),
+        Err(Some(401 | 403)) => {
+            return refused("Agent Backbone refused access to start this agent.");
+        }
         Err(Some(400 | 404 | 409 | 422)) => {
             return refused(if resume {
                 not_resumed
             } else {
-                "Backbone refused the launch. Check the agent's saved folder, runtime and model."
+                "Agent Backbone refused the launch. Check the agent's saved folder, runtime and model."
             });
         }
         Err(Some(503)) => return refused("The agent's machine could not be reached."),
@@ -213,7 +215,7 @@ pub(crate) fn start_outcome(
         return refused(if resume {
             not_resumed
         } else {
-            "The agent could not start. Check its saved configuration in Backbone."
+            "The agent could not start. Check its saved configuration in Agent Backbone."
         });
     }
     if reply.already_existed {

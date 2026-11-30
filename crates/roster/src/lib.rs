@@ -38,7 +38,7 @@ pub(crate) fn is_uuid(value: &str) -> bool {
         _ => false,
     }
 }
-const UNAVAILABLE: &str = "Backbone unavailable; states stale";
+const UNAVAILABLE: &str = "Agent Backbone unavailable; states stale";
 
 /// Presentation metadata from the same observation as an agent's state.
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]

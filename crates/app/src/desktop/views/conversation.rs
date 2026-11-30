@@ -1113,10 +1113,12 @@ impl Conversation {
                     stored::Outcome::Conflict => {
                         conversation.messages[index].request_id =
                             uuid::Uuid::now_v7().simple().to_string();
-                        Delivery::NotSent("Backbone did not take it. Nothing was sent.".into())
+                        Delivery::NotSent(
+                            "Agent Backbone did not take it. Nothing was sent.".into(),
+                        )
                     }
                     stored::Outcome::AlreadyPending | stored::Outcome::Unknown => {
-                        Delivery::Unconfirmed("Backbone did not confirm it.".into())
+                        Delivery::Unconfirmed("Agent Backbone did not confirm it.".into())
                     }
                 };
                 conversation.redraw(cx);
@@ -1155,10 +1157,10 @@ impl Conversation {
                     }
                     stored::Outcome::Refused { message, .. } => Redelivery::Note(message),
                     stored::Outcome::Conflict => {
-                        Redelivery::Note("Backbone did not take the retry. Try again.".into())
+                        Redelivery::Note("Agent Backbone did not take the retry. Try again.".into())
                     }
                     stored::Outcome::Unknown => {
-                        Redelivery::Note("Backbone did not confirm the retry.".into())
+                        Redelivery::Note("Agent Backbone did not confirm the retry.".into())
                     }
                 };
                 if let Some(stored) = conversation.stored.as_mut() {
@@ -1305,7 +1307,7 @@ impl Conversation {
                     _ => "plan conversation",
                 };
                 self.messages[index].delivery = Delivery::NotSent(format!(
-                    "Backbone could not open this {what}. Nothing was sent."
+                    "Agent Backbone could not open this {what}. Nothing was sent."
                 ));
                 self.redraw(cx);
             }
@@ -1870,7 +1872,7 @@ impl Conversation {
                     } else {
                         let who = match &entry.author {
                             Author::Agent { name, .. } => name.as_str(),
-                            _ => "Backbone",
+                            _ => "Agent Backbone",
                         };
                         let meta = self
                             .actions(&group, time, text, false, latest == Some(at), cx)
@@ -2379,7 +2381,7 @@ fn waiting_send(supported: Option<bool>, failure: Option<stored::Error>) -> Wait
         (Some(true), _) => Waiting::Post,
         (Some(false), _) => Waiting::Route,
         (None, Some(error)) => Waiting::NotSent(format!("{} Nothing was sent.", error.message())),
-        (None, None) => Waiting::NotSent("Backbone did not answer. Nothing was sent.".into()),
+        (None, None) => Waiting::NotSent("Agent Backbone did not answer. Nothing was sent.".into()),
     }
 }
 

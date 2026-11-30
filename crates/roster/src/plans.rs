@@ -135,12 +135,12 @@ impl Error {
     /// Safe, fixed text for the person.
     pub fn message(self) -> &'static str {
         match self {
-            Self::Unavailable => "Backbone could not provide current plans.",
-            Self::Unreadable => "Backbone returned an unreadable plans response.",
+            Self::Unavailable => "Agent Backbone could not provide current plans.",
+            Self::Unreadable => "Agent Backbone returned an unreadable plans response.",
             Self::Connection(
                 crate::profiles::Error::BindingRequired | crate::profiles::Error::BindingMismatch,
-            ) => "The original Backbone profile binding was refused.",
-            Self::Connection(_) => "The original Backbone profile is unavailable.",
+            ) => "The original Agent Backbone profile binding was refused.",
+            Self::Connection(_) => "The original Agent Backbone profile is unavailable.",
         }
     }
 }

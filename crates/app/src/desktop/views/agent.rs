@@ -319,7 +319,7 @@ pub(super) fn skills_section<V: 'static>(
     column = column.child(ui::group_title(
         "Plugin skills",
         format!(
-            "Loaded by {} itself; Backbone does not list them.",
+            "Loaded by {} itself; Agent Backbone does not list them.",
             agent.runtime
         ),
     ));
@@ -359,7 +359,7 @@ pub(super) fn policies_section<V: 'static>(
     ));
     if !brief.enabled {
         column = column.child(ui::group_note(
-            "Backbone does not inject a brief into this agent.",
+            "Agent Backbone does not inject a brief into this agent.",
         ));
     }
     let mut card: Option<(Div, bool)> = None;
@@ -1005,11 +1005,9 @@ pub(super) fn connections(agent: &Agent) -> AnyElement {
         .py(px(t.space.s14))
         .gap(px(t.space.s16))
         .child(
-            div()
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .child(ui::view_heading("MCP SERVERS", "not served by Backbone yet").px(px(0.0))),
+            div().flex_shrink_0().flex().flex_col().child(
+                ui::view_heading("MCP SERVERS", "not served by Agent Backbone yet").px(px(0.0)),
+            ),
         )
         .child(
             div()

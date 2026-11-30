@@ -705,7 +705,7 @@ impl ViewPane {
             ViewKind::Tags => Request::Tags,
             ViewKind::Reports => reports_request(&self.reports),
             ViewKind::Connections => unreachable!("connections do not use the team content source"),
-            ViewKind::Artifacts => unreachable!("artifacts have no Backbone source"),
+            ViewKind::Artifacts => unreachable!("artifacts have no Agent Backbone source"),
             ViewKind::Access => unreachable!("access reads through its own pane"),
             // A profile's agent card reads through its own connection.
             ViewKind::Agent => unreachable!("agent cards have no view source"),
@@ -1853,7 +1853,7 @@ fn wake_after(now: f64, rolls: f64) -> f64 {
 
 /// A view's read that could not be made, unlike a refusal, which keeps
 /// [`views::UNAVAILABLE`].
-const NOT_ANSWERING: &str = "Backbone is not answering.";
+const NOT_ANSWERING: &str = "Agent Backbone is not answering.";
 
 /// What a view says over the last data it read when a newer read failed.
 fn stale_banner(error: &str, read_at: Option<std::time::Instant>) -> String {
@@ -1902,11 +1902,11 @@ mod tests {
         let read = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(400));
         assert_eq!(
             stale_banner(NOT_ANSWERING, read),
-            "Backbone is not answering · last read 6m ago"
+            "Agent Backbone is not answering · last read 6m ago"
         );
         assert_eq!(
             stale_banner(views::UNAVAILABLE, read),
-            "Backbone could not provide this view. Showing the last data read."
+            "Agent Backbone could not provide this view. Showing the last data read."
         );
     }
 

@@ -1762,7 +1762,7 @@ impl Render for LiveTerminal {
                         }),
                 )
                 .when(!remote && launching, |el| {
-                    el.child(line("Asking Backbone…".into(), c.muted))
+                    el.child(line("Asking Agent Backbone…".into(), c.muted))
                 })
                 .when_some(
                     self.launch_result.as_ref().filter(|_| !remote),

@@ -115,7 +115,7 @@ built-in settings that a theme file cannot override.
 | `focus`, `focus_halo` | Focused pane border and focus rings; glow around the focused pane |
 | `attention`, `attention_text`, `on_attention`, `attention_soft` | Needs you, destructive actions, errors |
 | `ok` | Saved light, connected |
-| `info`, `violet`, `green` | Inbound events and cache reads; cache writes; output tokens (Backbone views) |
+| `info`, `violet`, `green` | Inbound events and cache reads; cache writes; output tokens (Agent Backbone views) |
 | `shadow` | Popover shadow |
 | `mark_from`, `mark_to`, `mark_edge`, `mark_glyph`, `mark_eye`, `mark_glow` | The app mark in the opening scene: its tile's gradient and hairline, the closed eye and mouth, the open eyes and the cursor eye's glow. The same in both themes, like the icon |
 | `pane_dim` | Opacity of unfocused panes' content |

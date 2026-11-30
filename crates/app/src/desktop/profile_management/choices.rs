@@ -1730,7 +1730,7 @@ impl Form {
             }
             Some(Elsewhere::NotListed(None)) if elsewhere.is_some() => note(
                 format!(
-                    "Backbone doesn't list {there}'s tools yet, so it starts in \
+                    "Agent Backbone doesn't list {there}'s tools yet, so it starts in \
                 the profile's default tool."
                 )
                 .into(),

@@ -1012,7 +1012,7 @@ fn settle(model: &mut model::Model, result: Result<Applied, Failure>) -> Option<
 /// What the pane says when a read fails, over the records still drawn.
 fn failure(error: Error) -> String {
     match error {
-        Error::Unavailable => "Backbone is not answering. Showing the last data read.".into(),
+        Error::Unavailable => "Agent Backbone is not answering. Showing the last data read.".into(),
         _ => format!(
             "{} Showing the last data read.",
             agent_interface_roster::views::UNAVAILABLE

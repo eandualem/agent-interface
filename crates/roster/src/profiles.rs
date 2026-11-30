@@ -68,9 +68,9 @@ pub enum Error {
 }
 
 /// The lowest Agent Backbone version this app works with, compared with the
-/// `version` the service reports from `GET /health`. Raised when the app
-/// first needs a newer Backbone.
-pub const MINIMUM_BACKBONE: semver::Version = semver::Version::new(0, 1, 0);
+/// `version` the service reports from `GET /health`: 0.2.0, the first
+/// release that speaks protocol 2.
+pub const MINIMUM_BACKBONE: semver::Version = semver::Version::new(0, 2, 0);
 
 /// A version a service reported, kept as its text so [`Error`] stays `Copy`.
 #[derive(Clone, Copy, PartialEq, Eq)]

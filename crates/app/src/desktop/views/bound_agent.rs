@@ -442,7 +442,7 @@ impl Card {
         if self.removal == Removal::Confirming {
             body = body
                 .child(ui::group_note(format!(
-                    "Remove {}? Its session stops and it leaves this profile. Your project folder and files stay. Backbone removes only the skill links it added.",
+                    "Remove {}? Its session stops and it leaves this profile. Your project folder and files stay. Agent Backbone removes only the skill links it added.",
                     self.name
                 )))
                 .child(
@@ -458,7 +458,7 @@ impl Card {
                 );
         }
         if self.removal == Removal::Done {
-            let done = "This agent was removed from the profile. Your project folder and files stay. Backbone removed only the skill links it added.";
+            let done = "This agent was removed from the profile. Your project folder and files stay. Agent Backbone removed only the skill links it added.";
             body = body.child(ui::text(div().text_color(c.muted), &t.text.row).child(done));
         } else if let Some(message) = self.error {
             body = body.child(ui::text(div().text_color(c.muted), &t.text.row).child(message));

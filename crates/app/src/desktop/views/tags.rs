@@ -48,7 +48,7 @@ fn cards(library: &TagLibrary, cx: &mut Context<ViewPane>) -> AnyElement {
             .text_color(c.muted),
         &t.text.status,
     )
-    .child("Tags are how a team is organised in Backbone. An agent tagged")
+    .child("Tags are how a team is organised in Agent Backbone. An agent tagged")
     .child(code("coder rust"))
     .child("gets everything tagged")
     .child(div().flex().child(code("all")).child(","))
