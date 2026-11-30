@@ -770,6 +770,7 @@ if '--write-out' in args:
         self.command("sudo", f'echo "sudo $*" >> {shlex.quote(str(log))}; [ "$1" = -v ] && exit 0; exec "$@"')
         self.command("runuser", 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"')
         self.command("apt-get", f'echo "apt-get $*" >> {shlex.quote(str(log))}')
+        self.command("apt-cache", "echo 'postgresql:'; echo '  Candidate: 18+290ubuntu1'")
         self.command("systemctl", f'echo "systemctl $*" >> {shlex.quote(str(log))}; exec '
                      f'{shlex.quote(sys.executable)} -c "import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])" '
                      f'{shlex.quote(str(socket_path))}')
@@ -787,6 +788,20 @@ if '--write-out' in args:
             "apt-get -o DPkg::Lock::Timeout=300 install -y postgresql", "sudo systemctl enable --now postgresql",
             "systemctl enable --now postgresql",
             "createuser -w -h " + str(self.postgresql) + " -p 5432 --createdb -- " + user])
+        self.assertEqual(self.backbone_version(), "backbone 0.2.0")
+
+    def test_postgresql_older_than_16_is_not_installed(self):
+        self.backbone_releases()
+        self.publish_backbone("0.2.0")
+        (self.postgresql / ".s.PGSQL.5432").unlink()
+        log = self.root / "commands"
+        self.command("sudo", f'echo "sudo $*" >> {shlex.quote(str(log))}; [ "$1" = -v ] && exit 0; exec "$@"')
+        self.command("apt-get", "exit 0")
+        self.command("apt-cache", "echo 'postgresql:'; echo '  Candidate: 14+238'")
+        result = self.install(None)
+        self.assert_app_installed(result)
+        self.assertIn("Agent Backbone needs PostgreSQL 16 or later running", result.stderr)
+        self.assertNotIn("install -y postgresql", log.read_text())
         self.assertEqual(self.backbone_version(), "backbone 0.2.0")
 
     def test_postgresql_set_by_hand_is_left_alone(self):

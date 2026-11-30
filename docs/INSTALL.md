@@ -233,8 +233,10 @@ with `apt-get`, `dnf` or `zypper`, starts it at boot with
 `systemctl enable --now postgresql`, and gives your user a role that can
 create databases, asking for a password through sudo. This needs systemd,
 which Ubuntu under WSL turns on by default. The installer leaves PostgreSQL
-alone when `PGHOST` or `PGPORT` is set. If PostgreSQL can't be set up, or
-on macOS none is running, the installer says so and finishes; set PostgreSQL up yourself,
+alone when `PGHOST` or `PGPORT` is set, and installs only a distribution
+package of PostgreSQL 16 or later: Ubuntu 24.04, Debian 13, Fedora 40 or
+newer. If PostgreSQL can't be set up, or on macOS it isn't usable, the
+installer says so and finishes; set PostgreSQL up yourself,
 then run the installer again. On Ubuntu that is:
 
 ```sh

@@ -497,21 +497,24 @@ prepare_postgresql() {
         return 0
     fi
     if ! postgresql_ready; then
+        # Install only a package that brings PostgreSQL 16 or later.
         if command -v apt-get >/dev/null 2>&1; then
-            # The package lists' lock has no timeout of its own.
-            postgresql_tries=0
-            until run_step 'Refreshing package information' sudo apt-get -o DPkg::Lock::Timeout=300 update; do
-                postgresql_tries=$((postgresql_tries + 1))
-                [ "$postgresql_tries" -lt 6 ] || break
-                sleep 10
-            done &&
+            # Another update may hold the package lists for a moment.
+            run_step 'Refreshing package information' sudo apt-get -o DPkg::Lock::Timeout=300 update ||
+                { sleep 10; run_step 'Refreshing package information' sudo apt-get -o DPkg::Lock::Timeout=300 update; } || :
+            postgresql_candidate=$(apt-cache policy postgresql 2>/dev/null | sed -n 's/^ *Candidate: *\([0-9]*\).*/\1/p')
+            [ "${postgresql_candidate:-0}" -ge 16 ] &&
                 run_step 'Installing PostgreSQL' sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y postgresql
         elif command -v dnf >/dev/null 2>&1; then
-            run_step 'Installing PostgreSQL' sudo dnf install -y postgresql-server &&
+            postgresql_candidate=$(dnf -q repoquery --latest-limit 1 --qf '%{version}\n' postgresql-server 2>/dev/null | sed -n '1s/^\([0-9]*\).*/\1/p')
+            [ "${postgresql_candidate:-0}" -ge 16 ] &&
+                run_step 'Installing PostgreSQL' sudo dnf install -y postgresql-server &&
                 { sudo test -e /var/lib/pgsql/data/PG_VERSION ||
                     run_step 'Creating the PostgreSQL database' sudo postgresql-setup --initdb; }
         elif command -v zypper >/dev/null 2>&1; then
-            run_step 'Installing PostgreSQL' sudo zypper --non-interactive install postgresql-server
+            postgresql_candidate=$(zypper --non-interactive info postgresql-server 2>/dev/null | sed -n 's/^Version *: *\([0-9]*\).*/\1/p' | head -n 1)
+            [ "${postgresql_candidate:-0}" -ge 16 ] &&
+                run_step 'Installing PostgreSQL' sudo env ZYPP_LOCK_TIMEOUT=300 zypper --non-interactive install postgresql-server
         else
             false
         fi || { printf '%s\n' "$postgresql_help" >&2; return 0; }
@@ -606,7 +609,8 @@ install_backbone() {
         printf 'Agent Backbone %s could not be downloaded.\n%s\n' "$version" "$retry" >&2
         return 0
     fi
-    prepare_postgresql || :
+    # Agent Backbone releases after 0.2.0 bring their own PostgreSQL.
+    [ "$version" != 0.2.0 ] || prepare_postgresql || :
     if version=$("$app" backbone-install install --target "$target" "$manifest" "$manifest.minisig" "$backbone/$name"); then
         printf 'Installed Agent Backbone %s in %s\n' "$version" "$placed"
     else
