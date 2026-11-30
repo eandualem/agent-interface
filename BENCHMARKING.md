@@ -86,7 +86,10 @@ configuration for comparison.
 ## Stress-test load
 
 The stress test loads the app with agent-style terminal output and large
-Documents. The harness generates both.
+Documents. The harness generates both. Like every command in this guide that
+touches tmux, the stress test runs only on the fixture's own private server:
+each tmux command names its socket with `-S` or `-L`, under a private
+`TMUX_TMPDIR` that already exists, with `TMUX` unset.
 
 `agent-output` runs inside a pane and writes what a full-screen agent
 interface writes. It draws on the alternate screen, redrawing the whole screen
@@ -104,6 +107,7 @@ the same bytes in the same order; only its timing varies.
 
 | Option | Meaning |
 | --- | --- |
+| `--activity NAME` | What it writes: `agent` (the default, described above), or one of the activities below |
 | `--rate realistic` | 30 frames a second, text at a few hundred characters a second, bursts of 5 to 80 lines (the default) |
 | `--rate accelerated` | 120 frames a second, text a screenful at a time, bursts of 200 to 2,000 lines |
 | `--fps HZ` | Frames per second. The content still moves at the rate's own pace. `0` draws as fast as the pane accepts output |
@@ -112,9 +116,29 @@ the same bytes in the same order; only its timing varies.
 | `--seed N` | The content seed (`1`) |
 | `--cols N`, `--rows N` | A fixed screen size instead of the terminal's, which it otherwise follows through resizes |
 
+The agent activity draws for at least 30 columns by 6 rows. In a smaller pane
+its rows wrap and the marker may be cut off, so check a marker against the
+pane's actual size and contents (for example with `capture-pane` on the
+private server) before counting it as painted or missed.
+
+Other activities cover other common terminal loads. Each writes under a
+status row that it rewrites in place, as build tools do, and draws the marker
+there:
+
+| Activity | Output |
+| --- | --- |
+| `build` | Compiler lines with occasional warnings and a progress row, then test results and a summary, over and over: 30 lines a second, or 3,000 accelerated |
+| `log` | A growing log as `tail -f` shows it, with a second of twenty times the rate now and then: 20 lines a second, or 3,000 accelerated |
+| `top` | A process monitor's meters and sorted process table, redrawn in full on the alternate screen: 2 frames a second, or 60 accelerated |
+| `scrollback` | 100,000 log lines into the pane's history, 2,000 a second or 100,000 accelerated, then only the status row |
+
+Paste and key bursts, and resizing panes, come from the harness driving the
+panes rather than from the generator.
+
 To detect a fresh paint, send a unique token as a line of input, for example
-`tmux send-keys -t PANE probe-42 Enter`. The generator draws the next frame at
-once. From then until the next token, its bottom row shows `mark seen-HASH`,
+`tmux -S SOCKET send-keys -t PANE probe-42 Enter`. The generator draws the
+next frame at once. From then until the next token, its bottom row shows
+`mark seen-HASH`,
 where HASH is the token's 64-bit FNV-1a hash in 16 hexadecimal digits. The
 marker never contains the token, so echoed input cannot pass for a fresh
 paint; the generator also turns terminal echo off. Blank lines are ignored.
@@ -131,7 +155,130 @@ URIs:
 
 The file is exactly `--bytes` long. The default, 4,193,280 bytes, is just under
 the 4 MiB (4,194,304-byte) limit on a Document's UTF-8 HTML, inline images
-included. Use a different `--seed` for each Document that must differ.
+included. Use a different `--seed` for each Document that must differ. Each
+Document tells an observation build when it has loaded and drawn (see
+[Receipts from an observation build](#receipts-from-an-observation-build)).
+
+## Run the stress test
+
+The stress fixture builds a load like a heavy day of real use and holds it
+while you drive and measure the app. It has four parts:
+
+1. `stress guard` creates the fixture directory and keeps the run within the
+   host's limits.
+2. `stress run` builds the load there and keeps it running.
+3. `stress launch` starts an app build against that load.
+4. `stress stop` stops that app again.
+
+```sh
+./target/release/agent-interface-bench stress guard --root /tmp/stress-1 &
+./target/release/agent-interface-bench stress run --root /tmp/stress-1
+./target/release/agent-interface-bench stress launch --root /tmp/stress-1 --app ./target/release/agent-interface
+# ... drive and measure ...
+./target/release/agent-interface-bench stress stop --root /tmp/stress-1
+touch /tmp/stress-1/stop
+```
+
+### The load
+
+`stress run` starts a private tmux server and creates one named session for
+each terminal pane. It writes a library of 5 workspaces of 20 tabs. Each tab
+holds 4 or 5 terminal panes in a balanced split and one Reports pane, and each
+terminal pane is bound to its own session. The library is written through the
+app's own store, so it passes the same checks as one the app saved. The panes
+take turns running the `agent-output` activities and plain shells (`--mix`).
+With `--opencode PATH`, shell panes become OpenCode sessions one at a time
+while the guards allow. Each session has a private home, no model provider, no
+account, and proxies that refuse every connection, so it never calls a model.
+
+The fixture also serves a profile, a stand-in for Agent Backbone, on a private
+socket. It answers the app's reads with one large Document per tab, generated
+on request. A `backbone` command in the fixture lets the app find the profile.
+
+The directory's path must be short enough for the sockets inside it (about 60
+characters). `stress run` writes these files there:
+
+| File | Contents |
+| --- | --- |
+| `manifest.json` | The plan and any reduction of it, each pane's workspace, tab, leaf and session, each Document's size and digest, the tmux server, and the app environment |
+| `resources.jsonl` | A sample every `--sample-ms` (1000): the host's free terminals, memory and swap, and the CPU time, memory, threads and open files of the tmux server, the app and the OpenCode sessions, with the tmux server's attached clients |
+| `guard.jsonl` | Each change in what the guard allows |
+| `requests.jsonl` | Every request the app made to the served profile, timed |
+| `stop.json` | Why and when the run stopped |
+
+Every sample has the run's name (`--run`, the directory's name by default),
+the condition named in the directory's `condition` file (`run` without one),
+and `monotonic_s`, seconds of the host's `CLOCK_MONOTONIC`. Host values come
+from the guard's latest reading. Process values are read inside the fixture's
+own process, without starting `ps`, `sysctl` or similar programs.
+
+### The guard
+
+`stress guard` keeps the host usable. Run it where the host's terminal and
+memory counts can be read. Some sandboxes allow the load but not these reads.
+Every 250 ms (`--every-ms`) it reads them and replaces `guard-status.json` in
+the fixture directory. The file records the time, the counts, the limits and
+whether they allow load, with the reason when they do not. The limits are:
+
+- At least `--pty-reserve` (100) pseudo-terminals stay free.
+- Available memory stays above `--memory-floor-mib` (3072), and swap use grows
+  by no more than `--swap-growth-mib` (0) from the start.
+
+`stress run` starts only with a status under a second old that allows load. It
+plans only as many panes as fit within the reserve, spreading the reduction
+evenly so that every tab keeps at least one pane, and records any reduction in
+the manifest. Before each session it checks the status again and stops
+creating sessions when the limits are reached. It adds an OpenCode session
+only while the status allows load, and stops the run if the status goes
+stale or reports a crossed limit.
+
+The guard also acts on its own. If free pseudo-terminals fall below the
+reserve, or available memory keeps falling below the floor, it stops every
+private tmux server the run registered under `servers/`, each on its own
+socket, and the app `stress launch` started. It records this in
+`guard-teardown.json`. When the run stops, `stop.json` says why. The guard
+ends once `stop.json` appears.
+
+### Isolation
+
+`stress launch` refuses an installed app. It starts the build through Launch
+Services from a disposable bundle with its own bundle identifier. The bundle
+runs the build with only the fixture's environment variables: a private home
+(`HOME` and `CFFIXED_USER_HOME`), private XDG directories, temporary folder
+and `TMUX_TMPDIR`, the fixture's `backbone` command, settings with logging off
+and setup done, and the fixture's library. `stress launch` records the
+build's SHA-256, the commit it was built from and whether its checkout had
+changes in `app.json`. It also snapshots the account's own app locations.
+`stress stop` stops only that process, after checking it still runs the same
+executable, removes the bundle, and lists in `app-stop.json` any of those
+locations that changed. Record `app.json` with every result.
+
+### What the fixture measures, and what needs more
+
+On its own, the fixture records resource use, attached clients and the app's
+requests. Paint, readiness and input timing need either screen capture with
+the display measurements' permissions, or an observation build of the app,
+described next.
+
+### Receipts from an observation build
+
+An observation build is a test-only build of the app with hooks that report
+from inside the app. It is not part of the product. `stress launch --observe
+yes` turns its hooks on. The app then listens on `o/observe.sock` in the
+fixture directory. A client writes commands, one per line as `SEQ VERB ARGS`,
+and reads receipts as JSON lines, each with `mono`, nanoseconds of
+`CLOCK_MONOTONIC`. Commands select tabs and workspaces, type or paste into a
+terminal leaf through the view's input path, scroll, resize the window, open
+a Document or Sheet, sample a pane's changed renders for a few seconds, and
+report the selected tab's state. Receipts mark when each command was received
+and applied, when a fresh-paint marker was first painted, and when a Document
+or Sheet was ready. A Document reported as `cached` was still on screen from
+before; one reported as `fresh` loaded again.
+
+Receipts time the app's own paint calls and page callbacks. They do not
+include the compositor, the display or the operating system's key handling,
+which only the display measurements cover. Label results from an observation
+build as such, separately from the production build's.
 
 ## Interpret and share results
 

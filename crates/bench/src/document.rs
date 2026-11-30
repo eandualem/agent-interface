@@ -22,6 +22,12 @@ pub const DEFAULT_BYTES: usize = LIMIT - 1024;
 
 const TAIL: &str = "</main>\n</body>\n</html>\n";
 
+/// Tells an observation build of the app when the page has loaded and drawn:
+/// after the load event and two animation frames, it posts `observe-ready`
+/// to the app. Ordinary builds ignore the message.
+const READY: &str = "<script>addEventListener('load',()=>requestAnimationFrame(()=>\
+requestAnimationFrame(()=>{if(window.ipc)window.ipc.postMessage('observe-ready')})))</script>\n";
+
 /// `document`: writes a Document of `--bytes` bytes from `--seed` to `--out`.
 pub fn run(options: &Options) -> Result<(), String> {
     let out = options.required("out")?;
@@ -46,7 +52,7 @@ pub fn generate(seed: u64, bytes: usize) -> Result<String, String> {
          .k{{color:#a626a4}}.s{{color:#50a14f}}.n{{color:#986801}}.c{{color:#a0a1a7;font-style:italic}}\n\
          .ok{{color:#2e7d32}}.fail{{color:#c62828}}\n\
          figure{{margin:16px 0}}img{{image-rendering:pixelated;width:256px}}\n\
-         </style>\n</head>\n<body>\n<main>\n<h1>Stress document {seed}</h1>\n"
+         </style>\n{READY}</head>\n<body>\n<main>\n<h1>Stress document {seed}</h1>\n"
     );
     let least = html.len() + TAIL.len();
     if bytes < least {
@@ -300,6 +306,7 @@ mod tests {
         // Content fills it, not padding.
         assert!(!html.contains(&" ".repeat(1024)));
         assert!(html.ends_with(TAIL));
+        assert!(html.contains("postMessage('observe-ready')"));
     }
 
     #[test]

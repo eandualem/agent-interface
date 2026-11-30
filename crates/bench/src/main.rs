@@ -7,6 +7,7 @@
 
 #![deny(unsafe_code)]
 
+mod activities;
 mod agent_output;
 mod child;
 mod compare;
@@ -26,6 +27,7 @@ mod producers;
 mod record;
 mod replay;
 mod stats;
+mod stress;
 
 /// The owned display data the engine fills, from the `term` crate.
 mod display {
@@ -95,7 +97,11 @@ usage: agent-interface-bench agent-output [options]
   Markdown and code, tool-output bursts; deterministic from the seed. Each
   line TOKEN on standard input draws a frame at once with the marker
   seen-HASH on its bottom row, HASH being TOKEN's 64-bit FNV-1a hash in hex
-  --rate NAME         realistic (30 fps) or accelerated (120 fps) (realistic)
+  --activity NAME     agent, or build, log (a growing log), top (a process
+                      monitor's full redraws) or scrollback (a long history
+                      fill), each under a status row with the marker (agent)
+  --rate NAME         realistic (30 fps; top 2) or accelerated (120 fps; top
+                      60) (realistic)
   --fps HZ            frames per second; 0 draws as fast as the pane takes them
   --bytes-per-second B  most bytes written per second (0, no limit)
   --seconds S         how long to run (0, until stopped)
@@ -105,6 +111,35 @@ usage: agent-interface-bench agent-output [options]
 usage: agent-interface-bench document --out FILE [--bytes N] [--seed N]
   a self-contained HTML Document of exactly N bytes (4193280, just under
   the 4194304-byte Document limit) with tables, code and inline PNG images
+
+usage: agent-interface-bench stress run --root DIR [options]
+  builds the stress load in the new directory DIR and holds it until DIR/stop
+  exists or it is interrupted: a private tmux server with a session per
+  pane, a library bound to them, a served profile with large Documents; it
+  samples to DIR/resources.jsonl and keeps the guards
+  --workspaces N --tabs N   (5, 20)    --panes N or LOW-HIGH (4-5)
+  --mix LIST          what panes run, in turn: agent, build, log, top,
+                      scrollback, shell (agent,agent,build,log,top,scrollback,
+                      shell,shell)
+  --rate NAME         the generators' rate (realistic)
+  --documents N       Documents served (one per tab); --document-bytes N
+  --opencode PATH     turn shell panes into offline OpenCode sessions one at a
+                      time, every --opencode-every S (10), while the guards
+                      allow, at most --opencode-max N
+  --pty-reserve N (100)  --memory-floor-mib N (3072)  --swap-growth-mib N (0)
+  --sample-ms N (1000)   --run NAME (DIR's name)   --seed N (1)
+
+usage: agent-interface-bench stress launch --root DIR --app PATH [options]   (macOS)
+  starts the app build PATH against the fixture through a disposable bundle
+  with its own identifier, recording its SHA-256 and commit in DIR/app.json
+  --commit SHA        the commit PATH was built from (found with git otherwise)
+  --observe yes       enable an observation build's receipts socket
+
+usage: agent-interface-bench stress stop --root DIR
+  stops that app by its process ID and reports changes outside DIR
+
+usage: agent-interface-bench stress host
+  one reading of the host's terminals, memory and swap, as JSON
 
 usage: agent-interface-bench probe-display --pid PID [options]   (macOS)
   lists the windows of process PID and captures one, printing frame intervals
@@ -123,7 +158,7 @@ fn main() -> ExitCode {
     // The gates start private tmux servers, which an interrupt must stop too.
     if args
         .first()
-        .is_some_and(|command| command.starts_with("gate"))
+        .is_some_and(|command| command.starts_with("gate") || command == "stress")
         && let Err(error) =
             agent_interface_test_support::stop_servers_when_interrupted(stop_started_programs)
     {
@@ -142,6 +177,7 @@ fn main() -> ExitCode {
             Options::parse(&args[1..]).and_then(|options| agent_output::run(&options))
         }
         Some("document") => Options::parse(&args[1..]).and_then(|options| document::run(&options)),
+        Some("stress") => stress::main(&args[1..]),
         Some("scroll-test") => {
             Options::parse(&args[1..]).and_then(|options| producers::scroll_test(&options))
         }

@@ -92,7 +92,9 @@ stays inside `app` and terminal-engine types stay inside `term`. The
 dependency constraints are encoded in [`deny.toml`](deny.toml).
 
 Development-only crates are separate: `test-support` provides disposable tmux
-fixtures and `bench` runs measurements.
+fixtures and `bench` runs measurements. `bench` also builds the stress test's
+libraries with `core` and writes them through `store`, so they pass the app's
+own schema checks.
 
 Pane rearrangement lives in `app::desktop::pane_drag`; `core` moves an existing
 leaf within its tab and collapses its previous parent. While a pane is dragged
@@ -1178,7 +1180,9 @@ build-time advisory exception are described below.
   the document adapter to verify the server-provided HTML digest and by the
   roster to check library snapshots' digests. With `serde_json`, it is also a
   build dependency of `term`, whose build script checks the native patch
-  against `native/ghostty.json`. The `install` crate's tests use `sha2`
+  against `native/ghostty.json`. The benchmark's stress fixture uses both for
+  its served profile's replies and its Documents' digests, and records the
+  SHA-256 of each app build it launches. The `install` crate's tests use `sha2`
   0.11.1 to write the digests of fixture releases.
 - **`html5ever` 0.39.0:** MIT OR Apache-2.0, pinned exactly. Its tokenizer
   finds Git pointers in Documents. `Cargo.lock` already listed it through

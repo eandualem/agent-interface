@@ -1,0 +1,370 @@
+//! Host and process measurements for the stress test, read in this process
+//! from the operating system: no `ps`, `sysctl`, `vm_stat` or `lsof` runs,
+//! so the measurements work where starting those programs is not allowed.
+
+#![allow(unsafe_code)]
+
+use std::fs;
+
+/// What the host has left: terminals, memory and swap.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Host {
+    /// Nanoseconds of `CLOCK_MONOTONIC` when read.
+    pub monotonic_ns: u64,
+    /// The most pseudo-terminals the system allows at once.
+    pub pty_limit: Option<u64>,
+    /// Pseudo-terminal devices present: a conservative count of those in use.
+    pub ptys_used: Option<u64>,
+    /// Memory free for use without paging anything out, in bytes: free and
+    /// inactive pages on macOS, `MemAvailable` on Linux.
+    pub available_memory_bytes: Option<u64>,
+    /// Pages on the free list alone, in bytes; on macOS these include the
+    /// speculative pages.
+    pub free_memory_bytes: Option<u64>,
+    pub swap_used_bytes: Option<u64>,
+}
+
+impl Host {
+    /// Pseudo-terminals still free, when both counts are known.
+    pub fn ptys_free(&self) -> Option<u64> {
+        Some(self.pty_limit?.saturating_sub(self.ptys_used?))
+    }
+}
+
+/// One process's resource use.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Process {
+    pub pid: u32,
+    pub monotonic_ns: u64,
+    /// User and system CPU time so far, in seconds.
+    pub cpu_s: Option<f64>,
+    pub rss_bytes: Option<u64>,
+    /// Memory the system charges the process with (macOS only).
+    pub footprint_bytes: Option<u64>,
+    pub threads: Option<u64>,
+    pub fds: Option<u64>,
+}
+
+/// Nanoseconds of the host's `CLOCK_MONOTONIC`, which the app's
+/// observation receipts use too.
+pub fn monotonic_ns() -> u64 {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `time` is a valid, writable `timespec`; the clock exists on
+    // every supported system.
+    let status = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
+    if status != 0 {
+        return 0;
+    }
+    time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
+}
+
+/// Reads the host's state now.
+pub fn host() -> Host {
+    Host {
+        monotonic_ns: monotonic_ns(),
+        pty_limit: platform::pty_limit(),
+        ptys_used: platform::ptys_used(),
+        available_memory_bytes: platform::memory().map(|(available, _)| available),
+        free_memory_bytes: platform::memory().map(|(_, free)| free),
+        swap_used_bytes: platform::swap_used(),
+    }
+}
+
+/// Reads process `pid`'s resource use now; `None` once it has gone.
+pub fn process(pid: u32) -> Option<Process> {
+    platform::process(pid)
+}
+
+/// The executable process `pid` runs, while it runs.
+pub fn executable(pid: u32) -> Option<std::path::PathBuf> {
+    platform::executable(pid)
+}
+
+/// The entries of `directory` named `prefix` and then only digits.
+fn numbered(directory: &str, prefix: &str) -> Option<u64> {
+    let entries = fs::read_dir(directory).ok()?;
+    Some(
+        entries
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry.file_name().to_str().is_some_and(|name| {
+                    name.strip_prefix(prefix).is_some_and(|rest| {
+                        !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+                    })
+                })
+            })
+            .count() as u64,
+    )
+}
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use std::ffi::{CStr, c_void};
+    use std::mem::{MaybeUninit, size_of};
+
+    use super::{Process, numbered};
+    use crate::macos::clock::HostTime;
+
+    // `libc` deprecates its declaration in favour of another crate.
+    unsafe extern "C" {
+        safe fn mach_host_self() -> libc::mach_port_t;
+    }
+
+    /// Reads the `sysctl` value `name` into a `T`.
+    fn sysctl<T: Copy>(name: &CStr) -> Option<T> {
+        let mut value = MaybeUninit::<T>::zeroed();
+        let mut size = size_of::<T>();
+        // SAFETY: `value` has room for `size` bytes, which `sysctlbyname`
+        // writes at most; no new value is set.
+        let status = unsafe {
+            libc::sysctlbyname(
+                name.as_ptr(),
+                value.as_mut_ptr().cast::<c_void>(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        // SAFETY: the call succeeded and wrote the whole value; `T` is plain
+        // data that zeroed bytes also make valid.
+        (status == 0 && size == size_of::<T>()).then(|| unsafe { value.assume_init() })
+    }
+
+    pub fn pty_limit() -> Option<u64> {
+        sysctl::<libc::c_int>(c"kern.tty.ptmx_max").and_then(|limit| u64::try_from(limit).ok())
+    }
+
+    pub fn ptys_used() -> Option<u64> {
+        numbered("/dev", "ttys")
+    }
+
+    /// Available and free memory in bytes.
+    pub fn memory() -> Option<(u64, u64)> {
+        let mut statistics = MaybeUninit::<libc::vm_statistics64>::zeroed();
+        let mut count = libc::HOST_VM_INFO64_COUNT;
+        // SAFETY: `statistics` has room for `HOST_VM_INFO64_COUNT` integers,
+        // the count passed in.
+        let status = unsafe {
+            libc::host_statistics64(
+                mach_host_self(),
+                libc::HOST_VM_INFO64,
+                statistics.as_mut_ptr().cast(),
+                &mut count,
+            )
+        };
+        if status != libc::KERN_SUCCESS {
+            return None;
+        }
+        // SAFETY: the call succeeded; the statistics are plain integers.
+        let statistics = unsafe { statistics.assume_init() };
+        // SAFETY: `sysconf` only reads a system value.
+        let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+        let free = u64::from(statistics.free_count);
+        let available = available_pages(free, u64::from(statistics.inactive_count));
+        Some((available * page, free * page))
+    }
+
+    /// Pages available without paging anything out. The free count already
+    /// includes the speculative pages (`mach/vm_statistics.h`), so they are
+    /// not added again.
+    pub(super) fn available_pages(free: u64, inactive: u64) -> u64 {
+        free + inactive
+    }
+
+    pub fn swap_used() -> Option<u64> {
+        sysctl::<libc::xsw_usage>(c"vm.swapusage").map(|usage| usage.xsu_used)
+    }
+
+    pub fn process(pid: u32) -> Option<Process> {
+        let id = libc::c_int::try_from(pid).ok()?;
+        let mut task = MaybeUninit::<libc::proc_taskinfo>::zeroed();
+        let size = size_of::<libc::proc_taskinfo>() as libc::c_int;
+        // SAFETY: `task` has room for the `size` bytes requested.
+        let read = unsafe {
+            libc::proc_pidinfo(
+                id,
+                libc::PROC_PIDTASKINFO,
+                0,
+                task.as_mut_ptr().cast(),
+                size,
+            )
+        };
+        if read != size {
+            return None;
+        }
+        // SAFETY: the call wrote the whole structure of plain integers.
+        let task = unsafe { task.assume_init() };
+        let mut usage = MaybeUninit::<libc::rusage_info_v4>::zeroed();
+        // SAFETY: `usage` has room for the version 4 structure requested.
+        let status =
+            unsafe { libc::proc_pid_rusage(id, libc::RUSAGE_INFO_V4, usage.as_mut_ptr().cast()) };
+        let usage = (status == 0).then(|| {
+            // SAFETY: the call succeeded and wrote the structure.
+            unsafe { usage.assume_init() }
+        });
+        Some(Process {
+            pid,
+            monotonic_ns: super::monotonic_ns(),
+            // These times are in host clock ticks, not nanoseconds.
+            cpu_s: usage.map(|usage| {
+                HostTime::from_ticks(usage.ri_user_time + usage.ri_system_time).nanos() as f64 / 1e9
+            }),
+            rss_bytes: Some(task.pti_resident_size),
+            footprint_bytes: usage.map(|usage| usage.ri_phys_footprint),
+            threads: u64::try_from(task.pti_threadnum).ok(),
+            fds: fds(id),
+        })
+    }
+
+    pub fn executable(pid: u32) -> Option<std::path::PathBuf> {
+        use std::os::unix::ffi::OsStrExt;
+        let id = libc::c_int::try_from(pid).ok()?;
+        let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: `buffer` has room for the `buffersize` bytes passed.
+        let length =
+            unsafe { libc::proc_pidpath(id, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+        let length = usize::try_from(length).ok().filter(|&length| length > 0)?;
+        Some(std::ffi::OsStr::from_bytes(&buffer[..length]).into())
+    }
+
+    /// The number of open file descriptors of process `pid`.
+    fn fds(pid: libc::c_int) -> Option<u64> {
+        let entry = size_of::<libc::proc_fdinfo>();
+        let mut buffer: Vec<libc::proc_fdinfo> = Vec::with_capacity(1_024);
+        loop {
+            let size = libc::c_int::try_from(buffer.capacity() * entry).ok()?;
+            // SAFETY: `buffer` has room for `size` bytes.
+            let read = unsafe {
+                libc::proc_pidinfo(
+                    pid,
+                    libc::PROC_PIDLISTFDS,
+                    0,
+                    buffer.as_mut_ptr().cast(),
+                    size,
+                )
+            };
+            if read <= 0 {
+                return None;
+            }
+            // A full buffer may have cut the list short.
+            if read < size {
+                return Some(read as u64 / entry as u64);
+            }
+            buffer.reserve(buffer.capacity());
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod platform {
+    use std::fs;
+
+    use super::{Process, numbered};
+
+    fn number(path: &str) -> Option<u64> {
+        fs::read_to_string(path).ok()?.trim().parse().ok()
+    }
+
+    pub fn pty_limit() -> Option<u64> {
+        number("/proc/sys/kernel/pty/max")
+    }
+
+    pub fn ptys_used() -> Option<u64> {
+        number("/proc/sys/kernel/pty/nr")
+    }
+
+    fn meminfo(field: &str) -> Option<u64> {
+        let text = fs::read_to_string("/proc/meminfo").ok()?;
+        let line = text.lines().find(|line| line.starts_with(field))?;
+        let kib: u64 = line[field.len()..]
+            .trim()
+            .trim_end_matches("kB")
+            .trim()
+            .parse()
+            .ok()?;
+        Some(kib * 1024)
+    }
+
+    pub fn memory() -> Option<(u64, u64)> {
+        Some((meminfo("MemAvailable:")?, meminfo("MemFree:")?))
+    }
+
+    pub fn swap_used() -> Option<u64> {
+        Some(meminfo("SwapTotal:")?.saturating_sub(meminfo("SwapFree:")?))
+    }
+
+    pub fn executable(pid: u32) -> Option<std::path::PathBuf> {
+        fs::read_link(format!("/proc/{pid}/exe")).ok()
+    }
+
+    pub fn process(pid: u32) -> Option<Process> {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // Fields after the command, which is in parentheses.
+        let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+        // SAFETY: `sysconf` only reads a system value.
+        let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
+        // SAFETY: as above.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+        let field = |index: usize| fields.get(index)?.parse::<u64>().ok();
+        Some(Process {
+            pid,
+            monotonic_ns: super::monotonic_ns(),
+            cpu_s: Some((field(11)? + field(12)?) as f64 / ticks),
+            rss_bytes: field(21).map(|pages| pages * page),
+            footprint_bytes: None,
+            threads: field(17),
+            fds: numbered(&format!("/proc/{pid}/fd"), ""),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn this_process_and_host_can_be_read() {
+        let host = host();
+        assert!(host.monotonic_ns > 0);
+        assert!(host.pty_limit.is_some_and(|limit| limit > 0));
+        assert!(host.ptys_used.is_some());
+        assert!(host.available_memory_bytes.is_some_and(|bytes| bytes > 0));
+        assert!(host.swap_used_bytes.is_some());
+        let me = process(std::process::id()).unwrap();
+        assert!(me.rss_bytes.is_some_and(|bytes| bytes > 0));
+        assert!(me.threads.is_some_and(|threads| threads >= 1));
+        // Standard input, output and error at least.
+        assert!(me.fds.is_some_and(|fds| fds >= 3));
+        assert!(me.cpu_s.is_some_and(|cpu| cpu >= 0.0));
+        let path = executable(std::process::id()).unwrap();
+        assert_eq!(
+            path.canonicalize().unwrap(),
+            std::env::current_exe().unwrap().canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn a_gone_process_reads_as_none() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(process(pid).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn available_memory_counts_speculative_pages_once() {
+        // Free pages include the speculative ones; only inactive are added.
+        assert_eq!(platform::available_pages(10, 5), 15);
+    }
+
+    #[test]
+    fn the_monotonic_clock_moves_on() {
+        let first = monotonic_ns();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(monotonic_ns() >= first + 4_000_000);
+    }
+}

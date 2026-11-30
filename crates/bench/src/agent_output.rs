@@ -30,6 +30,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::activities;
 use crate::options::Options;
 use crate::payload::{self, Rng};
 use crate::producers;
@@ -90,15 +91,66 @@ pub const ACCELERATED: Rate = Rate {
     away: 0.25,
 };
 
-/// `agent-output`: draws agent-style output until `--seconds` pass, or
+/// One kind of output the generator writes, a frame at a time: the agent
+/// screen here, or one of [`activities`].
+pub trait Activity {
+    /// What to write before the first frame.
+    fn start(&self) -> &'static [u8] {
+        b""
+    }
+
+    /// What to write after the last frame.
+    fn end(&self) -> &'static [u8] {
+        b"\x1b[0m\n"
+    }
+
+    /// Moves on by one frame and appends what it draws to `out`.
+    fn frame(&mut self, out: &mut Vec<u8>);
+
+    /// Takes a marker request line from standard input.
+    fn mark(&mut self, line: &str);
+
+    fn resize(&mut self, cols: usize, rows: usize);
+}
+
+impl Activity for Agent {
+    fn start(&self) -> &'static [u8] {
+        ALT_ENTER
+    }
+
+    fn end(&self) -> &'static [u8] {
+        b"\x1b[?2026l\x1b[0m\x1b[?1049l\x1b[?25h"
+    }
+
+    fn frame(&mut self, out: &mut Vec<u8>) {
+        Agent::frame(self, out);
+    }
+
+    fn mark(&mut self, line: &str) {
+        Agent::mark(self, line);
+    }
+
+    fn resize(&mut self, cols: usize, rows: usize) {
+        Agent::resize(self, cols, rows);
+    }
+}
+
+/// `agent-output`: draws `--activity` output until `--seconds` pass, or
 /// until it is stopped when `--seconds` is 0, the default.
 pub fn run(options: &Options) -> Result<(), String> {
-    let rate = match options.get("rate", String::from("realistic"))?.as_str() {
-        "realistic" => REALISTIC,
-        "accelerated" => ACCELERATED,
+    let accelerated = match options.get("rate", String::from("realistic"))?.as_str() {
+        "realistic" => false,
+        "accelerated" => true,
         other => return Err(format!("--rate: cannot use {other:?}")),
     };
-    let fps: f64 = options.get("fps", rate.fps)?;
+    let rate = if accelerated { ACCELERATED } else { REALISTIC };
+    let name: String = options.get("activity", String::from("agent"))?;
+    let default_fps = if name == "agent" {
+        rate.fps
+    } else {
+        activities::default_fps(&name, accelerated)
+    };
+    let fps: f64 = options.get("fps", default_fps)?;
     let bytes_per_second: f64 = options.get("bytes-per-second", 0.0)?;
     let seconds: f64 = options.get("seconds", 0.0)?;
     for (name, value) in [
@@ -127,14 +179,19 @@ pub fn run(options: &Options) -> Result<(), String> {
     let echo = Echo::off();
     // `--fps 0` draws as fast as the pane takes it; the content still moves
     // on at the rate's own frame rate.
-    let model_fps = if fps > 0.0 { fps } else { rate.fps };
-    let mut agent = Agent::new(options.get("seed", 1)?, rate, model_fps, cols, rows);
+    let model_fps = if fps > 0.0 { fps } else { default_fps };
+    let seed = options.get("seed", 1)?;
+    let mut agent: Box<dyn Activity> = if name == "agent" {
+        Box::new(Agent::new(seed, rate, model_fps, cols, rows))
+    } else {
+        activities::new(&name, seed, accelerated, model_fps, cols, rows)?
+    };
     let interval = (fps > 0.0).then(|| Duration::from_secs_f64(1.0 / fps));
     let start = Instant::now();
     let end = (seconds > 0.0).then(|| start + Duration::from_secs_f64(seconds));
     let stdout = io::stdout();
     let mut out = stdout.lock();
-    let mut frame = ALT_ENTER.to_vec();
+    let mut frame = agent.start().to_vec();
     let mut next = start;
     let mut written = 0u64;
     let result = loop {
@@ -169,9 +226,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             Err(mpsc::RecvTimeoutError::Disconnected) => thread::sleep(wait),
         }
     };
-    let _ = out
-        .write_all(SYNC_END)
-        .and_then(|()| out.write_all(ALT_LEAVE));
+    let _ = out.write_all(agent.end());
     let _ = out.flush();
     drop(echo);
     result

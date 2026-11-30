@@ -162,6 +162,8 @@ dependencies = [
 name = "agent-interface-bench"
 version = "0.3.0"
 dependencies = [
+ "agent-interface-core",
+ "agent-interface-store",
  "agent-interface-term",
  "agent-interface-test-support",
  "agent-interface-tmux",
@@ -177,6 +179,8 @@ dependencies = [
  "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-screen-capture-kit",
+ "serde_json",
+ "sha2 0.10.9",
  "signal-hook",
  "tempfile",
 ]
