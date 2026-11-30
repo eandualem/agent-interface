@@ -200,7 +200,7 @@ fn next_request(listener: &UnixListener) -> (std::os::unix::net::UnixStream, Str
 
 #[test]
 fn connect_goes_on_for_the_minimum_or_a_newer_backbone() {
-    for version in ["0.1.0", "0.2.0", "1.0.0"] {
+    for version in ["0.2.0", "0.2.1", "1.0.0"] {
         let (directory, listener, socket) = crate::transport::tests::local_listener();
         let (profile, identity) = profile_at(directory.path(), &socket);
         let server = serve_replies(
@@ -223,8 +223,10 @@ fn connect_refuses_an_older_or_unreadable_backbone_before_its_handshake() {
     let long = format!("0.0.9-{}", "a".repeat(60));
     let cases = [
         (200, health("0.0.9"), Some("0.0.9")),
+        // Protocol 1 builds report 0.1.0.
+        (200, health("0.1.0"), Some("0.1.0")),
         // A pre-release of the minimum is older than it.
-        (200, health("0.1.0-rc.1"), Some("0.1.0-rc.1")),
+        (200, health("0.2.0-rc.1"), Some("0.2.0-rc.1")),
         (200, json!({"status": "ok"}), None),
         (200, json!({"version": 1}), None),
         (200, json!(["0.1.0"]), None),
@@ -390,7 +392,7 @@ fn starting_a_stopped_agent_uses_the_bound_route_and_reports_the_outcome() {
     assert_eq!(
         connection.start_agent("worker", false),
         Outcome::Refused(
-            "The agent could not start. Check its saved configuration in Backbone.".into()
+            "The agent could not start. Check its saved configuration in Agent Backbone.".into()
         )
     );
     assert!(matches!(
@@ -859,7 +861,7 @@ fn adding_a_document_keeps_the_services_reason() {
 
 fn served_entry(socket: &str) -> Value {
     json!({
-        "state": "serving", "protocol_version": 2, "backbone_version": "0.1.0",
+        "state": "serving", "protocol_version": 2, "backbone_version": "0.2.0",
         "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
         "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"}, "home": true,

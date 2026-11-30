@@ -121,7 +121,7 @@ fn send_using(connection: &Connection, item: &ReportItem, text: &str) -> Outcome
         }
         Err(Error::BindingRequired | Error::BindingMismatch) => {
             return refused(
-                "The Backbone profile binding was refused. Your feedback has not been sent.",
+                "The Agent Backbone profile binding was refused. Your feedback has not been sent.",
             );
         }
         _ => return refused("Could not verify the author. Your feedback has not been sent."),
@@ -149,14 +149,16 @@ fn send_using(connection: &Connection, item: &ReportItem, text: &str) -> Outcome
     let body = match fetch(connection, "/api/messages", Some(body), 65536) {
         Ok(body) => body,
         Err(Error::Refused(401 | 403)) => {
-            return refused("Backbone refused this app's access. Your feedback has not been sent.");
+            return refused(
+                "Agent Backbone refused this app's access. Your feedback has not been sent.",
+            );
         }
         Err(Error::Refused(404 | 413 | 422)) => {
-            return refused("Backbone refused this feedback. Your text is kept here.");
+            return refused("Agent Backbone refused this feedback. Your text is kept here.");
         }
         Err(Error::BindingRequired | Error::BindingMismatch) => {
             return refused(
-                "The Backbone profile binding was refused. Your feedback has not been sent.",
+                "The Agent Backbone profile binding was refused. Your feedback has not been sent.",
             );
         }
         Err(_) => return unknown(),

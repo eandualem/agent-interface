@@ -49,11 +49,11 @@ fn bounded_groups(entries: impl Iterator<Item = (usize, usize)>) -> bool {
 
 /// Why a view has no data: Backbone could not be reached, or did not answer
 /// with it. The text is fixed and contains no response content.
-pub const UNAVAILABLE: &str = "Backbone could not provide this view.";
+pub const UNAVAILABLE: &str = "Agent Backbone could not provide this view.";
 /// A response this version cannot read.
-pub const UNREADABLE: &str = "Backbone answered with data this version cannot read.";
+pub const UNREADABLE: &str = "Agent Backbone answered with data this version cannot read.";
 
-const POLICY_LIMIT: &str = "Backbone's policies exceed this view's limits.";
+const POLICY_LIMIT: &str = "Agent Backbone's policies exceed this view's limits.";
 
 /// What a view asks Backbone for.
 #[derive(Clone, Debug, PartialEq, Eq)]

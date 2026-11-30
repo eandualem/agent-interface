@@ -203,7 +203,7 @@ account, and proxies that refuse every connection, so it never calls a model.
 The fixture also serves a profile, a stand-in for Agent Backbone, on a private
 socket. It answers the app's reads with one large Document per tab, generated
 on request. A `backbone` command in the fixture lets the app find the profile.
-The profile speaks Backbone protocol 2 by default; `--protocol 1` serves app
+The profile speaks Agent Backbone protocol 2 by default; `--protocol 1` serves app
 builds from before protocol 2.
 
 The directory's path must be short enough for the sockets inside it (about 60

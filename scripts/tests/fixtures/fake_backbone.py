@@ -45,7 +45,7 @@ ROOT = Path(os.environ.get("FAKE_BACKBONE_ROOT") or os.environ["HOME"])
 FAKE = ROOT / "fake"
 STATE = FAKE / "state.json"
 LOCK = FAKE / "state.lock"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 # FAKE_BACKBONE_SLOW=1 adds delays so each busy state stays on screen long
 # enough to watch or record.
 SLOW = os.environ.get("FAKE_BACKBONE_SLOW") == "1"

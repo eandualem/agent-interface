@@ -123,7 +123,7 @@ usage: agent-interface-bench stress run --root DIR [options]
                       shell,shell)
   --rate NAME         the generators' rate (realistic)
   --documents N       Documents served (one per tab); --document-bytes N
-  --protocol 1|2      the Backbone protocol the served profile speaks (2)
+  --protocol 1|2      the Agent Backbone protocol the served profile speaks (2)
   --opencode PATH     turn shell panes into offline OpenCode sessions one at a
                       time, every --opencode-every S (10), while the guards
                       allow, at most --opencode-max N

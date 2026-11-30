@@ -38,7 +38,7 @@ sessions directly.
 
 **Interface owns the behavior it adds.** It must render terminal data faithfully,
 route input to the selected pane, keep terminal data separate from control
-messages, and apply the intended identity and access checks to its Backbone and
+messages, and apply the intended identity and access checks to its Agent Backbone and
 document capabilities. It opens no network listener and runs no daemon of its own.
 
 | Capability | Current behavior |
@@ -72,7 +72,7 @@ does not promise universal secret scrubbing. See the
 
 Off controls optional diagnostics, not the data needed to perform the work:
 saved layouts and settings, setup requests and resumable progress, terminal
-history held by tmux, and data retained by Backbone or your agent harness remain
+history held by tmux, and data retained by Agent Backbone or your agent harness remain
 subject to their own lifecycle. User-visible operation errors also remain
 available when diagnostics are off.
 
@@ -137,7 +137,7 @@ Security reviews so far:
 - **October 2026, trust boundary review**
   ([#88](https://github.com/eandualem/agent-interface/issues/88)): a source
   review of tmux command construction, terminal output, clipboard and links,
-  saved layouts and file paths, Backbone data, and installation. It found no
+  saved layouts and file paths, Agent Backbone data, and installation. It found no
   problem in command construction, quoting, storage, credentials or the
   installer. It confirmed that an unfinished OSC sequence the terminal stores
   could hold unbounded memory, now fixed with the 1 MiB limit. It also confirmed

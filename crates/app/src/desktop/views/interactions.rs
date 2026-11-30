@@ -93,7 +93,7 @@ impl Source {
                     agent_interface_roster::profiles::Error::BindingRequired
                     | agent_interface_roster::profiles::Error::BindingMismatch,
                 ) => "The original profile binding was refused.",
-                _ => "Backbone could not provide the linked record.",
+                _ => "Agent Backbone could not provide the linked record.",
             })
     }
 }

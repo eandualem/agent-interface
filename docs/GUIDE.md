@@ -99,7 +99,7 @@ The workspace icons at the bottom scroll horizontally when they do not fit.
 The agents list shows at most nine rows at once, with working and starting agents
 first; scroll to reach the remaining agents. Each row shows the name and its
 status symbol. When messages wait for an agent's terminal, its view shows how
-many; when Backbone holds them, hovering the agent's row says why. Backbone
+many; when Agent Backbone holds them, hovering the agent's row says why. Agent Backbone
 reports a change within about a minute.
 
 The navigation panel on the left shows the current workspace (click it for the
@@ -195,7 +195,7 @@ scrubber. Settings reports unavailable logging, failed writes and dropped record
 A forced process termination can lose queued records.
 
 Off does not remove saved layouts/settings, setup requests and resumable progress,
-tmux terminal history, or data retained by Backbone and agent harnesses. Those
+tmux terminal history, or data retained by Agent Backbone and agent harnesses. Those
 are functional data with their own lifecycles. Operation errors remain visible.
 
 
@@ -307,12 +307,12 @@ are not restarted by this action.
 
 In a zsh, bash or fish terminal of a workspace without a profile, typing
 `claude`, `codex` or `agy` first asks
-whether to start a Backbone agent instead, since a session started by hand has
-no Backbone skills, policies or messaging. Press Enter (or Y) and give the
+whether to start an Agent Backbone agent instead, since a session started by hand has
+no Agent Backbone skills, policies or messaging. Press Enter (or Y) and give the
 agent a name, by default the folder's, to start it with `backbone agent start`
 in that folder; it starts in the background, without the arguments you typed,
 and appears among the agents. Answer n to run the program as typed. Shells
-started before this check existed are not asked. Agent sessions, scripts, pipes and computers without Backbone are
+started before this check existed are not asked. Agent sessions, scripts, pipes and computers without Agent Backbone are
 never asked, and a `claude`, `codex` or `agy` function of your own is kept.
 
 Ordinary shells use the library's persistent tmux shell server; attachments use
@@ -364,13 +364,13 @@ start an agent or create a session on their own. A pane showing an agent on
 another machine retries after a dropped connection, and while its agent
 restarts: at once, then less often after each failure, until it waits 30
 seconds between tries while shown or two minutes while hidden. When the pane shows a stopped
-Agent Backbone agent, **Resume** asks Backbone to continue its saved conversation
+Agent Backbone agent, **Resume** asks Agent Backbone to continue its saved conversation
 and **Start new** starts a new one, both with the agent's saved runtime and model;
-the pane connects once the agent's session appears. While Backbone restarts an
+the pane connects once the agent's session appears. While Agent Backbone restarts an
 agent that asked for a fresh session, its live terminal is marked **Restart
 pending**; once the old session ends, the pane says the agent is restarting,
 offers neither Resume nor Start new, and attaches the new session by itself. A
-restart that fails shows Backbone's reason. This holds for an agent on another
+restart that fails shows Agent Backbone's reason. This holds for an agent on another
 machine too. **Detach** returns the pane
 to its chooser. An ordinary terminal whose saved shell is no longer running, such
 as after a restart, starts a new shell in its saved directory once, automatically.
@@ -533,7 +533,7 @@ publishes appears within a few seconds, without leaving the list.
 Choose the pin on a document's card to keep it at the top of the first page, in
 **Pinned**, newest first, until you choose the pin again. A pin follows the
 document through its revisions. Pins belong to the profile, are kept on this
-computer only and change nothing in Agent Backbone. A pinned document Backbone
+computer only and change nothing in Agent Backbone. A pinned document Agent Backbone
 no longer has loses its pin.
 
 An open report, Response or Document has a conversation with its author: a
@@ -541,9 +541,9 @@ pill at the right end of the reader's toolbar. Choose it, or press **C**, to ope
 as a card beside the record; choose the card's minimize button, or press **C**
 or Esc in the message field, to close it again, keeping the draft. Enter sends
 (as does **⌘↵**, Ctrl-Enter on Linux) and Shift-Enter adds a paragraph. The app sets no length limit; Agent Backbone sets
-its own. A message Backbone refuses, such as one over that limit, shows **Not
-sent**: with Backbone's reason when it keeps the conversation, otherwise with
-"Backbone refused this feedback. Your text is kept here." Each message includes a
+its own. A message Agent Backbone refuses, such as one over that limit, shows **Not
+sent**: with Agent Backbone's reason when it keeps the conversation, otherwise with
+"Agent Backbone refused this feedback. Your text is kept here." Each message includes a
 reference to the exact record being read, and the app checks that the author
 is still registered before sending. A message shows **Sending…** until Agent
 Backbone answers, then the time it was sent; **Not sent** offers **Retry**,
@@ -553,8 +553,8 @@ conversation: your messages, the author's replies and the record's new
 revisions, in order, with a **new** divider before what arrived since you last
 looked. It is read every five seconds while open, and every 25 seconds while
 closed, when its pill counts what is new. **Earlier messages** loads older
-ones. Retrying a message Backbone did not confirm is safe: it is stored once.
-A message whose delivery failed after Backbone stored it offers **Retry**,
+ones. Retrying a message Agent Backbone did not confirm is safe: it is stored once.
+A message whose delivery failed after Agent Backbone stored it offers **Retry**,
 which delivers it again without adding it twice.
 
 When Agent Backbone has no record of the item, the thread shows only
@@ -562,12 +562,12 @@ the messages sent from this pane, and if delivery is uncertain the message
 says so: check with the author before sending it again. Delivered or queued
 does not mean the author has read it. Threads and drafts remain with their
 record when switching tabs or workspaces; detaching or closing the pane or app
-discards the ones Backbone does not keep. A message never changes the authored
+discards the ones Agent Backbone does not keep. A message never changes the authored
 record.
 
 A shared skill or policy opened in its reader has the same conversation once
 its snapshot has been read from the profile, so you can work on it with an
-agent. Backbone names a maintainer only when one has been set; until then,
+agent. Agent Backbone names a maintainer only when one has been set; until then,
 choose who to ask from the agents the skill reaches, the conversation's
 participants or the team. Skills kept in a repository or a CLI's own folder,
 base and swarm layers, and policies opened from an agent's brief have no
@@ -584,7 +584,7 @@ stored across agent restarts and ordinary report retention. Inline controls
 reset when the document is closed or its pane is hidden; hiding, minimising or
 covering the window keeps them.
 
-Publish from an agent's configured Backbone environment:
+Publish from an agent's configured Agent Backbone environment:
 
 ```sh
 backbone documents publish --file explanation.html --title "Explanation"
@@ -599,7 +599,7 @@ requests, external resources, new windows, downloads and host-command access
 are disabled. Native terminal rendering is unchanged.
 
 Existing **Artifacts** panes hold agent-created HTML documents in the current
-library and work without Backbone. This legacy view uses the same system renderer as Documents but is no longer
+library and work without Agent Backbone. This legacy view uses the same system renderer as Documents but is no longer
 offered in the new-pane chooser.
 To publish a document, run the installed binary. On macOS it is inside the
 app bundle:
@@ -630,7 +630,7 @@ Write one self-contained UTF-8 HTML file, up to 4 MiB including its assets.
 Inline CSS and JavaScript, SVG, canvas, animations and data URLs are supported.
 External scripts, styles, images and network requests do not load. Links cannot
 leave the document; downloads, popups, frames and form submissions are disabled.
-The document cannot call terminal commands or the Backbone API. Store any
+The document cannot call terminal commands or the Agent Backbone API. Store any
 results that must survive as part of the published HTML: document state resets
 when it is reloaded, closed or hidden by switching tabs or expanding another
 pane. Publication persists until its local artifact directory is removed.
@@ -745,7 +745,7 @@ profile must be one that Agent Backbone serves. While the shelf is shown, a
 workbook an agent creates or changes appears within a few seconds. Choose the
 pin on a workbook's card to keep it at the top, in **Pinned**, newest update
 first. Pins work as they do for Documents, except that a pinned workbook
-Backbone no longer lists is only hidden.
+Agent Backbone no longer lists is only hidden.
 The grid is read-only. Select a cell, then drag, Shift-click or Shift-arrow to select a
 range. Click a column letter or row number to select that column or row on the
 displayed page, and Shift-click another to select several. Arrow keys and Tab move the selection.

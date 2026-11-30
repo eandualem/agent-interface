@@ -777,7 +777,7 @@ impl NewPane {
                     .cloned()
                     .collect();
                 if !tree.is_empty() {
-                    rows.push(Row::Heading("BACKBONE AGENTS", "needs you first"));
+                    rows.push(Row::Heading("AGENT BACKBONE AGENTS", "needs you first"));
                     rows.extend(tree.into_iter().map(|row| {
                         let choosable = choosable(&row, local);
                         let machine = match &row {
@@ -1259,7 +1259,7 @@ impl Render for NewPane {
                 None
             }
         } else if self.mode == Mode::Agents && count == 0 {
-            Some("No agent matches. Backbone may not have answered yet.".to_owned())
+            Some("No agent matches. Agent Backbone may not have answered yet.".to_owned())
         } else {
             None
         };
@@ -2028,7 +2028,7 @@ mod tests {
             ["request:r2"]
         );
         let build = || {
-            let mut rows = vec![Row::Heading("BACKBONE AGENTS", "")];
+            let mut rows = vec![Row::Heading("AGENT BACKBONE AGENTS", "")];
             rows.extend(shown(&["lead"], &[]));
             rows.push(Row::Heading("CONNECTIONS", ""));
             rows.extend(connection_rows(&connections[..1], |_| true));
