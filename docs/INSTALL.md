@@ -217,12 +217,13 @@ are one program. On both, it puts Agent Backbone's licence, `LICENSE`, and the
 licences of the software it includes, `THIRD-PARTY-NOTICES`, in
 `${XDG_DATA_HOME:-~/.local/share}/agent-backbone`. The installer downloads the
 latest Backbone release's manifest and its signature, and the newly installed
-app checks that signature against the release key built into the app. The installer then downloads that
-version's archive, and the app checks its SHA-256 against the signed manifest
-before it puts Backbone in place. Until the first Agent Backbone release is
-published, the installer reports that the release manifest cannot be
-downloaded, tries once more five seconds later, then finishes with only the app
-installed and says Agent Backbone was not installed.
+app checks that signature against the release key built into the app. The
+installer then downloads that version's archive, and the app checks its SHA-256
+against the signed manifest before it puts Backbone in place. Until the first
+Agent Backbone release is published, the installer reports that the release
+manifest cannot be downloaded, tries once more five seconds later, then
+finishes with only the app installed and says Agent Backbone was not
+installed.
 
 Running the installer again updates Backbone to its latest release. It never
 installs a version older than the one installed, also after `backbone

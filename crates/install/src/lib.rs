@@ -15,7 +15,8 @@
 //!    into `~/.local/bin`. On macOS it unpacks `Agent Backbone.app` into
 //!    `~/Applications`, and makes `~/.local/bin/backbone` a symbolic link to
 //!    the program inside. On both, it puts the archive's `LICENSE` and
-//!    `THIRD-PARTY-NOTICES` in `~/.local/share/agent-backbone`.
+//!    `THIRD-PARTY-NOTICES` in `agent-backbone` under `XDG_DATA_HOME` when
+//!    that is an absolute path, else under `~/.local/share`.
 //!
 //! The target decides the layout: a target ending in `-apple-darwin` has
 //! the bundle. The installer owns Backbone while a marker it writes beside
@@ -613,8 +614,8 @@ fn unpack(archive: &[u8], out: &mut File) -> Result<Texts, Failure> {
 ///
 /// The texts, then the marker, are written first, so an interruption
 /// leaves Backbone installed, or something [`installed`] owns and counts
-/// as no version, which a rerun completes. A bundle already in place is renamed into the
-/// folder, and removed with it.
+/// as no version, which a rerun completes. A bundle already in place is
+/// renamed into the folder, and removed with it.
 fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failure> {
     for directory in [&places.bin, &places.applications] {
         fs::create_dir_all(directory).map_err(Failure::failed)?;
@@ -1605,6 +1606,24 @@ mod tests {
             fixture.share(),
             ["LICENSE", "THIRD-PARTY-NOTICES", "backbone.db"]
         );
+    }
+
+    #[test]
+    fn a_text_that_cannot_be_written_places_nothing() {
+        for target in [TARGET, APPLE] {
+            let fixture = Fixture::new();
+            // A folder where LICENSE goes: the rename over it fails.
+            fs::create_dir_all(fixture.places.share.join("LICENSE")).unwrap();
+            let release = match target {
+                TARGET => fixture.release("0.2.0", &good(&program("0.2.0"))),
+                _ => fixture.bundle_release("0.2.0"),
+            };
+            let failure = fixture.run(&release).unwrap_err();
+            assert_eq!(failure.status(), status::FAILED, "{target}: {failure}");
+            assert_eq!(fixture.bin(), Vec::<String>::new(), "{target}");
+            assert_eq!(fixture.applications(), Vec::<String>::new(), "{target}");
+            assert_eq!(fixture.share(), ["LICENSE"], "{target}");
+        }
     }
 
     #[test]
