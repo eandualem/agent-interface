@@ -75,9 +75,16 @@ pub fn show(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Result<(), S
         ..Default::default()
     };
     PENDING.store(true, Ordering::Relaxed);
-    cx.open_window(options, |_, cx| {
-        cx.new(|_| Terms {
-            then: Some(Box::new(then)),
+    cx.open_window(options, |window, cx| {
+        cx.new(|cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            Terms {
+                then: Some(Box::new(then)),
+                focus,
+                saving: false,
+                problem: None,
+            }
         })
     })
     .map(|_| ())
@@ -112,28 +119,58 @@ type Launch = Box<dyn FnOnce(&mut App)>;
 
 struct Terms {
     then: Option<Launch>,
+    /// Enter accepts, so the screen works from the keyboard.
+    focus: gpui::FocusHandle,
+    /// The acceptance is being saved.
+    saving: bool,
+    /// Why the last save failed.
+    problem: Option<String>,
 }
 
 impl Terms {
+    /// Save the acceptance, and open the app only once it is saved: a save
+    /// that fails is shown here, and Accept tries again.
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(then) = self.then.take() else {
+        if self.saving || self.then.is_none() {
             return;
-        };
+        }
+        self.saving = true;
+        self.problem = None;
+        cx.notify();
         let next = record(Settings::current(), chrono::Utc::now());
-        next.apply();
-        settings::save_in_background(next, |result| {
-            if let Err(error) = result {
-                tracing::warn!(event = "terms_save_failed", %error, "Terms acceptance not saved");
-            }
+        let (sender, saved) = futures::channel::oneshot::channel();
+        settings::save_in_background(next.clone(), move |result| {
+            let _ = sender.send(result.map_err(|error| error.to_string()));
         });
-        PENDING.store(false, Ordering::Relaxed);
         let handle = window.window_handle();
-        // Open the app before this window goes, so closing the last window
-        // does not quit.
-        cx.defer(move |cx| {
-            then(cx);
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
-        });
+        cx.spawn(async move |view, cx| {
+            let result = saved
+                .await
+                .unwrap_or_else(|_| Err("the save did not finish".to_owned()));
+            let _ = view.update(cx, |view, cx| {
+                view.saving = false;
+                match result {
+                    Ok(()) => {
+                        next.apply();
+                        PENDING.store(false, Ordering::Relaxed);
+                        if let Some(then) = view.then.take() {
+                            // Open the app before this window goes, so
+                            // closing the last window does not quit.
+                            cx.defer(move |cx| {
+                                then(cx);
+                                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                            });
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(event = "terms_save_failed", %error, "Terms acceptance not saved");
+                        view.problem = Some(error);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -176,7 +213,7 @@ impl Render for Terms {
             )
             .child(
                 div().pt(px(t.space.s16)).child(
-                    ui::setup_button("accept-terms", "Accept", true, false)
+                    ui::setup_button("accept-terms", "Accept", true, self.saving)
                         .on_click(cx.listener(|view, _, window, cx| view.accept(window, cx))),
                 ),
             )
@@ -185,6 +222,17 @@ impl Render for Terms {
                     ui::text_action("quit-terms", "Quit").on_click(|_, _, cx| cx.quit()),
                 ),
             )
+            .when_some(self.problem.clone(), |body, problem| {
+                body.child(
+                    div().pt(px(t.space.s10)).flex().justify_center().text_center().child(
+                        ui::text(div().text_color(c.attention_text), &t.text.meta).child(
+                            SharedString::from(format!(
+                                "Your acceptance couldn\u{2019}t be saved: {problem}. Accept tries again."
+                            )),
+                        ),
+                    ),
+                )
+            })
             .child(
                 div().pt(px(t.space.s12)).flex().justify_center().text_center().child(
                     ui::text(div().text_color(c.muted), &t.text.meta).child(SharedString::from(
@@ -204,6 +252,14 @@ impl Render for Terms {
         );
         let content = div()
             .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                let keys = &event.keystroke.modifiers;
+                if event.keystroke.key == "enter" && !(keys.platform || keys.control || keys.alt) {
+                    view.accept(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .bg(c.ground)
             .text_color(c.text)
             .font_family(t.font.ui.clone())

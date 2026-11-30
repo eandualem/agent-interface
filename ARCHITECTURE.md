@@ -414,11 +414,13 @@ asks for acceptance of the Terms of Service and Privacy Policy in a window of
 its own. Until Accept, no library opens, no session is restored, the agent
 service is not started, and New Window, New Profile, Open Library and Settings
 only bring that window forward. Accept saves `[terms]` (`version`,
-`accepted_at` in RFC 3339) in `settings.toml`, then opens the app as a launch
-normally would. Because the check compares the saved version with
+`accepted_at` in RFC 3339) in `settings.toml` and, only once that save has
+succeeded, opens the app as a launch normally would; a failed save is shown on
+the screen and Accept tries again. Enter accepts too. Because the check compares the saved version with
 `terms::VERSION`, an install that predates the screen and a changed version
 both ask once, explicit library directories included. The documents are hosted
-on the website; the app only links to them, from the Help menu and Settings.
+on the website; the app only links to them, from Settings and, on macOS, the
+Help menu (the pinned GPUI does not draw application menus on Linux).
 
 ### Limitations
 

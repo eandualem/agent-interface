@@ -14,8 +14,8 @@ you review and are responsible for what they do; and the app is a preview,
 provided as is. Nothing opens or starts until you choose **Accept**; **Quit**
 closes the app. The app saves the version you accepted and when, in its
 settings file, and asks again only when that version changes. Updating from a
-version without this screen asks once. Both documents stay in the **Help** menu
-and in **Settings › General › Terms**, which shows the version you accepted.
+version without this screen asks once. **Settings › General › Terms** links to both documents and shows the version
+you accepted; on macOS, the **Help** menu links to them too.
 Accepting covers the Agent Backbone the installer adds.
 
 If no library exists, the first launch creates one empty workspace. Add a tab
