@@ -9,7 +9,13 @@ every other hashed artifact from target/debug. That keeps exactly the latest
 build warm. Of the object files rustc leaves in target/debug/deps, it keeps
 those a unit's output names: each rebuild of a unit writes a new set under
 the same hash. It removes target/debug/incremental once that passes 2 GB.
-Then it runs `cargo test`, whose result is the script's.
+Then it runs `cargo test`, whose result is the script's. A test still
+running after TEST_TIMEOUT stops the tests, so a hung test cannot hold
+target/ and the builds waiting for it. The test harness reports a slow test
+only while tests run in parallel, and the script follows only its default
+output, so the timeout is off with -q, --format, --nocapture or
+RUST_TEST_NOCAPTURE. A tmux server that a stopped test leaves behind is
+stopped by the next test run's first server.
 
 Arguments after `--` go to `cargo test`. Nothing is removed when a step
 before the tests fails, since what failed to build was not reported, or
@@ -23,10 +29,13 @@ import fcntl
 import filecmp
 import json
 import mmap
+import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -35,6 +44,13 @@ HASH = re.compile(r"-([0-9a-f]{16})(?=\.|$)")
 INCREMENTAL_LIMIT = 2 * 1024**3
 SWEPT = ("deps", ".fingerprint", "build", "examples")
 LOCKS = (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")
+TEST_TIMEOUT = 600
+# What the test harness prints about a test that has run for a minute, and
+# once it ends.
+SLOW = re.compile(r"^test (.+) has been running for over 60 seconds$")
+ENDED = re.compile(r"^test (.+?)(?: - (?:should panic|compile fail|compile))? \.\.\. ")
+# Test arguments that change that output, which turn the timeout off.
+OTHER_OUTPUT = {"-q", "--quiet", "--format", "--nocapture", "--no-capture"}
 
 
 def unit_hashes(message):
@@ -160,10 +176,116 @@ def remove(path):
         path.unlink()
 
 
-def run(command, hashes):
-    """Run one cargo step, showing its output, and note what it built."""
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+def test_children(process):
+    """PIDs directly launched by Cargo, so a finished binary cannot time out
+    a later one. A nested libtest header is not a cargo target boundary."""
+    result = subprocess.run(
+        ["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, check=True
+    )
+    parent = str(process.pid)
+    return {pid for pid, ppid in map(str.split, result.stdout.splitlines()) if ppid == parent}
+
+
+def stop_late(process, slow, lock):
+    """Stop the group on timeout or if Cargo dies and leaves a test behind."""
+    while process.poll() is None:
+        with lock:
+            now = time.monotonic()
+            overdue = [name for name, (since, _) in slow.items() if now - since > TEST_TIMEOUT - 60]
+            late = []
+            if overdue:
+                current = test_children(process)
+                for name in overdue:
+                    if slow[name][1] & current:
+                        late.append(name)
+                    else:
+                        del slow[name]
+        if late:
+            try:
+                print(f"Stopping the tests: {', '.join(late)} ran over {TEST_TIMEOUT} s.",
+                      file=sys.stderr, flush=True)
+            except OSError:
+                pass
+            stop_group(process, signal.SIGTERM)
+            return
+        time.sleep(1)
+    if process.returncode < 0:
+        stop_group(process, signal.SIGTERM)
+
+
+def stop_group(process, first):
+    """Send `first` to the process group `process` leads, then SIGKILL to
+    whatever of it is still running 30 seconds later."""
+    try:
+        os.killpg(process.pid, first)
+        try:
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                time.sleep(0.2)
+                # An exited leader counts until it is reaped.
+                process.poll()
+                os.killpg(process.pid, 0)
+        except KeyboardInterrupt:
+            pass
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def run(command, hashes, tests=False):
+    """Run one cargo step, showing its output, and note what it built.
+    Tests run in a process group of their own, which a late test stops."""
+    if not tests:
+        return note(subprocess.Popen(command, stdout=subprocess.PIPE, text=True), hashes)
+
+    slow, lock = {}, threading.Lock()
+    nocapture = os.environ.get("RUST_TEST_NOCAPTURE", "0") != "0"
+    timed = not nocapture and not OTHER_OUTPUT.intersection(a.split("=")[0] for a in command)
+    process = None
+    interrupted = False
+
+    def cancel(number, frame):
+        nonlocal interrupted
+        interrupted = True
+        if process is not None:
+            raise KeyboardInterrupt
+
+    def track(line):
+        if match := SLOW.fullmatch(line.rstrip("\n")):
+            pids = test_children(process)
+            with lock:
+                slow[match.group(1)] = (time.monotonic(), pids)
+        elif match := ENDED.match(line):
+            with lock:
+                slow.pop(match.group(1), None)
+
+    previous = {}
+    try:
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            previous[number] = signal.signal(number, cancel)
+        process = subprocess.Popen(
+            command, stdout=subprocess.PIPE, text=True, start_new_session=True
+        )
+        if interrupted:
+            raise KeyboardInterrupt
+        watchdog = threading.Thread(target=stop_late, args=(process, slow, lock), daemon=True)
+        watchdog.start()
+        code = note(process, hashes, track if timed else None)
+        watchdog.join()
+        return code
+    except BaseException:
+        if process is not None:
+            stop_group(process, signal.SIGTERM)
+        raise
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
+def note(process, hashes, track=None):
     for line in process.stdout:
+        if track is not None:
+            track(line)
         try:
             message = json.loads(line)
         except ValueError:
@@ -200,7 +322,7 @@ def main(test_args):
     target = Path(metadata["target_directory"]).resolve()
     if root not in target.parents:
         print(f"Nothing removed: {target} lies outside this checkout.", file=sys.stderr)
-        return run(["cargo", "test", *test_args], hashes)
+        return run(["cargo", "test", *test_args], hashes, tests=True)
     debug = target / "debug"
     held = take_locks(debug)
     if held is not None and written_since(debug, collected):
@@ -232,7 +354,7 @@ def main(test_args):
         print(f"Removed {freed / 1024**3:.1f} GB. target/ is {size(target) / 1024**3:.1f} GB.")
     command = ["cargo", "test", json_output, *test_args]
     print("+", " ".join(command), flush=True)
-    return run(command, hashes)
+    return run(command, hashes, tests=True)
 
 
 if __name__ == "__main__":

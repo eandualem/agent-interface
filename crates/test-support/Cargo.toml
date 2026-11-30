@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+rustix = { workspace = true, features = ["net", "process"] }
 signal-hook.workspace = true
 tempfile.workspace = true
 

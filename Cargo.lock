@@ -257,6 +257,7 @@ dependencies = [
 name = "agent-interface-test-support"
 version = "0.3.0"
 dependencies = [
+ "rustix",
  "signal-hook",
  "tempfile",
 ]

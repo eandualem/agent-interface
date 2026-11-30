@@ -8,13 +8,13 @@
 #![forbid(unsafe_code)]
 
 use std::ffi::c_int;
-use std::io;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
+use std::io::{self, Read};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -85,6 +85,9 @@ impl TmuxServer {
     /// is given.
     fn start_by(start: impl FnOnce(&Path, &str) -> io::Result<()>) -> io::Result<Self> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
+        static SWEPT: Once = Once::new();
+        // Outside the lock, so that an interrupt does not wait for it.
+        SWEPT.call_once(|| remove_stale(Path::new("/tmp")));
         // The list stays locked until the server runs, so an interrupt
         // either finds the server in it or stops it from starting.
         let mut started = started();
@@ -97,6 +100,7 @@ impl TmuxServer {
         // directory is long, so the private directory goes in /tmp.
         let tmpdir = tempfile::Builder::new()
             .prefix(TMPDIR_PREFIX)
+            .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir_in("/tmp")?;
         let socket_name = format!(
             "{SOCKET_PREFIX}{}-{}",
@@ -170,6 +174,8 @@ impl Drop for TmuxServer {
         state.stopping += 1;
         drop(state);
         stop(self.tmpdir.path(), &self.socket_name);
+        // Before an interrupt waiting for this stop can end the process.
+        let _ = std::fs::remove_dir_all(self.tmpdir.path());
         started().stopping -= 1;
         STOPPED.notify_all();
     }
@@ -246,6 +252,8 @@ fn stop_all_and_end(signal: c_int, first: fn()) {
     first();
     for (tmpdir, socket_name) in &servers {
         stop(tmpdir, socket_name);
+        // The process ends without dropping the server, which would remove it.
+        let _ = std::fs::remove_dir_all(tmpdir);
     }
     let mut started = started();
     while started.stopping > 0 {
@@ -294,6 +302,162 @@ fn stop(tmpdir: &Path, socket_name: &str) {
             return;
         }
     }
+}
+
+/// Sweep only private fixture directories in this PID namespace. A directory
+/// without a socket may still be starting. A reused creator PID also keeps it.
+fn remove_stale(root: &Path) {
+    let uid = rustix::process::getuid().as_raw();
+    let private = |path: &Path| {
+        path.symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && m.uid() == uid && m.mode() & 0o022 == 0)
+    };
+    let Ok(entries) = root.read_dir() else { return };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    for entry in entries.flatten() {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let dir = entry.path();
+        if !entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(TMPDIR_PREFIX.as_bytes())
+            || !private(&dir)
+        {
+            continue;
+        }
+        // Lock the fixture directory itself. Concurrent sweepers never need
+        // to create or open a shared lock file in the system temporary directory.
+        let Ok(lock) = std::fs::File::open(&dir) else {
+            continue;
+        };
+        if lock.try_lock().is_err() {
+            continue;
+        }
+        let sockets = dir.join(format!("tmux-{uid}"));
+        if !private(&sockets) {
+            continue;
+        }
+        if let Some(path) = stale_socket(&sockets, uid)
+            && stop_stale(&dir, &path, deadline).unwrap_or(false)
+        {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// Each fixture owns one socket. The ordinary-shell tests also keep
+/// regular files beside it. No links, other sockets or special files qualify.
+fn stale_socket(directory: &Path, uid: u32) -> Option<PathBuf> {
+    let mut socket = None;
+    for entry in directory.read_dir().ok()? {
+        let path = entry.ok()?.path();
+        let info = path.symlink_metadata().ok()?;
+        if info.uid() != uid || info.nlink() != 1 {
+            return None;
+        }
+        if info.is_file() {
+            continue;
+        }
+        if !info.file_type().is_socket() || socket.is_some() {
+            return None;
+        }
+        let (pid, serial) = path
+            .file_name()?
+            .to_str()?
+            .strip_prefix(SOCKET_PREFIX)?
+            .split_once('-')?;
+        if ![pid, serial]
+            .iter()
+            .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return None;
+        }
+        let pid = rustix::process::Pid::from_raw(pid.parse().ok()?)?;
+        if rustix::process::test_kill_process(pid) != Err(rustix::io::Errno::SRCH) {
+            return None;
+        }
+        socket = Some(path);
+    }
+    socket
+}
+
+fn socket_closed(path: &Path) -> io::Result<bool> {
+    use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, connect, socket};
+    let probe = socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
+    rustix::fs::fcntl_setfl(&probe, rustix::fs::OFlags::NONBLOCK)?;
+    Ok(matches!(
+        connect(&probe, &SocketAddrUnix::new(path)?),
+        Err(rustix::io::Errno::CONNREFUSED | rustix::io::Errno::NOENT)
+    ))
+}
+
+/// The old server may be suspended or speak a different protocol. Keep
+/// the directory unless its listener is closed and any identified server
+/// has exited. Bound this attempt as well as the whole first-start sweep.
+fn stop_stale(dir: &Path, path: &Path, budget: Instant) -> io::Result<bool> {
+    if socket_closed(path)? {
+        return Ok(true);
+    }
+    let deadline = budget.min(Instant::now() + Duration::from_secs(1));
+    let mut client = Command::new("tmux")
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .env("TMUX_TMPDIR", dir)
+        .arg("-S")
+        .arg(path)
+        .args([
+            "-N",
+            "-f",
+            "/dev/null",
+            "--",
+            "display-message",
+            "-p",
+            "#{pid}",
+            ";",
+            "kill-server",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    loop {
+        if let Some(status) = client.try_wait()? {
+            if !status.success() {
+                return Ok(false);
+            }
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = client.kill();
+            client.wait()?;
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut output = String::new();
+    client
+        .stdout
+        .take()
+        .expect("piped stdout")
+        .read_to_string(&mut output)?;
+    let Some(pid) = output
+        .trim()
+        .parse::<i32>()
+        .ok()
+        .filter(|pid| *pid > 0)
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return Ok(false);
+    };
+    while rustix::process::test_kill_process(pid) != Err(rustix::io::Errno::SRCH) {
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    socket_closed(path)
 }
 
 /// Returns those of `pids` that are still running a tmux command on the
@@ -660,7 +824,7 @@ mod tests {
                 .find_map(|line| Some(line.ok()?.split_once("tmux server ")?.1.to_owned()));
             let _ = ready.send(pid);
         });
-        let Ok(Some(pid)) = started.recv_timeout(Duration::from_secs(10)) else {
+        let Ok(Some(started)) = started.recv_timeout(Duration::from_secs(10)) else {
             // An interrupt lets the process stop any server it did start.
             let _ = Command::new("kill")
                 .args(["-INT", &process.id().to_string()])
@@ -673,6 +837,10 @@ mod tests {
             let _ = process.wait();
             panic!("the process started no server");
         };
+        let (pid, tmpdir) = started.split_once(' ').unwrap();
+        // Only the interrupted child can remove its directory during the check.
+        let sweep_lock = std::fs::File::open(tmpdir).unwrap();
+        sweep_lock.lock().unwrap();
         Command::new("kill")
             .args(["-INT", &process.id().to_string()])
             .status()
@@ -680,18 +848,19 @@ mod tests {
 
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut status = None;
-        while (status.is_none() || process_exists(&pid)) && Instant::now() < deadline {
+        while (status.is_none() || process_exists(pid)) && Instant::now() < deadline {
             status = status.or(process.try_wait().unwrap());
             std::thread::sleep(Duration::from_millis(20));
         }
         // A failed run must not leave the process or its server behind.
         let _ = process.kill();
         let _ = process.wait();
-        let stopped = !process_exists(&pid);
+        let stopped = !process_exists(pid);
         if !stopped {
-            let _ = Command::new("kill").args(["-KILL", &pid]).status();
+            let _ = Command::new("kill").args(["-KILL", pid]).status();
         }
         assert!(stopped, "tmux server {pid} still running");
+        assert!(!Path::new(tmpdir).exists(), "{tmpdir} was left behind");
         let status = status.expect("the process did not end");
         assert_eq!(status.signal(), Some(SIGINT), "{status}");
         assert!(first.exists(), "the interrupt did not run `first`");
@@ -716,7 +885,11 @@ mod tests {
         .unwrap();
         let server = TmuxServer::start().unwrap();
         let pid = server.run(&["display-message", "-p", "#{pid}"]).unwrap();
-        println!("tmux server {}", pid.trim());
+        println!(
+            "tmux server {} {}",
+            pid.trim(),
+            server.tmpdir.path().display()
+        );
         let deadline = Instant::now() + Duration::from_secs(30);
         while !BEGUN.load(Ordering::Relaxed) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
@@ -833,6 +1006,41 @@ mod tests {
         ] {
             assert!(ServerRef::new(tmpdir, name).is_err(), "{name:?}");
         }
+    }
+
+    #[test]
+    fn a_server_whose_process_ended_is_stopped_and_its_directory_removed() {
+        // Its own root keeps the fixture from other processes' sweeps.
+        let root = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let mut ended = Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let tmpdir = tempfile::Builder::new()
+            .prefix(TMPDIR_PREFIX)
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(root.path())
+            .unwrap()
+            .keep();
+        let name = format!("{SOCKET_PREFIX}{}-0", ended.id());
+        output(command(&tmpdir, &name), &START).unwrap();
+        let pid = run(&tmpdir, &name, &["display-message", "-p", "#{pid}"]).unwrap();
+        let live = tempfile::Builder::new()
+            .prefix(TMPDIR_PREFIX)
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(root.path())
+            .unwrap();
+        let live_name = format!("{SOCKET_PREFIX}{}-999999", std::process::id());
+        output(command(live.path(), &live_name), &START).unwrap();
+
+        // Ordinary-shell startup keeps its viewer lock next to the socket.
+        let sockets = tmpdir.join(format!("tmux-{}", rustix::process::getuid().as_raw()));
+        std::fs::write(sockets.join(format!("{name}.viewer-lock")), "").unwrap();
+        remove_stale(root.path());
+
+        let kept = run(live.path(), &live_name, &["has-session"]).is_ok();
+        stop(live.path(), &live_name);
+        assert!(!tmpdir.exists());
+        assert!(!process_exists(pid.trim()));
+        assert!(kept, "the sweep stopped a live process's server");
     }
 
     fn process_exists(pid: &str) -> bool {

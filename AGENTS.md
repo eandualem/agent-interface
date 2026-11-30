@@ -120,10 +120,12 @@ swarm brief repeats them:
   cycle through `python3 scripts/sweep_target.py`. It runs the checks each
   commit needs (see Branches) and a build, deletes every artifact the
   cycle did not use, keeping exactly the most recent build, deletes
-  `target/debug/incremental` once it passes 2 GB, then runs the tests. It
-  reads what the cycle used from cargo's own report, not from file access
-  times, which macOS updates only after a write, and removes nothing while
-  another build holds `target/`. Arguments after `--` go to `cargo test`.
+  `target/debug/incremental` once it passes 2 GB, then runs the tests,
+  stopping them if one runs longer than 10 minutes while tests run in
+  parallel with the default output. It reads what the cycle used from
+  cargo's own report, not from file access times, which macOS updates only
+  after a write, and removes nothing while another build holds `target/`.
+  Arguments after `--` go to `cargo test`.
   A worktree that builds into another checkout's `target/` is not swept:
   give it its own.
 - Remove build profiles, targets and caches not in use now, such as a
