@@ -708,7 +708,9 @@ pub fn stop_app(root: &Path) -> Result<Value, String> {
             while host::executable(pid).is_some() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            if same(pid) {
+            // An exited process not yet reaped has no executable but keeps
+            // its start time, so both are checked.
+            if host::executable(pid).is_some() && same(pid) {
                 kill("-KILL", pid);
                 "killed after 10 s"
             } else {
