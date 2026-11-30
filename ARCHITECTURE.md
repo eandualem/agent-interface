@@ -15,7 +15,7 @@ An empty leaf starts no shell.
 An ordinary shell that is zsh, bash or fish also defines `claude`, `codex` and
 `agy` as shell functions, loaded after the person's own start-up files from
 `shell-guard/` beside the library's tmux socket. Typed at a terminal, each one
-asks whether to start a Backbone agent (`backbone agent start`) instead of an
+asks whether to start an Agent Backbone agent (`backbone agent start`) instead of an
 unmanaged session; inside an agent's session (`BACKBONE_AGENT`), from a script
 or pipe, or without the `backbone` program, it runs the program as typed. A
 function of the same name from the person's own files is left in place. zsh

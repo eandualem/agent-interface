@@ -732,6 +732,8 @@ fn guard_asks_before_an_agent_starts_outside_backbone(shell: &Path) {
         send(&format!("set PATH {bin_word} /usr/bin /bin"));
     } else {
         send(&format!("PATH={bin_word}:/usr/bin:/bin"));
+        // Start-up files that set errexit keep the terminal open too.
+        send("set -e");
     }
     send("agy");
     assert_eq!(wait_log("agy"), [""]);

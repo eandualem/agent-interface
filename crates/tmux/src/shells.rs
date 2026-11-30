@@ -330,7 +330,7 @@ pub fn ensure(socket: &Path, requests: &[Request], environment: &Environment) ->
         if guard.is_none() && guarded(&environment.shell).is_some() {
             // A shell without the guard is still a working terminal.
             guard = Some(install_guard(parent).map_err(|error| {
-                tracing::warn!(event = "shell_guard_unavailable", %error, "Shell starts without the Backbone guard");
+                tracing::warn!(event = "shell_guard_unavailable", %error, "Shell starts without the Agent Backbone guard");
             }));
         }
         // tmux expands formats in -c even though this is a separate argv value.

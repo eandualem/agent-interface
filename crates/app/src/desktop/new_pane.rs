@@ -777,7 +777,7 @@ impl NewPane {
                     .cloned()
                     .collect();
                 if !tree.is_empty() {
-                    rows.push(Row::Heading("BACKBONE AGENTS", "needs you first"));
+                    rows.push(Row::Heading("AGENT BACKBONE AGENTS", "needs you first"));
                     rows.extend(tree.into_iter().map(|row| {
                         let choosable = choosable(&row, local);
                         let machine = match &row {
@@ -2028,7 +2028,7 @@ mod tests {
             ["request:r2"]
         );
         let build = || {
-            let mut rows = vec![Row::Heading("BACKBONE AGENTS", "")];
+            let mut rows = vec![Row::Heading("AGENT BACKBONE AGENTS", "")];
             rows.extend(shown(&["lead"], &[]));
             rows.push(Row::Heading("CONNECTIONS", ""));
             rows.extend(connection_rows(&connections[..1], |_| true));

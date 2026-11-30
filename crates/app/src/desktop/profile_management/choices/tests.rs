@@ -740,13 +740,13 @@ fn only_the_latest_read_of_the_chosen_machine_is_shown() {
 
 #[test]
 fn an_older_backbones_reason_ends_in_one_full_stop() {
-    let note = "machine 'build-box' runs an older Agent Backbone; upgrade it to see them. It starts in the profile's default tool.";
+    let note = "machine 'build-box' runs an older Backbone; upgrade it to see them. It starts in the profile's default tool.";
     assert_eq!(
-        older_note("machine 'build-box' runs an older Agent Backbone; upgrade it to see them."),
+        older_note("machine 'build-box' runs an older Backbone; upgrade it to see them."),
         note
     );
     assert_eq!(
-        older_note("machine 'build-box' runs an older Agent Backbone; upgrade it to see them"),
+        older_note("machine 'build-box' runs an older Backbone; upgrade it to see them"),
         note
     );
 }

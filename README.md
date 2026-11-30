@@ -64,8 +64,9 @@ On Linux, install the [runtime libraries](docs/INSTALL.md#runtime-prerequisites)
 
 **1. Install Agent Interface.** The installer downloads the compiled app from the
 [latest release](https://github.com/eandualem/agent-interface/releases) and checks
-its checksum. No Rust installation is required. It also installs Agent Backbone
-from its signed release; see [connecting Agent Backbone](docs/INSTALL.md#connect-agent-backbone).
+its checksum. No Rust installation is required. It then installs Agent Backbone
+from its signed release, unless an earlier one is in the way or the release
+can't be downloaded; see [connecting Agent Backbone](docs/INSTALL.md#connect-agent-backbone).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh | sh
