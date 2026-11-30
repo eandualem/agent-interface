@@ -1486,3 +1486,22 @@ fn the_profiles_machines_and_another_machines_tools_are_read() {
 }
 mod browsers;
 mod peers;
+
+#[test]
+fn a_profile_locked_without_pro_is_listed_as_locked() {
+    let catalog = serde_json::json!({"profiles": [
+        {"state": "inactive", "profile_id": "p-second", "display_name": "Client work",
+         "accounts": "own", "code": "pro_required", "reason": "Pro is needed to use it."},
+        {"state": "inactive", "profile_id": "p-third", "code": "pro_required",
+         "message": "Pro is needed to use it."}
+    ]});
+    let items = list(catalog.to_string().as_bytes()).unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].state, State::Locked);
+    assert_eq!(items[0].display_name, "Client work");
+    assert_eq!(items[0].accounts, Accounts::Own);
+    assert_eq!(items[0].reason.as_deref(), Some("Pro is needed to use it."));
+    assert_eq!(items[0].failure, None);
+    assert_eq!(items[1].display_name, "p-third");
+    assert_eq!(items[1].reason.as_deref(), Some("Pro is needed to use it."));
+}

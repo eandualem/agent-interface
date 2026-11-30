@@ -237,6 +237,7 @@ impl Render for Profiles {
                     let state: SharedString = match item.state {
                         State::Ready => "".into(),
                         State::Failed => "Didn't finish".into(),
+                        State::Locked => "Locked · Pro".into(),
                     };
                     card = card.child(
                         ui::group_row(

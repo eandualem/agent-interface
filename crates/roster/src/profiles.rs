@@ -143,6 +143,9 @@ pub enum State {
     Ready,
     /// The service could not start serving it.
     Failed,
+    /// Kept but not served without Pro: Agent Backbone serves only the main
+    /// profile then. Nothing in it is deleted.
+    Locked,
 }
 
 /// Discovery metadata. `Ready` describes the listing, not a verified connection.
