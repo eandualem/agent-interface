@@ -9,7 +9,8 @@ yet: first run's Continue sets it up with setup's `initialize`, under the
 name typed, and goes on with the profile setup made. No agent executable,
 model, real provider, user home or shared tmux server is used. Run under xvfb-run +
 dbus-run-session, as a normal user. At 100 % the opening scene plays and
-settles into the first question; at 150 % it has already been seen.
+settles into the first question, unless the window is drawn in software,
+which leaves the scene out; at 150 % it has already been seen.
 """
 import csv
 import io

@@ -1035,10 +1035,11 @@ fn start(
         Some(Backbone::Running) => Ok(profile),
         // An older service answers too, and can't run this app's agents.
         Some(Backbone::Outdated(reason)) => Err(reason),
-        _ => Err(failure(format!(
+        // The profile setup named says why it isn't served, else as above.
+        _ => Err(probe::saved_failure(probe.client(), Some(&profile.id)).unwrap_or_else(|| failure(format!(
             "Agent Backbone was set up but did not answer (waited {} s). Its log is service.log in Agent Backbone's directory.",
             SERVICE_WAIT.as_secs()
-        ))),
+        )))),
     }
 }
 

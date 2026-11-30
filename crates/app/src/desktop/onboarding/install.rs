@@ -414,6 +414,7 @@ fn answer(printed: &str, request_id: &str) -> Option<Answer> {
                         .get("profile")
                         .and_then(|profile| profile.get("profile_id"))
                         .and_then(Value::as_str)
+                        .filter(|id| token(id))
                         .map(str::to_owned),
                 });
             }
@@ -550,6 +551,32 @@ mod tests {
         );
         let printed = format!("{}\n{}\n", fixture("step"), fixture("result"));
         assert_eq!(answer(&printed, ID).unwrap().profile, None);
+        // An ID that is no ID names no profile.
+        let mut result = fixture("result");
+        result["data"]["profile"] = serde_json::json!({"profile_id": ""});
+        let printed = format!("{}\n{result}\n", fixture("step"));
+        assert_eq!(answer(&printed, ID).unwrap().profile, None);
+    }
+
+    #[test]
+    fn setup_says_whether_it_kept_the_profile() {
+        for (code, kept) in [("initialized", false), ("existing_preserved", true)] {
+            let (directory, backbone) = fake(&[Some(("completed", code, "none"))]);
+            let script = std::fs::read_to_string(directory.path().join("answer-1")).unwrap();
+            let named = script.replace(
+                "\"profile\":null",
+                "\"profile\":{\"profile_id\":\"0583415dee05\"}",
+            );
+            std::fs::write(directory.path().join("answer-1"), named).unwrap();
+            assert_eq!(
+                initialize_backbone(&backbone, "/usr/bin:/bin", &mut Some(ID.into()), "Personal"),
+                Ok(Some(FirstProfile {
+                    id: "0583415dee05".into(),
+                    kept
+                })),
+                "{code}"
+            );
+        }
     }
 
     #[test]

@@ -621,10 +621,10 @@ impl Flow {
                         };
                         // A profile on this computer's accounts commits with its
                         // Git settings, so typed values fill the ones it lacks.
-                        if let (true, Some(values), Some(computer), Accounts::MachineUser) =
-                            (typed, &chosen, &flow.git.computer, selected.item().accounts)
+                        if let (true, Some(values), Accounts::MachineUser) =
+                            (typed, &chosen, selected.item().accounts)
                         {
-                            fill_computer_identity(computer.clone(), values.clone(), cx);
+                            fill_computer_identity(values.clone(), cx);
                         }
                         if let Some((name, email)) = chosen {
                             set_identity(connection.clone(), name, email, cx);
@@ -1171,25 +1171,16 @@ fn set_identity(connection: Connection, name: String, email: String, cx: &mut Co
 /// Give this computer's own Git settings the typed name and email it lacks,
 /// for a profile that uses this computer's accounts: its agents commit with
 /// these settings, and a profile shell can't change them. Values already
-/// set stay. Best effort: a failure is logged.
-fn fill_computer_identity(
-    computer: (String, String),
-    typed: (String, String),
-    cx: &mut Context<Flow>,
-) {
+/// set stay, read as the values are written. Best effort: a failure is
+/// logged.
+fn fill_computer_identity(typed: (String, String), cx: &mut Context<Flow>) {
     cx.background_executor()
         .spawn(async move {
             let path = onboarding::probe::login_path();
-            for (key, set, value) in [
-                ("user.name", computer.0, typed.0),
-                ("user.email", computer.1, typed.1),
-            ] {
-                if !set.is_empty() || value.is_empty() {
-                    continue;
-                }
+            for (key, value) in missing_identity(computer_identity(), typed) {
                 let written = std::process::Command::new("git")
                     .env("PATH", &path)
-                    .args(["config", "--global", key, &value])
+                    .args(["config", "--global", "--", key, &value])
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
@@ -1205,6 +1196,21 @@ fn fill_computer_identity(
             }
         })
         .detach();
+}
+
+/// The Git settings a typed pair adds to `computer`'s: the ones it lacks.
+fn missing_identity(
+    computer: (String, String),
+    typed: (String, String),
+) -> Vec<(&'static str, String)> {
+    [
+        ("user.name", computer.0, typed.0),
+        ("user.email", computer.1, typed.1),
+    ]
+    .into_iter()
+    .filter(|(_, set, value)| set.is_empty() && !value.is_empty())
+    .map(|(key, _, value)| (key, value))
+    .collect()
 }
 
 fn typed_identity(connection: &Connection, name: &str, email: &str) -> Result<(), String> {
@@ -1740,6 +1746,24 @@ mod tests {
         // Already finished: its saved receipt, with no command at all.
         assert!(recover(&controller, &key, &|| true).is_ok_and(|saved| saved == receipt));
         assert_eq!(calls(), "create\n");
+    }
+
+    #[test]
+    fn a_typed_pair_fills_only_what_the_computer_lacks() {
+        let pair = |name: &str, email: &str| (name.to_owned(), email.to_owned());
+        assert_eq!(
+            missing_identity(pair("", ""), pair("Sam", "sam@example.com")),
+            [
+                ("user.name", "Sam".to_owned()),
+                ("user.email", "sam@example.com".to_owned())
+            ]
+        );
+        assert_eq!(
+            missing_identity(pair("Kim", ""), pair("Sam", "sam@example.com")),
+            [("user.email", "sam@example.com".to_owned())]
+        );
+        assert!(missing_identity(pair("Kim", "kim@example.com"), pair("Sam", "s@x")).is_empty());
+        assert!(missing_identity(pair("", ""), pair("", "")).is_empty());
     }
 
     #[test]
