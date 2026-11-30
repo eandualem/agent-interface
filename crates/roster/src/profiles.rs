@@ -595,6 +595,13 @@ impl Connection {
         if response.status >= 500 && !matches!(response.status, 503 | 507) {
             return Err(Error::Unavailable.into());
         }
+        // The ID belongs to another request; this one changed nothing.
+        if response.status == 409
+            && serde_json::from_slice::<serde_json::Value>(&response.body)
+                .is_ok_and(|refusal| refusal["detail"]["code"] == "request_conflict")
+        {
+            return Err(Error::Refused(409).into());
+        }
         added(&response)?;
         let reply: Reply = serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
         Ok(reply.record.id)

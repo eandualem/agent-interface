@@ -3,6 +3,7 @@
 use std::{
     io::Read,
     path::Path,
+    sync::Mutex,
     time::{Duration, SystemTime},
 };
 
@@ -33,13 +34,16 @@ pub(super) struct State {
     kind: Option<Kind>,
     running: bool,
     outcome: Option<Result<String, String>>,
-    documents: Vec<Publication>,
 }
 
-/// A recent document publication that Backbone took or did not answer.
-/// Adding the same title and HTML again, such as after a lost reply, resends
-/// it under the same request ID, so Backbone answers with the first result
-/// instead of publishing it twice.
+/// Recent document publications that Backbone took or did not answer, for the
+/// whole app, so they outlast the pane they were added from.
+static RECENT_DOCUMENTS: Mutex<Vec<Publication>> = Mutex::new(Vec::new());
+
+/// A recent document publication. Adding the same title and HTML to the same
+/// profile again, such as after a lost reply, resends it under the same
+/// request ID, so Backbone answers with the first result instead of
+/// publishing it twice.
 pub(super) struct Publication {
     content: String,
     request_id: String,
@@ -124,20 +128,17 @@ fn add(pane: &mut ViewPane, kind: Kind, path: std::path::PathBuf, cx: &mut Conte
     pane.additions.kind = Some(kind);
     pane.additions.running = true;
     pane.additions.outcome = None;
-    let mut documents = std::mem::take(&mut pane.additions.documents);
     let work = cx.background_executor().spawn(async move {
-        let outcome = match kind {
+        match kind {
             Kind::Skill => add_skill(&connection, &path),
-            Kind::Document => add_document(&connection, &path, &mut documents),
-        };
-        (outcome, documents)
+            Kind::Document => add_document(&connection, &path),
+        }
     });
     cx.spawn(async move |this, cx| {
-        let (outcome, documents) = work.await;
+        let outcome = work.await;
         let _ = this.update(cx, |pane, cx| {
             pane.additions.running = false;
             pane.additions.outcome = Some(outcome);
-            pane.additions.documents = documents;
             // The new document is on the first page of all authors.
             if kind == Kind::Document && matches!(pane.reports.query, ReportQuery::Documents(..)) {
                 pane.reports.query = ReportQuery::Documents(None, None);
@@ -164,29 +165,27 @@ fn add_skill(connection: &Connection, path: &Path) -> Result<String, String> {
     Ok(text)
 }
 
-fn add_document(
-    connection: &Connection,
-    path: &Path,
-    recent: &mut Vec<Publication>,
-) -> Result<String, String> {
+fn add_document(connection: &Connection, path: &Path) -> Result<String, String> {
     let title = title(path)?;
     let html = html(path)?;
+    let identity = connection.identity();
     let content = format!(
         "{:x}",
         Sha256::new()
+            .chain_update(&identity.profile_id)
+            .chain_update([0])
+            .chain_update(&identity.installation_id)
+            .chain_update([0])
             .chain_update(&title)
             .chain_update([0])
             .chain_update(&html)
             .finalize()
     );
-    let publication = publication(recent, content, SystemTime::now());
+    let recent = || RECENT_DOCUMENTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (publication, retried) = publication(&mut recent(), content, SystemTime::now());
     let result = connection.add_document(&title, &html, &publication.request_id);
-    // A refusal, a conflict included, took nothing under this ID, so the
-    // next addition is a new request. A server error comes back unavailable.
-    if matches!(
-        result,
-        Ok(_) | Err(AddError::Connection(Error::Unavailable | Error::Invalid))
-    ) {
+    if keeps_id(&result, retried) {
+        let mut recent = recent();
         if recent.len() == RECENT {
             recent.remove(0);
         }
@@ -195,20 +194,39 @@ fn add_document(
     result.map_err(refusal).map(|_| format!("Added {title}."))
 }
 
+/// Whether the next addition of the same content reuses this request ID. A
+/// first attempt that was refused took nothing under it. A retry keeps it,
+/// since an earlier attempt may have been taken, unless the ID conflicts: then
+/// it belongs to another request and only a new one can send this.
+fn keeps_id(result: &Result<u64, AddError>, retried: bool) -> bool {
+    match result {
+        Ok(_) | Err(AddError::Connection(Error::Unavailable | Error::Invalid)) => true,
+        Err(AddError::Connection(Error::Refused(409))) => false,
+        Err(_) => retried,
+    }
+}
+
 /// Take the recent publication of the same content while Backbone still holds
-/// its first result; anything else is a new publication.
-fn publication(recent: &mut Vec<Publication>, content: String, now: SystemTime) -> Publication {
+/// its first result, and say so; anything else is a new publication.
+fn publication(
+    recent: &mut Vec<Publication>,
+    content: String,
+    now: SystemTime,
+) -> (Publication, bool) {
     recent.retain(|previous| now.duration_since(previous.at).is_ok_and(|age| age < REUSE));
     match recent
         .iter()
         .position(|previous| previous.content == content)
     {
-        Some(index) => recent.remove(index),
-        None => Publication {
-            content,
-            request_id: uuid::Uuid::now_v7().simple().to_string(),
-            at: now,
-        },
+        Some(index) => (recent.remove(index), true),
+        None => (
+            Publication {
+                content,
+                request_id: uuid::Uuid::now_v7().simple().to_string(),
+                at: now,
+            },
+            false,
+        ),
     }
 }
 
@@ -278,7 +296,8 @@ mod tests {
     fn adding_the_same_document_again_reuses_its_request_id() {
         let now = SystemTime::now();
         let mut recent = Vec::new();
-        let a = publication(&mut recent, "a".into(), now);
+        let (a, retried) = publication(&mut recent, "a".into(), now);
+        assert!(!retried);
         let id = uuid::Uuid::parse_str(&a.request_id).unwrap();
         assert_eq!(
             (id.get_version_num(), id.simple().to_string()),
@@ -287,16 +306,30 @@ mod tests {
         let first = a.request_id.clone();
         recent.push(a);
         // Another document in between does not displace it.
-        let b = publication(&mut recent, "b".into(), now);
+        let (b, _) = publication(&mut recent, "b".into(), now);
         assert_ne!(b.request_id, first);
         recent.push(b);
-        assert_eq!(publication(&mut recent, "a".into(), now).request_id, first);
-        let a = publication(&mut recent, "a".into(), now);
-        let first = a.request_id.clone();
-        recent.push(a);
-        assert_ne!(
-            publication(&mut recent, "a".into(), now + REUSE).request_id,
-            first
-        );
+        let (again, retried) = publication(&mut recent, "a".into(), now);
+        assert_eq!((again.request_id.as_str(), retried), (first.as_str(), true));
+        // Its age counts from the first attempt, not from the retry.
+        recent.push(again);
+        let (late, _) = publication(&mut recent, "a".into(), now + REUSE);
+        assert_ne!(late.request_id, first);
+    }
+
+    #[test]
+    fn a_retry_keeps_its_request_id_unless_it_conflicts() {
+        let refused = Err(AddError::Connection(Error::Refused(503)));
+        assert!(keeps_id(&Ok(7), false));
+        assert!(keeps_id(
+            &Err(AddError::Connection(Error::Unavailable)),
+            false
+        ));
+        assert!(!keeps_id(&refused, false));
+        assert!(keeps_id(&refused, true));
+        assert!(!keeps_id(
+            &Err(AddError::Connection(Error::Refused(409))),
+            true
+        ));
     }
 }
