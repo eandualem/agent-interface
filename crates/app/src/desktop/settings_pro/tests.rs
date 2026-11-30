@@ -145,3 +145,15 @@ fn a_command_that_did_not_answer_says_what_is_known() {
         "Agent Backbone didn't answer. Check again in a moment."
     );
 }
+
+#[test]
+fn a_free_plan_with_sign_up_closed_offers_no_sign_up() {
+    let closed = status(r#"{"plan":"free","state":"active","signup":"closed"}"#);
+    assert!(
+        !standing(&closed).contains("Sign up"),
+        "{}",
+        standing(&closed)
+    );
+    let open = status(r#"{"plan":"free","state":"active","signup":"open"}"#);
+    assert!(standing(&open).contains("free month of Pro"));
+}

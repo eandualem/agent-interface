@@ -68,6 +68,19 @@ fn every_plan_and_standing_is_read_and_unknown_ones_are_kept_apart() {
 }
 
 #[test]
+fn whether_sign_up_is_open_is_read_when_given() {
+    let with = |signup: &str| {
+        let body = format!(r#"{{"plan": "free", "state": "active", "signup": {signup}}}"#);
+        Status::parse(body.as_bytes()).unwrap()
+    };
+    assert!(with(r#""closed""#).signup_closed());
+    assert_eq!(with(r#""open""#).signup, Some(Signup::Open));
+    assert_eq!(with(r#""waitlist""#).signup, Some(Signup::Unknown));
+    assert_eq!(with("false").signup, None);
+    assert!(!Status::parse(FREE.as_bytes()).unwrap().signup_closed());
+}
+
+#[test]
 fn a_body_that_is_not_a_status_is_refused() {
     for body in [&b""[..], b"[]", b"{}", br#"{"plan": "free"}"#, b"not json"] {
         assert_eq!(

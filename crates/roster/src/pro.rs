@@ -36,6 +36,19 @@ pub enum Standing {
     Unknown,
 }
 
+/// Whether Pro sign-up is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Signup {
+    /// Sign-up takes an email and a code.
+    Open,
+    /// Sign-up isn't open yet.
+    Closed,
+    /// A value this app does not know.
+    #[serde(other)]
+    Unknown,
+}
+
 /// What the plan allows. `None` is no limit.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Limits {
@@ -76,6 +89,16 @@ pub struct Status {
     /// The main profile's ID, which stays usable without Pro.
     #[serde(default, deserialize_with = "crate::lenient")]
     pub main_profile: Option<String>,
+    /// Whether sign-up is open; `None` from an Agent Backbone that doesn't say.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub signup: Option<Signup>,
+}
+
+impl Status {
+    /// Whether Agent Backbone says sign-up isn't open yet.
+    pub fn signup_closed(&self) -> bool {
+        self.signup == Some(Signup::Closed)
+    }
 }
 
 impl Status {

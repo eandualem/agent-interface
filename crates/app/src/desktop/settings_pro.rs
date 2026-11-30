@@ -393,6 +393,10 @@ fn standing(status: &Status) -> String {
         None => String::new(),
     };
     match (status.plan, status.standing, end) {
+        (Plan::Free, ..) if status.signup_closed() => "One profile on one machine, with every \
+            feature but Connections. Pro adds more profiles, more machines and Connections with \
+            other people."
+            .into(),
         (Plan::Free, ..) => "One profile on one machine, with every feature but Connections. \
             Pro adds more profiles, more machines and Connections with other people. Sign up with your email \
             for a free month of Pro."
@@ -494,6 +498,9 @@ impl Render for Pro {
         let signed_up = status.account_id.is_some() || status.email.is_some();
         let mut actions = div().flex().items_center().gap(px(t.space.s8));
         match &self.step {
+            Step::Idle if !status.is_pro() && status.signup_closed() => {
+                body = body.child(ui::group_note("Pro sign-up isn't open yet."));
+            }
             Step::Idle if !status.is_pro() => {
                 actions = actions.child(
                     ui::button("pro-sign-up", "Sign up", ui::Button::Primary)
