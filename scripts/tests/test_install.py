@@ -778,11 +778,22 @@ if '--write-out' in args:
         self.assertIn("PostgreSQL is ready for Agent Backbone.", result.stdout)
         user = subprocess.check_output(["id", "-un"], text=True).strip()
         self.assertEqual(log.read_text().splitlines(), [
-            "sudo -v", "sudo apt-get update", "apt-get update", "sudo apt-get install -y postgresql",
-            "apt-get install -y postgresql", "sudo systemctl enable --now postgresql",
+            "sudo -v", "sudo apt-get -o DPkg::Lock::Timeout=300 update", "apt-get -o DPkg::Lock::Timeout=300 update",
+            "sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y postgresql",
+            "apt-get -o DPkg::Lock::Timeout=300 install -y postgresql", "sudo systemctl enable --now postgresql",
             "systemctl enable --now postgresql",
             "sudo runuser -u postgres -- createuser -w --createdb -- " + user,
             "createuser -w --createdb -- " + user])
+        self.assertEqual(self.backbone_version(), "backbone 0.2.0")
+
+    def test_postgresql_set_by_hand_is_left_alone(self):
+        self.backbone_releases()
+        self.publish_backbone("0.2.0")
+        (self.postgresql / ".s.PGSQL.5432").unlink()
+        self.env["PGHOST"] = str(self.root / "elsewhere")
+        result = self.install(None)
+        self.assert_app_installed(result)
+        self.assertNotIn("PostgreSQL", result.stdout + result.stderr)
         self.assertEqual(self.backbone_version(), "backbone 0.2.0")
 
     def test_postgresql_refused_keeps_the_app_and_agent_backbone(self):

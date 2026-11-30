@@ -434,16 +434,16 @@ fi
 # On Linux, set that up when it is missing. A failure is reported and leaves
 # the app installed. PGHOST or PGPORT means PostgreSQL is managed by hand.
 postgresql_dirs='/var/run/postgresql /tmp'
-postgresql_ready() {
+# Agent Backbone uses the first directory that has the socket.
+postgresql_socket_dir() {
     for socket_dir in $postgresql_dirs; do
-        [ -S "$socket_dir/.s.PGSQL.5432" ] || continue
-        if command -v pg_isready >/dev/null 2>&1; then
-            pg_isready -q -t 5 -h "$socket_dir" -p 5432 && return 0
-        else
-            return 0
-        fi
+        [ -S "$socket_dir/.s.PGSQL.5432" ] && return 0
     done
     return 1
+}
+postgresql_ready() {
+    postgresql_socket_dir && command -v pg_isready >/dev/null 2>&1 &&
+        pg_isready -q -t 5 -h "$socket_dir" -p 5432
 }
 wait_for_postgresql() {
     waited=0
@@ -456,14 +456,16 @@ wait_for_postgresql() {
 # This user signs in over the socket, the server is 16 or later and the role
 # can create databases.
 postgresql_usable() {
-    command -v psql >/dev/null 2>&1 || return 1
-    for socket_dir in $postgresql_dirs; do
-        [ -S "$socket_dir/.s.PGSQL.5432" ] || continue
-        [ "$(env -u PGHOSTADDR -u PGSERVICE -u PGDATABASE -u PGUSER psql -X -w -h "$socket_dir" -p 5432 -d postgres -tAc \
-            "select current_setting('server_version_num')::int >= 160000 and (rolcreatedb or rolsuper) from pg_roles where rolname = current_user" \
-            2>/dev/null)" = t ] && return 0
-    done
-    return 1
+    postgresql_socket_dir || return 1
+    # Homebrew keeps psql off PATH; there, Agent Backbone's setup reports a
+    # server it can't use.
+    if ! command -v psql >/dev/null 2>&1; then
+        [ "$platform" = apple-darwin ]
+        return
+    fi
+    [ "$(env -u PGHOSTADDR -u PGSERVICE -u PGDATABASE -u PGUSER psql -X -w -h "$socket_dir" -p 5432 -d postgres -tAc \
+        "select current_setting('server_version_num')::int >= 160000 and (rolcreatedb or rolsuper) from pg_roles where rolname = current_user" \
+        2>/dev/null)" = t ]
 }
 prepare_postgresql() {
     postgresql_help='Agent Backbone needs PostgreSQL 16 or later running, with a role for your user that can create databases. See "Connect Agent Backbone" in the installation guide, then run the installer again.'
@@ -480,8 +482,8 @@ prepare_postgresql() {
     fi
     if ! postgresql_ready; then
         if command -v apt-get >/dev/null 2>&1; then
-            run_step 'Refreshing package information' sudo apt-get update &&
-                run_step 'Installing PostgreSQL' sudo apt-get install -y postgresql
+            run_step 'Refreshing package information' sudo apt-get -o DPkg::Lock::Timeout=300 update &&
+                run_step 'Installing PostgreSQL' sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y postgresql
         elif command -v dnf >/dev/null 2>&1; then
             run_step 'Installing PostgreSQL' sudo dnf install -y postgresql-server &&
                 { sudo test -e /var/lib/pgsql/data/PG_VERSION ||
@@ -491,7 +493,9 @@ prepare_postgresql() {
         else
             false
         fi || { printf '%s\n' "$postgresql_help" >&2; return 0; }
-        if ! run_step 'Starting PostgreSQL' sudo systemctl enable --now postgresql || ! wait_for_postgresql; then
+        # Without systemd, the package may still have started the server.
+        run_step 'Starting PostgreSQL' sudo systemctl enable --now postgresql || :
+        if ! wait_for_postgresql; then
             printf '%s\n' "$postgresql_help" >&2
             return 0
         fi
@@ -536,6 +540,7 @@ install_backbone() {
         [ "$backbone_status" -eq 3 ] || [ "$backbone_status" -eq 4 ] || printf '%s\n' "$retry" >&2
         return 0
     fi
+    prepare_postgresql || :
     downloads=https://github.com/eandualem/agent-interface/releases/download
     backbone=$staging/backbone
     mkdir "$backbone" || { printf '%s\n' "$retry" >&2; return 0; }
@@ -579,7 +584,6 @@ install_backbone() {
     fi
 }
 app_kept=true
-[ -n "$archive" ] || prepare_postgresql || :
 install_backbone || :
 
 }
