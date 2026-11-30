@@ -765,7 +765,8 @@ if '--write-out' in args:
         socket_path.unlink()
         log = self.root / "commands"
         role = self.root / "role"
-        self.command("psql", f'[ -e {shlex.quote(str(role))} ] && echo t || exit 2')
+        self.command("psql", 'case "$*" in *"show server_version_num"*) echo 180001; exit;; esac; '
+                             f'[ -e {shlex.quote(str(role))} ] && echo t || exit 2')
         self.command("sudo", f'echo "sudo $*" >> {shlex.quote(str(log))}; [ "$1" = -v ] && exit 0; exec "$@"')
         self.command("runuser", 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"')
         self.command("apt-get", f'echo "apt-get $*" >> {shlex.quote(str(log))}')
@@ -777,13 +778,15 @@ if '--write-out' in args:
         self.assert_app_installed(result)
         self.assertIn("PostgreSQL is ready for Agent Backbone.", result.stdout)
         user = subprocess.check_output(["id", "-un"], text=True).strip()
-        self.assertEqual(log.read_text().splitlines(), [
+        commands = log.read_text().splitlines()
+        # The version check and createuser run as the postgres account.
+        self.assertEqual(sum(line.startswith("sudo runuser -u postgres -- sh -c ") for line in commands), 2)
+        self.assertEqual([line for line in commands if not line.startswith("sudo runuser")], [
             "sudo -v", "sudo apt-get -o DPkg::Lock::Timeout=300 update", "apt-get -o DPkg::Lock::Timeout=300 update",
             "sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y postgresql",
             "apt-get -o DPkg::Lock::Timeout=300 install -y postgresql", "sudo systemctl enable --now postgresql",
             "systemctl enable --now postgresql",
-            "sudo runuser -u postgres -- createuser -w --createdb -- " + user,
-            "createuser -w --createdb -- " + user])
+            "createuser -w -h " + str(self.postgresql) + " -p 5432 --createdb -- " + user])
         self.assertEqual(self.backbone_version(), "backbone 0.2.0")
 
     def test_postgresql_set_by_hand_is_left_alone(self):

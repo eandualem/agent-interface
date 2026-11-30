@@ -244,9 +244,14 @@ sudo -u postgres createuser --createdb "$USER"
 ```
 
 If your role already exists, give it the right to create databases instead:
-`sudo -u postgres psql -c "ALTER ROLE \"$USER\" CREATEDB"`. On macOS with
-[Homebrew](https://brew.sh), run `brew install postgresql@18` and
-`brew services start postgresql@18`.
+
+```sh
+echo 'ALTER ROLE :"name" CREATEDB;' | sudo -u postgres psql -v name="$(id -un)"
+```
+
+On macOS, install PostgreSQL 16 or later so that it starts at login, listens
+on its default local socket, and lets your user sign in there without a
+password, then run the installer again.
 
 Running the installer again updates Agent Backbone to its latest release. It never
 installs a version older than the one installed, also after `backbone
