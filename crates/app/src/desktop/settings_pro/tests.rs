@@ -44,6 +44,10 @@ fn each_sign_up_refusal_has_its_own_sentence() {
             "Too many tries. Try again later.",
         ),
         (
+            r#"{"detail":{"code":"signup_closed","message":"Pro sign-up isn't open yet: soon."}}"#,
+            "Pro sign-up isn't open yet.",
+        ),
+        (
             r#"{"detail":{"code":"signup_unavailable"}}"#,
             "Agent Backbone couldn't reach the sign-up service. Check the connection and try again.",
         ),

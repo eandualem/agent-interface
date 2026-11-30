@@ -344,6 +344,7 @@ fn refused(refusal: &Refusal) -> String {
             }
             None => "Too many tries. Try again later.".into(),
         },
+        Code::SignupClosed => "Pro sign-up isn't open yet.".into(),
         Code::SignupUnavailable => {
             "Agent Backbone couldn't reach the sign-up service. Check the connection and try again."
                 .into()

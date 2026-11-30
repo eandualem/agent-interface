@@ -114,6 +114,7 @@ fn sign_up_refusals_keep_their_fields() {
         ("invalid_email", Code::InvalidEmail),
         ("code_expired", Code::CodeExpired),
         ("signup_unavailable", Code::SignupUnavailable),
+        ("signup_closed", Code::SignupClosed),
         ("terms_outdated", Code::TermsOutdated),
         ("something_new", Code::Other("something_new".into())),
     ] {

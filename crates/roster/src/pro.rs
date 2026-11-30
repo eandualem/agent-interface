@@ -145,6 +145,8 @@ pub enum Code {
     TooManyAttempts,
     /// Agent Backbone could not reach the sign-up service.
     SignupUnavailable,
+    /// Pro sign-up isn't open yet.
+    SignupClosed,
     /// The accepted terms are older than the ones in force.
     TermsOutdated,
     /// A code this app does not know.
@@ -160,6 +162,7 @@ impl Code {
             "code_expired" => Code::CodeExpired,
             "too_many_attempts" => Code::TooManyAttempts,
             "signup_unavailable" => Code::SignupUnavailable,
+            "signup_closed" => Code::SignupClosed,
             "terms_outdated" => Code::TermsOutdated,
             other => Code::Other(other.to_owned()),
         }
