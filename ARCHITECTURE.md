@@ -499,9 +499,8 @@ lowest Agent Backbone the app works with, by semantic-version precedence. An
 older service, including a pre-release of the minimum, is refused with both
 versions and a request to run `backbone upgrade`; a missing or unreadable
 version, or a service without `/health`, is refused the same way rather than
-treated as compatible. The minimum is 0.1.0, which every development build of
-Backbone reports, so it refuses nothing yet. It is raised when the app first
-needs a newer Backbone.
+treated as compatible. The minimum is 0.2.0, the first Agent Backbone release
+that speaks protocol 2.
 
 Connecting then reads `GET /api/profile` and compares the profile, the machine and
 the service's `instance_id` with the entry just read. The instance changes at
