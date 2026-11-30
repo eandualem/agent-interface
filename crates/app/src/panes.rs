@@ -388,6 +388,9 @@ struct WindowState {
     settle_at: Option<Instant>,
     /// Geometry alone made the view stale. New output or input needs the engine current.
     idle_resize: bool,
+    /// The desktop tile is hidden, so a read of a stale pane can wait for
+    /// its snapshot. A shown tile's selection came from the current engine.
+    hidden: bool,
     generation: u64,
     inputs: Vec<InputRequest>,
     /// History reads, each answered once its pane is current.
@@ -465,7 +468,9 @@ impl WindowState {
                 .iter_mut()
                 .find(|(id, _)| *id == request.pane)
             {
-                Some((_, terminal)) if visible && terminal.needs_capture => return true,
+                Some((_, terminal)) if self.hidden && visible && terminal.needs_capture => {
+                    return true;
+                }
                 // A pane kept only for its recovery reply is no longer shown.
                 Some((_, terminal)) if visible => {
                     let mut screen = Screen::default();
@@ -1321,6 +1326,7 @@ fn work(
         geometry_changed: false,
         settle_at: None,
         idle_resize: false,
+        hidden: false,
         generation: 0,
         inputs: Vec::new(),
         reads: Vec::new(),
@@ -1332,6 +1338,7 @@ fn work(
     let mut changed: Vec<PaneId> = layout.panes.iter().map(|pane| pane.id).collect();
     let mut state = shared.lock();
     let mut hidden = state.hidden;
+    window.hidden = hidden;
     loop {
         if state.cancelled || state.failure.is_some() {
             break;
@@ -1359,6 +1366,7 @@ fn work(
             window.settle_at = Some(Instant::now() + SETTLE);
         }
         hidden = state.hidden;
+        window.hidden = hidden;
         if let Some(colors) = state.colors {
             let lines = window.unreported_colors(colors);
             if !lines.is_empty() {
@@ -1660,6 +1668,7 @@ fn apply(
         Event::Output(pane, bytes) => {
             if std::mem::take(&mut window.idle_resize)
                 && window.settle_at.is_none()
+                && recovering.is_none()
                 && terminals
                     .iter()
                     .any(|(_, terminal)| terminal.held.is_some())
@@ -1918,6 +1927,7 @@ mod tests {
             geometry_changed: false,
             settle_at: None,
             idle_resize: false,
+            hidden: false,
             generation: 0,
             inputs: vec![],
             reads: vec![],
@@ -1964,6 +1974,7 @@ mod tests {
             geometry_changed: true,
             settle_at: None,
             idle_resize: false,
+            hidden: false,
             generation: 0,
             inputs: vec![],
             reads: vec![],
@@ -2013,6 +2024,7 @@ mod tests {
             geometry_changed: false,
             settle_at: None,
             idle_resize: false,
+            hidden: false,
             generation: 0,
             inputs: vec![],
             reads: vec![],
@@ -2751,6 +2763,7 @@ mod tests {
             geometry_changed: false,
             settle_at: None,
             idle_resize: false,
+            hidden: false,
             generation: 0,
             inputs: vec![],
             reads: vec![],

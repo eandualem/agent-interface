@@ -163,8 +163,9 @@ snapshot until the tile is shown, produces more output, receives input or a
 history read, or its client exits. Showing the tile or new output waits one
 quiet interval first: the first paint can resize the tile again, so one
 snapshot serves both, and a session that is ending exits in that interval and
-gets its held output drawn. Input and history reads for a stale pane wait until its snapshot
-arrives, and that pane is captured before other stale panes. Output arriving
+gets its held output drawn. Input for a stale pane, and a hidden tile's history reads, wait until its
+snapshot arrives or its final frame is drawn, and that pane is captured before
+other stale panes. A shown tile's reads answer from the rows it displays. Output arriving
 during the wait is held, up to 1 MB. A client that has exited answers no
 snapshot, so the held output is then drawn at the new size as the best final
 frame available; a pane whose engine copy is only a capture keeps its last
