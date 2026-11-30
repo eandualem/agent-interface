@@ -225,6 +225,24 @@ manifest cannot be downloaded, tries once more five seconds later, then
 finishes with only the app installed and says Agent Backbone was not
 installed.
 
+Agent Backbone keeps its data in PostgreSQL 16 or later, which it reaches over
+PostgreSQL's local socket as your user, with no password; it creates its own
+databases. When no PostgreSQL answers there, the installer sets one up before
+installing Agent Backbone. On Linux it installs the distribution's PostgreSQL
+with `apt-get`, `dnf` or `zypper`, starts it at boot with
+`systemctl enable --now postgresql`, and gives your user a role that can
+create databases, asking for your password through sudo. On macOS it runs
+`brew install postgresql@18` and `brew services start postgresql@18`, which
+needs [Homebrew](https://brew.sh). If this can't be done, the installer says
+so and finishes; set PostgreSQL up yourself, then run the installer again. On
+Ubuntu that is:
+
+```sh
+sudo apt install postgresql
+sudo systemctl enable --now postgresql
+sudo -u postgres createuser --createdb "$USER"
+```
+
 Running the installer again updates Agent Backbone to its latest release. It never
 installs a version older than the one installed, also after `backbone
 upgrade` updated it. If Agent Backbone's release is refused or can't be downloaded,

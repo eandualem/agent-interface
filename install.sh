@@ -429,6 +429,78 @@ if ! command -v tmux >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/tmux ] && [ ! -
     printf '%s\n' 'Install tmux 3.4 or newer before opening terminal panes (see the installation guide).'
 fi
 
+# Agent Backbone keeps its data in PostgreSQL 16 or later, reached over the
+# local socket as this user with a role that can create databases. Set that
+# up when it is missing. Like Agent Backbone below, a failure here is
+# reported and leaves the app installed.
+postgresql_socket() {
+    for socket_dir in ${PGHOST:-/var/run/postgresql /tmp}; do
+        [ -S "$socket_dir/.s.PGSQL.${PGPORT:-5432}" ] && return 0
+    done
+    return 1
+}
+wait_for_postgresql() {
+    waited=0
+    until postgresql_socket; do
+        [ "$waited" -lt 30 ] || return 1
+        sleep 1
+        waited=$((waited + 1))
+    done
+}
+prepare_postgresql() {
+    postgresql_help='Agent Backbone needs PostgreSQL 16 or later running, with a role for your user that can create databases. See "Connect Agent Backbone" in the installation guide, then run the installer again.'
+    if [ "$platform" = apple-darwin ]; then
+        # Homebrew's database makes the installing user its superuser.
+        postgresql_socket && return 0
+        if ! command -v brew >/dev/null 2>&1; then
+            printf '%s\n' "$postgresql_help" >&2
+            return 0
+        fi
+        if ! run_step 'Installing PostgreSQL' brew install postgresql@18 ||
+            ! run_step 'Starting PostgreSQL' brew services start postgresql@18 ||
+            ! wait_for_postgresql; then
+            printf '%s\n' "$postgresql_help" >&2
+        fi
+        return 0
+    fi
+    postgresql_user=$(id -un)
+    if postgresql_socket && command -v psql >/dev/null 2>&1 &&
+        [ "$(psql -X -w -d postgres -tAc 'select rolcreatedb or rolsuper from pg_roles where rolname = current_user' 2>/dev/null)" = t ]; then
+        return 0
+    fi
+    printf '%s\n' 'Setting up PostgreSQL for Agent Backbone. sudo may ask for your Linux password.'
+    if ! sudo -v; then
+        printf '%s\n' "$postgresql_help" >&2
+        return 0
+    fi
+    if ! postgresql_socket; then
+        if command -v apt-get >/dev/null 2>&1; then
+            run_step 'Refreshing package information' sudo apt-get update &&
+                run_step 'Installing PostgreSQL' sudo apt-get install -y postgresql
+        elif command -v dnf >/dev/null 2>&1; then
+            run_step 'Installing PostgreSQL' sudo dnf install -y postgresql-server &&
+                { [ -e /var/lib/pgsql/data/PG_VERSION ] ||
+                    run_step 'Creating the PostgreSQL database' sudo postgresql-setup --initdb; }
+        elif command -v zypper >/dev/null 2>&1; then
+            run_step 'Installing PostgreSQL' sudo zypper --non-interactive install postgresql-server
+        else
+            false
+        fi || { printf '%s\n' "$postgresql_help" >&2; return 0; }
+        if ! run_step 'Starting PostgreSQL' sudo systemctl enable --now postgresql || ! wait_for_postgresql; then
+            printf '%s\n' "$postgresql_help" >&2
+            return 0
+        fi
+    fi
+    # Make the role, or let an existing one create databases.
+    if ! (cd / && sudo -u postgres createuser --createdb -- "$postgresql_user") 2>/dev/null &&
+        ! printf '%s\n' 'ALTER ROLE :"name" CREATEDB;' |
+            (cd / && sudo -u postgres psql -X -q -v ON_ERROR_STOP=1 -v name="$postgresql_user"); then
+        printf '%s\n' "$postgresql_help" >&2
+        return 0
+    fi
+    printf '%s\n' 'PostgreSQL is ready for Agent Backbone.'
+}
+
 # Agent Backbone, from its signed release. The app is installed whatever
 # happens here: the new app binary makes every check, and a refusal or
 # failure is reported, never returned.
@@ -499,6 +571,7 @@ install_backbone() {
     fi
 }
 app_kept=true
+[ -n "$archive" ] || prepare_postgresql || :
 install_backbone || :
 
 }
