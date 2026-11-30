@@ -5,7 +5,7 @@
 //! from the current theme through the typed tokens here, so the look can
 //! change without touching the views. The built-in Dark and Light themes are
 //! the tokens file; other themes are JSON files that change some of those
-//! values (see `themes`). `docs/DESIGN.md` describes each token.
+//! values (see `themes`). `docs/THEMES.md` describes the tokens.
 
 use std::sync::{LazyLock, Mutex, RwLock};
 
@@ -146,6 +146,7 @@ fn write_object(out: &mut String, indent: usize, fields: &[(&str, &dyn Json)]) {
 group!(
     /// One theme's colours.
     Colors {
+        outgoing_surface: Rgba = color, outgoing_border: Rgba = color,
         ground: Rgba = color, panel: Rgba = color, surface: Rgba = color,
         field: Rgba = color, hover: Rgba = color, selected: Rgba = color,
         line: Rgba = color, line_strong: Rgba = color, edge: Rgba = color,
@@ -210,13 +211,25 @@ group!(
         key: f32 = number, icon_button: f32 = number, menu_item: f32 = number,
         row: f32 = number,
         slot: f32 = number, pane: f32 = number, popover: f32 = number, pill: f32 = number,
-        bubble: f32 = number,
+        bubble: f32 = number, card: f32 = number, composer: f32 = number,
     }
 );
 
 group!(
     /// Component sizes.
     Size {
+        connections_split: f32 = number,
+        connections_narrow: f32 = number, peer_row: f32 = number, peer_strip: f32 = number,
+        peer_list: f32 = number, peer_header: f32 = number, message_avatar: f32 = number,
+        review_strip: f32 = number, connect_popover: f32 = number, request_card: f32 = number,
+        access_list: f32 = number, access_row: f32 = number, access_header: f32 = number,
+        access_label: f32 = number, access_filter: f32 = number, access_mark: f32 = number,
+        access_mark_large: f32 = number, access_menu: f32 = number,
+        browser_list: f32 = number, browser_heading: f32 = number, browser_row: f32 = number,
+        browser_mark: f32 = number, browser_header: f32 = number, browser_band: f32 = number,
+        browser_line: f32 = number, browser_when: f32 = number, browser_sheet: f32 = number,
+        browser_name: f32 = number,
+        glance_icon: f32 = number,
         titlebar: f32 = number, window_controls_x: f32 = number,
         window_controls_y: f32 = number, panel_width: f32 = number, panel_min: f32 = number,
         panel_max: f32 = number, workspace_tile: f32 = number, row: f32 = number,
@@ -248,7 +261,8 @@ group!(
         group_row: f32 = number, record_who: f32 = number, record_age: f32 = number,
         question_row: f32 = number, shelf_card: f32 = number, reader_width: f32 = number,
         reader_label: f32 = number, reference_row: f32 = number,
-        conversation_rail: f32 = number, rail_button: f32 = number,
+        conversation_avatar: f32 = number,
+        conversation_chip: f32 = number,
         conversation_width: f32 = number, conversation_header: f32 = number,
         composer_field: f32 = number, send_button: f32 = number, anchor: f32 = number,
         chooser_height: f32 = number,

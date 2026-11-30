@@ -4,7 +4,7 @@
 //! declared intent; whether an agent is working comes from its reported
 //! state, not the plan. This view only reads them.
 
-use std::{cell::Cell, collections::BTreeMap, path::PathBuf, rc::Rc, time::Duration};
+use std::{cell::Cell, collections::BTreeMap, rc::Rc, time::Duration};
 
 use agent_interface_roster::{
     conversations,
@@ -23,68 +23,39 @@ use crate::desktop::{
 /// How often an open list rereads the plans.
 const REFRESH: Duration = Duration::from_secs(20);
 
+/// The profile whose plans a pane reads.
 #[derive(Clone)]
-pub(super) enum Source {
-    Legacy(PathBuf),
-    Bound(Connection),
-}
+pub(super) struct Source(pub Connection);
 
 struct Read {
-    origin: Option<Identity>,
+    origin: Identity,
     page: PlansPage,
     members: BTreeMap<String, Member>,
-    provider: String,
 }
 
 impl Source {
     pub fn belongs_to(&self, agents: &crate::desktop::agent_status::LiveAgents) -> bool {
-        self.connection()
-            .is_none_or(|connection| agents.belongs_to(connection.identity()))
-    }
-
-    fn connection(&self) -> Option<&Connection> {
-        match self {
-            Self::Bound(connection) => Some(connection),
-            Self::Legacy(_) => None,
-        }
+        agents.belongs_to(self.0.identity())
     }
 
     fn accepts(&self, read: &Read) -> bool {
-        self.connection().map(Connection::identity) == read.origin.as_ref()
+        self.0.identity() == &read.origin
     }
 
     fn read(&self) -> Result<Read, Error> {
-        let (page, members, provider) = match self {
-            Self::Legacy(directory) => {
-                let provider = conversations::provider(directory).ok_or(Error::Unavailable)?;
-                let page = plans::list_all(directory)?;
-                if conversations::provider(directory).as_ref() != Some(&provider) {
-                    return Err(Error::Unavailable);
+        let page = plans::Client::new(self.0.clone()).list_all()?;
+        let members = agent_interface_roster::views::content::members(&self.0).map_err(
+            |error| match error {
+                agent_interface_roster::views::content::Error::Connection(error) => {
+                    Error::Connection(error)
                 }
-                let members =
-                    agent_interface_roster::views::members(directory).ok_or(Error::Unavailable)?;
-                (page, members, provider)
-            }
-            Self::Bound(connection) => {
-                let page = plans::Client::new(connection.clone()).list_all()?;
-                let members = agent_interface_roster::views::content::members(connection).map_err(
-                    |error| match error {
-                        agent_interface_roster::views::content::Error::Connection(error) => {
-                            Error::Connection(error)
-                        }
-                        _ => Error::Unreadable,
-                    },
-                )?;
-                (page, members, String::new())
-            }
-        };
+                _ => Error::Unreadable,
+            },
+        )?;
         Ok(Read {
-            origin: self
-                .connection()
-                .map(|connection| connection.identity().clone()),
+            origin: self.0.identity().clone(),
             page,
             members,
-            provider,
         })
     }
 }
@@ -104,13 +75,15 @@ pub(super) struct Plans {
 }
 
 /// What the section shows, copied for each frame it draws.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Frame {
     agents: crate::desktop::agent_status::LiveAgents,
     /// The plans last read, kept when a later read fails.
     page: Option<PlansPage>,
-    provider: Option<String>,
-    connection: Option<Connection>,
+    /// When Backbone made `page`, or else when it was read, in seconds
+    /// since the Unix epoch: what its ages count back from.
+    read: f64,
+    connection: Connection,
     /// Drafts and unresolved deliveries keep their observed plans accessible.
     held: bool,
     /// Each agent's runtime metadata from the plan read; live state is shared.
@@ -141,14 +114,10 @@ impl Plans {
                 cx.background_executor().timer(REFRESH).await;
             }
         });
-        let connection = source.connection().cloned();
+        let frame = Frame::new(agents, source.0.clone());
         Self {
             source,
-            frame: Frame {
-                agents,
-                connection,
-                ..Frame::default()
-            },
+            frame,
             asked: 0,
             applied: 0,
             reading: false,
@@ -201,21 +170,40 @@ impl Plans {
             return;
         }
         self.applied = number;
-        match read {
-            Ok(read) if self.source.accepts(&read) => {
-                self.frame.provider = Some(read.provider);
+        // An unchanged read must not redraw the window.
+        let changed = match read {
+            Ok(mut read) if self.source.accepts(&read) => {
+                // Ages were measured when Backbone made the page, by its clock.
+                let made = rfc3339(&read.page.generated_at)
+                    .unwrap_or(agent_interface_roster::views::now() as f64);
+                settle(&mut read);
+                let changed = self.frame.page.as_ref().map(drawn_page)
+                    != Some(drawn_page(&read.page))
+                    || !runtimes_alike(&self.frame.members, &read.members)
+                    || self.frame.error.is_some();
                 self.frame.page = Some(read.page);
+                self.frame.read = made;
                 self.frame.members = read.members;
                 self.frame.error = None;
+                changed
             }
-            Ok(_) => {
-                self.frame.error = Some(Error::Connection(
-                    agent_interface_roster::profiles::Error::BindingMismatch,
-                ))
-            }
-            Err(error) => self.frame.error = Some(error),
+            Ok(_) => self.fail(Error::Connection(
+                agent_interface_roster::profiles::Error::BindingMismatch,
+            )),
+            Err(error) => self.fail(error),
+        };
+        // A read landing while the plans are not shown is kept; showing
+        // them draws it.
+        if changed && self.shown && self.visible.get() {
+            cx.notify();
         }
-        cx.notify();
+    }
+
+    /// Note why the latest read failed; whether that changed what is shown.
+    fn fail(&mut self, error: Error) -> bool {
+        let changed = self.frame.error != Some(error);
+        self.frame.error = Some(error);
+        changed
     }
 
     /// Read the plans now, as well as on the regular refresh.
@@ -309,35 +297,26 @@ impl Plans {
 
 /// Immutable context for a draft and every retry of a sent message.
 pub(super) struct ConversationTarget {
-    pub provider: String,
-    pub connection: Option<Connection>,
+    pub connection: Connection,
     pub author: String,
     pub agent: String,
     pub anchor: conversations::Anchor,
 }
 
 impl ConversationTarget {
-    pub fn bound_client(&self) -> Result<Option<conversations::Client>, conversations::Error> {
-        self.connection
-            .as_ref()
-            .map(|connection| {
-                conversations::Client::new(
-                    connection.clone(),
-                    connection.identity(),
-                    conversations::Kind::Plan,
-                    self.author.clone(),
-                )
-            })
-            .transpose()
+    pub fn bound_client(&self) -> Result<conversations::Client, conversations::Error> {
+        conversations::Client::new(
+            self.connection.clone(),
+            self.connection.identity(),
+            conversations::Kind::Plan,
+            self.author.clone(),
+        )
     }
 
     pub fn key(&self) -> String {
         format!(
             "plan\n{}\n{}\n{}\n{}",
-            super::seen::origin_key(
-                self.connection.as_ref().map(Connection::identity),
-                &self.provider
-            ),
+            super::seen::origin_key(self.connection.identity()),
             self.author,
             self.anchor.revision_id.as_deref().unwrap_or_default(),
             self.anchor.item_id.as_deref().unwrap_or_default()
@@ -346,6 +325,22 @@ impl ConversationTarget {
 }
 
 impl Frame {
+    fn new(agents: crate::desktop::agent_status::LiveAgents, connection: Connection) -> Self {
+        Self {
+            agents,
+            page: None,
+            read: 0.0,
+            connection,
+            held: false,
+            members: BTreeMap::new(),
+            error: None,
+            selected: None,
+            open: None,
+            step: None,
+            card_step: None,
+        }
+    }
+
     fn open(&mut self, author: String) -> bool {
         let Some(entry) = self
             .page
@@ -380,7 +375,6 @@ impl Frame {
             .as_ref()
             .and_then(|id| record.plan.items.iter().find(|item| &item.item_id == id));
         Some(ConversationTarget {
-            provider: self.provider.clone()?,
             connection: self.connection.clone(),
             author: entry.author_id.clone(),
             agent: entry.agent_name.clone(),
@@ -409,12 +403,17 @@ impl Frame {
                     .collect()
             })
             .unwrap_or_default();
-        entries.sort_by_key(|entry| match &entry.record {
+        let key = |entry: &Entry| match &entry.record {
             Some(record) => {
                 let waiting = record.plan.blocked() || self.state(&entry.agent_name).needs_you();
-                (u8::from(!waiting), record.age_seconds)
+                (u8::from(!waiting), published(record, self.read))
             }
-            None => (2, u64::MAX),
+            None => (2, f64::NEG_INFINITY),
+        };
+        // Waiting first, then newest first, to the fraction of a second.
+        entries.sort_by(|a, b| {
+            let (a, b) = (key(a), key(b));
+            a.0.cmp(&b.0).then(b.1.total_cmp(&a.1))
         });
         entries
     }
@@ -554,8 +553,82 @@ fn short(target: &str) -> String {
     }
 }
 
-fn updated(age_seconds: u64) -> String {
-    format!("updated {} ago", super::ago(age_seconds as f64))
+/// Whether two plan reads give the same members' runtime badges, all the
+/// section draws of them.
+fn runtimes_alike(old: &BTreeMap<String, Member>, new: &BTreeMap<String, Member>) -> bool {
+    old.len() == new.len()
+        && old
+            .iter()
+            .zip(new)
+            .all(|((a, old), (b, new))| a == b && old.runtime == new.runtime)
+}
+
+/// A read as it arrives, keeping only what the section draws, so a later
+/// read of unchanged plans compares equal: not when the page was made, and
+/// a plan's publication time rather than its growing age.
+fn settle(read: &mut Read) {
+    read.page.generated_at.clear();
+    for record in read
+        .page
+        .items
+        .iter_mut()
+        .filter_map(|entry| entry.record.as_mut())
+    {
+        // With its own time, the age is not needed; without, it is kept
+        // whole for the order, and compared only as its label shows it.
+        if published_at(record).is_some() {
+            record.age_seconds = 0;
+        }
+    }
+}
+
+/// A page as the section draws it: an age kept for want of a time only to
+/// the unit its label shows, so reads that show the same compare the same.
+fn drawn_page(page: &PlansPage) -> PlansPage {
+    let mut page = page.clone();
+    for record in page
+        .items
+        .iter_mut()
+        .filter_map(|entry| entry.record.as_mut())
+    {
+        let age = record.age_seconds;
+        let unit = match age {
+            0..60 => 1,
+            60..3_600 => 60,
+            3_600..86_400 => 3_600,
+            _ => 86_400,
+        };
+        record.age_seconds = age - age % unit;
+    }
+    page
+}
+
+/// When a plan was published, from its RFC 3339 time with any offset.
+fn published_at(record: &plans::Record) -> Option<f64> {
+    rfc3339(&record.updated_at)
+}
+
+/// Seconds since the Unix epoch of an RFC 3339 time with any offset.
+fn rfc3339(text: &str) -> Option<f64> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|at| at.timestamp_millis() as f64 / 1000.0)
+}
+
+/// When a plan was published: its own time, or else as long before the
+/// page was `read` as Backbone said then, so the order stays put.
+fn published(record: &plans::Record, read: f64) -> f64 {
+    published_at(record).unwrap_or(read - record.age_seconds as f64)
+}
+
+/// A time that grows with the clock, or else the age Backbone gave with
+/// the read, which changes only with the next read.
+fn updated(record: &plans::Record) -> String {
+    let age = match published_at(record) {
+        Some(at) => super::ago_now(agent_interface_roster::views::now() as f64 - at),
+        None => super::ago(record.age_seconds as f64),
+    };
+    format!("updated {age} ago")
 }
 
 /// One agent's card: its mark, name and runtime, the plan's title, the steps
@@ -639,10 +712,7 @@ fn card(pane: &ViewPane, plans: &Frame, entry: &Entry, cx: &mut Context<ViewPane
                 .when(record.stale, |el| {
                     el.child(ui::tag("stale", ui::Tone::Quiet))
                 })
-                .child(
-                    ui::text(div().text_color(c.muted), &t.text.meta)
-                        .child(updated(record.age_seconds)),
-                )
+                .child(ui::text(div().text_color(c.muted), &t.text.meta).child(updated(record)))
                 .child(ui::icon("chevron-right", t.size.icon, c.faint)),
         )
         .child(
@@ -911,7 +981,6 @@ fn detail(
             ui::text(div().text_color(c.text), &t.text.card_title).child(selection::text(
                 pane,
                 &super::line(&item.text),
-                &[],
                 cx,
             )),
         );
@@ -928,6 +997,7 @@ fn detail(
             color: c.text_2,
             line_height: 1.45,
             gap: t.space.s6,
+            compact: false,
         };
         column = column.child(markdown::render_in(
             &markdown::authored(&item.detail),
@@ -958,7 +1028,7 @@ fn detail(
             "Agent",
             div()
                 .text_color(c.attention_text)
-                .child(selection::text(pane, &super::line(&reason), &[], cx))
+                .child(selection::text(pane, &super::line(&reason), cx))
                 .into_any_element(),
         ));
     }
@@ -1023,7 +1093,9 @@ fn step_panel(
         Some(conversation) => conversation.update(cx, |conversation, cx| {
             conversation.panel(Some(context.into_any_element()), window, cx)
         }),
-        None => ui::conversation_panel().child(context).into_any_element(),
+        None => ui::conversation_panel()
+            .child(ui::conversation_card().child(context))
+            .into_any_element(),
     }
 }
 
@@ -1104,7 +1176,7 @@ fn opened(
         &t.text.body,
     ))
     .children(runtime(plans, &entry.agent_name))
-    .child(format!("· current plan · {}", updated(record.age_seconds)));
+    .child(format!("· current plan · {}", updated(record)));
     let main = div()
         .flex_1()
         .min_w_0()
@@ -1133,7 +1205,6 @@ fn opened(
                     .child(selection::text(
                         pane,
                         &super::line(&plan.title),
-                        &[],
                         cx,
                     )),
                 )
@@ -1285,8 +1356,8 @@ mod tests {
                 Reply::ok("/api/agents", members("b")),
             ],
         );
-        let source_a = Source::Bound(a.clone());
-        let source_b = Source::Bound(b.clone());
+        let source_a = Source(a.clone());
+        let source_b = Source(b.clone());
         assert!(!source_a.belongs_to(&crate::desktop::agent_status::LiveAgents::default()));
         let worker = std::thread::spawn({
             let source = source_a.clone();
@@ -1296,26 +1367,23 @@ mod tests {
         let read_b = source_b.read().unwrap();
         assert_eq!(read_b.members["worker"].runtime, "b");
         assert!(!source_a.accepts(&read_b));
-        std::fs::write(a.credential_reference(), "BACKBONE_API_KEY=rotated\n").unwrap();
         release.send(()).unwrap();
         let mut read_a = worker.join().unwrap().unwrap();
         assert!(source_a.accepts(&read_a));
         assert_eq!(read_a.members["worker"].runtime, "a");
         let origin = read_a.origin.clone();
-        read_a.origin.as_mut().unwrap().lifecycle_id = "replacement".into();
+        read_a.origin.lifecycle_id = "replacement".into();
         assert!(!source_a.accepts(&read_a));
         read_a.origin = origin;
         let mut frame = Frame {
             page: Some(read_a.page),
-            provider: Some(read_a.provider),
-            connection: Some(a.clone()),
             open: Some("11111111111111111111111111111111".into()),
             step: Some("step".into()),
-            ..Default::default()
+            ..Frame::new(Default::default(), a.clone())
         };
         let target = frame.conversation().unwrap();
         let original_key = target.key();
-        frame.connection = Some(b);
+        frame.connection = b;
         assert_ne!(original_key, frame.conversation().unwrap().key());
         frame.page.as_mut().unwrap().items[0]
             .record
@@ -1324,7 +1392,7 @@ mod tests {
             .revision_id = "second".into();
         assert_eq!(target.anchor.revision_id.as_deref(), Some("first"));
         assert_eq!(target.anchor.item_id.as_deref(), Some("step"));
-        let client = target.bound_client().unwrap().unwrap();
+        let client = target.bound_client().unwrap();
         assert_eq!(client.identity(), a.identity());
         assert!(
             client
@@ -1345,11 +1413,12 @@ mod tests {
 
     #[test]
     fn held_plan_frame_observes_live_status_without_refreshing_its_page() {
+        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
+        server.join().unwrap();
         let agents = crate::desktop::agent_status::LiveAgents::default();
         let frame = Frame {
-            agents: agents.clone(),
             held: true,
-            ..Default::default()
+            ..Frame::new(agents.clone(), connection)
         };
         let mut snapshot = agent_interface_roster::Snapshot::default();
         snapshot.update(br#"{"items":[{"name":"worker","state":"busy"}]}"#);
@@ -1359,6 +1428,8 @@ mod tests {
         agents.update(snapshot.clone());
         assert_eq!(frame.state("worker"), ui::AgentState::Idle);
         snapshot.unavailable();
+        snapshot.observed_at =
+            std::time::Instant::now().checked_sub(crate::desktop::agent_status::TOLERANCE);
         agents.update(snapshot);
         assert_eq!(frame.state("worker"), ui::AgentState::Unavailable);
     }
@@ -1374,11 +1445,12 @@ mod tests {
                 ]}
             }}], "next_after_author_id": null
         })).unwrap();
+        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
+        server.join().unwrap();
         let mut frame = Frame {
             page: Some(page),
-            provider: Some("unix:/tmp/provider.sock".into()),
             card_step: Some(("author".into(), "old".into())),
-            ..Default::default()
+            ..Frame::new(Default::default(), connection)
         };
         assert!(frame.open("author".into()));
         assert_eq!(frame.step.as_deref(), Some("old"));
@@ -1412,12 +1484,13 @@ mod tests {
             }}], "next_after_author_id": null
         }))
         .unwrap();
+        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
+        server.join().unwrap();
         let mut frame = Frame {
             page: Some(page),
-            provider: Some("unix:/tmp/provider.sock".into()),
             open: Some("author".into()),
             step: Some("step".into()),
-            ..Default::default()
+            ..Frame::new(Default::default(), connection)
         };
         let observed = frame.conversation().unwrap();
         assert_eq!(observed.author, "author");

@@ -1,9 +1,9 @@
-//! Per-workspace lookup ownership. A stored ID never authorizes legacy I/O.
+//! Per-workspace lookup ownership. A stored ID never authorizes I/O by itself.
 
 #[cfg(test)]
 mod restoration_tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use agent_interface_core::{Layout, Workspace};
 use agent_interface_roster::profiles::Connection;
@@ -13,11 +13,11 @@ use crate::profiles::{
     Client, Error,
     selection::{Attempt, Completion, Selection},
 };
-use gpui::{Context, Entity, Window, prelude::*};
+use gpui::{Context, Entity, SharedString, Window, prelude::*};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Owner {
-    Legacy,
+    Standalone,
     Bound(agent_interface_roster::profiles::ConnectionKey),
 }
 
@@ -32,10 +32,14 @@ struct Entry {
     profile_id: String,
     selection: Selection,
     result: Option<Result<Connection, Error>>,
+    /// The service's sentence on why it does not serve the profile.
+    reason: Option<String>,
 }
 
 pub(super) enum Route<'a> {
-    Legacy,
+    /// A workspace without a profile: no Agent Backbone; it holds terminals and
+    /// any existing Artifacts panes.
+    Standalone,
     Bound(&'a Connection),
     Unavailable,
 }
@@ -60,6 +64,17 @@ impl Work {
 }
 
 impl Registry {
+    /// Re-resolve only workspaces still using the superseded verified instance.
+    pub fn expire_connection(&mut self, key: &agent_interface_roster::profiles::ConnectionKey) {
+        self.entries.retain(|_, entry| {
+            !entry
+                .result
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .is_some_and(|c| c.connection_key() == *key)
+        });
+    }
+
     /// New native windows share successful snapshots, never a selected-profile pointer.
     pub fn inherit(&self) -> Self {
         Self {
@@ -73,6 +88,7 @@ impl Registry {
                             profile_id: entry.profile_id.clone(),
                             selection: Selection::default(),
                             result: entry.result.clone().filter(|result| result.is_ok()),
+                            reason: None,
                         },
                     )
                 })
@@ -98,6 +114,7 @@ impl Registry {
                     profile_id: profile_id.clone(),
                     selection: Selection::default(),
                     result: None,
+                    reason: None,
                 });
         }
         let Some(client) = client else {
@@ -109,6 +126,13 @@ impl Registry {
             .filter(|entry| entry.selection.pending().is_some())
             .count();
         let mut work = Vec::new();
+        // Workspaces on a profile already being connected wait for that
+        // attempt, which `accept` hands to them.
+        let mut connecting: HashSet<String> = self
+            .entries
+            .values()
+            .filter_map(|entry| entry.selection.pending().map(str::to_owned))
+            .collect();
         // Saved order makes startup deterministic; an unsuccessful read waits
         // for explicit retry instead of continuously probing the provider.
         for space in &layout.workspaces {
@@ -118,12 +142,16 @@ impl Registry {
             let Some(entry) = self.entries.get_mut(&space.id) else {
                 continue;
             };
-            if entry.result.is_some() || entry.selection.pending().is_some() {
+            if entry.result.is_some()
+                || entry.selection.pending().is_some()
+                || connecting.contains(&entry.profile_id)
+            {
                 continue;
             }
             match entry.selection.begin(client, &entry.profile_id) {
                 Ok(attempt) => {
                     running += 1;
+                    connecting.insert(entry.profile_id.clone());
                     work.push(Work {
                         workspace: space.id.clone(),
                         attempt,
@@ -139,17 +167,46 @@ impl Registry {
         let Some(entry) = self.entries.get_mut(&finished.workspace) else {
             return false;
         };
+        let reason = finished.completion.reason().map(str::to_owned);
         let Some(result) = entry.selection.accept(finished.completion) else {
             return false;
         };
+        let profile_id = entry.profile_id.clone();
         if let Ok(selected) = &result {
             self.names.insert(
                 selected.item().profile_id.clone(),
                 selected.item().display_name.clone(),
             );
         }
-        entry.result = Some(result.map(|selected| selected.connection().clone()));
+        let result = result.map(|selected| self.shared(selected.connection().clone()));
+        // Workspaces that waited for this attempt take its outcome, so a
+        // failure waits for an explicit retry there too.
+        for entry in self.entries.values_mut() {
+            if entry.profile_id == profile_id
+                && entry.result.is_none()
+                && entry.selection.pending().is_none()
+            {
+                entry.result = Some(result.clone());
+                entry.reason.clone_from(&reason);
+            }
+        }
+        if let Some(entry) = self.entries.get_mut(&finished.workspace) {
+            entry.result = Some(result);
+            entry.reason = reason;
+        }
         true
+    }
+
+    /// The connection another workspace holds for the same snapshot, if any,
+    /// so that workspaces on one profile share a connection: one roster
+    /// poller, and tabs can move between them.
+    fn shared(&self, connection: Connection) -> Connection {
+        self.entries
+            .values()
+            .filter_map(|entry| entry.result.as_ref()?.as_ref().ok())
+            .find(|held| held.same_snapshot(&connection))
+            .cloned()
+            .unwrap_or(connection)
     }
 
     /// Remember a profile's display name for the status row.
@@ -170,12 +227,14 @@ impl Registry {
         if space.profile_id.as_deref() != Some(&connection.identity().profile_id) {
             return false;
         }
+        let connection = self.shared(connection);
         self.entries.insert(
             space.id.clone(),
             Entry {
                 profile_id: connection.identity().profile_id.clone(),
                 selection: Selection::default(),
                 result: Some(Ok(connection)),
+                reason: None,
             },
         );
         true
@@ -183,7 +242,7 @@ impl Registry {
 
     pub fn route(&self, space: &Workspace) -> Route<'_> {
         let Some(profile_id) = &space.profile_id else {
-            return Route::Legacy;
+            return Route::Standalone;
         };
         match self
             .entries
@@ -199,10 +258,20 @@ impl Registry {
     /// Moving a retained tab may not change its authenticated authority.
     pub fn can_transfer(&self, source: &Workspace, destination: &Workspace) -> bool {
         match (self.route(source), self.route(destination)) {
-            (Route::Legacy, Route::Legacy) => true,
+            (Route::Standalone, Route::Standalone) => true,
             (Route::Bound(a), Route::Bound(b)) => a.connection_key() == b.connection_key(),
             _ => false,
         }
+    }
+
+    /// Why the service does not serve the saved profile, as it said it.
+    pub fn reason(&self, space: &Workspace) -> Option<&str> {
+        let entry = self
+            .entries
+            .get(&space.id)
+            .filter(|entry| space.profile_id.as_ref() == Some(&entry.profile_id))?;
+        entry.result.as_ref()?.as_ref().err()?;
+        entry.reason.as_deref()
     }
 
     /// The saved connection's failure; `None` while it is still being attempted.
@@ -223,35 +292,6 @@ impl Registry {
     }
 }
 
-/// Run the provider's start on an I/O worker, with the same journal Manage uses.
-fn start_service(
-    client: Client,
-    directory: Option<std::path::PathBuf>,
-    profile_id: &str,
-) -> Result<(), &'static str> {
-    use crate::profiles::{controller::Controller, journal};
-    use agent_interface_roster::profiles::operations::{Prepared, Status};
-    const FAILED: &str = "This profile's service could not be started.";
-    let live = || true;
-    let profile = client.show(profile_id, &live).map_err(|_| FAILED)?;
-    let directory = crate::library::library_directory(directory.as_deref()).map_err(|_| FAILED)?;
-    let journal =
-        journal::Journal::open(&directory.join("profile-operations")).map_err(|_| FAILED)?;
-    let controller = Controller::new(journal, &client);
-    let prepared = Prepared::start(&uuid::Uuid::new_v4().simple().to_string(), &profile)
-        .map_err(|_| FAILED)?;
-    let key = Controller::key(prepared.request_id());
-    controller.enqueue(prepared).map_err(|_| FAILED)?;
-    let receipt = controller.submit(&key, &live).map_err(|_| FAILED)?;
-    match receipt.status {
-        Status::Failed if receipt.error_code.as_deref() == Some("operation_busy") => Err(
-            "An earlier start or stop of this profile has not finished. Check it in Settings › Profiles, under Saved requests.",
-        ),
-        Status::Failed => Err(FAILED),
-        Status::Pending | Status::Succeeded => Ok(()),
-    }
-}
-
 impl Browser {
     pub(super) fn pane_connection(&self, pane: &str) -> Result<Option<Connection>, ()> {
         let space = self
@@ -260,21 +300,28 @@ impl Browser {
             .and_then(|layout| layout.model().workspace_for_pane(pane))
             .ok_or(())?;
         match self.workspace_profiles.route(space) {
-            Route::Legacy => Ok(None),
+            Route::Standalone => Ok(None),
             Route::Bound(connection) => Ok(Some(connection.clone())),
             Route::Unavailable => Err(()),
         }
     }
 
     pub(super) fn pane_owner(&self, pane: &str) -> Option<Owner> {
-        self.pane_connection(pane).ok().map(|connection| {
-            connection.map_or(Owner::Legacy, |c| Owner::Bound(c.connection_key()))
-        })
+        let space = self.layout.as_ref()?.model().workspace_for_pane(pane)?;
+        self.workspace_owner(space)
+    }
+
+    fn workspace_owner(&self, space: &Workspace) -> Option<Owner> {
+        match self.workspace_profiles.route(space) {
+            Route::Standalone => Some(Owner::Standalone),
+            Route::Bound(connection) => Some(Owner::Bound(connection.connection_key())),
+            Route::Unavailable => None,
+        }
     }
 
     pub(super) fn workspace_agents(&self, space: &Workspace) -> Option<&agent_status::LiveAgents> {
         match self.workspace_profiles.route(space) {
-            Route::Legacy => self.roster.as_ref(),
+            Route::Standalone => None,
             Route::Bound(connection) => self
                 .workspace_rosters
                 .get(&space.id)
@@ -282,6 +329,28 @@ impl Browser {
                 .map(|(_, agents)| agents),
             Route::Unavailable => None,
         }
+    }
+
+    /// The saved folders of this window's panes, where a Document's code may
+    /// be checked out.
+    pub(super) fn workspace_folders(&self) -> Vec<std::path::PathBuf> {
+        let Some(layout) = &self.layout else {
+            return Vec::new();
+        };
+        let mut folders: Vec<std::path::PathBuf> = Vec::new();
+        let leaves = layout
+            .model()
+            .workspaces
+            .iter()
+            .flat_map(|space| &space.tabs)
+            .flat_map(|tab| tab.tree.leaves());
+        for cwd in leaves.filter_map(|leaf| leaf.cwd.as_deref()) {
+            let folder = std::path::PathBuf::from(cwd);
+            if cwd != "/" && !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+        folders
     }
 
     pub(super) fn active_agents(&self) -> Option<&agent_status::LiveAgents> {
@@ -299,17 +368,10 @@ impl Browser {
             })
     }
 
-    /// A failed roster read loses status, not access: tmux keeps the sessions
-    /// running and the attached panes stay connected while the read retries.
-    pub(super) fn profile_status_unavailable(&self) -> bool {
-        self.active_agents()
-            .is_some_and(|agents| agents.unavailable())
-    }
-
     /// Why the selected workspace has no connection. `None` while still connecting.
-    pub(super) fn profile_failure(&self) -> Option<&'static str> {
+    pub(super) fn profile_failure(&self) -> Option<SharedString> {
         if matches!(self.profile_client, Some(Err(_))) {
-            return Some("Agent Backbone could not be found on this computer.");
+            return Some("Agent Backbone could not be found on this computer.".into());
         }
         let space = self.layout.as_ref()?.model().workspace()?;
         self.workspace_profiles
@@ -317,15 +379,11 @@ impl Browser {
             .map(profile_picker::message)
     }
 
-    /// Whether Start service could help: the provider is there and knows profiles.
-    pub(super) fn profile_can_start(&self) -> bool {
-        matches!(self.profile_client, Some(Ok(_)))
-            && self
-                .layout
-                .as_ref()
-                .and_then(|layout| layout.model().workspace())
-                .and_then(|space| self.workspace_profiles.failure(space))
-                .is_some_and(|error| !matches!(error, Error::RegistryAbsent))
+    /// The service's own sentence on why it does not serve the selected
+    /// workspace's profile, when it gave one.
+    pub(super) fn profile_reason(&self) -> Option<String> {
+        let space = self.layout.as_ref()?.model().workspace()?;
+        self.workspace_profiles.reason(space).map(str::to_owned)
     }
 
     /// Show a session setup left waiting, in that profile's workspace. A sign-in
@@ -352,16 +410,21 @@ impl Browser {
         self.profile_picker = None;
         let work = cx.background_executor().spawn(async move {
             let live = || true;
-            let unavailable =
-                "The profile could not be reached. Start its service, then try again.";
+            let unavailable = "The profile could not be reached. Try again.";
             let profile_id = match &open {
-                Open::Agent { profile_id, .. } | Open::SignIn { profile_id, .. } => {
-                    profile_id.clone()
-                }
+                Open::Agent { profile_id, .. }
+                | Open::SignIn { profile_id, .. }
+                | Open::Shell { profile_id, .. } => profile_id.clone(),
             };
             let profile = client.show(&profile_id, &live).map_err(|_| unavailable)?;
+            // Agent Backbone serves no profile locked without Pro.
+            if profile.item().state == agent_interface_roster::profiles::State::Locked {
+                return Err(agent_interface_roster::pro::Feature::InactiveProfile.needs_pro());
+            }
             let session = match open {
                 Open::Agent { name, .. } => name,
+                // Started and checked by the sign-in pane on the same profile.
+                Open::Shell { session, .. } => session,
                 Open::SignIn { runtime, .. } => profile
                     .connect()
                     .map_err(|_| unavailable)?
@@ -414,57 +477,6 @@ impl Browser {
         cx.notify();
     }
 
-    /// Start the selected workspace's stopped service, then connect again. Nothing
-    /// else starts it after a reboot. Agents stay stopped until their panes start them.
-    pub(super) fn start_profile_service(
-        &mut self,
-        origin: Option<&super::navigation_origin::Origin>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.profile_starting || !self.selected_origin_is_current(origin) {
-            return;
-        }
-        let Some(Ok(client)) = &self.profile_client else {
-            return;
-        };
-        let Some(space) = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().workspace())
-        else {
-            return;
-        };
-        let Some(profile_id) = space.profile_id.clone() else {
-            return;
-        };
-        let workspace = space.id.clone();
-        let (client, directory) = (client.clone(), self.directory.clone());
-        self.profile_starting = true;
-        let work = cx
-            .background_executor()
-            .spawn(async move { start_service(client, directory, &profile_id) });
-        cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |browser, cx| {
-                browser.profile_starting = false;
-                if let Err(error) = result {
-                    browser.save_notice = Some(error.into());
-                } else if let Some(space) = browser.layout.as_ref().and_then(|layout| {
-                    layout
-                        .model()
-                        .workspaces
-                        .iter()
-                        .find(|space| space.id == workspace)
-                }) {
-                    browser.workspace_profiles.retry(space);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
     pub(super) fn keyboard_pane(&self) -> Option<&agent_interface_core::Leaf> {
         if self.profile_content_unavailable() {
             return None;
@@ -473,29 +485,32 @@ impl Browser {
     }
 
     pub(super) fn retire_profile_panes(&mut self) {
-        let owners: HashMap<_, _> = self
+        let mut owners = HashMap::new();
+        let mut changed = Vec::new();
+        let mut binding_changed = false;
+        for space in self
             .layout
             .iter()
             .flat_map(|layout| &layout.model().workspaces)
-            .flat_map(|space| &space.tabs)
-            .flat_map(|tab| tab.tree.leaves())
-            .filter_map(|leaf| {
-                self.pane_owner(&leaf.id)
-                    .map(|owner| (leaf.id.clone(), owner))
-            })
-            .collect();
-        let changed: Vec<_> = self
-            .pane_owners
-            .iter()
-            .filter(|(id, owner)| {
-                owners.get(*id) != Some(*owner)
-                    && self
-                        .layout
+        {
+            let owner = self.workspace_owner(space);
+            for leaf in space.tabs.iter().flat_map(|tab| tab.tree.leaves()) {
+                if self
+                    .pane_owners
+                    .get(&leaf.id)
+                    .is_some_and(|old| Some(old) != owner.as_ref())
+                {
+                    changed.push(leaf.id.clone());
+                    binding_changed |= self
+                        .binding_report
                         .as_ref()
-                        .is_some_and(|layout| layout.model().workspace_for_pane(id).is_some())
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
+                        .is_some_and(|(id, _)| id == &space.id);
+                }
+                if let Some(owner) = &owner {
+                    owners.insert(leaf.id.clone(), owner.clone());
+                }
+            }
+        }
         for id in &changed {
             self.invalidate_profile_pane(id);
         }
@@ -509,8 +524,16 @@ impl Browser {
             .retain(|id, _| self.pane_owners.get(id) == owners.get(id) && owners.contains_key(id));
         self.pane_owners = owners;
         if !changed.is_empty() {
-            self.save_notice =
-                Some("The workspace binding changed. Existing panes were closed.".into());
+            let closed = "The workspace binding changed. Existing panes were closed.";
+            // The shells that a workspace just given a profile left running.
+            let report = self
+                .binding_report
+                .take_if(|_| binding_changed)
+                .map(|(_, report)| report);
+            self.save_notice = Some(match report {
+                Some(report) => format!("{closed} {report}"),
+                None => closed.into(),
+            });
         }
     }
 
@@ -619,7 +642,35 @@ impl Browser {
                 workspace == id && *key == connection.connection_key()
             })
         });
+        self.peer_inboxes.retain(|id, (key, _, _)| {
+            ready
+                .iter()
+                .any(|(workspace, c)| workspace == id && c.connection_key() == *key)
+        });
         for (id, connection) in ready {
+            self.peer_inboxes.entry(id.clone()).or_insert_with(|| {
+                let inbox = super::peer_inbox::Inbox::shared(&connection, cx);
+                // The window draws the summary and whether it failed; a
+                // read that changes neither, such as a connection's
+                // history, is for the Connections pane alone.
+                let mut drawn = None;
+                let watch = cx.observe(&inbox, move |browser, inbox, cx| {
+                    let inbox = inbox.read(cx);
+                    let now = (
+                        inbox.summary.clone(),
+                        inbox.error.is_some(),
+                        inbox.not_answering(),
+                    );
+                    // A hidden window draws it when shown.
+                    if drawn.as_ref() != Some(&now) {
+                        drawn = Some(now);
+                        if !browser.window_hidden {
+                            cx.notify();
+                        }
+                    }
+                });
+                (connection.connection_key(), inbox, watch)
+            });
             if !self.workspace_rosters.contains_key(&id)
                 && let Some(agents) = agent_status::start_bound(connection.clone(), cx)
             {
@@ -630,9 +681,12 @@ impl Browser {
         if self.roster_updates.is_none() && cx.has_global::<agent_status::Sources>() {
             self.roster_updates =
                 Some(cx.observe_global::<agent_status::Sources>(|browser, cx| {
-                    browser.refresh_source_matches(cx);
-                    browser.close_finished_swarm_tabs(cx);
-                    cx.notify();
+                    browser.follow_restarts(cx);
+                    // A changed roster already redraws every window; a hidden
+                    // window draws its closed tabs when it shows.
+                    if browser.close_finished_swarm_tabs(cx) && !browser.window_hidden {
+                        cx.notify();
+                    }
                 }));
         }
     }
@@ -704,60 +758,192 @@ impl Browser {
             return;
         };
         self.profile_picker_requested = false;
+        // The workspace whose profile is chosen, with the profile it had then.
+        let change = match self.profile_change.take() {
+            Some(id) => {
+                let Some(space) = self.layout.as_ref().and_then(|layout| {
+                    layout
+                        .model()
+                        .workspaces
+                        .iter()
+                        .find(|space| space.id == id)
+                }) else {
+                    return;
+                };
+                Some((
+                    space.id.clone(),
+                    space.profile_id.clone(),
+                    space.name.clone(),
+                ))
+            }
+            None => None,
+        };
         let Ok(client) = client else {
+            if change.is_some() {
+                self.save_notice =
+                    Some("Agent Backbone could not be found on this computer.".into());
+                return;
+            }
             // Without Agent Backbone the name is typed in place, as it always was.
             self.begin_workspace(window, cx);
             return;
         };
         let client = client.clone();
-        let has_bound_workspaces = self.layout.as_ref().is_some_and(|layout| {
-            layout
+        let title = change.as_ref().map(|(_, _, name)| name.clone());
+        let picker = cx.new(|cx| profile_picker::ProfilePicker::new(client, title, window, cx));
+        window.focus(&picker.read(cx).focus_handle(cx), cx);
+        let events = cx.subscribe_in(
+            &picker,
+            window,
+            move |browser, picker, choice, window, cx| {
+                if !browser
+                    .profile_picker
+                    .as_ref()
+                    .is_some_and(|(active, _)| active == picker)
+                {
+                    return;
+                }
+                // Every choice retires the popover, including when a concurrent
+                // save prevents its handoff.
+                browser.profile_picker = None;
+                if let Some(focus) = &browser.navigation {
+                    window.focus(focus, cx);
+                }
+                match choice {
+                    profile_picker::Choice::Cancel => {}
+                    profile_picker::Choice::Selected { selected, name } => match &change {
+                        Some((id, profile, _)) => {
+                            browser.change_profile(id, profile.as_deref(), selected, cx)
+                        }
+                        None => browser.bind_new_workspace(selected, name, cx),
+                    },
+                    profile_picker::Choice::NewProfile { name } => {
+                        browser.open_profile_flow(name.clone(), window, cx);
+                    }
+                    profile_picker::Choice::Plain { name } => {
+                        if !browser.saving
+                            && !browser.save_failed
+                            && let Some(layout) = &browser.layout
+                            && let Some(proposal) = super::workspace::create(layout, name)
+                        {
+                            browser.creation_from =
+                                Some(super::layout_edit::Selection::capture(layout.model()));
+                            browser.pending_save = Some(proposal);
+                            browser.save(cx);
+                        }
+                    }
+                }
+                cx.notify();
+            },
+        );
+        self.profile_picker = Some((picker, events));
+    }
+
+    /// Choose a profile for the selected workspace, which has none or cannot
+    /// reach its own. Changing a profile that answers is not offered.
+    pub(super) fn request_profile_change(
+        &mut self,
+        origin: Option<&super::navigation_origin::Origin>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.selected_origin_is_current(origin) {
+            return;
+        }
+        let Some(id) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+            .map(|space| space.id.clone())
+        else {
+            return;
+        };
+        self.request_profile_workspace(cx);
+        if self.profile_picker_requested {
+            self.profile_change = Some(id);
+        }
+    }
+
+    /// Bind workspace `id`, which had `previous` as its profile, to a verified
+    /// profile, keeping its tabs and panes. A workspace without a profile keeps
+    /// each attached session on its server. A missing profile's panes stay as
+    /// they are: an attachment without a server follows the new profile.
+    fn change_profile(
+        &mut self,
+        id: &str,
+        previous: Option<&str>,
+        selected: &crate::profiles::selection::Selected,
+        cx: &mut Context<Self>,
+    ) {
+        const CHANGED: &str = "The workspace changed. Choose its profile again.";
+        if self.saving || self.save_failed {
+            self.save_notice = Some(CHANGED.into());
+            return;
+        }
+        let Some(layout) = &self.layout else {
+            return;
+        };
+        // Its own profile answers again: connect it instead.
+        let chosen = &selected.item().profile_id;
+        if previous == Some(chosen.as_str()) {
+            match layout
                 .model()
                 .workspaces
                 .iter()
-                .any(|space| space.profile_id.is_some())
-        });
-        let picker = cx
-            .new(|cx| profile_picker::ProfilePicker::new(client, has_bound_workspaces, window, cx));
-        window.focus(&picker.read(cx).focus_handle(cx), cx);
-        let events = cx.subscribe_in(&picker, window, |browser, picker, choice, window, cx| {
-            if !browser
-                .profile_picker
-                .as_ref()
-                .is_some_and(|(active, _)| active == picker)
+                .find(|space| space.id == id && space.profile_id.as_deref() == previous)
             {
-                return;
+                Some(space) => self.workspace_profiles.retry(space),
+                None => self.save_notice = Some(CHANGED.into()),
             }
-            // Every choice retires the popover, including when a concurrent
-            // save prevents its handoff.
-            browser.profile_picker = None;
-            if let Some(focus) = &browser.navigation {
-                window.focus(focus, cx);
+            return;
+        }
+        let (base, mut proposed) = layout.save_snapshot();
+        let (id, previous) = (id.to_owned(), previous.map(str::to_owned));
+        let workspace = id.clone();
+        let connection = selected.connection().clone();
+        let directory = self.directory.clone();
+        // Its sessions without a server are on this window's.
+        let source = self.source.clone().and_then(Result::ok);
+        let generation = self.library_generation;
+        self.workspace_profiles.remember_name(selected.item());
+        // Reading the library's shells is I/O.
+        let work = cx.background_executor().spawn(async move {
+            let profile_id = &connection.identity().profile_id;
+            let space = rebind(&mut proposed, &id, previous.as_deref(), profile_id)
+                .ok_or(CHANGED.to_owned())?;
+            let mut shells = Vec::new();
+            if space.profile_id.is_none() {
+                let directory = crate::library::library_directory(directory.as_deref())
+                    .map_err(|error| error.to_string())?;
+                let source = source.ok_or("This window's tmux server could not be found.")?;
+                let binding = crate::adoption::Binding::new(&connection, &source)?;
+                shells = binding.apply(space, &directory)?;
             }
-            match choice {
-                profile_picker::Choice::Cancel => {}
-                profile_picker::Choice::Selected { selected, name } => {
-                    browser.bind_new_workspace(selected, name, cx);
-                }
-                profile_picker::Choice::NewProfile { name } => {
-                    browser.open_profile_flow(name.clone(), window, cx);
-                }
-                profile_picker::Choice::Plain { name } => {
-                    if !browser.saving
-                        && !browser.save_failed
-                        && let Some(layout) = &browser.layout
-                        && let Some(proposal) = super::workspace::create(layout, name)
-                    {
-                        browser.creation_from =
-                            Some(super::layout_edit::Selection::capture(layout.model()));
-                        browser.pending_save = Some(proposal);
-                        browser.save(cx);
-                    }
-                }
-            }
-            cx.notify();
+            Ok::<_, String>((base, proposed, shells))
         });
-        self.profile_picker = Some((picker, events));
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |browser, cx| {
+                if browser.library_generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(_) if browser.saving || browser.save_failed => {
+                        browser.save_notice = Some(CHANGED.into());
+                    }
+                    Ok((base, proposed, shells)) => {
+                        browser.pending_save = Some((base, proposed));
+                        browser.save(cx);
+                        // Shells it showed keep running: how to list them is
+                        // said when its panes close.
+                        browser.binding_report =
+                            shells_left(&shells).map(|report| (workspace.clone(), report));
+                    }
+                    Err(error) => browser.save_notice = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Make a workspace called `name`, or after the profile when empty, bound
@@ -1035,7 +1221,7 @@ impl Browser {
                         );
                     }
                 }
-                Event::Creating(..) => {}
+                Event::Creating(..) | Event::Forgotten => {}
                 Event::Close => {
                     browser.profile_flow = None;
                     if let Some(focus) = &browser.navigation {
@@ -1048,6 +1234,44 @@ impl Browser {
         self.profile_flow = Some((flow, events));
         cx.notify();
     }
+}
+
+/// A line short enough for the status row: how many shells were left running,
+/// and the command that lists each of their servers.
+fn shells_left(shells: &[std::path::PathBuf]) -> Option<String> {
+    let count = shells.len();
+    let mut servers: Vec<_> = shells.iter().map(|socket| socket.display()).collect();
+    servers.sort_by_key(ToString::to_string);
+    servers.dedup_by_key(|server| server.to_string());
+    let list = servers
+        .iter()
+        .map(|server| format!("tmux -S {server} ls"))
+        .collect::<Vec<_>>()
+        .join(" and ");
+    match count {
+        0 => None,
+        1 => Some(format!("1 earlier shell keeps running: {list}.")),
+        _ => Some(format!("{count} earlier shells keep running: {list}.")),
+    }
+}
+
+/// Workspace `id` of `layout`, while its profile is still `previous`. One with
+/// a profile takes `profile_id`, and its panes stay as they are; one without
+/// is returned unchanged, to be bound.
+fn rebind<'a>(
+    layout: &'a mut Layout,
+    id: &str,
+    previous: Option<&str>,
+    profile_id: &str,
+) -> Option<&'a mut Workspace> {
+    let space = layout
+        .workspaces
+        .iter_mut()
+        .find(|space| space.id == id && space.profile_id.as_deref() == previous)?;
+    if previous.is_some() {
+        space.profile_id = Some(profile_id.to_owned());
+    }
+    Some(space)
 }
 
 #[cfg(test)]
@@ -1076,7 +1300,6 @@ mod tests {
         let pane_b = model.pane().unwrap().id.clone();
         let mut browser = Browser {
             layout: Some(WindowLayout::new(base.with_model(&model, path).unwrap())),
-            roster: Some(agent_status::LiveAgents::default()),
             ..Browser::default()
         };
         assert!(browser.pane_connection(&pane_a).is_err());
@@ -1126,6 +1349,7 @@ mod tests {
             AgentState::Working
         );
         let attachment = agent_interface_core::Attachment {
+            remote_profile: None,
             session: "same".into(),
             source_socket: None,
         };
@@ -1189,6 +1413,34 @@ mod tests {
     }
 
     #[test]
+    fn a_restarted_instance_retires_only_workspaces_still_bound_to_it() {
+        let (_a, old, s1) = provider("a", vec![]);
+        let (_b, new, s2) = provider("a", vec![]);
+        s1.join().unwrap();
+        s2.join().unwrap();
+        let mut layout = Layout::initial("/".into());
+        layout.workspaces[0].profile_id = Some("profile-a".into());
+        layout.add_workspace("Another".into());
+        layout.workspaces[1].profile_id = Some("profile-a".into());
+        let mut registry = Registry::default();
+        for space in &layout.workspaces {
+            assert!(registry.bind(space, old.clone()));
+        }
+        registry.expire_connection(&old.connection_key());
+        assert!(
+            layout
+                .workspaces
+                .iter()
+                .all(|s| matches!(registry.route(s), Route::Unavailable))
+        );
+        assert!(registry.bind(&layout.workspaces[0], new.clone()));
+        registry.expire_connection(&old.connection_key());
+        assert!(
+            matches!(registry.route(&layout.workspaces[0]),Route::Bound(c) if c.connection_key()==new.connection_key())
+        );
+    }
+
+    #[test]
     fn new_windows_retry_failed_lookups_without_replacing_successful_connections() {
         let (root, connection, server) = provider("a", vec![]);
         server.join().unwrap();
@@ -1205,6 +1457,7 @@ mod tests {
                 profile_id: "profile-b".into(),
                 selection: Selection::default(),
                 result: Some(Err(Error::Unavailable)),
+                reason: None,
             },
         );
         let client = Client::new(root.path().join("provider"), "/usr/bin:/bin".into()).unwrap();
@@ -1279,7 +1532,7 @@ mod tests {
         registry.reconcile(&layout, None);
         assert!(matches!(
             registry.route(&layout.workspaces[0]),
-            Route::Legacy
+            Route::Standalone
         ));
         assert!(registry.entries.is_empty());
     }
@@ -1298,5 +1551,38 @@ mod tests {
         // A second request refused during that save does not answer for it.
         assert_eq!(browser.first_open_answer(Err("no")), None);
         assert!(browser.first_open_saving);
+    }
+
+    #[test]
+    fn shells_left_running_are_listed_by_server() {
+        use std::path::PathBuf;
+        assert_eq!(shells_left(&[]), None);
+        let (a, b) = (PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b"));
+        assert_eq!(
+            shells_left(std::slice::from_ref(&a)).as_deref(),
+            Some("1 earlier shell keeps running: tmux -S /tmp/a ls.")
+        );
+        assert_eq!(
+            shells_left(&[b.clone(), a.clone(), b]).as_deref(),
+            Some("3 earlier shells keep running: tmux -S /tmp/a ls and tmux -S /tmp/b ls.")
+        );
+    }
+
+    #[test]
+    fn a_changed_profile_keeps_the_workspaces_panes() {
+        let mut layout = Layout::initial("/tmp".into());
+        layout.workspaces[0].profile_id = Some("missing".into());
+        let id = layout.workspaces[0].id.clone();
+        let tabs = layout.workspaces[0].tabs.clone();
+        // Its profile changed meanwhile: nothing is rebound.
+        assert!(rebind(&mut layout, &id, None, "main").is_none());
+        assert!(rebind(&mut layout, &id, Some("other"), "main").is_none());
+        let space = rebind(&mut layout, &id, Some("missing"), "main").unwrap();
+        assert_eq!(space.profile_id.as_deref(), Some("main"));
+        assert_eq!(space.tabs, tabs);
+        // One without a profile is left to be bound.
+        layout.workspaces[0].profile_id = None;
+        let space = rebind(&mut layout, &id, None, "main").unwrap();
+        assert_eq!(space.profile_id, None);
     }
 }

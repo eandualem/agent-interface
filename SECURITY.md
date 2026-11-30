@@ -1,7 +1,7 @@
 # Security
 
 Agent Interface is a desktop client for your tmux sessions and
-[Agent Backbone](https://github.com/eandualem/agent-backbone). It runs under
+Agent Backbone. It runs under
 your account. This page describes its responsibilities, reporting process,
 and known limits.
 
@@ -11,7 +11,7 @@ Report suspected security defects privately through the repository's
 **Security → Report a vulnerability** form. Use a public issue for ordinary
 bugs that do not expose sensitive information.
 
-Include the app version (**About Agent Interface**, or `BUILD.json`), operating
+Include the app version (**Settings → General**, or `BUILD.json`), operating
 system, tmux version, relevant configuration, and a minimal reproduction.
 Describe what you expected, what happened, and the concrete impact on the
 product: for example, incorrect terminal output, unintended input routing,
@@ -38,7 +38,7 @@ sessions directly.
 
 **Interface owns the behavior it adds.** It must render terminal data faithfully,
 route input to the selected pane, keep terminal data separate from control
-messages, and apply the intended identity and access checks to its Backbone and
+messages, and apply the intended identity and access checks to its Agent Backbone and
 document capabilities. It opens no network listener and runs no daemon of its own.
 
 | Capability | Current behavior |
@@ -46,10 +46,10 @@ document capabilities. It opens no network listener and runs no daemon of its ow
 | Terminal output | Printed bytes are parsed as terminal data. Output does not automatically open links, run commands in the app, or access the clipboard. An allocated operating system command (OSC) sequence is discarded at 1 MiB, matching tmux's default input limit, so an unfinished sequence cannot keep growing the parser's memory. This is terminal robustness, not an agent execution policy. |
 | Paste and dropped files | Text goes to the selected pane, with bracketed paste when enabled. Multiline paste is refused when that mode cannot be verified; a single paste is limited to 4 MiB. These safeguards help prevent unintended input. |
 | tmux | Commands target numeric pane and window IDs, with quoted shell arguments. Ordinary shells use a tmux socket in a private directory owned by your account. |
-| Agent Backbone | Credential-bearing requests use a Unix socket owned by your account, with a 0600 socket in a 0700 directory. Both ends check peer identity. There is no network fallback for these requests. This distinguishes accounts, not programs running as the same account. |
+| Agent Backbone | Requests use a Unix socket owned by your account, with a 0600 socket in a 0700 directory. Both ends check peer identity. There is no network fallback for these requests. This distinguishes accounts, not programs running as the same account. |
 | HTML documents | The document view has no network access, navigation, downloads, new windows or file chooser. WebRTC is disabled. On Linux, clipboard access is disabled and WebKit's process sandbox must be active. The view refuses to open if these settings cannot be applied. These restrictions belong to the embedded document capability, not to your terminal sessions. |
 | Links | Clicking an app-provided report or document link can open an `http` or `https` URL in your browser. |
-| Setup | First-run setup displays official installation commands for agent tools; it does not execute those installation commands. |
+| Setup | Setup installs only what you choose to install. For Git and tmux it runs Apple's command line tools installer or Homebrew on macOS, and on Linux the distribution's package manager behind the desktop's password prompt. For an agent tool it runs that tool's official installation script in a shell under your account. |
 
 ## Optional diagnostics and functional data
 
@@ -72,7 +72,7 @@ does not promise universal secret scrubbing. See the
 
 Off controls optional diagnostics, not the data needed to perform the work:
 saved layouts and settings, setup requests and resumable progress, terminal
-history held by tmux, and data retained by Backbone or your agent harness remain
+history held by tmux, and data retained by Agent Backbone or your agent harness remain
 subject to their own lifecycle. User-visible operation errors also remain
 available when diagnostics are off.
 
@@ -120,7 +120,7 @@ Every change goes through the same checks before it reaches a release:
   dependencies are no longer maintained, with no known vulnerability; each is
   listed with its reason in [`deny.toml`](deny.toml). One GLib bug
   (RUSTSEC-2024-0429) is fixed by a local patch, described in the
-  [architecture guide](docs/ARCHITECTURE.md#dependencies-and-licences).
+  [architecture guide](ARCHITECTURE.md#dependencies-and-licences).
 - **Pinned build inputs:** Rust dependencies are locked, fast-moving ones to
   exact versions. The terminal engine is pinned to a reviewed commit with a
   checksummed patch. Every GitHub Action is pinned to a full commit SHA, and
@@ -133,12 +133,11 @@ Security reviews so far:
 
 - **October 2026, reported findings:** 14 findings from an automated security
   scan were checked and fixed in
-  [#116](https://github.com/eandualem/agent-interface/pull/116). That work
-  added the private, identity-checked Backbone socket described above.
+  [#116](https://github.com/eandualem/agent-interface/pull/116).
 - **October 2026, trust boundary review**
   ([#88](https://github.com/eandualem/agent-interface/issues/88)): a source
   review of tmux command construction, terminal output, clipboard and links,
-  saved layouts and file paths, Backbone data, and installation. It found no
+  saved layouts and file paths, Agent Backbone data, and installation. It found no
   problem in command construction, quoting, storage, credentials or the
   installer. It confirmed that an unfinished OSC sequence the terminal stores
   could hold unbounded memory, now fixed with the 1 MiB limit. It also confirmed

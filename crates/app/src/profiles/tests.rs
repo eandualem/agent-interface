@@ -2,18 +2,31 @@ use super::*;
 use serde_json::{Value, json};
 use std::{fs, os::unix::fs::PermissionsExt};
 
-fn fixture() -> Value {
-    serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../roster/tests/fixtures/profiles-v1.json"
-    )))
-    .unwrap()
+/// `profile_id` as the Rust service lists it while serving it.
+fn entry(profile_id: &str) -> Value {
+    json!({
+        "state": "serving", "protocol_version": 2, "profile_id": profile_id,
+        "display_name": "Work", "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+        "machine": {"id": "5f2c9e0d1b7a4e38"}, "socket": "/run/profile/api.sock",
+        "tmux_socket": "/run/profile/tmux.sock", "credential_reference": {"type": "socket"}
+    })
 }
 
 fn stub(script: &str) -> (tempfile::TempDir, Client) {
     let directory = tempfile::tempdir().unwrap();
     let executable = directory.path().join("provider");
-    fs::write(&executable, format!("#!/bin/sh\n{script}\n")).unwrap();
+    // Executing a file that any process holds open for writing fails on Linux
+    // with ETXTBSY, and a child another test thread forks while this one writes
+    // inherits the descriptor. So `cp` writes the executed file, in its own
+    // process, and this process never opens it for writing.
+    let source = directory.path().join("provider.sh");
+    fs::write(&source, format!("#!/bin/sh\n{script}\n")).unwrap();
+    let copied = std::process::Command::new("/bin/cp")
+        .arg(&source)
+        .arg(&executable)
+        .status()
+        .unwrap();
+    assert!(copied.success());
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
     let mut client = Client::new(executable, "/usr/bin:/bin".into()).unwrap();
     client.environment.push((
@@ -28,11 +41,10 @@ fn stub(script: &str) -> (tempfile::TempDir, Client) {
 
 #[test]
 fn discovery_only_lists_and_shows_records_without_connecting_or_mutating() {
-    let fixture = fixture();
-    let list = &fixture["discovery"]["list"];
-    let ready = &fixture["discovery"]["show_ready"];
-    let mut creating = fixture["discovery"]["show_creating"].clone();
-    creating["profile_id"] = json!("-opaque;id");
+    let list = json!({"profiles": [entry("profile-a")]});
+    let ready = entry("profile-a");
+    let failed = json!({"state": "failed", "profile_id": "-opaque;id", "display_name": "Work",
+        "code": "start_failed", "reason": "The profile's folder cannot be read."});
     let script = format!(
         r#"
 printf '%s\n' "$*" >> "$CAPTURE"
@@ -46,7 +58,7 @@ FIXTURE
 FIXTURE
 ;;
   'profiles show --json -- -opaque;id') /bin/cat <<'FIXTURE'
-{creating}
+{failed}
 FIXTURE
 ;;
   *) exit 9;;
@@ -59,79 +71,18 @@ esac
     assert_eq!(items[0].profile_id, "profile-a");
     let profile = client.show("profile-a", &|| true).unwrap();
     assert_eq!(profile.item().state, profiles::State::Ready);
+    let failed = client.show("-opaque;id", &|| true).unwrap();
+    assert_eq!(failed.item().state, profiles::State::Failed);
     assert_eq!(
-        client.show("-opaque;id", &|| true).unwrap().item().state,
-        profiles::State::Creating
+        failed.item().reason.as_deref(),
+        Some("The profile's folder cannot be read.")
     );
     assert_eq!(
         fs::read_to_string(directory.path().join("calls")).unwrap(),
         "profiles list --json\nprofiles show --json -- profile-a\nprofiles show --json -- -opaque;id\n"
     );
-    // The canonical ready fixture points at nonexistent example paths. Showing
-    // it succeeds because discovery neither reads credentials nor connects.
-}
-
-#[test]
-fn only_a_valid_absent_registry_refusal_is_distinguished() {
-    let refusal = |code: &str| {
-        format!(
-            r#"echo '{{"schema_version":1,"error":{{"code":"{code}","message":"x"}}}}'; exit 1"#
-        )
-    };
-    let list = |script: &str| stub(script).1.list(&|| true).err();
-    assert_eq!(
-        list(&refusal("registry_absent")),
-        Some(Error::RegistryAbsent)
-    );
-    assert_eq!(
-        list(&refusal("registry_unavailable")),
-        Some(Error::CommandFailed)
-    );
-    assert_eq!(list("exit 1"), Some(Error::CommandFailed));
-}
-
-#[test]
-fn runtime_observations_use_original_tuple_and_never_fall_back_to_legacy() {
-    let wire = &fixture()["runtime_catalog"]["catalog"];
-    let identity = profiles::Identity {
-        profile_id: "profile-a".into(),
-        installation_id: "installation-a".into(),
-        lifecycle_id: "lifecycle-a1".into(),
-    };
-    let (directory, client) = stub(&format!(
-        r#"
-printf '%s\n' "$@" >> "$CAPTURE"
-/bin/cat <<'FIXTURE'
-{wire}
-FIXTURE
-"#
-    ));
-    let catalog = client.runtimes(&identity, &|| true).unwrap();
-    assert_eq!(catalog.identity(), &identity);
-    assert_eq!(
-        fs::read_to_string(directory.path().join("calls")).unwrap(),
-        "runtimes\n--json\n--check-setup\n--profile=profile-a\n--expected-installation-id=installation-a\n--expected-lifecycle-id=lifecycle-a1\n"
-    );
-    let mut other = identity.clone();
-    other.lifecycle_id = "another".into();
-    assert!(matches!(
-        client.runtimes(&other, &|| true),
-        Err(Error::Profile(profiles::Error::BindingMismatch))
-    ));
-    let (directory, client) = stub("printf call >> \"$CAPTURE\"; exit 2");
-    assert!(matches!(
-        client.runtimes(&identity, &|| true),
-        Err(Error::CommandFailed)
-    ));
-    assert_eq!(
-        fs::read_to_string(directory.path().join("calls")).unwrap(),
-        "call"
-    );
-    let (_directory, client) = stub(r#"printf '{"schema_version":1,"items":[]}'"#);
-    assert!(matches!(
-        client.runtimes(&identity, &|| true),
-        Err(Error::Profile(profiles::Error::Unsupported))
-    ));
+    // The entry points at nonexistent example paths. Showing it succeeds
+    // because discovery never connects.
 }
 
 #[test]
@@ -142,7 +93,7 @@ if [ "$BACKBONE_AGENT" = fixture-agent ]; then
   printf refused > "$CAPTURE"
   exit 7
 fi
-printf '{"schema_version":1,"items":[]}'
+printf '{"profiles":[]}'
 "#,
     );
     client
@@ -153,24 +104,28 @@ printf '{"schema_version":1,"items":[]}'
         fs::read_to_string(directory.path().join("calls")).unwrap(),
         "refused"
     );
-    let (_directory, client) = stub(r#"printf '{"schema_version":1,"items":[]}'; exit 2"#);
+    let (_directory, client) = stub(r#"printf '{"profiles":[]}'; exit 2"#);
     assert!(matches!(client.list(&|| true), Err(Error::CommandFailed)));
 }
 
 #[test]
 fn discovery_rejects_wrong_profiles_and_invalid_or_oversized_output() {
-    let ready = &fixture()["discovery"]["show_ready"];
+    let ready = entry("profile-a");
     let (_directory, client) = stub(&format!("/bin/cat <<'FIXTURE'\n{ready}\nFIXTURE"));
-    assert!(matches!(
-        client.show("another-profile", &|| true),
-        Err(Error::Profile(profiles::Error::BindingMismatch))
-    ));
+    let shown = client.show("another-profile", &|| true);
+    assert!(
+        matches!(shown, Err(Error::Profile(profiles::Error::BindingMismatch))),
+        "{shown:?}"
+    );
     assert!(matches!(client.show("", &|| true), Err(Error::Invalid)));
     assert!(matches!(
         client.show("two words", &|| true),
         Err(Error::Invalid)
     ));
-    let (_directory, client) = stub(r#"printf '{"schema_version":999,"items":[]}'"#);
+    let mut later = entry("profile-a");
+    later["protocol_version"] = json!(3);
+    let later = json!({"profiles": [later]});
+    let (_directory, client) = stub(&format!("/bin/cat <<'FIXTURE'\n{later}\nFIXTURE"));
     assert!(matches!(
         client.list(&|| true),
         Err(Error::Profile(profiles::Error::Unsupported))
@@ -222,7 +177,7 @@ fn discovery_cleans_wrapper_children_on_cancellation_timeout_and_success() {
 /bin/sh -c 'printf "%s" "$$" > "$CAPTURE.pid"; while :; do printf x >> "$CAPTURE.beats"; /bin/sleep 0.01; done' &
 "#.to_owned() + if mode == "success" {
             r#"while [ ! -s "$CAPTURE.beats" ]; do /bin/sleep 0.01; done
-printf '{"schema_version":1,"items":[]}'
+printf '{"profiles":[]}'
 "#
         } else { "wait\n" };
         let (directory, client) = stub(&script);
@@ -230,11 +185,17 @@ printf '{"schema_version":1,"items":[]}'
         let result = client.read(
             &["profiles", "list", "--json"],
             &|| mode != "cancel" || !beats.exists(),
-            Duration::from_secs(2),
+            // The others end at the first beat, which can take seconds under load.
+            Duration::from_secs(if mode == "timeout" { 2 } else { 30 }),
         );
-        let before = fs::metadata(&beats).unwrap().len();
+        // Under load the timeout can stop the child before its first beat.
+        let length = || match fs::metadata(&beats) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            other => other.unwrap().len(),
+        };
+        let before = length();
         std::thread::sleep(Duration::from_millis(120));
-        let after = fs::metadata(&beats).unwrap().len();
+        let after = length();
         if after != before {
             // Clean up the fixture even when testing a regressed implementation.
             // Growth proves this never-ending child still owns the recorded PID.
@@ -267,5 +228,137 @@ fn an_unbounded_writer_hits_the_pipe_collection_limit() {
             Duration::from_secs(5)
         ),
         Err(Error::TooLarge)
+    );
+}
+
+/// A first agent `name` of the profile `profile_id`, which the Rust service
+/// serves, under `request_id`, with the choices of the service's
+/// first-agent fixture.
+pub(super) fn first_agent(
+    request_id: &str,
+    profile_id: &str,
+    name: &str,
+) -> profiles::setup::Prepared {
+    use profiles::setup::{Agent, Brief, Prepared};
+    let entry = json!({
+        "state": "serving", "protocol_version": 2, "backbone_version": "0.2.0",
+        "profile_id": profile_id, "display_name": "Work",
+        "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+        "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"}, "home": true,
+        "socket": "/run/profile/api.sock", "tmux_socket": "/run/profile/tmux.sock",
+        "credential_reference": {"type": "socket"}
+    });
+    let profile = Profile::parse(&serde_json::to_vec(&entry).unwrap()).unwrap();
+    let agent = Agent {
+        name: name.into(),
+        directory: "/home/user/projects/site".into(),
+        create_directory: true,
+        runtime: "codex".into(),
+        model: None,
+        brief: Brief::Template {
+            template: "orchestrator-v1".into(),
+        },
+        orchestrator: false,
+    };
+    Prepared::first_agent(request_id, &profile, agent, true).unwrap()
+}
+/// The `n`th request ID, of the form the service takes.
+pub(super) fn request(n: u8) -> String {
+    format!("019a8f3f1a2b7c3d8e4f5a6b7c8d9e{n:02x}")
+}
+/// The ready result of the agent `guide`, built in the roster crate from the
+/// setup guide, for `request_id`.
+pub(super) fn ready(request_id: &str) -> Value {
+    let mut value: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../roster/src/profiles/setup/fixtures/first-agent-result.json"
+    )))
+    .unwrap();
+    value["request_id"] = request_id.into();
+    value
+}
+/// A result of `action` for `request_id`, with no data.
+pub(super) fn answer(
+    request_id: &str,
+    action: &str,
+    status: &str,
+    code: &str,
+    retry: &str,
+) -> Value {
+    json!({"schema_version": 3, "request_id": request_id, "seq": 1, "type": "result",
+        "action": action, "status": status, "code": code, "message": "", "data": {},
+        "completed_steps": [], "retry": retry})
+}
+/// The setup guide's one answer that confirms a cancellation.
+pub(super) fn cancelled(request_id: &str) -> Value {
+    let mut value = answer(
+        request_id,
+        "cancel_first_agent",
+        "completed",
+        "request_cancelled",
+        "new_request",
+    );
+    value["data"] = json!({"cancelled_request_id": request_id, "can_start_new_request": true});
+    value
+}
+/// A completed step, as the command prints it once the profile answered.
+pub(super) fn step(request_id: &str, seq: u64, step: &str) -> Value {
+    json!({"schema_version": 3, "request_id": request_id, "seq": seq, "type": "step",
+        "step": step, "status": "completed"})
+}
+
+#[test]
+fn pro_commands_return_their_body_or_why_they_did_not_succeed() {
+    let (directory, client) = stub(
+        r#"
+printf '%s\n' "$*" >> "$CAPTURE"
+case "$*" in
+  "pro status --json") printf '{"plan":"free","state":"active","limits":{"profiles":1,"machines":1,"connections":false}}' ;;
+  "pro signup --json person@example.com --terms-version 2026-11-30 --terms-accepted-at 2026-11-30T12:00:00Z") printf '{}' ;;
+  "pro verify --json person@example.com 000000") printf '{"detail":{"code":"invalid_code","tries_left":4}}'; echo 'That code is wrong.' >&2; exit 1 ;;
+  "pro verify --json person@example.com 111111") echo 'service down' >&2; exit 3 ;;
+  "pro verify --json person@example.com 222222") echo 'no answer' >&2; exit 4 ;;
+  "pro forget --json") echo 'usage' >&2; exit 2 ;;
+esac
+"#,
+    );
+    let status = client.pro_status(&|| true).unwrap();
+    assert_eq!(status.plan, pro::Plan::Free);
+    let signed_up = client.pro(
+        &[
+            "signup",
+            "person@example.com",
+            "--terms-version",
+            "2026-11-30",
+            "--terms-accepted-at",
+            "2026-11-30T12:00:00Z",
+        ],
+        &|| true,
+    );
+    assert_eq!(signed_up, Ok(b"{}".to_vec()));
+    let verify = |code: &str| client.pro(&["verify", "person@example.com", code], &|| true);
+    let Err(ProFailure::Refused(refused)) = verify("000000") else {
+        panic!("the refusal was not read");
+    };
+    assert_eq!(refused.code, pro::Code::InvalidCode);
+    assert_eq!(refused.tries_left, Some(4));
+    assert_eq!(verify("111111"), Err(ProFailure::Unreachable));
+    assert_eq!(verify("222222"), Err(ProFailure::Unknown));
+    // A failure with no refusal body, as from a Backbone without `pro`.
+    assert_eq!(
+        client.pro(&["forget"], &|| true),
+        Err(ProFailure::Failed(Error::CommandFailed))
+    );
+    assert_eq!(
+        fs::read_to_string(directory.path().join("calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        6
+    );
+    let (_directory, old) = stub("echo 'unknown command' >&2; exit 2");
+    assert_eq!(
+        old.pro_status(&|| true).unwrap_err(),
+        ProFailure::Failed(Error::CommandFailed)
     );
 }

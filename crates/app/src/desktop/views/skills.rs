@@ -144,7 +144,7 @@ fn sections<'a>(pane: &ViewPane, library: &'a SkillLibrary) -> Vec<Section<'a>> 
         Section {
             title: "Shared skills",
             note: format!(
-                "One copy in {}; Backbone links each to the agents whose tags it names.",
+                "One copy in {}; Agent Backbone links each to the agents whose tags it names.",
                 library
                     .store
                     .store
@@ -316,7 +316,7 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
     }
     column = column.child(ui::group_title(
         "Plugin skills",
-        "Come with each CLI's plugins; Backbone does not list them.",
+        "Come with each CLI's plugins; Agent Backbone does not list them.",
     ));
     if library.previewed < library.agents.len() {
         column = column.child(ui::group_note(format!(
@@ -410,7 +410,7 @@ fn detail(
         header,
         reader::Page {
             back: "Skills".into(),
-            name: Some(name),
+            name,
             at,
             count: targets.len(),
             card,
@@ -433,6 +433,6 @@ pub(super) fn text(open: &Open) -> reader::Text<'_> {
     match &open.text {
         None => reader::Text::Loading,
         Some(Err(error)) => reader::Text::Failed(error),
-        Some(Ok((text, cut))) => reader::Text::Ready { text, cut: *cut },
+        Some(Ok(text)) => reader::Text::Ready(text),
     }
 }

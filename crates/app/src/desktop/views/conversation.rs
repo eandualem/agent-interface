@@ -1,21 +1,21 @@
 //! The conversation beside an authored record. Every reader shows this one
-//! component: a rail while closed, a thread and a composer while open.
+//! component: a pill while closed, a card with a thread and a message box
+//! while open.
 //!
 //! When Agent Backbone keeps the record's conversation, the thread is the
 //! stored one: the owner's and agents' messages and the record's own events,
 //! read every few seconds while the panel is shown. Messages go through
 //! `roster::conversations` with a key that makes a retry safe.
 //!
-//! A provider without conversations gets the earlier behaviour: the thread
-//! holds the messages sent from this pane, and a record's conversation sends
-//! each once through `roster::feedback` with a reference to the record. A view
+//! A record Backbone keeps no conversation for gets one-way messages: the
+//! thread holds the messages sent from this pane, and a record's conversation
+//! sends each once through `roster::feedback` with a reference to the record. A view
 //! with its own delivery, such as Sheets, receives [`ConversationEvent`]s and
 //! reports each outcome back with [`Conversation::complete`].
 
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    path::PathBuf,
     rc::Rc,
     time::Duration,
 };
@@ -24,7 +24,6 @@ use agent_interface_roster::{
     conversations::{self as stored, Author, Body, Kind},
     feedback::{self, Outcome},
     profiles::Connection,
-    views,
     views::{ReportContent, ReportItem},
 };
 use gpui::{
@@ -105,7 +104,7 @@ pub(super) struct Conversation {
     agents: crate::desktop::agent_status::LiveAgents,
     /// The record messages are about and where to send them; `None` when the
     /// owning view delivers them itself.
-    record: Option<(ReportItem, FeedbackTarget)>,
+    record: Option<(ReportItem, feedback::Client)>,
     agent: String,
     about: &'static str,
     anchor: Option<String>,
@@ -132,13 +131,6 @@ pub(super) struct Conversation {
     candidates: Vec<String>,
     /// Message participants: captured registration ID and their role.
     interaction_roles: HashMap<String, (String, String)>,
-    /// The team's names as last read, for a skill's or policy's chooser,
-    /// and whether to read them again.
-    team: Vec<String>,
-    team_read: bool,
-    /// A skill's or policy's conversation found the connection changed; the
-    /// view replaces it with a new one rather than retarget its messages.
-    stale: bool,
     /// Why the latest read failed, shown while nothing has been read.
     read_error: Option<stored::Error>,
     /// Whether the pane holding it is visible.
@@ -147,71 +139,28 @@ pub(super) struct Conversation {
     /// person drags its left edge to resize it.
     bounds: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     resizing: Option<gpui::Pixels>,
+    /// The message whose text was just copied, until its button rests.
+    copied: Option<SharedString>,
+    /// The person's long messages shown in full; the others are cut short.
+    expanded: std::collections::HashSet<SharedString>,
     /// Text selected in the thread, and the focus that copies it.
     selection: RefCell<Selection>,
     thread_focus: FocusHandle,
+    /// Redraws a thread drawn on its own when its day labels change.
+    clock: super::Clock,
+    /// The newest entry a frame painted at the bottom of the open thread,
+    /// kept so a read marker that failed is asked again by the poll, which
+    /// no longer redraws when nothing changed.
+    painted: Option<u64>,
     _poll: Option<Task<()>>,
     _input: Subscription,
 }
 
-#[derive(Clone)]
-enum FeedbackTarget {
-    Legacy(PathBuf),
-    Bound(Box<feedback::Client>),
-}
-
-#[derive(Clone)]
-enum Target {
-    Legacy(PathBuf, String, Kind, String),
-    Bound(stored::Client),
-}
-
-impl Target {
-    fn show(&self, page: &stored::Page) -> Result<stored::Conversation, stored::Error> {
-        match self {
-            Self::Legacy(directory, provider, kind, id) => {
-                stored::show(directory, provider, *kind, id, page)
-            }
-            Self::Bound(client) => client.show(page),
-        }
-    }
-    fn send(&self, message: &stored::Message) -> stored::Outcome {
-        match self {
-            Self::Legacy(directory, provider, kind, id) => {
-                stored::send(directory, provider, *kind, id, message)
-            }
-            Self::Bound(client) => client.send(message),
-        }
-    }
-    fn read(&self, through: u64) -> Result<stored::Counts, stored::Error> {
-        match self {
-            Self::Legacy(directory, provider, kind, id) => {
-                stored::read(directory, provider, *kind, id, through)
-            }
-            Self::Bound(client) => client.read(through),
-        }
-    }
-    fn redeliver(&self, entry: u64, request: &str) -> stored::Outcome {
-        match self {
-            Self::Legacy(directory, provider, kind, id) => {
-                stored::redeliver(directory, provider, *kind, id, entry, request)
-            }
-            Self::Bound(client) => client.redeliver(entry, request),
-        }
-    }
-}
-
 /// A conversation as Backbone keeps it.
 struct Stored {
-    bound: Option<stored::Client>,
-    directory: PathBuf,
-    /// The provider the record came from; requests go nowhere else. Empty
-    /// until the first read for a skill or policy, which has no record.
-    provider: String,
+    /// The profile the record came from; requests go nowhere else.
+    bound: stored::Client,
     kind: Kind,
-    /// A skill's or policy's source path; its `id` is found from it first.
-    source: Option<String>,
-    id: String,
     /// `None` until Backbone first answers; `Some(false)` when it keeps none.
     supported: Option<bool>,
     /// The newest page, read again on each poll, plus entries a send returned.
@@ -377,32 +326,31 @@ enum Redelivery {
     Note(String),
 }
 
+/// How many lines of the person's own message show before it is cut short.
+const OWN_LINES: usize = 6;
+/// How many characters fit one of those lines in the narrowest card.
+const OWN_LINE_CHARS: usize = 32;
+
 /// How often the shown conversation is read: often while open, for its
-/// replies, and slowly while closed, for the rail's mark.
+/// replies, and slowly while closed, for the pill's count.
 const OPEN_POLL: Duration = Duration::from_secs(5);
 const CLOSED_POLL: Duration = Duration::from_secs(25);
 
 /// A recorded artifact link, already bound to the provider which supplied it.
 pub(super) struct ReferenceTarget {
-    pub provider: String,
-    pub connection: Option<Connection>,
+    pub connection: Connection,
     pub kind: Kind,
     pub id: String,
 }
 
 impl ReferenceTarget {
-    pub fn bound_client(&self) -> Result<Option<stored::Client>, stored::Error> {
-        self.connection
-            .as_ref()
-            .map(|connection| {
-                stored::Client::new(
-                    connection.clone(),
-                    connection.identity(),
-                    self.kind,
-                    self.id.clone(),
-                )
-            })
-            .transpose()
+    pub fn bound_client(&self) -> Result<stored::Client, stored::Error> {
+        stored::Client::new(
+            self.connection.clone(),
+            self.connection.identity(),
+            self.kind,
+            self.id.clone(),
+        )
     }
 }
 
@@ -412,8 +360,7 @@ impl Conversation {
     pub fn new(
         agents: crate::desktop::agent_status::LiveAgents,
         item: ReportItem,
-        directory: Option<PathBuf>,
-        connection: Option<Connection>,
+        connection: Connection,
         surface: Rc<RefCell<super::artifact_web::Surface>>,
         visible: Rc<Cell<bool>>,
         window: &mut Window,
@@ -424,19 +371,12 @@ impl Conversation {
         conversation.visible = visible;
         conversation.agent = item.author.clone();
         conversation.anchor = Some(format!("#{}", item.id));
-        let feedback = match &connection {
-            Some(connection) => FeedbackTarget::Bound(Box::new(
-                feedback::Client::new(connection.clone(), connection.identity(), item.clone())
-                    .expect("original record binding"),
-            )),
-            None => FeedbackTarget::Legacy(directory.clone().expect("legacy reader directory")),
-        };
+        let feedback =
+            feedback::Client::new(connection.clone(), connection.identity(), item.clone())
+                .expect("original record binding");
         if let Some((kind, id)) = item.conversation() {
-            let bound = connection.map(|connection| {
-                let origin = connection.identity().clone();
-                stored::Client::new(connection, &origin, kind, id.clone())
-            });
-            let bound = match bound.transpose() {
+            let origin = connection.identity().clone();
+            let bound = match stored::Client::new(connection, &origin, kind, id) {
                 Ok(client) => client,
                 Err(error) => {
                     conversation.read_error = Some(error);
@@ -446,11 +386,7 @@ impl Conversation {
             };
             conversation.stored = Some(Stored {
                 bound,
-                directory: directory.unwrap_or_default(),
-                provider: item.provider_url.clone(),
                 kind,
-                source: None,
-                id,
                 supported: None,
                 page: None,
                 fetched: Vec::new(),
@@ -474,7 +410,6 @@ impl Conversation {
     /// A plan conversation retains the provider, author and observed step.
     pub fn about_plan(
         target: &super::plans::ConversationTarget,
-        directory: Option<PathBuf>,
         visible: Rc<Cell<bool>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -495,11 +430,7 @@ impl Conversation {
         };
         conversation.stored = Some(Stored {
             bound,
-            directory: directory.unwrap_or_default(),
-            provider: target.provider.clone(),
             kind: Kind::Plan,
-            source: None,
-            id: target.author.clone(),
             supported: None,
             page: None,
             fetched: Vec::new(),
@@ -517,11 +448,9 @@ impl Conversation {
         conversation
     }
 
-    /// Open the discussion named by an explicit recorded link. There is no
-    /// guessed source path, responsible agent or one-way feedback fallback.
+    /// Open the discussion named by an explicit recorded link.
     pub fn about_reference(
         target: ReferenceTarget,
-        directory: Option<PathBuf>,
         visible: Rc<Cell<bool>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -550,11 +479,7 @@ impl Conversation {
         };
         conversation.stored = Some(Stored {
             bound,
-            directory: directory.unwrap_or_default(),
-            provider: target.provider,
             kind: target.kind,
-            source: None,
-            id: target.id,
             supported: None,
             page: None,
             fetched: vec![],
@@ -585,12 +510,11 @@ impl Conversation {
             agent_interface_roster::library_snapshots::Kind::Policy => Kind::Policy,
         };
         let target = ReferenceTarget {
-            provider: String::new(),
-            connection: Some(snapshot.artifact.connection().clone()),
+            connection: snapshot.artifact.connection().clone(),
             kind,
             id: snapshot.artifact.id().to_owned(),
         };
-        let mut conversation = Self::about_reference(target, None, visible, window, cx);
+        let mut conversation = Self::about_reference(target, visible, window, cx);
         conversation.open = false;
         conversation.candidates = candidates;
         conversation.plan_anchor = Some(stored::Anchor {
@@ -607,7 +531,6 @@ impl Conversation {
         item: &agent_interface_roster::interactions::Interaction,
         focus: &str,
         target: ReferenceTarget,
-        directory: Option<PathBuf>,
         visible: Rc<Cell<bool>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -655,52 +578,7 @@ impl Conversation {
         };
         conversation.stored = Some(Stored {
             bound,
-            directory: directory.unwrap_or_default(),
-            provider: target.provider,
             kind: Kind::Interaction,
-            source: None,
-            id: item.id.clone(),
-            supported: None,
-            page: None,
-            fetched: Vec::new(),
-            earlier: Vec::new(),
-            earlier_cursor: None,
-            divider: None,
-            reading: false,
-            read_at: None,
-            marking: None,
-            mark_at: None,
-            redelivery: HashMap::new(),
-            turn: 0,
-        });
-        conversation.start_polling(cx);
-        conversation
-    }
-
-    /// The conversation about a skill or policy, by its source path. Who
-    /// answers is the maintainer Backbone names, else an agent the person
-    /// chooses from `candidates` or the conversation's participants.
-    #[allow(clippy::too_many_arguments)]
-    pub fn about_source(
-        kind: Kind,
-        path: String,
-        about: &'static str,
-        candidates: Vec<String>,
-        directory: PathBuf,
-        visible: Rc<Cell<bool>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut conversation = Self::create(about, window, cx);
-        conversation.visible = visible;
-        conversation.candidates = candidates;
-        conversation.stored = Some(Stored {
-            bound: None,
-            directory,
-            provider: String::new(),
-            kind,
-            source: Some(path),
-            id: String::new(),
             supported: None,
             page: None,
             fetched: Vec::new(),
@@ -730,29 +608,13 @@ impl Conversation {
         }));
     }
 
-    /// The agents the view offers now, such as those a skill reaches.
-    pub fn set_candidates(&mut self, candidates: Vec<String>) {
-        self.candidates = candidates;
-    }
-
-    /// The connection changed under this skill's or policy's conversation,
-    /// or Backbone had none for it; reopening it asks again.
-    pub fn stale(&self) -> bool {
-        self.stale
-            || self
-                .stored
-                .as_ref()
-                .is_some_and(|stored| stored.source.is_some() && stored.supported == Some(false))
-    }
-
     /// Keep the observed plans reachable while a draft or delivery needs work.
     pub fn holds_plan(&self, cx: &App) -> bool {
         self.plan_anchor.is_some() && (!self.draft(cx).is_empty() || !self.disposable())
     }
 
-    /// Nothing would be lost by replacing it: no message still sending or
-    /// awaiting a retry. A draft moves to the replacement.
-    pub fn disposable(&self) -> bool {
+    /// No message is still sending or awaiting a retry.
+    fn disposable(&self) -> bool {
         self.messages.iter().all(|message| {
             !matches!(
                 message.delivery,
@@ -803,7 +665,7 @@ impl Conversation {
                     .collect()
             })
             .unwrap_or_default();
-        for name in self.candidates.iter().chain(&self.team) {
+        for name in &self.candidates {
             if !names.contains(name) {
                 names.push(name.clone());
             }
@@ -811,17 +673,21 @@ impl Conversation {
         names
     }
 
-    /// A conversation whose owning view delivers each message.
+    /// A conversation whose owning view delivers each message, in a pane
+    /// that can be seen while `visible`.
     pub fn delivered_by_owner(
         about: &'static str,
+        visible: Rc<Cell<bool>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::create(about, window, cx)
+        let mut conversation = Self::create(about, window, cx);
+        conversation.visible = visible;
+        conversation
     }
 
     fn create(about: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let field = cx.new(|cx| NameField::feedback(window, cx));
+        let field = cx.new(|cx| NameField::chat(window, cx));
         let input = cx.subscribe_in(
             &field,
             window,
@@ -851,15 +717,16 @@ impl Conversation {
             recipient: None,
             candidates: Vec::new(),
             interaction_roles: HashMap::new(),
-            team: Vec::new(),
-            team_read: false,
-            stale: false,
             read_error: None,
             visible: Rc::new(Cell::new(true)),
             bounds: Rc::new(Cell::new(None)),
             resizing: None,
+            copied: None,
+            expanded: std::collections::HashSet::new(),
             selection: RefCell::default(),
             thread_focus: cx.focus_handle(),
+            clock: super::Clock::default(),
+            painted: None,
             _poll: None,
             _input: input,
         }
@@ -876,22 +743,18 @@ impl Conversation {
         if self.agent != agent || self.anchor != anchor || self.blocked != blocked {
             self.agent = agent;
             self.anchor = anchor;
-            self.hold(blocked, cx);
+            self.hold(blocked, true, cx);
         }
     }
 
-    /// Hold or release input at once, before the owning view next renders.
-    pub fn hold(&mut self, blocked: bool, cx: &mut Context<Self>) {
+    /// Hold or release input at once, before the owning view next renders,
+    /// redrawing only if `shown`; otherwise the owner draws it when it shows.
+    pub fn hold(&mut self, blocked: bool, shown: bool, cx: &mut Context<Self>) {
         self.blocked = blocked;
         self.field
             .update(cx, |field, _| field.set_read_only(blocked));
-        cx.notify();
-    }
-
-    /// Carry over a draft from the conversation this one replaces.
-    pub fn restore_draft(&mut self, text: &str, cx: &mut Context<Self>) {
-        if !text.is_empty() {
-            self.field.update(cx, |field, cx| field.set_value(text, cx));
+        if shown {
+            cx.notify();
         }
     }
 
@@ -918,7 +781,15 @@ impl Conversation {
             Outcome::Refused(reason) => Delivery::NotSent(reason),
             Outcome::Unknown(reason) => Delivery::Unconfirmed(reason),
         };
-        cx.notify();
+        self.redraw(cx);
+    }
+
+    /// Redraw while the pane holding it can be seen; hidden, what changed
+    /// is kept and drawn when the pane shows.
+    fn redraw(&self, cx: &mut Context<Self>) {
+        if self.visible.get() {
+            cx.notify();
+        }
     }
 
     /// Whether the person can see this conversation; only a seen one reads
@@ -926,15 +797,37 @@ impl Conversation {
     pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
         let was = self.active;
         self.active = active;
+        if !active {
+            self.rest();
+        }
         if active && !was {
+            self.refresh(cx);
+            self.start_polling(cx);
+        }
+    }
+
+    /// Drop the wake its day labels asked for, for a thread no longer shown;
+    /// it asks again when it is drawn.
+    pub fn rest(&mut self) {
+        self.clock = super::Clock::default();
+    }
+
+    /// Read at once if the person can see this conversation, as its pane
+    /// asks when it shows again.
+    pub fn read_now(&mut self, cx: &mut Context<Self>) {
+        if self.shown() {
             self.refresh(cx);
         }
     }
 
     /// Read again if shown, and say when to look next; `None` stops polling
+    /// while the conversation is inactive, until it is activated again, and
     /// once Backbone turns out to keep no conversations.
     /// It wakes at the open rate, so opening the panel speeds it up at once.
     fn poll(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
+        if !self.active {
+            return None;
+        }
         let stored = self.stored.as_ref()?;
         if stored.supported == Some(false) {
             return None;
@@ -943,10 +836,13 @@ impl Conversation {
         if self.shown() && stored.read_at.is_none_or(|at| at.elapsed() >= due) {
             self.refresh(cx);
         }
+        if let Some(painted) = self.painted {
+            self.mark_read(painted, cx);
+        }
         Some(OPEN_POLL)
     }
 
-    /// The person can see this conversation's rail or panel.
+    /// The person can see this conversation's pill or panel.
     fn shown(&self) -> bool {
         self.active && self.visible.get()
     }
@@ -955,22 +851,16 @@ impl Conversation {
         self.stored.as_ref().is_some_and(Stored::live)
     }
 
-    /// The request's target: data directory, provider, kind and identity.
-    fn target(&self) -> Option<Target> {
-        let stored = self.stored.as_ref()?;
-        Some(match &stored.bound {
-            Some(client) => Target::Bound(client.clone()),
-            None => Target::Legacy(
-                stored.directory.clone(),
-                stored.provider.clone(),
-                stored.kind,
-                stored.id.clone(),
-            ),
-        })
+    /// The request's target: the record's profile, kind and identity.
+    fn target(&self) -> Option<stored::Client> {
+        Some(self.stored.as_ref()?.bound.clone())
     }
 
     /// Read the newest page on an I/O worker.
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.target() else {
+            return;
+        };
         let Some(stored) = self.stored.as_mut().filter(|stored| !stored.reading) else {
             return;
         };
@@ -981,86 +871,26 @@ impl Conversation {
         let started = std::time::Instant::now();
         stored.read_at = Some(started);
         let unsettled = stored.unsettled();
-        let source = stored.source.clone();
-        let need_team = source.is_some() && !self.team_read;
-        let target = self.target().expect("stored conversation");
         let worker = cx.background_executor().spawn(async move {
-            let Target::Legacy(directory, provider, kind, id) = target else {
-                let mut newest = target.show(&stored::Page::Newest);
-                let older = (!unsettled.is_empty() && newest.is_ok())
-                    .then(|| target.show(&stored::Page::Entries(unsettled)));
-                if let Some(Err(error @ stored::Error::Connection(_))) = older.as_ref() {
-                    newest = Err(*error);
-                }
-                return (String::new(), String::new(), None, newest, older);
-            };
-            // A skill or policy learns its provider and identity on its first read.
-            let provider = if provider.is_empty() {
-                stored::provider(&directory).unwrap_or_default()
-            } else {
-                provider
-            };
-            let id = match (&source, id.is_empty()) {
-                (Some(path), true) => match stored::resolve(&directory, &provider, kind, path) {
-                    Ok(id) => id,
-                    Err(error) => return (provider, String::new(), None, Err(error), None),
-                },
-                _ => id,
-            };
-            // With nobody responsible, the person chooses from the team; asked
-            // again until it has answered.
-            let team = if need_team {
-                match views::read(&directory, None, &views::Request::Team, &|| true) {
-                    Ok(views::Data::Team(found)) => Some(
-                        found
-                            .members
-                            .into_iter()
-                            .map(|member| member.name)
-                            .collect::<Vec<_>>(),
-                    ),
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            let newest = stored::show(&directory, &provider, kind, &id, &stored::Page::Newest);
-            let older = (!unsettled.is_empty() && newest.is_ok()).then(|| {
-                stored::show(
-                    &directory,
-                    &provider,
-                    kind,
-                    &id,
-                    &stored::Page::Entries(unsettled),
-                )
-            });
-            (provider, id, team, newest, older)
+            let mut newest = target.show(&stored::Page::Newest);
+            let older = (!unsettled.is_empty() && newest.is_ok())
+                .then(|| target.show(&stored::Page::Entries(unsettled)));
+            if let Some(Err(error @ stored::Error::Connection(_))) = older.as_ref() {
+                newest = Err(*error);
+            }
+            (newest, older)
         });
         cx.spawn(async move |this, cx| {
-            let (provider, id, team, result, older) = worker.await;
+            let (result, older) = worker.await;
             let _ = this.update(cx, |conversation, cx| {
                 let seen = conversation.open && conversation.shown();
+                let before = conversation.drawn();
                 let Some(stored) = conversation.stored.as_mut() else {
                     return;
                 };
                 stored.reading = false;
-                if let Some(team) = team {
-                    conversation.team_read = true;
-                    conversation.team = team;
-                }
-                let Some(stored) = conversation.stored.as_mut() else {
-                    return;
-                };
-                if stored.provider.is_empty() {
-                    stored.provider = provider;
-                }
-                if stored.id.is_empty() {
-                    stored.id = id;
-                }
                 let mut failure = None;
                 conversation.read_error = result.as_ref().err().copied();
-                let Some(stored) = conversation.stored.as_mut() else {
-                    return;
-                };
                 match result {
                     Ok(page) => {
                         stored.supported = Some(true);
@@ -1082,23 +912,43 @@ impl Conversation {
                         }
                         stored.settle(started, &returned);
                     }
-                    // A provider without conversations, or one that does not
-                    // know this record, keeps the one-way messages.
-                    Err(stored::Error::Unsupported | stored::Error::UnknownArtifact) => {
+                    // A record Backbone has no conversation for keeps the
+                    // one-way messages.
+                    Err(stored::Error::UnknownArtifact) => {
                         stored.supported = Some(false);
-                    }
-                    Err(stored::Error::Moved) if stored.source.is_some() => {
-                        conversation.stale = true;
-                        failure = Some(stored::Error::Moved);
                     }
                     // Keep the last page while Backbone is briefly unavailable.
                     Err(error) => failure = Some(error),
                 }
                 conversation.route_waiting(failure, cx);
-                cx.notify();
+                // A poll that brings nothing new does not redraw, nor one
+                // landing while it cannot be seen, which showing draws.
+                if conversation.drawn() != before && conversation.shown() {
+                    cx.notify();
+                }
             });
         })
         .detach();
+    }
+
+    /// What the thread draws from its reads, to tell whether one changed it.
+    fn drawn(&self) -> impl PartialEq + use<> {
+        (
+            self.stored.as_ref().map(|stored| {
+                (
+                    stored.supported,
+                    stored.page.clone(),
+                    stored.earlier.clone(),
+                    stored.divider,
+                    stored.redelivery.clone(),
+                )
+            }),
+            self.read_error,
+            self.messages
+                .iter()
+                .map(|message| message.delivery.clone())
+                .collect::<Vec<_>>(),
+        )
     }
 
     /// Send the messages written before Backbone first answered, now that it
@@ -1112,19 +962,11 @@ impl Conversation {
             })
             .collect();
         for index in waiting {
-            if let Some(error @ stored::Error::Connection(_)) = failure {
-                self.messages[index].delivery =
-                    Delivery::NotSent(format!("{} Nothing was sent.", error.message()));
-                continue;
-            }
-            match supported {
-                Some(true) => self.post(index, cx),
-                Some(false) => self.route(index, cx),
-                None => {
-                    self.messages[index].delivery = Delivery::NotSent(match failure {
-                        Some(error) => format!("{} Nothing was sent.", error.message()),
-                        None => "Backbone did not answer. Nothing was sent.".into(),
-                    })
+            match waiting_send(supported, failure) {
+                Waiting::Post => self.post(index, cx),
+                Waiting::Route => self.route(index, cx),
+                Waiting::NotSent(reason) => {
+                    self.messages[index].delivery = Delivery::NotSent(reason)
                 }
             }
         }
@@ -1132,6 +974,9 @@ impl Conversation {
 
     /// Load the page before the oldest entry shown.
     fn load_earlier(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.target() else {
+            return;
+        };
         let Some(stored) = self.stored.as_mut().filter(|stored| !stored.reading) else {
             return;
         };
@@ -1139,7 +984,6 @@ impl Conversation {
             return;
         };
         stored.reading = true;
-        let target = self.target().expect("stored conversation");
         let worker = cx
             .background_executor()
             .spawn(async move { target.show(&stored::Page::Before(cursor)) });
@@ -1162,7 +1006,9 @@ impl Conversation {
                     stored.earlier = entries;
                     stored.earlier_cursor = page.older;
                 }
-                cx.notify();
+                if conversation.shown() {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -1173,6 +1019,7 @@ impl Conversation {
         if !(self.open && self.shown()) {
             return;
         }
+        self.painted = self.painted.max(Some(painted_last));
         let target = self.target();
         let Some(stored) = self.stored.as_mut() else {
             return;
@@ -1196,6 +1043,7 @@ impl Conversation {
         cx.spawn(async move |this, cx| {
             let counts = worker.await;
             let _ = this.update(cx, |conversation, cx| {
+                let before = conversation.drawn();
                 let Some(stored) = conversation.stored.as_mut() else {
                     return;
                 };
@@ -1211,7 +1059,9 @@ impl Conversation {
                     page.unread = counts.unread;
                     page.total = counts.total;
                 }
-                cx.notify();
+                if conversation.drawn() != before && conversation.shown() {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -1259,15 +1109,23 @@ impl Conversation {
                         Delivery::Unconfirmed(message)
                     }
                     stored::Outcome::Refused { message, .. } => Delivery::NotSent(message),
+                    // Nothing was stored under this ID, so sending again takes a new one.
+                    stored::Outcome::Conflict => {
+                        conversation.messages[index].request_id =
+                            uuid::Uuid::now_v7().simple().to_string();
+                        Delivery::NotSent(
+                            "Agent Backbone did not take it. Nothing was sent.".into(),
+                        )
+                    }
                     stored::Outcome::AlreadyPending | stored::Outcome::Unknown => {
-                        Delivery::Unconfirmed("Backbone did not confirm it.".into())
+                        Delivery::Unconfirmed("Agent Backbone did not confirm it.".into())
                     }
                 };
-                cx.notify();
+                conversation.redraw(cx);
             });
         })
         .detach();
-        cx.notify();
+        self.redraw(cx);
     }
 
     /// Queue a stored message whose delivery failed again; the entry stays one.
@@ -1282,7 +1140,7 @@ impl Conversation {
             return;
         }
         stored.redelivery.insert(entry, Redelivery::Asking);
-        let request = uuid::Uuid::new_v4().simple().to_string();
+        let request = uuid::Uuid::now_v7().simple().to_string();
         let worker = cx
             .background_executor()
             .spawn(async move { target.redeliver(entry, &request) });
@@ -1298,14 +1156,17 @@ impl Conversation {
                         Redelivery::Queued(std::time::Instant::now())
                     }
                     stored::Outcome::Refused { message, .. } => Redelivery::Note(message),
+                    stored::Outcome::Conflict => {
+                        Redelivery::Note("Agent Backbone did not take the retry. Try again.".into())
+                    }
                     stored::Outcome::Unknown => {
-                        Redelivery::Note("Backbone did not confirm the retry.".into())
+                        Redelivery::Note("Agent Backbone did not confirm the retry.".into())
                     }
                 };
                 if let Some(stored) = conversation.stored.as_mut() {
                     stored.redelivery.insert(entry, state);
                 }
-                cx.notify();
+                conversation.redraw(cx);
             });
         })
         .detach();
@@ -1355,8 +1216,6 @@ impl Conversation {
         } else {
             self.return_focus = window.focused(cx);
             self.open = true;
-            // The team may have changed since it was last read.
-            self.team_read = false;
             if let Some(stored) = &mut self.stored {
                 stored.divider = stored
                     .page
@@ -1390,9 +1249,7 @@ impl Conversation {
         let field = self.field.read(cx);
         // A skill or policy sends only once Backbone has its conversation.
         let ready = self.stored.as_ref().is_none_or(|stored| {
-            (self.record.is_some()
-                && stored.source.is_none()
-                && !matches!(stored.kind, Kind::Plan | Kind::Interaction))
+            (self.record.is_some() && !matches!(stored.kind, Kind::Plan | Kind::Interaction))
                 || stored.live()
         });
         ready
@@ -1412,7 +1269,7 @@ impl Conversation {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0.0, |now| now.as_secs_f64());
         self.messages.push(Message {
-            request_id: uuid::Uuid::new_v4().simple().to_string(),
+            request_id: uuid::Uuid::now_v7().simple().to_string(),
             via: None,
             recipient: None,
             text,
@@ -1450,14 +1307,14 @@ impl Conversation {
                     _ => "plan conversation",
                 };
                 self.messages[index].delivery = Delivery::NotSent(format!(
-                    "Backbone could not open this {what}. Nothing was sent."
+                    "Agent Backbone could not open this {what}. Nothing was sent."
                 ));
-                cx.notify();
+                self.redraw(cx);
             }
             _ => {
                 self.messages[index].via = Some(Via::Owner);
                 cx.emit(ConversationEvent::Send(index));
-                cx.notify();
+                self.redraw(cx);
             }
         }
     }
@@ -1502,7 +1359,7 @@ impl Conversation {
 
     /// Send message `index` once, on an I/O worker.
     fn deliver(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some((item, target)) = self.record.clone() else {
+        let Some(target) = self.record.as_ref().map(|(_, target)| target.clone()) else {
             return;
         };
         let message = &mut self.messages[index];
@@ -1511,10 +1368,7 @@ impl Conversation {
         let text = message.text.clone();
         let worker = cx.background_executor().spawn(async move {
             let started = std::time::Instant::now();
-            let outcome = match target {
-                FeedbackTarget::Legacy(directory) => feedback::send(&directory, &item, &text),
-                FeedbackTarget::Bound(client) => client.send(&text),
-            };
+            let outcome = target.send(&text);
             let result = match &outcome {
                 Outcome::Accepted(_) => "accepted",
                 Outcome::Refused(_) => "refused",
@@ -1535,7 +1389,7 @@ impl Conversation {
             });
         })
         .detach();
-        cx.notify();
+        self.redraw(cx);
     }
 }
 
@@ -1625,18 +1479,72 @@ impl Conversation {
         });
     }
 
-    fn rail(&self, cx: &mut Context<Self>) -> AnyElement {
-        ui::conversation_rail(
-            div().id("conversation-open").on_click(
-                cx.listener(|conversation, _, window, cx| conversation.toggle(window, cx)),
-            ),
-            self.mark(),
-            self.stored
-                .as_ref()
-                .and_then(|stored| stored.page.as_ref())
-                .is_some_and(|page| page.unread > 0),
-        )
+    /// The responsible agent's live status while it is registered and either
+    /// working or waiting for the person.
+    fn status(&self) -> Option<Rc<crate::desktop::agent_status::Status>> {
+        let registered = if self.needs_recipient() {
+            self.recipient.is_some()
+        } else if let Some(page) = self
+            .stored
+            .as_ref()
+            .and_then(|stored| stored.page.as_ref())
+            .filter(|page| !page.responsible.name.is_empty())
+        {
+            page.responsible.status == "active"
+        } else {
+            self.record.as_ref().is_none_or(|(item, _)| item.registered)
+        };
+        Some(self.agents.get(&self.agent()))
+            .filter(|status| registered && (status.state.working() || status.state.needs_you()))
+    }
+
+    /// Whether nobody has been chosen to ask yet.
+    fn unchosen(&self) -> bool {
+        self.needs_recipient() && self.recipient.is_none()
+    }
+
+    /// The closed conversation: a pill that opens it.
+    fn pill(&self, cx: &mut Context<Self>) -> AnyElement {
+        let agent = self.agent();
+        let unread = self
+            .stored
+            .as_ref()
+            .and_then(|stored| stored.page.as_ref())
+            .map_or(0, |page| page.unread);
+        let state = self
+            .status()
+            .map_or(ui::AgentState::Unknown, |status| status.state);
+        let said = if unread > 0 {
+            format!(", {unread} new")
+        } else if state.needs_you() {
+            ", needs you".to_owned()
+        } else if state.working() {
+            ", working".to_owned()
+        } else {
+            String::new()
+        };
+        let button = div()
+            .id("conversation-open")
+            .role(gpui::accesskit::Role::Button)
+            .aria_label(if self.unchosen() {
+                "Open the conversation".to_owned()
+            } else {
+                format!("Open the conversation with {agent}{said}")
+            })
+            .on_click(cx.listener(|conversation, _, window, cx| conversation.toggle(window, cx)));
+        if self.unchosen() {
+            ui::conversation_pill(button, "", "Ask", unread, state)
+        } else {
+            ui::conversation_pill(button, &agent, agent.clone(), unread, state)
+        }
         .into_any_element()
+    }
+
+    /// The closed conversation's pill, which its reader places at the end of
+    /// its toolbar or header: floating over the reader would cover the
+    /// reader's own controls, or a document's system view.
+    pub fn collapsed(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        (!self.open).then(|| self.pill(cx))
     }
 
     /// With nobody responsible, the agents the person can ask, one chosen.
@@ -1645,40 +1553,31 @@ impl Conversation {
             return None;
         }
         let t = tokens();
-        // Bounded so a large team never pushes the composer out of the pane.
+        // Bounded so a large team never pushes the field out of the card.
         let mut row = div()
             .id("conversation-chooser")
             .role(gpui::accesskit::Role::RadioGroup)
             .aria_label("Who to ask")
-            .flex_shrink_0()
             .max_h(px(t.size.chooser_height))
             .overflow_y_scroll()
             .flex()
             .flex_wrap()
-            .gap(px(t.space.s6))
-            .px(px(t.space.s14))
-            .py(px(t.space.s8))
-            .border_b(px(t.size.hairline))
-            .border_color(colors().line);
+            .gap(px(t.space.s6));
         for name in self.askable() {
             let chosen = self.recipient.as_deref() == Some(name.as_str());
+            let label = self
+                .interaction_roles
+                .get(&name)
+                .map_or(name.clone(), |(_, role)| format!("{name} · {role}"));
             row = row.child(
-                ui::chip(
+                ui::composer_choice(
                     SharedString::from(format!("conversation-ask-{name}")),
-                    SharedString::from(
-                        self.interaction_roles
-                            .get(&name)
-                            .map_or(name.clone(), |(_, role)| format!("{name} · {role}")),
-                    ),
+                    SharedString::from(label.clone()),
                     chosen,
                 )
                 .role(gpui::accesskit::Role::RadioButton)
                 .aria_selected(chosen)
-                .aria_label(
-                    self.interaction_roles
-                        .get(&name)
-                        .map_or(name.clone(), |(_, role)| format!("{name} · {role}")),
-                )
+                .aria_label(label)
                 .focusable()
                 .focus_visible(|el| {
                     el.border(px(t.size.focus_ring))
@@ -1710,6 +1609,139 @@ impl Conversation {
             .unwrap_or_else(|| self.agent.clone())
     }
 
+    /// Under a message: when it was written and a button that copies it,
+    /// shown while the pointer is over the message unless `shown`.
+    fn actions(
+        &self,
+        group: &SharedString,
+        time: String,
+        text: &str,
+        own: bool,
+        shown: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let done = self.copied.as_ref() == Some(group);
+        // Out of sight until the pointer is over the message, or until Copy
+        // has keyboard focus, which shows the button with its ring.
+        let hidden = !(shown || done);
+        let (pressed, activated) = (
+            (text.to_owned(), group.clone()),
+            (text.to_owned(), group.clone()),
+        );
+        let copy = ui::message_action(
+            SharedString::from(format!("{group}-copy")),
+            if done { "check" } else { "copy" },
+        )
+        .role(gpui::accesskit::Role::Button)
+        .aria_label(if done { "Copied" } else { "Copy" })
+        .focusable()
+        .when(hidden, |el| {
+            el.opacity(0.0)
+                .group_hover(group.clone(), |style| style.opacity(1.0))
+        })
+        .focus_visible(|el| {
+            el.opacity(1.0)
+                .border(px(tokens().size.focus_ring))
+                .border_color(colors().focus)
+        })
+        // On the press: the thread takes focus on a press and draws again,
+        // which must not lose the click.
+        .on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(move |conversation, _, _, cx| {
+                cx.stop_propagation();
+                conversation.copy(&pressed.0, pressed.1.clone(), cx);
+            }),
+        )
+        // From the keyboard or an assistive technology.
+        .on_click(cx.listener(move |conversation, _, _, cx| {
+            conversation.copy(&activated.0, activated.1.clone(), cx);
+        }));
+        let time = div().child(time).when(hidden, |el| {
+            el.opacity(0.0)
+                .group_hover(group.clone(), |style| style.opacity(1.0))
+        });
+        let meta = ui::message_meta();
+        if own {
+            meta.child(time).child(copy)
+        } else {
+            meta.child(copy).child(time)
+        }
+    }
+
+    /// Copy a message's text and show a check on its button for a moment.
+    fn copy(&mut self, text: &str, key: SharedString, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
+        self.copied = Some(key.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1500))
+                .await;
+            let _ = this.update(cx, |conversation, cx| {
+                if conversation.copied.as_ref() == Some(&key) {
+                    conversation.copied = None;
+                    conversation.redraw(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The person's message in its bubble. A long one shows its start, with
+    /// a link that shows the rest and one that folds it again. Only the text
+    /// shown is drawn, so selection never reaches what is folded away.
+    fn own_body(&self, group: &SharedString, text: &str, cx: &mut Context<Self>) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        let Some(start) = folded(text) else {
+            return self.body(text, true, cx);
+        };
+        let open = self.expanded.contains(group);
+        let key = group.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s4))
+            .min_w_0()
+            .child(self.body(if open { text } else { &start }, true, cx))
+            .child(
+                ui::link(
+                    div()
+                        .id(SharedString::from(format!("{group}-expand")))
+                        .role(gpui::accesskit::Role::Button)
+                        .focusable()
+                        .focus_visible(|el| el.underline().text_color(colors().text))
+                        .child(if open { "Show less" } else { "Show more" })
+                        .on_click(cx.listener(move |conversation, _, _, cx| {
+                            if !conversation.expanded.remove(&key) {
+                                conversation.expanded.insert(key.clone());
+                            }
+                            cx.notify();
+                        })),
+                )
+                .text_color(c.muted),
+            )
+    }
+
+    /// Whether the thread has anything to show.
+    fn has_thread(&self) -> bool {
+        self.stored
+            .as_ref()
+            .filter(|stored| stored.live())
+            .is_some_and(|stored| {
+                stored.earlier_cursor.is_some()
+                    || !stored.earlier.is_empty()
+                    || stored
+                        .page
+                        .as_ref()
+                        .is_some_and(|page| !page.entries.is_empty())
+            })
+            || self
+                .messages
+                .iter()
+                .any(|message| !matches!(message.delivery, Delivery::Moved | Delivery::Stored))
+    }
+
     /// Backbone's entries in order, with the "new" divider and day dividers.
     fn entries(
         &self,
@@ -1717,7 +1749,7 @@ impl Conversation {
         day: &mut Option<Local>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let c = colors();
+        let (t, c) = (tokens(), colors());
         let Some(stored) = self.stored.as_ref().filter(|stored| stored.live()) else {
             return Vec::new();
         };
@@ -1732,19 +1764,42 @@ impl Conversation {
         };
         let new = entries.iter().filter(|entry| unseen(entry)).count();
         let mut first_new = entries.iter().position(|entry| unseen(entry));
+        let reply = |entry: &stored::Entry| {
+            !matches!(entry.author, Author::Owner) && matches!(entry.body, Body::Message { .. })
+        };
+        // The latest reply keeps its time and actions in view.
+        let latest = entries.iter().rposition(|entry| reply(entry));
+        let agent = self.agent();
         let mut out = Vec::new();
         if stored.earlier_cursor.is_some() {
             out.push(
-                ui::link(
-                    div()
-                        .id("conversation-earlier")
-                        .text_color(c.accent_text)
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .justify_center()
+                    .py(px(t.space.s4))
+                    .child(
+                        ui::text(
+                            div()
+                                .id("conversation-earlier")
+                                .flex()
+                                .items_center()
+                                .h(px(t.size.conversation_chip))
+                                .px(px(t.space.s12))
+                                .rounded_full()
+                                .border(px(t.size.hairline))
+                                .border_color(c.line_strong)
+                                .text_color(c.text_2)
+                                .cursor_pointer()
+                                .hover(|el| el.bg(colors().selected)),
+                            &t.text.meta,
+                        )
                         .child("Earlier messages")
                         .on_click(
                             cx.listener(|conversation, _, _, cx| conversation.load_earlier(cx)),
                         ),
-                )
-                .into_any_element(),
+                    )
+                    .into_any_element(),
             );
         }
         for (at, entry) in entries.iter().enumerate() {
@@ -1760,49 +1815,76 @@ impl Conversation {
                 out.push(ui::thread_divider(format!("{new} new"), true).into_any_element());
             }
             let time = local.map(|local| local.time()).unwrap_or_default();
-            let who = match &entry.author {
-                Author::Owner => "You".to_owned(),
-                Author::Agent { name, .. } => name.clone(),
-                Author::System => "Backbone".to_owned(),
-            };
             let label = entry
                 .anchor
                 .as_ref()
                 .and_then(|anchor| anchor.label.clone());
             out.push(match &entry.body {
                 Body::Message { text, delivery, .. } => {
-                    let from_you = matches!(entry.author, Author::Owner);
-                    let failed = *delivery == Some(stored::Delivery::Failed);
-                    let meta = ui::message_meta().children(label.map(ui::anchor));
                     let id = entry.id;
-                    let redelivery = stored.redelivery.get(&id);
-                    let meta = if failed
-                        && matches!(redelivery, Some(Redelivery::Asking | Redelivery::Queued(_)))
-                    {
-                        meta.child(ui::sending_spinner()).child("Sending…")
-                    } else if failed {
-                        let why = match redelivery {
-                            Some(Redelivery::Note(why)) => Some(why.clone()),
-                            _ => None,
+                    let group = SharedString::from(format!("conversation-entry-{id}"));
+                    if matches!(entry.author, Author::Owner) {
+                        let failed = *delivery == Some(stored::Delivery::Failed);
+                        let redelivery = stored.redelivery.get(&id);
+                        let meta = if failed
+                            && matches!(
+                                redelivery,
+                                Some(Redelivery::Asking | Redelivery::Queued(_))
+                            ) {
+                            ui::message_meta()
+                                .child(ui::sending_spinner())
+                                .child("Sending…")
+                        } else if failed {
+                            ui::message_meta()
+                                .text_color(c.attention_text)
+                                .child(match redelivery {
+                                    Some(Redelivery::Note(why)) => format!("Not sent: {why}"),
+                                    _ => "Not sent".to_owned(),
+                                })
+                                .child(
+                                    ui::link(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "conversation-redeliver-{id}"
+                                            )))
+                                            .underline()
+                                            .child("Retry")
+                                            .on_click(cx.listener(
+                                                move |conversation, _, _, cx| {
+                                                    conversation.redeliver(id, cx)
+                                                },
+                                            )),
+                                    )
+                                    .text_color(c.attention_text),
+                                )
+                        } else {
+                            self.actions(&group, time, text, true, false, cx)
                         };
-                        meta.text_color(c.attention_text)
-                            .child(match why {
-                                Some(why) => format!("Not sent: {why} ·"),
-                                None => "Not sent ·".to_owned(),
-                            })
-                            .child(ui::link(
-                                div()
-                                    .id(SharedString::from(format!("conversation-redeliver-{id}")))
-                                    .underline()
-                                    .child("Retry")
-                                    .on_click(cx.listener(move |conversation, _, _, cx| {
-                                        conversation.redeliver(id, cx)
-                                    })),
-                            ))
+                        let body = self.own_body(&group, text, cx);
+                        ui::message_sent(
+                            group,
+                            label.map(ui::message_reference),
+                            body,
+                            failed,
+                            meta,
+                        )
+                        .into_any_element()
                     } else {
-                        meta.child(format!("{who} · {time}"))
-                    };
-                    ui::message(from_you, failed, meta, self.body(text, cx)).into_any_element()
+                        let who = match &entry.author {
+                            Author::Agent { name, .. } => name.as_str(),
+                            _ => "Agent Backbone",
+                        };
+                        let meta = self
+                            .actions(&group, time, text, false, latest == Some(at), cx)
+                            .children(label.map(ui::anchor));
+                        ui::message_reply(
+                            group,
+                            (who != agent).then_some(who),
+                            self.body(text, false, cx),
+                            meta,
+                        )
+                        .into_any_element()
+                    }
                 }
                 Body::Revision { revision } => {
                     let changed: Vec<&str> = revision
@@ -1810,22 +1892,39 @@ impl Conversation {
                         .iter()
                         .map(|cell| cell.label.as_str())
                         .collect();
-                    let mut happened = format!("published {}", revision.label);
+                    let mut subject = revision.label.clone();
                     if !changed.is_empty() {
-                        happened.push_str(&format!(" · changed {}", changed.join(", ")));
+                        subject.push_str(&format!(" · {}", changed.join(", ")));
                     }
-                    ui::thread_event("history", who, format!("{happened} · {time}"))
-                        .into_any_element()
+                    ui::thread_pill(ui::thread_event(
+                        ui::icon("history", t.size.icon - 2.0, c.muted),
+                        "Published",
+                        subject,
+                        time,
+                    ))
+                    .into_any_element()
                 }
                 Body::Step { step } => {
-                    let happened = match step.status.as_str() {
-                        "in_progress" => format!("started {}", step.title),
-                        "done" => format!("finished {}", step.title),
-                        "blocked" => format!("is blocked on {}", step.title),
-                        _ => format!("queued {}", step.title),
+                    let blocked = step.status == "blocked";
+                    let (mark, happened) = match step.status.as_str() {
+                        "in_progress" => ("corner-down-right", "Started"),
+                        "done" => ("check", "Finished"),
+                        "blocked" => ("info", "Blocked on"),
+                        _ => ("clock", "Queued"),
                     };
-                    ui::thread_event("corner-down-right", who, format!("{happened} · {time}"))
-                        .into_any_element()
+                    ui::thread_event(
+                        ui::icon(
+                            mark,
+                            t.size.icon - 2.0,
+                            if blocked { c.attention_text } else { c.muted },
+                        ),
+                        happened,
+                        step.title.clone(),
+                        format!("· {time}"),
+                    )
+                    .py(px(t.space.s4))
+                    .when(blocked, |el| el.text_color(c.attention_text))
+                    .into_any_element()
                 }
             });
             if stored.kind == Kind::Interaction
@@ -1842,41 +1941,18 @@ impl Conversation {
         out
     }
 
-    /// A message's text as Markdown, selectable like a reader's.
-    fn body(&self, text: &str, cx: &mut Context<Self>) -> gpui::Div {
+    /// A message's text as Markdown, selectable like a reader's: the person's
+    /// in a bubble, an agent's as plain text with more air between lines.
+    fn body(&self, text: &str, own: bool, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let look = markdown::Look {
-            style: &t.text.row,
+            style: &t.text.doc_body,
             color: c.text,
-            line_height: 1.45,
-            gap: t.space.s6,
+            line_height: if own { 1.5 } else { 1.62 },
+            gap: t.space.s8,
+            compact: true,
         };
         markdown::render_in(&markdown::authored(text), &look, self, cx).min_w_0()
-    }
-
-    fn mark(&self) -> Option<gpui::Div> {
-        let (item, _) = self.record.as_ref()?;
-        if !matches!(item.content, ReportContent::Progress { .. }) {
-            return None;
-        }
-        let registered = if self.needs_recipient() {
-            self.recipient.is_some()
-        } else if let Some(page) = self
-            .stored
-            .as_ref()
-            .and_then(|stored| stored.page.as_ref())
-            .filter(|page| !page.responsible.name.is_empty())
-        {
-            page.responsible.status == "active"
-        } else {
-            item.registered
-        };
-        let name = if registered {
-            self.agent()
-        } else {
-            String::new()
-        };
-        Some(ui::agent_symbol(self.agents.get(&name).state))
     }
 
     fn thread(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1884,19 +1960,14 @@ impl Conversation {
         let kind = self.about.trim_start_matches("about this ");
         let now = Local::now();
         let mut day: Option<Local> = None;
-        let entries = self.entries(now, &mut day, cx);
-        let local = self
-            .messages
-            .iter()
-            .any(|message| !matches!(message.delivery, Delivery::Moved | Delivery::Stored));
-        if entries.is_empty() && !local {
+        if !self.has_thread() {
             let agent = self.agent();
             let note = if let Some(error) = self.read_error.filter(|error| {
                 !self.stored_live() || matches!(error, stored::Error::Connection(_))
             }) {
                 error.message().to_owned()
-            } else if self.needs_recipient() && self.recipient.is_none() {
-                "Choose an agent above to enable Send. Your draft stays here while you choose."
+            } else if self.unchosen() {
+                "Choose an agent below to enable Send. Your draft stays here while you choose."
                     .to_owned()
             } else if self.stored_live() {
                 if self
@@ -1918,17 +1989,35 @@ impl Conversation {
             return div()
                 .flex_1()
                 .min_h_0()
-                .child(ui::empty_state(
-                    ui::empty_tile("message-square", c.selected, c.text_2),
-                    if self.needs_recipient() && self.recipient.is_none() {
-                        "Choose who to ask".to_owned()
-                    } else {
-                        format!("Talk to {agent} here")
-                    },
-                    note,
-                ))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(t.space.s6))
+                .px(px(t.space.s28))
+                .child(
+                    ui::text(div().text_color(c.text), &t.text.empty_title).child(
+                        if self.unchosen() {
+                            "Choose who to ask"
+                        } else {
+                            "No messages yet"
+                        },
+                    ),
+                )
+                .child(
+                    ui::text(
+                        div()
+                            .max_w(px(t.size.empty_width))
+                            .text_center()
+                            .line_height(gpui::relative(1.55))
+                            .text_color(c.muted),
+                        &t.text.body,
+                    )
+                    .child(note),
+                )
                 .into_any_element();
         }
+        let entries = self.entries(now, &mut day, cx);
         // The handle still describes the previous frame here. Preserve an
         // older reading position, or follow the bottom through the new layout.
         if self.scroll.bounds().size.height <= px(0.)
@@ -1976,13 +2065,12 @@ impl Conversation {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(t.space.s12))
-            .p(px(t.space.s14))
-            .children(
-                self.read_error
-                    .filter(|error| matches!(error, stored::Error::Connection(_)))
-                    .map(|error| ui::thread_event("unplug", "Original profile", error.message())),
-            )
+            .gap(px(t.space.s4))
+            .px(px(t.space.s18))
+            .pt(px(t.space.s16))
+            .pb(px(t.space.s8))
+            // A short thread rests on the message box, as a chat does.
+            .child(div().flex_1())
             .children(entries);
         for (index, message) in self.messages.iter().enumerate() {
             if matches!(message.delivery, Delivery::Moved | Delivery::Stored) {
@@ -1996,53 +2084,63 @@ impl Conversation {
                 day = Some(local);
             }
             let time = local.map(|local| local.time()).unwrap_or_default();
-            let meta = ui::message_meta().children(message.anchor.clone().map(ui::anchor));
+            let group = SharedString::from(format!("conversation-local-{index}"));
             let action = |id: &str, label: &'static str| {
                 ui::link(
                     div()
                         .id(SharedString::from(format!("conversation-{id}-{index}")))
-                        .text_color(c.attention_text)
                         .underline()
                         .child(label),
                 )
             };
             let meta = match &message.delivery {
                 Delivery::Moved | Delivery::Stored => continue,
-                Delivery::Sending => meta.child(ui::sending_spinner()).child("Sending…"),
-                Delivery::Sent => meta.child(format!("You · {time}")),
-                Delivery::NotSent(reason) => {
-                    meta.text_color(c.attention_text)
-                        .child(SharedString::from(format!("Not sent: {reason}")))
-                        .when(message.via != Some(Via::Owner), |meta| {
-                            meta.child(action("retry", "Retry").on_click(cx.listener(
-                                move |conversation, _, _, cx| conversation.retry(index, cx),
-                            )))
-                        })
-                        .child(action("edit", "Edit").on_click(cx.listener(
-                            move |conversation, _, window, cx| conversation.edit(index, window, cx),
-                        )))
-                }
-                Delivery::Unconfirmed(reason) if message.via != Some(Via::Feedback) => meta
-                    .child(SharedString::from(format!("Not confirmed: {reason}")))
-                    .child(ui::link(
-                        div()
-                            .id(SharedString::from(format!("conversation-retry-{index}")))
-                            .underline()
-                            .child("Retry the same request")
-                            .on_click(cx.listener(move |conversation, _, _, cx| {
-                                conversation.retry(index, cx)
+                Delivery::Sending => ui::message_meta()
+                    .child(ui::sending_spinner())
+                    .child("Sending…"),
+                Delivery::Sent => self.actions(&group, time, &message.text, true, false, cx),
+                Delivery::NotSent(reason) => ui::message_meta()
+                    .text_color(c.attention_text)
+                    .child(SharedString::from(format!("Not sent: {reason}")))
+                    .when(message.via != Some(Via::Owner), |meta| {
+                        meta.child(
+                            action("retry", "Retry")
+                                .text_color(c.attention_text)
+                                .on_click(cx.listener(move |conversation, _, _, cx| {
+                                    conversation.retry(index, cx)
+                                })),
+                        )
+                    })
+                    .child(
+                        action("edit", "Edit")
+                            .text_color(c.attention_text)
+                            .on_click(cx.listener(move |conversation, _, window, cx| {
+                                conversation.edit(index, window, cx)
                             })),
-                    )),
-                Delivery::Unconfirmed(reason) => meta.child(SharedString::from(format!(
-                    "Not confirmed: {reason} Ask {} before sending it again.",
-                    self.agent
-                ))),
+                    ),
+                Delivery::Unconfirmed(reason) if message.via != Some(Via::Feedback) => {
+                    ui::message_meta()
+                        .child(SharedString::from(format!("Not confirmed: {reason}")))
+                        .child(action("retry", "Retry the same request").on_click(
+                            cx.listener(move |conversation, _, _, cx| {
+                                conversation.retry(index, cx)
+                            }),
+                        ))
+                }
+                Delivery::Unconfirmed(reason) => {
+                    ui::message_meta().child(SharedString::from(format!(
+                        "Not confirmed: {reason} Ask {} before sending it again.",
+                        self.agent
+                    )))
+                }
             };
-            thread = thread.child(ui::message(
-                true,
+            let body = self.own_body(&group, &message.text, cx);
+            thread = thread.child(ui::message_sent(
+                group,
+                message.anchor.clone().map(ui::message_reference),
+                body,
                 matches!(message.delivery, Delivery::NotSent(_)),
                 meta,
-                self.body(&message.text, cx),
             ));
         }
         let scroll = self.scroll.clone();
@@ -2087,6 +2185,24 @@ impl Conversation {
     }
 }
 
+/// The start of a long message of the person's own: its first
+/// [`OWN_LINES`] lines, at most [`OWN_LINE_CHARS`] characters a line, then
+/// an ellipsis.
+/// `None` when the whole message fits.
+fn folded(text: &str) -> Option<String> {
+    let text = text.trim_end();
+    let lines = text
+        .match_indices('\n')
+        .nth(OWN_LINES - 1)
+        .map_or(text.len(), |(at, _)| at);
+    let chars = text
+        .char_indices()
+        .nth(OWN_LINES * OWN_LINE_CHARS)
+        .map_or(text.len(), |(at, _)| at);
+    let end = lines.min(chars);
+    (end < text.len()).then(|| format!("{}…", text[..end].trim_end()))
+}
+
 fn read_marker_due(last_attempt: Option<std::time::Instant>, now: std::time::Instant) -> bool {
     last_attempt.is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(5))
 }
@@ -2104,7 +2220,11 @@ fn epoch(text: &str) -> Option<f64> {
 
 impl Render for Conversation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.panel(None, window, cx)
+        // Drawn after the view holding it, so it keeps its own day labels.
+        super::Clock::begin();
+        let drawn = self.panel(None, window, cx).into_any_element();
+        self.clock.end(self.visible.clone(), cx);
+        drawn
     }
 }
 
@@ -2116,51 +2236,86 @@ impl Conversation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // A skill or policy Backbone keeps no conversation for shows none.
-        if self.record.is_none()
-            && self
-                .stored
-                .as_ref()
-                .is_some_and(|stored| stored.source.is_some() && stored.supported == Some(false))
-            && self.disposable()
-        {
-            return div().into_any_element();
-        }
         if std::mem::take(&mut self.toggle_requested) {
             self.toggle(window, cx);
         }
+        let t = tokens();
         if !self.open {
-            let rail = self.rail(cx);
             return match context {
+                // The context keeps its card; the pill sits beside it.
                 Some(context) => ui::conversation_panel()
-                    .flex_row()
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .child(context),
+                        ui::conversation_card()
+                            .flex_row()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .flex()
+                                    .flex_col()
+                                    .child(context),
+                            )
+                            .child(div().flex_shrink_0().p(px(t.space.s8)).child(self.pill(cx))),
                     )
-                    .child(rail)
                     .into_any_element(),
-                None => rail,
+                // Its reader places the pill: see `collapsed`.
+                None => div().into_any_element(),
             };
         }
-        let t = tokens();
         let can_send = self.can_send(cx);
-        ui::conversation_panel()
+        let agent = self.agent();
+        let status = self.status().map(|status| {
+            div().child(ui::agent_symbol(status.state)).child(
+                ui::agent_status_text(&status)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis(),
+            )
+        });
+        let chooser = self.chooser(cx);
+        let reference = self.anchor.clone().map(ui::composer_reference);
+        let above = (chooser.is_some() || reference.is_some()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s6))
+                .children(chooser)
+                .children(reference.map(|reference| div().flex().child(reference)))
+        });
+        let placeholder = if self.unchosen() {
+            "Choose who to ask…".to_owned()
+        } else if self.has_thread() {
+            format!("Reply to {agent}…")
+        } else {
+            format!("Message {agent}…")
+        };
+        let alert =
+            self.read_error
+                .filter(|error| matches!(error, stored::Error::Connection(_)) && self.has_thread())
+                .map(|error| {
+                    ui::thread_alert(
+                        error.message(),
+                        div().id("conversation-reread").child("Try again").on_click(
+                            cx.listener(|conversation, _, _, cx| conversation.refresh(cx)),
+                        ),
+                    )
+                });
+        let focused = self.field.read(cx).focus.is_focused(window);
+        let card = ui::conversation_card()
             .child(ui::conversation_header(
-                self.mark(),
-                self.agent(),
-                self.about,
-                ui::icon_button("conversation-close", "panel-right-close").on_click(
-                    cx.listener(|conversation, _, window, cx| conversation.close(window, cx)),
-                ),
+                if self.unchosen() { "" } else { &agent },
+                agent.clone(),
+                status,
+                ui::icon_button("conversation-close", "minus")
+                    .role(gpui::accesskit::Role::Button)
+                    .aria_label("Minimize conversation")
+                    .on_click(
+                        cx.listener(|conversation, _, window, cx| conversation.close(window, cx)),
+                    ),
             ))
             .children(context)
-            .children(self.chooser(cx))
             .child(loop {
                 // As in a reader: a block that changed after earlier ones
                 // were drawn clears the selection, so draw them again.
@@ -2170,10 +2325,12 @@ impl Conversation {
                     break thread;
                 }
             })
+            .children(alert)
             .child(ui::composer(
+                above,
                 div()
                     .relative()
-                    .text_size(t.text.row.size())
+                    .text_size(t.text.doc_body.size())
                     .child(self.field.clone())
                     // The board's placeholder, until something is typed.
                     .when(self.draft(cx).is_empty(), |el| {
@@ -2182,27 +2339,49 @@ impl Conversation {
                                 .absolute()
                                 .top_0()
                                 .left_0()
-                                .text_color(colors().faint)
-                                .child(if self.needs_recipient() && self.recipient.is_none() {
-                                    "Choose a recipient above…".to_owned()
-                                } else {
-                                    format!("Message {} {}…", self.agent(), self.about)
-                                }),
+                                .text_color(colors().muted)
+                                .child(placeholder),
                         )
                     }),
-                self.anchor.clone().map(|label| {
-                    ui::anchor(label)
-                        .max_w(gpui::relative(0.6))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                }),
+                self.blocked.then(|| "Waiting to send".into()),
                 ui::send_button("conversation-send", can_send)
+                    .role(gpui::accesskit::Role::Button)
+                    .aria_label("Send")
                     .on_click(cx.listener(|conversation, _, _, cx| conversation.send(cx))),
-            ))
+                focused,
+                self.blocked,
+            ));
+        ui::conversation_panel()
+            .child(card)
             // Last, so the edge is above the thread where they overlap.
             .children(self.resize_handle(cx))
             .into_any_element()
+    }
+}
+
+/// What becomes of a message written before Backbone first answered.
+#[derive(Debug, PartialEq, Eq)]
+enum Waiting {
+    /// Into the record's stored conversation.
+    Post,
+    /// One-way, for a record Backbone keeps no conversation for.
+    Route,
+    /// Not sent, for this reason; Retry asks again.
+    NotSent(String),
+}
+
+/// A message waits for the first read: `supported` is what it said about the
+/// record's conversation, `failure` why it did not answer. A read that failed
+/// sends nothing, and never reroutes the message.
+fn waiting_send(supported: Option<bool>, failure: Option<stored::Error>) -> Waiting {
+    if let Some(error @ stored::Error::Connection(_)) = failure {
+        return Waiting::NotSent(format!("{} Nothing was sent.", error.message()));
+    }
+    match (supported, failure) {
+        (Some(true), _) => Waiting::Post,
+        (Some(false), _) => Waiting::Route,
+        (None, Some(error)) => Waiting::NotSent(format!("{} Nothing was sent.", error.message())),
+        (None, None) => Waiting::NotSent("Agent Backbone did not answer. Nothing was sent.".into()),
     }
 }
 
@@ -2223,6 +2402,21 @@ fn interaction_recipient(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_long_messages_of_your_own_are_folded() {
+        assert_eq!(folded("short\n\nstill short\n"), None);
+        let lines = "line\n".repeat(OWN_LINES + 2);
+        assert_eq!(
+            folded(&lines),
+            Some(format!("{}…", "line\n".repeat(OWN_LINES).trim_end()))
+        );
+        let long = "é".repeat(OWN_LINES * OWN_LINE_CHARS + 1);
+        assert_eq!(
+            folded(&long),
+            Some(format!("{}…", "é".repeat(OWN_LINES * OWN_LINE_CHARS)))
+        );
+    }
 
     #[test]
     fn interaction_recipient_follows_focused_identity_in_either_direction() {
@@ -2287,6 +2481,20 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_first_read_leaves_a_waiting_message_unsent() {
+        // A 404 that isn't the service's not_found is an error: nothing is
+        // sent, and the message is not rerouted one-way.
+        let error = stored::Error::Unavailable;
+        assert_eq!(
+            waiting_send(None, Some(error)),
+            Waiting::NotSent(format!("{} Nothing was sent.", error.message()))
+        );
+        // Only a record Backbone keeps no conversation for goes one-way.
+        assert_eq!(waiting_send(Some(false), None), Waiting::Route);
+        assert_eq!(waiting_send(Some(true), None), Waiting::Post);
+    }
+
+    #[test]
     fn stored_times_read_as_seconds_since_the_epoch() {
         assert_eq!(epoch("1970-01-01T00:01:00.5Z"), Some(60.5));
         assert_eq!(epoch("2026-10-27T14:41:03+02:00"), Some(1_793_104_863.0));
@@ -2312,13 +2520,12 @@ mod tests {
 
     #[test]
     fn polling_keeps_the_thread_continuous() {
+        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
+        server.join().unwrap();
+        let origin = connection.identity().clone();
         let mut stored = Stored {
-            bound: None,
-            directory: PathBuf::new(),
-            provider: String::new(),
+            bound: stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
             kind: Kind::Report,
-            source: None,
-            id: "1".into(),
             supported: Some(true),
             page: None,
             fetched: Vec::new(),

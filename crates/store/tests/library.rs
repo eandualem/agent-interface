@@ -233,6 +233,7 @@ fn transactional_edits_merge_and_conflicts_reset_before_an_explicit_retry() {
         "123456789012345678901234567890"
     );
     assert!(!db.is_busy());
+    // The row of another table that references the layout row survives the saves.
     assert_eq!(
         db.query_row("SELECT value FROM extension_row", [], |r| r
             .get::<_, String>(0))
@@ -287,8 +288,14 @@ fn writable_open_never_initializes_or_imports_and_save_rechecks_the_current_row(
     for invalid in ["{}", "null"] {
         db.execute("UPDATE terminal_layout SET value=?1 WHERE id=1", [invalid])
             .unwrap();
-        assert!(writer.save(&mut base, &local).is_err());
-        assert!(Store::open_existing_writable(directory.path()).is_err());
+        // Opening checks only the schema. Saving refuses the row with the text
+        // a read reports for it.
+        let refused = Store::open(directory.path()).unwrap().load().unwrap_err();
+        assert_eq!(
+            writer.save(&mut base, &local).unwrap_err().detail,
+            refused.detail
+        );
+        assert!(Store::open_existing_writable(directory.path()).is_ok());
         assert_eq!(base.raw_json(), original);
         assert_eq!(local.workspaces[0].name, "Unsaved edit");
         assert_eq!(
@@ -300,8 +307,11 @@ fn writable_open_never_initializes_or_imports_and_save_rechecks_the_current_row(
         );
     }
     db.execute("DELETE FROM terminal_layout", []).unwrap();
-    assert!(writer.save(&mut base, &local).is_err());
-    assert!(Store::open_existing_writable(directory.path()).is_err());
+    assert_eq!(
+        writer.save(&mut base, &local).unwrap_err().detail,
+        "current layout row is missing"
+    );
+    assert!(Store::open_existing_writable(directory.path()).is_ok());
     db.execute("INSERT INTO terminal_layout VALUES(1, ?1)", [RECORD])
         .unwrap();
     db.execute_batch("ALTER TABLE terminal_layout ADD COLUMN extra TEXT DEFAULT 'retained'")
@@ -410,7 +420,7 @@ fn schema_v2_keeps_order_attachments_navigation_and_original_json() {
     assert_eq!(document.raw_json(), RECORD);
     let layout = document.model();
     assert_eq!(layout.selected, "000000000001");
-    // An absent preference shows the agents, as the previous tool did.
+    // An absent preference shows the agents, the app's default.
     assert!(layout.show_agents);
     assert!(layout.workspaces[1].tabs.is_empty());
     let tab = &layout.workspaces[0].tabs[0];
@@ -578,7 +588,7 @@ fn missing_legacy_malformed_and_oversized_databases_are_not_initialized_or_repai
             .load()
             .unwrap_err()
             .detail
-            .contains("open this library once")
+            .contains("terminal_layout table is missing")
     );
     assert!(!db.table_exists(None, "terminal_layout").unwrap());
     db.execute_batch("CREATE TABLE terminal_layout (id INTEGER PRIMARY KEY, value TEXT)")
@@ -870,6 +880,82 @@ fn a_native_icon_name_round_trips_and_clearing_it_shows_the_number() {
 }
 
 #[test]
+fn connections_round_trip_as_a_legacy_empty_chooser() {
+    let base = parse(RECORD).unwrap();
+    let mut model = base.model().clone();
+    assert!(model.show_view(
+        "000000000002",
+        "000000000005",
+        View::of(ViewKind::Connections)
+    ));
+    let saved = base.with_model(&model, Path::new("layouts.db")).unwrap();
+    assert_eq!(parse(saved.raw_json()).unwrap().model(), &model);
+    let mut raw: serde_json::Value = serde_json::from_str(saved.raw_json()).unwrap();
+    let leaf = raw["workspaces"][0]["tabs"][0]["tree"]["second"]
+        .as_object_mut()
+        .unwrap();
+    assert!(leaf.get("view").is_none());
+    assert_eq!(leaf.remove("connections_pane"), Some(true.into()));
+    assert!(
+        parse(&raw.to_string())
+            .unwrap()
+            .model()
+            .pane()
+            .unwrap()
+            .empty
+    );
+    // A previous reader can fill the chooser. Its real content takes precedence.
+    let leaf = raw["workspaces"][0]["tabs"][0]["tree"]["second"]
+        .as_object_mut()
+        .unwrap();
+    leaf.insert("connections_pane".into(), true.into());
+    leaf.remove("empty");
+    leaf.insert("view".into(), "reports".into());
+    assert_eq!(
+        parse(&raw.to_string())
+            .unwrap()
+            .model()
+            .pane()
+            .unwrap()
+            .view,
+        Some(View::of(ViewKind::Reports))
+    );
+}
+
+#[test]
+fn simultaneous_connections_opens_and_tab_transfers_keep_one_per_workspace() {
+    let path = Path::new("layouts.db");
+    let base = parse(RECORD).unwrap();
+    let open = |model: &mut agent_interface_core::Layout| {
+        assert!(model.add_tab(Some("Connections".into()), "/".into(), true));
+        let tab = model.tab().unwrap().id.clone();
+        let leaf = model.pane().unwrap().id.clone();
+        assert!(model.show_view(&tab, &leaf, View::of(ViewKind::Connections)));
+    };
+    let mut local = base.model().clone();
+    let mut remote = local.clone();
+    open(&mut local);
+    open(&mut remote);
+    let latest = base.with_model(&remote, path).unwrap();
+    let result = base.reconcile(&local, &latest, path).unwrap();
+    assert!(result.conflict);
+    assert_eq!(
+        result
+            .document
+            .model()
+            .workspace()
+            .unwrap()
+            .connections_panes()
+            .count(),
+        1
+    );
+    let original = local.selected.clone();
+    assert!(local.choose_workspace("000000000006"));
+    open(&mut local);
+    assert!(!local.transfer_tab(&original));
+}
+
+#[test]
 fn view_panes_round_trip_and_reject_mixed_or_unknown_views() {
     let view = RECORD.replacen(
         "\"agent\": null, \"empty\": true",
@@ -892,6 +978,7 @@ fn view_panes_round_trip_and_reject_mixed_or_unknown_views() {
         (ViewKind::Usage, "usage"),
         (ViewKind::Reports, "reports"),
         (ViewKind::Artifacts, "artifacts"),
+        (ViewKind::Access, "access"),
     ] {
         let Node::Split { second, .. } = &mut model.workspaces[0].tabs[0].tree else {
             unreachable!();

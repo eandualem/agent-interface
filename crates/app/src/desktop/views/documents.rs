@@ -1,11 +1,16 @@
 //! Native navigation around an isolated, explicitly loaded document revision.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use agent_interface_roster::views::{
-    DocumentMetadata, DocumentRevision, ReportContent, ReportItem, ReportQuery,
+    DocumentMetadata, DocumentRevision, ReportContent, ReportItem, ReportQuery, content,
 };
-use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, SharedString, Task, div, prelude::*, px};
 
 use super::{ViewEvent, ViewPane, artifact_web::Surface};
 use crate::desktop::{
@@ -13,19 +18,210 @@ use crate::desktop::{
     design::{colors, tokens},
 };
 
+/// A revision as served: its ID and the digest of its stored HTML.
+type Revision = (u64, String);
+
+fn revision(document: &DocumentRevision) -> Revision {
+    (
+        document.metadata.id,
+        document.metadata.content_sha256.clone(),
+    )
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub loaded: Option<DocumentRevision>,
+    /// The page served for a revision: with views of Git diffs and code in
+    /// place of its pointers, once Git has been read.
+    served: Option<(Revision, Arc<str>)>,
+    /// The work making a revision's page.
+    serving: Option<Serving>,
     pub surface: Rc<RefCell<Surface>>,
     pub error: Option<String>,
+    /// The open document's newest revision, when newer than the one read.
+    newest: Option<u64>,
+    /// The check for a newer revision of the open document, by its ID.
+    watching: Option<(String, Task<()>)>,
+}
+
+/// The work making a revision's page. Dropping it stops the work, Git
+/// included, at its next check.
+struct Serving {
+    revision: Revision,
+    until: crate::code_figures::Until,
+    _waiting: Task<()>,
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        self.until.cancel();
+    }
 }
 
 impl State {
     pub fn clear(&mut self) {
         self.surface.borrow_mut().clear();
         self.loaded = None;
+        self.served = None;
+        self.serving = None;
         self.error = None;
+        self.newest = None;
+        self.watching = None;
     }
+
+    /// Load `document`, and say whether its page has yet to be made. A
+    /// changed revision drops the last one's page and its work at once; the
+    /// same revision read again keeps them.
+    fn load(&mut self, document: &DocumentRevision) -> bool {
+        let key = revision(document);
+        self.loaded = Some(document.clone());
+        let known = |entry: Option<&Revision>| entry == Some(&key);
+        if known(self.served.as_ref().map(|(served, _)| served))
+            || known(self.serving.as_ref().map(|serving| &serving.revision))
+        {
+            return false;
+        }
+        if self.served.take().is_some() {
+            self.surface.borrow_mut().clear();
+        }
+        self.serving = None;
+        true
+    }
+
+    /// Serve `page` for `key`, if that revision is still the one loaded.
+    fn finish(&mut self, key: Revision, page: Arc<str>) -> bool {
+        if self.loaded.as_ref().map(revision) != Some(key.clone()) {
+            return false;
+        }
+        self.surface.borrow_mut().clear();
+        self.served = Some((key, page));
+        true
+    }
+
+    /// The page to show: the one served for the revision loaded.
+    fn page(&self) -> Option<&Arc<str>> {
+        let (key, page) = self.served.as_ref()?;
+        (self.loaded.as_ref().map(revision).as_ref() == Some(key)).then_some(page)
+    }
+}
+
+/// How long a Document waits for Git before it is served as stored.
+const GIT_WAIT: Duration = Duration::from_secs(8);
+
+/// How often an open Document checks for a newer revision while it can be seen.
+const NEWER_EVERY: Duration = Duration::from_secs(3);
+
+/// The revision after the one read: its known correction, or else a newer
+/// revision the check found.
+fn next_revision(metadata: &DocumentMetadata, newest: Option<u64>) -> Option<u64> {
+    metadata
+        .superseded_by
+        .or(newest.filter(|newest| *newest > metadata.id))
+}
+
+/// While `document_id` is open, check its metadata-only history for a newer
+/// revision every [`NEWER_EVERY`] the pane can be seen. Its HTML is read
+/// only when the person opens that revision.
+fn watch(pane: &mut ViewPane, document_id: &str, cx: &mut Context<ViewPane>) {
+    if pane
+        .documents
+        .watching
+        .as_ref()
+        .is_some_and(|(watched, _)| watched == document_id)
+    {
+        return;
+    }
+    let Some(connection) = pane.connection.clone() else {
+        return;
+    };
+    let watched = document_id.to_owned();
+    let task = cx.spawn(async move |pane, cx| {
+        loop {
+            cx.background_executor().timer(NEWER_EVERY).await;
+            let Ok(visible) = pane.update(cx, |pane, _| pane.visible.get()) else {
+                return;
+            };
+            if !visible {
+                continue;
+            }
+            let (c, id) = (connection.clone(), watched.clone());
+            let read = cx
+                .background_executor()
+                .spawn(async move { content::newest_document_revision(&c, &id) })
+                .await;
+            // A failed check changes nothing shown; the next one tries again.
+            let Ok(Some(newest)) = read else {
+                continue;
+            };
+            let updated = pane.update(cx, |pane, cx| {
+                let Some(loaded) = &pane.documents.loaded else {
+                    return;
+                };
+                if loaded.metadata.document_id != watched {
+                    return;
+                }
+                let newer = (newest > loaded.metadata.id).then_some(newest);
+                if pane.documents.newest != newer {
+                    pane.documents.newest = newer;
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
+                }
+            });
+            if updated.is_err() {
+                return;
+            }
+        }
+    });
+    pane.documents.watching = Some((document_id.to_owned(), task));
+}
+
+/// Load `document` and, when it is a revision not yet served, make its page
+/// on a thread of its own once Git has been read for its pointers, or serve
+/// it as stored after [`GIT_WAIT`].
+pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut Context<ViewPane>) {
+    watch(pane, &document.metadata.document_id, cx);
+    if let Some(connection) = &pane.connection {
+        super::pins::keep_document(connection.identity(), &document.metadata, true);
+    }
+    if !pane.documents.load(document) {
+        return;
+    }
+    let key = revision(document);
+    let html = document.html.clone();
+    // Workspace folders first, so many agents cannot use up the folders read.
+    let mut folders = (pane.folders)(cx);
+    folders.extend(pane.agents.folders());
+    let (done, served) = futures::channel::oneshot::channel();
+    let stored = html.clone();
+    let until = crate::code_figures::Until::new(Instant::now() + GIT_WAIT);
+    let worker = until.clone();
+    // Without the thread the sender is dropped, and the page is served as stored.
+    let _ = std::thread::Builder::new()
+        .name("document code".into())
+        .spawn(move || {
+            let _ = done.send(crate::code_figures::transform(&stored, &folders, &worker));
+        });
+    let made = key.clone();
+    let task = cx.spawn(async move |pane, cx| {
+        let wait = std::pin::pin!(cx.background_executor().timer(GIT_WAIT));
+        // A late answer is dropped; what it read stays cached for next time.
+        let served: Arc<str> = match futures::future::select(served, wait).await {
+            futures::future::Either::Left((Ok(Some(page)), _)) => page.into(),
+            _ => html,
+        };
+        let _ = pane.update(cx, |pane, cx| {
+            // Hidden, the page is kept and drawn on show.
+            if pane.documents.finish(made, served) && pane.visible.get() {
+                cx.notify();
+            }
+        });
+    });
+    pane.documents.serving = Some(Serving {
+        revision: key,
+        until,
+        _waiting: task,
+    });
 }
 
 pub(super) fn selected(pane: &ViewPane) -> Option<&DocumentMetadata> {
@@ -35,29 +231,115 @@ pub(super) fn selected(pane: &ViewPane) -> Option<&DocumentMetadata> {
     }
 }
 
-fn open(pane: &mut ViewPane, metadata: DocumentMetadata, cx: &mut Context<ViewPane>) {
-    let provider_url = pane
-        .reports
-        .open
-        .as_ref()
-        .map(|item| item.provider_url.clone())
-        .unwrap_or_default();
-    let item = ReportItem {
+/// The list entry of the revision `metadata` describes.
+pub(super) fn item(metadata: DocumentMetadata) -> ReportItem {
+    ReportItem {
         id: metadata.id,
         author: metadata.author().to_owned(),
         author_id: Some(metadata.author_id.clone()),
         registered: false,
-        provider_url,
         created_at: metadata.created_at.clone(),
         conversation_id: None,
         content: ReportContent::Document(metadata),
+    }
+}
+
+/// After the Documents list's first page is read: keep what it shows of
+/// pinned documents, and read the newest revision of each pinned document
+/// not on it, so the list can show it at the top. A document Backbone no
+/// longer has loses its pin; one that cannot be read now is left out.
+pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    let (Some(connection), Some(super::Data::Reports(page))) = (&pane.connection, &pane.data)
+    else {
+        return;
     };
-    super::seen::mark(
-        &item,
-        pane.connection
-            .as_ref()
-            .map(|connection| connection.identity()),
-    );
+    if pane.error.is_some()
+        || pane.reports.pin_check.is_some()
+        || !matches!(pane.reports.query, ReportQuery::Documents(None, _))
+    {
+        return;
+    }
+    let origin = connection.identity().clone();
+    let mut listed = std::collections::HashSet::new();
+    for item in &page.items {
+        if let ReportContent::Document(metadata) = &item.content {
+            super::pins::keep_document(&origin, metadata, true);
+            listed.insert(metadata.document_id.clone());
+        }
+    }
+    // Only pins the list could show: an author's list shows only theirs.
+    let author = match &pane.reports.query {
+        ReportQuery::Documents(_, author) => author.clone(),
+        _ => None,
+    };
+    let unlisted: Vec<_> = super::pins::documents(&origin)
+        .into_iter()
+        .filter(|metadata| !listed.contains(&metadata.document_id))
+        .filter(|metadata| author.as_ref().is_none_or(|a| *a == metadata.author_id))
+        .collect();
+    if unlisted.is_empty() {
+        show_pins(pane, Vec::new(), cx);
+        return;
+    }
+    pane.reports.pin_checks += 1;
+    let check = pane.reports.pin_checks;
+    pane.reports.pin_check = Some(check);
+    let connection = connection.clone();
+    let reads = cx.background_executor().spawn(async move {
+        unlisted
+            .into_iter()
+            .map(|known| {
+                let read = content::newest_document(&connection, &known);
+                (known.document_id, read)
+            })
+            .collect::<Vec<_>>()
+    });
+    cx.spawn(async move |pane, cx| {
+        let reads = reads.await;
+        let _ = pane.update(cx, |pane, cx| {
+            // A check a list read has since replaced is dropped.
+            if pane.reports.pin_check != Some(check) {
+                return;
+            }
+            pane.reports.pin_check = None;
+            let mut shown = Vec::new();
+            for (document_id, read) in reads {
+                match read {
+                    Ok(Some(metadata)) => {
+                        super::pins::keep_document(&origin, &metadata, false);
+                        shown.push(metadata);
+                    }
+                    Ok(None) => super::pins::forget_document(&origin, &document_id, cx),
+                    // Not read now: shown as last read, if it was.
+                    Err(_) => shown.extend(
+                        pane.reports
+                            .pinned
+                            .iter()
+                            .find(|metadata| metadata.document_id == document_id)
+                            .cloned(),
+                    ),
+                }
+            }
+            show_pins(pane, shown, cx);
+        });
+    })
+    .detach();
+}
+
+fn show_pins(pane: &mut ViewPane, shown: Vec<DocumentMetadata>, cx: &mut Context<ViewPane>) {
+    if pane.reports.pinned != shown {
+        pane.reports.pinned = shown;
+        if pane.visible.get() {
+            cx.notify();
+        }
+    }
+}
+
+fn open(pane: &mut ViewPane, metadata: DocumentMetadata, cx: &mut Context<ViewPane>) {
+    let item = item(metadata);
+    if let Some(connection) = &pane.connection {
+        super::seen::mark(&item, connection.identity(), cx);
+    }
     pane.documents.clear();
     pane.reports.open = Some(item);
     pane.refetch(false, cx);
@@ -93,6 +375,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         .map(|doc| &doc.metadata)
         .unwrap_or(selected_meta);
     let id = metadata.id;
+    let next = next_revision(metadata, pane.documents.newest);
     let author_id = metadata.author_id.clone();
     let toolbar = ui::view_toolbar()
         .child(
@@ -125,12 +408,12 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                 cx,
             ),
             format!("rev #{id}"),
-            metadata.superseded_by.is_none(),
+            next.is_none(),
             revision_step(
                 metadata,
                 "document-revision-newer",
                 "chevron-right",
-                metadata.superseded_by,
+                next,
                 cx,
             ),
         ))
@@ -153,12 +436,13 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         .child(
             ui::icon_button("document-refresh", "refresh-cw").on_click(cx.listener(
                 |pane, _, _, cx| {
-                    pane.documents.error = None;
+                    // Read again from Git as well: commits may have arrived.
+                    pane.documents.clear();
                     pane.refetch(false, cx);
                 },
             )),
         );
-    let newer = metadata.superseded_by.map(|next| {
+    let newer = next.map(|next| {
         let mut newer = metadata.clone();
         newer.id = next;
         newer.superseded_by = None;
@@ -194,9 +478,9 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
             .text_color(c.attention_text)
             .child(error.clone())
             .into_any_element()
-    } else if let Some(document) = &pane.documents.loaded {
+    } else if let Some(html) = pane.documents.page() {
         let surface = pane.documents.surface.clone();
-        let html = document.html.clone();
+        let html = html.clone();
         let theme = super::reading::document_script();
         let entity = cx.entity().downgrade();
         let focus_entity = entity.clone();
@@ -232,7 +516,12 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
     } else {
         div()
             .p(px(t.space.s16))
-            .child(pane.error.unwrap_or("Reading document…"))
+            // A loaded revision is being read from Git: a failed poll's stale
+            // error is not about it.
+            .child(match pane.documents.loaded {
+                Some(_) => "Reading document…",
+                None => pane.error.unwrap_or("Reading document…"),
+            })
             .into_any_element()
     };
     let content = div()
@@ -265,5 +554,111 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
         )
         .children(newer)
         .child(div().flex_1().min_h_0().child(body));
-    super::reports::reader_frame(pane, toolbar, content)
+    super::reports::reader_frame(pane, toolbar, content, cx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn document(id: u64, html: &str) -> DocumentRevision {
+        DocumentRevision {
+            metadata: DocumentMetadata {
+                id,
+                document_id: "a".repeat(32),
+                author_id: "b".repeat(32),
+                author_name: "worker".into(),
+                agent_name: None,
+                title: "Title".into(),
+                created_at: "2026-11-19T00:00:00Z".into(),
+                content_bytes: html.len(),
+                content_sha256: format!("{id:0>64}"),
+                supersedes_id: None,
+                superseded_by: None,
+            },
+            html: html.into(),
+        }
+    }
+
+    #[test]
+    fn a_newer_revision_found_by_the_check_is_the_next_one() {
+        let mut read = document(7, "<p>a</p>").metadata;
+        assert_eq!(next_revision(&read, None), None);
+        // The check found a newer revision: the notice and stepper open it.
+        assert_eq!(next_revision(&read, Some(9)), Some(9));
+        // The one read, or an older one, is not newer.
+        assert_eq!(next_revision(&read, Some(7)), None);
+        // A known correction is the direct next revision.
+        read.superseded_by = Some(8);
+        assert_eq!(next_revision(&read, Some(9)), Some(8));
+    }
+
+    #[test]
+    fn a_changed_document_never_shows_the_last_page() {
+        let mut state = State::default();
+        let (one, two) = (document(1, "<p>one</p>"), document(2, "<p>two</p>"));
+        assert!(state.load(&one));
+        assert!(state.finish(revision(&one), "first".into()));
+        assert_eq!(state.page().map(|page| &**page), Some("first"));
+        assert!(state.load(&two));
+        assert_eq!(state.page(), None);
+        // A late page for the first revision is not served for the second.
+        assert!(!state.finish(revision(&one), "first".into()));
+        assert_eq!(state.page(), None);
+    }
+
+    fn serving(document: &DocumentRevision) -> Serving {
+        Serving {
+            revision: revision(document),
+            until: crate::code_figures::Until::new(Instant::now() + GIT_WAIT),
+            _waiting: Task::ready(()),
+        }
+    }
+
+    #[test]
+    fn the_same_revision_read_again_keeps_its_work() {
+        let mut state = State::default();
+        let one = document(1, "<p>one</p>");
+        assert!(state.load(&one));
+        state.serving = Some(serving(&one));
+        assert!(!state.load(&one));
+        assert!(state.finish(revision(&one), "first".into()));
+        assert!(!state.load(&one));
+        assert_eq!(state.page().map(|page| &**page), Some("first"));
+    }
+
+    #[test]
+    fn refresh_makes_the_same_revision_page_again() {
+        let mut state = State::default();
+        let one = document(1, "<p>one</p>");
+        assert!(state.load(&one));
+        assert!(state.finish(revision(&one), "first".into()));
+        // A poll or a pane shown again keeps the page.
+        assert!(!state.load(&one));
+        // Refresh clears first, so the page is made again.
+        state.clear();
+        assert!(state.load(&one));
+    }
+
+    #[test]
+    fn leaving_the_reader_stops_the_work_and_drops_its_page() {
+        let mut state = State::default();
+        let (one, two) = (document(1, "<p>one</p>"), document(2, "<p>two</p>"));
+        assert!(state.load(&one));
+        let work = serving(&one);
+        let until = work.until.clone();
+        state.serving = Some(work);
+        // Another revision stops the last one's work.
+        assert!(state.load(&two));
+        assert!(until.passed());
+        // Leaving stops the work, Git included (code_figures' tests cancel a
+        // running transform).
+        state.serving = Some(serving(&two));
+        let until = state.serving.as_ref().unwrap().until.clone();
+        assert!(!until.passed());
+        state.clear();
+        assert!(until.passed() && state.serving.is_none());
+        assert!(!state.finish(revision(&one), "late".into()));
+        assert_eq!(state.page(), None);
+    }
 }

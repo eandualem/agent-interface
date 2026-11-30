@@ -6,14 +6,14 @@
 
 **The native desktop for your agent team.**
 
-Run Claude Code, Codex and OpenCode agents in real terminals, see at a glance
+Run Claude Code, Codex, OpenCode and Antigravity agents in real terminals, see at a glance
 which one needs you, and read their reports and documents beside the work.
 
 [![Release](https://img.shields.io/github/v/release/eandualem/agent-interface)](https://github.com/eandualem/agent-interface/releases)
 [![CI](https://github.com/eandualem/agent-interface/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/eandualem/agent-interface/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[Website](https://agentinterface.dev) · [Install](#install) · [User guide](docs/GUIDE.md) · [Architecture](docs/ARCHITECTURE.md) · [Security](SECURITY.md) · [Contribute](CONTRIBUTING.md)
+[Website](https://agentinterface.dev) · [Install](#install) · [User guide](docs/GUIDE.md) · [Architecture](ARCHITECTURE.md) · [Security](SECURITY.md) · [Contribute](CONTRIBUTING.md)
 
 </div>
 
@@ -28,8 +28,8 @@ which one needs you, and read their reports and documents beside the work.
 
 ## One system for agent work
 
-Agent Interface and [Agent Backbone](https://github.com/eandualem/agent-backbone)
-work together. Backbone turns agents across CLIs and projects into one team, with
+Agent Interface and Agent Backbone
+work together. Agent Backbone turns agents across CLIs and projects into one team, with
 names, safe messages, live state and continuity. Agent Interface is where you work
 with that team.
 
@@ -46,14 +46,14 @@ with that team.
 - **Workspaces that come back.** Tabs and split panes are saved in workspaces.
   Jump (⌘K) finds tabs, panes, agents and commands.
 
-Without Backbone, Agent Interface is still a native workspace for tmux.
+Without Agent Backbone, Agent Interface is still a native workspace for tmux.
 
 ```mermaid
 flowchart LR
   you([You]) --> app[Agent Interface]
   app -- terminals --> tmux[tmux]
   app -- "team, reports, documents" --> backbone[Agent Backbone]
-  backbone -- "messages and state" --> agents["Agents: Claude Code, Codex, OpenCode"]
+  backbone -- "messages and state" --> agents["Agents: Claude Code, Codex, OpenCode, Antigravity"]
   tmux --- agents
 ```
 
@@ -62,19 +62,23 @@ flowchart LR
 You need macOS or Linux and tmux 3.4 or newer (`brew install tmux` on macOS).
 On Linux, install the [runtime libraries](docs/INSTALL.md#runtime-prerequisites) first.
 
-**1. Install Agent Interface and Agent Backbone.** The installer downloads the
-compiled app from the [latest release](https://github.com/eandualem/agent-interface/releases),
-checks its checksum, and installs the latest compatible published Backbone.
-It supplies uv and Python when needed; no Rust or manual Python installation is required.
+**1. Install Agent Interface.** The installer downloads the compiled app from the
+[latest release](https://github.com/eandualem/agent-interface/releases) and checks
+its checksum. No Rust installation is required. It then installs Agent Backbone
+from its signed release, unless an earlier one is in the way or the release
+can't be downloaded; see [connecting Agent Backbone](docs/INSTALL.md#connect-agent-backbone).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh | sh
 ```
 
-**2. Open Agent Interface.** Native onboarding creates your first profile,
-signs you in to an agent tool and starts your first agent, its guide. Existing Backbone
-configuration is preserved; see [connection guidance](docs/INSTALL.md#connect-agent-backbone)
-if you manage that installation independently.
+**2. Open Agent Interface.** Accept the
+[Terms of Service](https://agentinterface.dev/terms/) and
+[Privacy Policy](https://agentinterface.dev/privacy/) when it first opens. With
+Agent Backbone installed, native onboarding
+creates your first profile, signs you in to an agent tool and starts your first
+agent, its orchestrator. Without it, first run says so and **Continue with terminals**
+opens the workspace.
 
 The [installation guide](docs/INSTALL.md) covers package architectures, manual
 downloads, Windows 11 / WSL setup, updates and removal.
@@ -85,32 +89,38 @@ downloads, Windows 11 / WSL setup, updates and removal.
    running tmux session to attach it.
 2. Split the pane with **⌘D**, or **⌘⇧D** to split below (Ctrl+Shift+D and
    Ctrl+Shift+E on Linux).
-3. In an empty pane, choose a view such as **Team** or **Reports & updates**.
-4. Once an agent's session is in a tab, click the agent in the sidebar to go there.
+3. In a workspace with an Agent Backbone profile (see
+   [Connect Agent Backbone](docs/INSTALL.md#connect-agent-backbone)), choose a
+   view such as **Reports & updates**, or **Team** under **Skills, usage, team…**,
+   in an empty pane.
+4. In a workspace with a profile, once an agent's session is in a tab, click the
+   agent in the sidebar to go there.
 
 The [user guide](docs/GUIDE.md) covers every view, shortcut and setting.
 
 ## Documentation
 
 - [User guide](docs/GUIDE.md): workspaces, sessions, agent views, reports, shortcuts and libraries.
-- [Installation](docs/INSTALL.md): packages, prerequisites, Backbone connection, updates and removal.
-- [Architecture](docs/ARCHITECTURE.md): processes, crate boundaries, data flow and dependencies.
+- [Installation](docs/INSTALL.md): packages, prerequisites, Agent Backbone connection, updates and removal.
+- [Architecture](ARCHITECTURE.md): processes, crate boundaries, data flow and dependencies.
 - [Security](SECURITY.md): the security model, how the app is tested, open security work and how to report a vulnerability.
-- [Design](docs/DESIGN.md): appearance, components and design tokens.
-- [Benchmarks](docs/BENCHMARKING.md): repeatable measurements on isolated tmux servers.
+- [Themes](docs/THEMES.md): the theme file format and design tokens.
+- [Design](DESIGN.md): how the look is built, components and layout.
+- [Benchmarks](BENCHMARKING.md): repeatable measurements on isolated tmux servers.
 - [Contributing](CONTRIBUTING.md): building from source, tests and pull requests.
 
 ## Status
 
 Agent Interface runs on macOS and Linux (X11, or XWayland on Wayland desktops). Windows 11 runs the
-Linux package through WSL 2 with WSLg. Sessions run on the
-same computer as the app. Rich HTML Documents render on macOS and Linux, including Windows through WSLg.
+Linux package through WSL 2 with WSLg. Terminals and tmux sessions run on the
+same computer as the app; agents on a profile's other machines open in native
+panes too. Rich HTML Documents render on macOS and Linux, including Windows through WSLg.
 
-Not yet implemented: terminal input methods, accessible terminal text, key-release
-events and selection across history pages.
+Not yet implemented: terminal input methods, key-release events and selection
+across history pages.
 
-Agent Interface reimplements [tmux-workspaces](https://github.com/eandualem/tmux-workspaces)
-in Rust and opens its saved schema-v2 libraries. It needs no Python runtime.
+Agent Interface began as a Rust reimplementation of
+[tmux-workspaces](https://github.com/eandualem/tmux-workspaces).
 
 ## Licence
 

@@ -1,10 +1,7 @@
 //! The navigation panel: workspace block, jump field, tabs, agents and the
 //! workspace switcher. Layout and colours come from the design tokens.
 
-use std::{
-    collections::{HashMap, HashSet},
-    path::PathBuf,
-};
+use std::collections::HashMap;
 
 use gpui::{AnyElement, Context, EntityId, SharedString, Window, div, prelude::*, px};
 
@@ -27,10 +24,85 @@ struct TabDrag {
 
 impl Render for TabDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        ui::row("dragged-tab", true)
-            .bg(colors().panel)
-            .text_color(colors().text)
-            .child(self.name.clone())
+        drag_preview("dragged-tab", self.name.clone())
+    }
+}
+
+#[derive(Clone)]
+struct WorkspaceDrag {
+    browser: EntityId,
+    workspace: String,
+    name: String,
+}
+
+impl Render for WorkspaceDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // A slot is too small to see a line through the copy: the copy rides
+        // a switcher row higher, clear of the strip, so the line at the slot
+        // under the pointer shows at full strength. GPUI lays the drag view
+        // out as a root, which ignores its own offset, so the copy is a child.
+        div().child(
+            drag_preview("dragged-workspace", self.name.clone())
+                .relative()
+                .top(px(-tokens().size.slot_row)),
+        )
+    }
+}
+
+/// What follows the pointer: see-through, so the line under it shows where
+/// the item will land.
+fn drag_preview(id: &'static str, name: String) -> gpui::Stateful<gpui::Div> {
+    ui::row(id, true)
+        .bg(colors().panel)
+        .text_color(colors().text)
+        .opacity(colors().pane_dim)
+        .child(name)
+}
+
+/// A dropped tab or workspace: where it goes, by id, so a drop made while a
+/// save runs can be applied to the layout that save leaves.
+pub(super) enum Reorder {
+    Tab {
+        origin: Option<super::navigation_origin::Origin>,
+        workspace: String,
+        tab: String,
+        destination: String,
+        after: bool,
+    },
+    Workspace {
+        source: String,
+        destination: String,
+        after: bool,
+    },
+}
+
+/// The line that shows where a dragged item will land: along the top or
+/// bottom edge of a row, or the left or right edge of a workspace slot.
+fn landing_line(vertical: bool, after: bool) -> gpui::Div {
+    let width = px(tokens().size.focus_ring);
+    let line = div().absolute().bg(colors().focus);
+    match (vertical, after) {
+        (false, false) => line.left_0().right_0().top_0().h(width),
+        (false, true) => line.left_0().right_0().bottom_0().h(width),
+        (true, false) => line.top_0().bottom_0().left_0().w(width),
+        (true, true) => line.top_0().bottom_0().right_0().w(width),
+    }
+}
+
+/// Begin a drag: the copy that follows the pointer, and no landing left
+/// over from a drag released away from every row or slot. Until the next
+/// press, the press is a drag, not a click (see `dragged_since_press`).
+fn start_drag<T: Clone + Render>(
+    cx: &Context<Browser>,
+) -> impl Fn(&T, gpui::Point<gpui::Pixels>, &mut Window, &mut gpui::App) -> gpui::Entity<T> + 'static
+{
+    let browser = cx.entity().downgrade();
+    move |dragged, _, _, cx| {
+        let _ = browser.update(cx, |browser, _| {
+            browser.reorder_target = None;
+            browser.dragged_since_press = true;
+        });
+        cx.new(|_| dragged.clone())
     }
 }
 
@@ -39,6 +111,7 @@ fn reorder_tab_proposal(
     workspace: &str,
     source: &str,
     destination: &str,
+    after: bool,
 ) -> Option<(
     agent_interface_store::Document,
     agent_interface_core::Layout,
@@ -52,58 +125,105 @@ fn reorder_tab_proposal(
         .iter_mut()
         .find(|space| space.id == workspace)?;
     let from = space.tabs.iter().position(|tab| tab.id == source)?;
-    let to = space.tabs.iter().position(|tab| tab.id == destination)?;
+    space.tabs.iter().position(|tab| tab.id == destination)?;
     let tab = space.tabs.remove(from);
+    let to = space.tabs.iter().position(|tab| tab.id == destination)? + usize::from(after);
     space.tabs.insert(to, tab);
-    Some((base, proposed))
+    (to != from).then_some((base, proposed))
 }
 
-/// Socket identities resolved by a background worker, never while drawing.
-#[derive(Default, PartialEq, Eq)]
-pub(super) struct SourceMatches {
-    inherited: bool,
-    explicit: HashSet<String>,
+fn reorder_workspace_proposal(
+    layout: &crate::library::WindowLayout,
+    source: &str,
+    destination: &str,
+    after: bool,
+) -> Option<(
+    agent_interface_store::Document,
+    agent_interface_core::Layout,
+)> {
+    let (base, mut proposed) = layout.save_snapshot();
+    proposed
+        .move_workspace(source, destination, after)
+        .then_some((base, proposed))
 }
 
-impl SourceMatches {
-    fn resolve(source: Option<PathBuf>, sockets: HashSet<String>) -> Self {
-        let resolve = |path: &std::path::Path| crate::library::location::resolve_path(path).ok();
-        let source = source.as_deref().and_then(resolve);
-        Self {
-            inherited: source.is_some(),
-            explicit: sockets
-                .into_iter()
-                .filter(|socket| source.is_some() && resolve(socket.as_ref()) == source)
-                .collect(),
+fn section_toggle(label: &'static str, collapsed: bool) -> gpui::Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .id(label)
+            .role(gpui::accesskit::Role::Button)
+            .aria_label(if collapsed {
+                format!("Expand {label}")
+            } else {
+                format!("Collapse {label}")
+            })
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(|el| {
+                el.border(px(t.size.focus_ring))
+                    .border_color(colors().focus)
+            })
+            .h(px(t.space.s28))
+            .px(px(t.space.s10))
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s4))
+            .cursor_pointer()
+            .text_color(c.muted)
+            .hover(|el| el.bg(colors().hover)),
+        &t.text.label,
+    )
+    .child(ui::icon(
+        if collapsed {
+            "chevron-right"
+        } else {
+            "chevron-down"
+        },
+        t.size.icon,
+        c.muted,
+    ))
+    .child(div().flex_1().child(label))
+}
+
+/// Whether a tab row can be dragged. A save that is running does not stop
+/// it: the drop waits for that save. A failed save still waiting for Retry
+/// does, as it stops every other edit, and so does editing the tab's name.
+fn tab_row_draggable(editing: bool, save_failed: bool) -> bool {
+    !editing && !save_failed
+}
+
+/// Whether a click inside a tab row ends a drag rather than activating
+/// what it is on. Only a mouse release can end the press that started a
+/// drag; Enter, Space and taps always activate.
+fn click_ends_drag(dragged_since_press: bool, click: &gpui::ClickEvent) -> bool {
+    dragged_since_press && matches!(click, gpui::ClickEvent::Mouse(_))
+}
+
+/// Where a drop on `bounds` at `pointer` lands: after it past its middle,
+/// across for a workspace slot (`vertical` line) and down for a tab row.
+/// None outside the part of it its list shows (`visible`), where a drop
+/// cannot land.
+fn landing_at(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    visible: gpui::Bounds<gpui::Pixels>,
+    pointer: gpui::Point<gpui::Pixels>,
+    vertical: bool,
+) -> Option<bool> {
+    (bounds.contains(&pointer) && visible.contains(&pointer)).then(|| {
+        if vertical {
+            pointer.x > bounds.center().x
+        } else {
+            pointer.y > bounds.center().y
         }
-    }
-
-    pub(super) fn contains(&self, socket: Option<&str>) -> bool {
-        socket.map_or(self.inherited, |socket| self.explicit.contains(socket))
-    }
+    })
 }
 
 impl Browser {
-    fn drop_tab(&mut self, dragged: &TabDrag, destination: &str, cx: &mut Context<Self>) {
-        if dragged.browser != cx.entity_id() || self.saving || self.save_failed {
-            return;
-        }
-        if let Some(update) = self
-            .library
-            .as_ref()
-            .and_then(crate::library::Library::take_update)
-        {
-            self.apply(update);
-        }
-        if !self.selected_origin_is_current(dragged.origin.as_ref()) {
-            return;
-        }
-        let Some(layout) = &self.layout else {
-            return;
-        };
-        let Some(proposal) =
-            reorder_tab_proposal(layout, &dragged.workspace, &dragged.tab, destination)
-        else {
+    /// Apply a drop now, or once the save that is running finishes.
+    pub(super) fn drop_reorder(&mut self, reorder: Reorder, cx: &mut Context<Self>) {
+        let Some(proposal) = self.reorder_proposal(reorder) else {
             return;
         };
         self.pending_save = Some(proposal);
@@ -112,74 +232,176 @@ impl Browser {
         self.save(cx);
     }
 
-    /// Each agent's state, or none while Agent Backbone is unreachable.
+    /// The layout a drop saves, or none: a drop made while a save runs is
+    /// kept for when it finishes; after a failed save, a moved or missing
+    /// item or a changed workspace connection, nothing happens.
+    fn reorder_proposal(
+        &mut self,
+        reorder: Reorder,
+    ) -> Option<(
+        agent_interface_store::Document,
+        agent_interface_core::Layout,
+    )> {
+        self.reorder_target = None;
+        if self.save_failed {
+            return None;
+        }
+        if self.saving {
+            self.queued_reorder = Some(reorder);
+            return None;
+        }
+        if let Some(update) = self
+            .library
+            .as_ref()
+            .and_then(crate::library::Library::take_update)
+        {
+            self.apply(update);
+        }
+        let layout = self.layout.as_ref()?;
+        match &reorder {
+            Reorder::Tab {
+                origin,
+                workspace,
+                tab,
+                destination,
+                after,
+            } => self
+                .selected_origin_is_current(origin.as_ref())
+                .then(|| reorder_tab_proposal(layout, workspace, tab, destination, *after))
+                .flatten(),
+            Reorder::Workspace {
+                source,
+                destination,
+                after,
+            } => reorder_workspace_proposal(layout, source, destination, *after),
+        }
+    }
+
+    /// When a save finishes, the drop made during it: applied after a save
+    /// that was stored, discarded after one that failed (`None`) or
+    /// conflicted, so its notice that the edit was not saved stays shown.
+    pub(super) fn finish_queued_reorder(
+        &mut self,
+        saved: Option<&agent_interface_store::Reconciliation>,
+    ) -> Option<Reorder> {
+        self.queued_reorder
+            .take()
+            .filter(|_| saved.is_some_and(|result| !result.conflict))
+    }
+
+    /// Where a drag over `target` would land: before it, or after it when the
+    /// pointer is past its middle. Shown only while the pointer is over it.
+    fn track_landing(
+        &mut self,
+        target: &str,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        position: gpui::Point<gpui::Pixels>,
+        vertical: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let visible = if vertical {
+            self.workspaces_scroll.bounds()
+        } else {
+            self.tabs_scroll.bounds()
+        };
+        let landing = if let Some(after) = landing_at(bounds, visible, position, vertical) {
+            Some((target.to_owned(), after))
+        } else if self
+            .reorder_target
+            .as_ref()
+            .is_some_and(|(shown, _)| shown == target)
+        {
+            None
+        } else {
+            return;
+        };
+        if self.reorder_target != landing {
+            self.reorder_target = landing;
+            cx.notify();
+        }
+    }
+
+    /// Whether a dragged tab can still land among the tabs shown: they are
+    /// its workspace's, on the same connection, and the tab is still there.
+    /// After switching workspace mid-drag, no line promises a drop that
+    /// `reorder_proposal` would refuse.
+    fn tab_drag_lands_here(
+        &self,
+        origin: Option<&super::navigation_origin::Origin>,
+        workspace: &str,
+        tab: &str,
+    ) -> bool {
+        self.selected_origin_is_current(origin)
+            && self
+                .layout
+                .as_ref()
+                .and_then(|layout| layout.model().workspace())
+                .is_some_and(|space| {
+                    space.id == workspace && space.tabs.iter().any(|shown| shown.id == tab)
+                })
+    }
+
+    /// Whether a dragged workspace is still in the library.
+    fn workspace_exists(&self, workspace: &str) -> bool {
+        self.layout.as_ref().is_some_and(|layout| {
+            layout
+                .model()
+                .workspaces
+                .iter()
+                .any(|space| space.id == workspace)
+        })
+    }
+
+    /// Whether the drop on `target` lands after it. GPUI ends the drag
+    /// before it calls a drop listener, so this reads the last landing shown.
+    fn dropped_after(&self, target: &str) -> bool {
+        self.reorder_target
+            .as_ref()
+            .is_some_and(|(shown, after)| shown == target && *after)
+    }
+
+    /// The landing line for `target`, while a drag is over it.
+    fn landing(&self, target: &str, cx: &Context<Self>) -> Option<bool> {
+        self.reorder_target
+            .as_ref()
+            .filter(|(shown, _)| shown == target && cx.has_active_drag())
+            .map(|(_, after)| *after)
+    }
+
+    /// Each agent's state, or none in a workspace without a profile or while
+    /// its profile's roster is unavailable.
     pub(super) fn agent_states(&self) -> Option<std::rc::Rc<HashMap<String, AgentState>>> {
         self.active_agents()?.active()
     }
 
-    /// Refresh identities after library or roster updates. Keep at most one
-    /// lookup running; a later roster poll picks up changes made while it ran.
-    pub(super) fn refresh_source_matches(&mut self, cx: &mut Context<Self>) {
-        if self.roster.is_none() || self.source_match_updates.is_some() {
-            return;
-        }
-        let source = self
-            .source
-            .as_ref()
-            .and_then(|source| source.as_ref().ok())
-            .cloned();
-        let sockets = self
-            .layout
-            .iter()
-            .flat_map(|layout| &layout.model().workspaces)
-            .filter(|space| space.profile_id.is_none())
-            .flat_map(|space| &space.tabs)
-            .flat_map(|tab| tab.tree.leaves())
-            .filter_map(|leaf| leaf.attachment.as_ref()?.source_socket.clone())
-            .collect();
-        let work = cx
-            .background_executor()
-            .spawn(async move { SourceMatches::resolve(source, sockets) });
-        self.source_match_updates = Some(cx.spawn(async move |this, cx| {
-            let matches = work.await;
-            let _ = this.update(cx, |browser, cx| {
-                browser.source_match_updates = None;
-                if browser.source_matches != matches {
-                    browser.source_matches = matches;
-                    cx.notify();
-                }
-            });
-        }));
-    }
-
-    /// Both sockets must have resolved successfully to the same path.
-    pub(super) fn is_window_source(&self, socket: Option<&str>) -> bool {
-        if let Some(space) = self
+    /// Whether `socket` is the selected workspace's profile's tmux server,
+    /// where its agents run. A workspace without a profile has none.
+    pub(super) fn is_profile_server(&self, socket: Option<&str>) -> bool {
+        let Some(space) = self
             .layout
             .as_ref()
             .and_then(|layout| layout.model().workspace())
-            && space.profile_id.is_some()
-        {
-            return match self.workspace_profiles.route(space) {
-                super::workspace_profiles::Route::Bound(connection) => {
-                    socket.is_none_or(|path| std::path::Path::new(path) == connection.tmux_socket())
-                }
-                _ => false,
-            };
+        else {
+            return false;
+        };
+        match self.workspace_profiles.route(space) {
+            super::workspace_profiles::Route::Bound(connection) => {
+                socket.is_none_or(|path| std::path::Path::new(path) == connection.tmux_socket())
+            }
+            _ => false,
         }
-        self.source_matches.contains(socket)
     }
 
-    /// The state of the agent an attachment shows. Agent Backbone's agents
-    /// run on this window's source server, so another server's session with
-    /// the same name is not that agent.
+    /// The state of the agent an attachment shows. A profile's agents run on
+    /// its tmux server, so a same-name session on another server is not that
+    /// agent.
     pub(super) fn attachment_state(
         &self,
         attachment: &agent_interface_core::Attachment,
         states: Option<&HashMap<String, AgentState>>,
     ) -> Option<AgentState> {
         let state = states?.get(&attachment.session).copied()?;
-        self.is_window_source(attachment.source_socket.as_deref())
+        self.is_profile_server(attachment.source_socket.as_deref())
             .then_some(state)
     }
 
@@ -190,25 +412,19 @@ impl Browser {
     ) -> Option<AgentState> {
         let states = self.workspace_agents(space)?.active()?;
         let matches = match self.workspace_profiles.route(space) {
-            super::workspace_profiles::Route::Legacy => self
-                .source_matches
-                .contains(attachment.source_socket.as_deref()),
             super::workspace_profiles::Route::Bound(connection) => attachment
                 .source_socket
                 .as_deref()
                 .is_none_or(|path| std::path::Path::new(path) == connection.tmux_socket()),
-            super::workspace_profiles::Route::Unavailable => false,
+            super::workspace_profiles::Route::Standalone
+            | super::workspace_profiles::Route::Unavailable => false,
         };
         matches
             .then(|| states.get(&attachment.session).copied())
             .flatten()
     }
 
-    pub(super) fn tab_needs_you(
-        &self,
-        tab: &agent_interface_core::Tab,
-        _states: Option<&HashMap<String, AgentState>>,
-    ) -> bool {
+    pub(super) fn tab_needs_you(&self, tab: &agent_interface_core::Tab) -> bool {
         let Some(space) = self.layout.as_ref().and_then(|layout| {
             layout
                 .model()
@@ -248,7 +464,6 @@ impl Browser {
         let creation = self.creation_target();
         let (t, c) = (tokens(), colors());
         let width = self.sidebar_width(window);
-        let states = self.agent_states();
         div()
             .id("sidebar")
             .relative()
@@ -285,9 +500,10 @@ impl Browser {
                     }),
                 )),
             )
-            .child(self.tab_list(states.as_deref(), cx))
+            .child(self.tab_list(cx))
             .children(self.agents_block(window, cx))
-            .child(self.switcher(states.as_deref(), width, cx))
+            .children(self.connections_block(cx))
+            .child(self.switcher(width, cx))
             .child(
                 // The right edge resizes the panel.
                 div()
@@ -301,7 +517,8 @@ impl Browser {
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(move |browser, event: &gpui::MouseDownEvent, _, cx| {
-                            browser.sidebar_drag = Some((event.position.x, width));
+                            browser.sidebar_drag =
+                                Some((event.position.x, width, settings::sidebar_width()));
                             cx.stop_propagation();
                         }),
                     ),
@@ -452,11 +669,7 @@ impl Browser {
     }
 
     /// The current workspace's tabs.
-    fn tab_list(
-        &mut self,
-        states: Option<&HashMap<String, AgentState>>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn tab_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let creation = self.creation_target();
         let (t, c) = (tokens(), colors());
         let mut list = div()
@@ -513,6 +726,11 @@ impl Browser {
                 .on_click(
                     cx.listener(move |browser, event: &gpui::ClickEvent, window, cx| {
                         cx.stop_propagation();
+                        // The row owns the drag, so GPUI holds back only the
+                        // row's click after one, not this name's.
+                        if click_ends_drag(browser.dragged_since_press, event) {
+                            return;
+                        }
                         let active = browser.layout.as_ref().is_some_and(|layout| {
                             layout.model().tab().is_some_and(|tab| tab.id == tab_id)
                         });
@@ -549,16 +767,47 @@ impl Browser {
                 name: tab.name.clone(),
             };
             let destination = id.clone();
+            let target = id.clone();
+            let landing = self.landing(&id, cx);
             list = list.child(
                 ui::row(SharedString::from(format!("tab-{id}")), selected)
+                    .relative()
                     .group(group.clone())
-                    .when(!editing && !self.saving && !self.save_failed, |el| {
-                        el.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-                            .drag_over::<TabDrag>(|style, _, _, _| style.bg(colors().accent_soft))
+                    .when(tab_row_draggable(editing, self.save_failed), |el| {
+                        el.on_drag(dragged, start_drag(cx))
+                            .on_drag_move(cx.listener(
+                                move |browser, event: &gpui::DragMoveEvent<TabDrag>, _, cx| {
+                                    let drag = event.drag(cx);
+                                    if drag.browser == cx.entity_id()
+                                        && browser.tab_drag_lands_here(
+                                            drag.origin.as_ref(),
+                                            &drag.workspace,
+                                            &drag.tab,
+                                        )
+                                    {
+                                        let position = event.event.position;
+                                        browser.track_landing(&target, event.bounds, position, false, cx);
+                                    }
+                                },
+                            ))
                             .on_drop(cx.listener(move |browser, dragged: &TabDrag, _, cx| {
-                                browser.drop_tab(dragged, &destination, cx);
+                                if dragged.browser != cx.entity_id() {
+                                    return;
+                                }
+                                let after = browser.dropped_after(&destination);
+                                browser.drop_reorder(
+                                    Reorder::Tab {
+                                        origin: dragged.origin.clone(),
+                                        workspace: dragged.workspace.clone(),
+                                        tab: dragged.tab.clone(),
+                                        destination: destination.clone(),
+                                        after,
+                                    },
+                                    cx,
+                                );
                             }))
                     })
+                    .children(landing.map(|after| landing_line(false, after)))
                     .on_mouse_down(gpui::MouseButton::Right, cx.listener({
                         let id = id.clone();
                         let origin = origin.clone();
@@ -578,7 +827,7 @@ impl Browser {
                         .child((index + 1).to_string()),
                     )
                     .child(name)
-                    .when(self.tab_needs_you(tab, states), |el| el.child(ui::dot(c.attention)))
+                    .when(self.tab_needs_you(tab), |el| el.child(ui::dot(c.attention)))
                     .when(!editing, |el| {
                         // The layout thumbnail gives way to the tab's options on hover.
                         el.child(
@@ -607,6 +856,9 @@ impl Browser {
                                             ui::icon_button(SharedString::from(format!("tab-options-{id}")), "ellipsis")
                                                 .on_click(cx.listener(move |browser, event: &gpui::ClickEvent, window, cx| {
                                                     cx.stop_propagation();
+                                                    if click_ends_drag(browser.dragged_since_press, event) {
+                                                        return;
+                                                    }
                                                     browser.open_tab_menu(options_origin.as_ref(), &options_id, event.position(), window, cx);
                                                 })),
                                         ),
@@ -659,12 +911,37 @@ impl Browser {
                 .map(|(name, state)| (name.clone(), *state))
                 .collect();
             if let Some(agents) = self.active_agents() {
+                // An offline agent on another machine is an ordinary row.
+                let local_machine = agents.local_machine_id();
+                let (machines, machines_read) = agents.machines();
+                for (name, machine) in agents.offline_with_machines() {
+                    if entries.iter().all(|(listed, _)| *listed != name)
+                        && agent_groups::machine_tag(
+                            local_machine.as_deref(),
+                            &machines,
+                            machines_read,
+                            machine.as_ref(),
+                        )
+                        .is_some()
+                    {
+                        entries.push((name, AgentState::Offline));
+                    }
+                }
+                // An offline agent whose reviews go on keeps a row to carry
+                // them; other runs have nothing to show under it.
+                for name in agents.offline_with_reviews() {
+                    if entries.iter().all(|(listed, _)| *listed != name) {
+                        entries.push((name, AgentState::Offline));
+                    }
+                }
+                // Last, so a swarm whose listed members are only the agents
+                // added above still keeps the agent that started it.
                 let leads = agent_groups::offline_leads(&entries, &agents.swarms(), |name| {
                     agents.get(name).state
                 });
                 entries.extend(leads.into_iter().map(|name| (name, AgentState::Offline)));
             }
-            entries.sort_by_key(|(name, state)| {
+            entries.sort_by_cached_key(|(name, state)| {
                 (
                     !state.needs_you(),
                     !state.working(),
@@ -675,20 +952,35 @@ impl Browser {
             entries
         });
         let observed = self.active_agents().is_some_and(|roster| roster.observed());
+        let not_answering = self
+            .active_agents()
+            .is_some_and(|roster| roster.not_answering());
+        let is_stale = |name: &str| {
+            self.active_agents()
+                .is_some_and(|agents| agents.get(name).stale)
+        };
         let needing = entries.as_ref().map_or(0, |entries| {
             entries
                 .iter()
-                .filter(|(_, state)| state.needs_you())
+                .filter(|(name, state)| !is_stale(name) && state.needs_you())
                 .count()
         });
         let working = entries.as_ref().map_or(0, |entries| {
-            entries.iter().filter(|(_, state)| state.working()).count()
+            entries
+                .iter()
+                .filter(|(name, state)| !is_stale(name) && state.working())
+                .count()
+        });
+        let stale_count = entries.as_ref().map_or(0, |entries| {
+            entries.iter().filter(|(name, _)| is_stale(name)).count()
         });
         let (summary, summary_color) = match &entries {
+            None if observed && not_answering => ("not answering".to_owned(), c.attention_text),
             None if observed => ("unavailable".to_owned(), c.attention_text),
             None => (String::new(), c.muted),
             Some(_) if needing > 0 => (format!("{needing} need you"), c.attention_text),
             Some(_) if working > 0 => (format!("{working} active"), c.accent_text),
+            Some(_) if stale_count > 0 => (format!("{stale_count} stale"), c.attention_text),
             Some(entries)
                 if entries
                     .iter()
@@ -696,9 +988,24 @@ impl Browser {
             {
                 ("status unknown".to_owned(), c.muted)
             }
-            Some(_) => ("all quiet".to_owned(), c.muted),
+            // Quiet agents can still have work running in the background.
+            Some(_) => (
+                self.active_agents()
+                    .and_then(|agents| agents.background())
+                    .map_or_else(|| "all quiet".to_owned(), |runs| runs.to_string()),
+                c.muted,
+            ),
         };
-        let quiet = |label: &'static str, icon: Option<&'static str>| {
+        let heading = section_toggle("AGENTS", self.agents_collapsed)
+            .child(ui::text(div().text_color(summary_color), &t.text.meta).child(summary))
+            .on_click(cx.listener(|browser, _, _, cx| {
+                browser.agents_collapsed = !browser.agents_collapsed;
+                cx.notify();
+            }));
+        if self.agents_collapsed {
+            return Some(heading.into_any_element());
+        }
+        let quiet = |label: SharedString, icon: Option<&'static str>| {
             ui::text(
                 div()
                     .h(px(t.size.row))
@@ -724,135 +1031,400 @@ impl Browser {
             )
             .overflow_y_scroll();
         match &entries {
+            None if observed && not_answering => {
+                let read = self.active_agents().and_then(|agents| agents.observed_at());
+                rows = rows.child(quiet(
+                    super::agent_status::not_answering(read).into(),
+                    Some("unplug"),
+                ))
+            }
             None if observed => {
-                rows = rows.child(quiet("Agent Backbone unavailable", Some("unplug")))
+                rows = rows.child(quiet("Agent Backbone unavailable".into(), Some("unplug")))
             }
-            None => rows = rows.child(quiet("Loading agents…", None)),
-            Some(entries) if entries.is_empty() => {
-                rows = rows.child(quiet("No active agents", None))
-            }
+            None => rows = rows.child(quiet("Loading agents…".into(), None)),
             Some(entries) => {
                 let swarms = self
                     .active_agents()
                     .map(|agents| agents.swarms())
                     .unwrap_or_default();
-                let creation = self.creation_target();
-                // An agent row; `swarm` marks a member indented under its swarm.
-                let agent = |browser: &Self,
-                             cx: &mut Context<Self>,
-                             name: &str,
-                             state: AgentState,
-                             swarm: Option<&str>| {
-                    let target = browser.agent_target(name);
-                    let calm = matches!(state, AgentState::Idle | AgentState::Unknown);
-                    let id = match swarm {
-                        // Names never hold a slash, so these cannot collide.
-                        Some(swarm) => format!("agent-{swarm}/{name}"),
-                        None => format!("agent-{name}"),
-                    };
-                    ui::row(SharedString::from(id), false)
-                        .when(swarm.is_some(), |row| row.pl(px(t.space.s10 * 3.0)))
-                        .child(ui::agent_symbol(state))
-                        .child(
+                let local_machine = self
+                    .active_agents()
+                    .and_then(|agents| agents.local_machine_id());
+                let (machines, machines_read) = self
+                    .active_agents()
+                    .map(|agents| agents.machines())
+                    .unwrap_or_default();
+                // Each local agent's browser, a session named as it is.
+                let browsers = crate::agent_browser::by_agent(
+                    &self.agent_browsers,
+                    entries
+                        .iter()
+                        .map(|(name, _)| name.as_str())
+                        .filter(|name| {
+                            self.agent_target(name)
+                                .is_some_and(|target| target.remote_profile.is_none())
+                        }),
+                );
+                let tree = agent_groups::tree(
+                    entries,
+                    &swarms,
+                    |name| agent_groups::Started {
+                        reviews: self
+                            .active_agents()
+                            .and_then(|agents| agents.activity(name))
+                            .map(|activity| activity.reviews.clone())
+                            .unwrap_or_default(),
+                        browser: browsers
+                            .get(name)
+                            .map(|session| self.agent_browser_host(session, cx)),
+                    },
+                    |name| {
+                        let machine = self.active_agents()?.machine(name);
+                        agent_groups::machine_tag(
+                            local_machine.as_deref(),
+                            &machines,
+                            machines_read,
+                            machine.as_ref(),
+                        )
+                    },
+                    &self.expanded_agents,
+                    &self.collapsed_swarms,
+                );
+                if tree.is_empty() {
+                    rows = rows.child(quiet("No active agents".into(), None));
+                } else {
+                    let creation = self.creation_target();
+                    // An agent row; `swarm` marks a member under its swarm,
+                    // shown by `label`.
+                    #[allow(clippy::too_many_arguments)]
+                    let agent = |browser: &Self,
+                                 cx: &mut Context<Self>,
+                                 name: &str,
+                                 label: &str,
+                                 state: AgentState,
+                                 swarm: Option<&str>,
+                                 machine: Option<agent_groups::MachineHeader>,
+                                 counts: agent_groups::Counts,
+                                 chevron: Option<AnyElement>| {
+                        let target = browser.agent_target(name);
+                        let status = browser.active_agents().map(|agents| agents.get(name));
+                        let stale = status.as_ref().is_some_and(|status| status.stale);
+                        let calm = matches!(
+                            state,
+                            AgentState::Idle | AgentState::Unknown | AgentState::Offline
+                        ) || stale;
+                        let id = match swarm {
+                            // Names never hold a slash, so these cannot collide.
+                            Some(swarm) => format!("agent-{swarm}/{name}"),
+                            None => format!("agent-{name}"),
+                        };
+                        let group: SharedString = format!("agent-group-{id}").into();
+                        let menu_name = name.to_owned();
+                        let options_name = name.to_owned();
+                        let click_name = name.to_owned();
+                        // Why its deliveries are held, as the row's tooltip.
+                        let held = status.as_ref().and_then(|status| status.held);
+                        let tag = machine.map(|machine| {
+                            let offline = machine.presence.attention();
+                            // The full "last seen" text is the tag's tooltip.
+                            let tip = offline.then(|| SharedString::from(machine.presence.label()));
+                            div()
+                                .id(SharedString::from(format!("machine-{id}")))
+                                .flex()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(ui::machine_tag(&machine.name, offline))
+                                .when_some(tip, |tag, tip| {
+                                    tag.tooltip(move |_, cx| {
+                                        let tip = tip.clone();
+                                        cx.new(|_| ui::Tip::new(tip)).into()
+                                    })
+                                })
+                        });
+                        // Beside the name, what gives way before it does; drawn
+                        // only when there is something to show.
+                        let glance = ui::glance_counts(&counts);
+                        // Its space from the name is inside it, so once the name
+                        // has squeezed it to nothing it costs the name nothing.
+                        let beside = (tag.is_some() || glance.is_some()).then(|| {
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .overflow_hidden()
-                                .text_ellipsis()
-                                .text_color(if calm { c.muted } else { c.text })
-                                .child(name.to_owned()),
-                        )
-                        .on_click(cx.listener(move |browser, _, window, cx| {
-                            if let Some(target) = &target {
-                                browser.go_to_agent_target(target, window, cx);
-                            }
-                        }))
-                };
-                for row in agent_groups::rows(entries, &swarms, &self.expanded_agents) {
-                    rows = rows.child(match row {
-                        agent_groups::Row::Agent {
-                            name,
-                            state,
-                            swarms: 0,
-                            ..
-                        } => agent(self, cx, &name, state, None),
-                        agent_groups::Row::Agent {
-                            name,
-                            state,
-                            members,
-                            needs_you,
-                            expanded,
-                            ..
-                        } => {
-                            let toggled = name.clone();
-                            agent(self, cx, &name, state, None)
-                                .children((members > 0).then(|| {
-                                    ui::text(
-                                        div().text_color(if needs_you {
-                                            c.attention_text
-                                        } else {
-                                            c.muted
-                                        }),
-                                        &t.text.meta,
-                                    )
-                                    .child(members.to_string())
-                                }))
+                                .flex()
+                                .items_center()
+                                .justify_end()
                                 .child(
-                                    ui::icon_button(
-                                        SharedString::from(format!("agent-swarms/{name}")),
-                                        if expanded {
-                                            "chevron-down"
-                                        } else {
-                                            "chevron-right"
-                                        },
+                                    div()
+                                        .min_w_0()
+                                        .pl(px(t.space.s10))
+                                        .flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .children(tag)
+                                        .children(glance),
+                                )
+                        });
+                        // On hover the row's options cover the end of what is
+                        // left of the chevron, as a tab's take its thumbnail's
+                        // place, so they reserve no width.
+                        let options_right = t.space.s10
+                            + if chevron.is_some() {
+                                t.size.icon_button + t.space.s10
+                            } else {
+                                0.0
+                            };
+                        let options = div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right(px(options_right))
+                            .flex()
+                            .items_center()
+                            .bg(c.hover)
+                            .invisible()
+                            .group_hover(group.clone(), |style| style.visible())
+                            .child(
+                                ui::icon_button(
+                                    SharedString::from(format!("agent-options-{id}")),
+                                    "ellipsis",
+                                )
+                                .on_click(cx.listener(
+                                    move |browser, event: &gpui::ClickEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        browser.open_agent_menu(
+                                            &options_name,
+                                            event.position(),
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                )),
+                            );
+                        ui::row(SharedString::from(id.clone()), false)
+                            .relative()
+                            .group(group)
+                            .when_some(held, |row, why| {
+                                row.tooltip(move |_, cx| cx.new(|_| ui::Tip::new(why)).into())
+                            })
+                            .when(stale || state == AgentState::Offline, |row| {
+                                row.opacity(0.75)
+                            })
+                            .on_mouse_down(
+                                gpui::MouseButton::Right,
+                                cx.listener(
+                                    move |browser, event: &gpui::MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        browser.open_agent_menu(
+                                            &menu_name,
+                                            event.position,
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                ),
+                            )
+                            .child(ui::agent_symbol(ui::shown_state(state, stale)))
+                            // The name and what is beside it share one place with
+                            // no gap between them; the name takes the room it needs.
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .text_color(if calm { c.muted } else { c.text })
+                                            .child(label.to_owned()),
                                     )
-                                    .on_click(cx.listener(
-                                        move |browser, _, _, cx| {
+                                    .children(beside),
+                            )
+                            .children(chevron)
+                            .child(options)
+                            .on_click(cx.listener(
+                                move |browser, event: &gpui::ClickEvent, window, cx| {
+                                    if state == AgentState::Offline {
+                                        browser.open_agent_menu(
+                                            &click_name,
+                                            event.position(),
+                                            window,
+                                            cx,
+                                        );
+                                    } else if let Some(target) = &target {
+                                        browser.go_to_agent_target(target, window, cx);
+                                    }
+                                },
+                            ))
+                    };
+                    // Only the chevron folds; a click elsewhere on its row
+                    // still goes where the row goes.
+                    let chevron = |id: String, open: bool| {
+                        ui::icon_button(
+                            SharedString::from(id),
+                            if open {
+                                "chevron-down"
+                            } else {
+                                "chevron-right"
+                            },
+                        )
+                    };
+                    // The depth of the row above: a level's line goes on from it
+                    // through the gap only while that row is at that level or deeper.
+                    let mut above = 0;
+                    for row in tree {
+                        let depth = row.depth();
+                        // A review's, browser's or swarm's symbol, and its label
+                        // taking the room left.
+                        let (symbol, label) = ui::tree_line(&row)
+                            .map(|(symbol, label)| {
+                                (
+                                    symbol,
+                                    label.flex_1().min_w_0().overflow_hidden().text_ellipsis(),
+                                )
+                            })
+                            .unzip();
+                        let line = match row {
+                            agent_groups::Row::Agent {
+                                name,
+                                state,
+                                machine,
+                                counts,
+                                children,
+                                expanded,
+                            } => {
+                                let toggled = name.clone();
+                                let fold = children.then(|| {
+                                    chevron(format!("agent-swarms/{name}"), expanded)
+                                        .on_click(cx.listener(move |browser, _, _, cx| {
                                             cx.stop_propagation();
                                             if !browser.expanded_agents.remove(&toggled) {
                                                 browser.expanded_agents.insert(toggled.clone());
                                             }
                                             cx.notify();
-                                        },
-                                    )),
-                                )
-                        }
-                        agent_groups::Row::Swarm {
-                            initiator,
-                            name,
-                            members,
-                        } => {
-                            let creation = creation.clone();
-                            ui::row(
-                                SharedString::from(format!("swarm-{initiator}/{name}")),
+                                        }))
+                                        .into_any_element()
+                                });
+                                agent(self, cx, &name, &name, state, None, machine, counts, fold)
+                                    .into_any_element()
+                            }
+                            agent_groups::Row::Review {
+                                agent,
+                                swarm,
+                                index,
+                                review,
+                            } => ui::text(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "review-{}/{agent}/{index}",
+                                        swarm.as_deref().unwrap_or_default()
+                                    )))
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap(px(t.space.s10))
+                                    .h(px(t.size.row))
+                                    .px(px(t.space.s10))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap(),
+                                &t.text.row,
+                            )
+                            .children(symbol)
+                            .children(label)
+                            .children(review.effort.map(|effort| {
+                                ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
+                                    .child(effort)
+                            }))
+                            .into_any_element(),
+                            agent_groups::Row::Browser { agent, swarm, .. } => ui::row(
+                                SharedString::from(format!(
+                                    "browser-{}/{agent}",
+                                    swarm.as_deref().unwrap_or_default()
+                                )),
                                 false,
                             )
-                            .pl(px(t.space.s10 * 2.0))
-                            .text_color(c.muted)
-                            .child(ui::icon("users", t.size.icon, c.muted))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(name.clone()),
-                            )
-                            .on_click(cx.listener(
-                                move |browser, _, window, cx| {
+                            .children(symbol)
+                            .children(label)
+                            .on_click(cx.listener(move |browser, _, window, cx| {
+                                browser.open_agent_browser(&agent, window, cx);
+                            }))
+                            .into_any_element(),
+                            agent_groups::Row::Swarm {
+                                initiator,
+                                name,
+                                members,
+                                listed,
+                                expanded,
+                            } => {
+                                let key = agent_groups::swarm_key(&initiator, &name);
+                                // With nobody listed under it there is nothing to
+                                // count or fold; the row still opens the swarm.
+                                let fold = (listed > 0).then(|| {
+                                    chevron(format!("swarm-fold-{key}"), expanded).on_click(
+                                        cx.listener(move |browser, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if !browser.collapsed_swarms.remove(&key) {
+                                                browser.collapsed_swarms.insert(key.clone());
+                                            }
+                                            cx.notify();
+                                        }),
+                                    )
+                                });
+                                let creation = creation.clone();
+                                ui::row(
+                                    SharedString::from(format!("swarm-{initiator}/{name}")),
+                                    false,
+                                )
+                                .children(symbol)
+                                .children(label)
+                                .children((listed > 0).then(|| {
+                                    ui::text(
+                                        div().flex_shrink_0().text_color(c.muted),
+                                        &t.text.meta,
+                                    )
+                                    .child(listed.to_string())
+                                }))
+                                .children(fold)
+                                .on_click(cx.listener(move |browser, _, window, cx| {
                                     browser.open_swarm_tab(
                                         (&initiator, &name, &members),
                                         creation.as_ref(),
                                         window,
                                         cx,
                                     );
-                                },
-                            ))
-                        }
-                        agent_groups::Row::Member { swarm, name, state } => {
-                            agent(self, cx, &name, state, Some(&swarm))
-                        }
-                    });
+                                }))
+                                .into_any_element()
+                            }
+                            agent_groups::Row::Member {
+                                swarm,
+                                name,
+                                short,
+                                state,
+                                machine,
+                            } => agent(
+                                self,
+                                cx,
+                                &name,
+                                &short,
+                                state,
+                                Some(&swarm),
+                                machine,
+                                agent_groups::Counts::default(),
+                                None,
+                            )
+                            .into_any_element(),
+                        };
+                        rows = rows.child(ui::nested(
+                            depth,
+                            line,
+                            0.0,
+                            (t.size.hairline, above.min(depth)),
+                        ));
+                        above = depth;
+                    }
                 }
             }
         }
@@ -865,23 +1437,166 @@ impl Browser {
                 .border_color(c.line)
                 .pt(px(t.space.s4))
                 .pb(px(t.space.s8))
-                .child(
-                    ui::section("AGENTS").pr(px(t.space.s14)).child(
-                        ui::text(div().text_color(summary_color), &t.text.meta).child(summary),
-                    ),
-                )
+                .child(heading)
                 .child(rows)
                 .into_any_element(),
         )
     }
 
+    fn connections_block(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use super::views::peer_rows;
+        let space = self.connections_workspace()?;
+        let (t, c) = (tokens(), colors());
+        let target = self.creation_target();
+        let inbox = self.peer_inboxes.get(&space.id).map(|(_, e, _)| e.read(cx));
+        let summary = inbox.and_then(|i| i.summary.clone());
+        let unavailable = inbox.is_some_and(|i| i.error.is_some());
+        let parts: Vec<(String, gpui::Rgba)> = if inbox.is_some_and(|i| i.not_answering()) {
+            vec![("not answering".into(), c.attention_text)]
+        } else if unavailable {
+            vec![("unavailable".into(), c.attention_text)]
+        } else {
+            summary
+                .as_deref()
+                .map(super::connections::heading)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(label, badge)| (label, peer_rows::badge_color(badge)))
+                .collect()
+        };
+        // One line that sends a part that does not fit onto a second, hidden
+        // line, so whole parts give way, the last first: what waits on the
+        // person is kept longest and no part is cut. The empty first item
+        // lets the first part go too.
+        let line = t.size.keycap;
+        let summary_parts = parts
+            .into_iter()
+            .enumerate()
+            .map(|(index, (label, color))| {
+                div()
+                    .flex_shrink_0()
+                    .h(px(line))
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s4))
+                    .when(index > 0, |part| {
+                        part.pl(px(t.space.s4))
+                            .child(div().text_color(c.muted).child("·"))
+                    })
+                    .child(div().text_color(color).child(label))
+            });
+        let summary_line = ui::text(
+            div()
+                .min_w_0()
+                .h(px(line))
+                .overflow_hidden()
+                .flex()
+                .flex_wrap()
+                .justify_end()
+                .whitespace_nowrap(),
+            &t.text.meta,
+        )
+        .child(div().w(px(0.)).h(px(line)))
+        .children(summary_parts);
+        let heading = section_toggle("CONNECTIONS", self.connections_collapsed)
+            .child(summary_line)
+            .on_click(cx.listener(|b, _, _, cx| {
+                b.connections_collapsed = !b.connections_collapsed;
+                cx.notify();
+            }));
+        let mut section = div().flex_shrink_0().child(heading);
+        if self.connections_collapsed {
+            return Some(section.into_any_element());
+        }
+        let key = self
+            .peer_inboxes
+            .get(&space.id)
+            .map(|(key, _, _)| key.clone());
+        // Opening a row: Option-click opens Connections in a new tab.
+        let open = |id: SharedString, opening: Option<super::peer_inbox::Opening>| {
+            let workspace = space.id.clone();
+            let key = key.clone();
+            let target = target.clone();
+            ui::row(id, false).mx(px(t.space.s8)).on_click(cx.listener(
+                move |b, event: &gpui::ClickEvent, window, cx| {
+                    if !b.saving
+                        && !b.save_failed
+                        && target.as_ref().is_some_and(|t| b.creation_is_current(t))
+                    {
+                        b.peer_to_open = opening
+                            .clone()
+                            .zip(key.clone())
+                            .map(|(opening, key)| (workspace.clone(), key, opening));
+                        let new_tab = event.modifiers().alt;
+                        b.open_connections(target.as_ref(), None, new_tab, window, cx);
+                    }
+                },
+            ))
+        };
+        let entries = summary
+            .as_deref()
+            .map(peer_rows::entries)
+            .unwrap_or_default();
+        if entries.is_empty() {
+            if !super::connections::offers_connect(summary.is_some(), unavailable) {
+                return Some(section.into_any_element());
+            }
+            section = section.child(
+                open(
+                    "connect-a-profile".into(),
+                    Some(super::peer_inbox::Opening::Connect),
+                )
+                .text_color(c.text_2)
+                .child(ui::icon_slot("plus"))
+                .child("Connect a profile"),
+            );
+            return Some(section.into_any_element());
+        }
+        let (shown, more) = super::connections::panel_rows(entries, |entry| entry.needs);
+        for entry in shown {
+            let id = match &entry.selection {
+                super::peer_inbox::Selection::Peer(g) => format!("connection-{}", g.generation),
+                super::peer_inbox::Selection::Request(r) => format!("connection-request-{r}"),
+            };
+            let name = peer_rows::display_name(entry.name.as_deref()).to_owned();
+            section = section.child(
+                open(
+                    id.into(),
+                    Some(super::peer_inbox::Opening::Peer(entry.selection.clone())),
+                )
+                .child(peer_rows::peer_mark(
+                    entry.name.as_deref(),
+                    t.size.agent_symbol,
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_color(peer_rows::name_color(entry.name.as_deref()))
+                        .child(name),
+                )
+                .children(
+                    entry
+                        .badge
+                        .map(|(label, badge)| peer_rows::badge(&label, badge)),
+                ),
+            );
+        }
+        if more > 0 {
+            section = section.child(
+                open("connections-more".into(), None)
+                    .text_color(c.muted)
+                    .child(ui::symbol_slot(div()))
+                    .child(format!("{more} more")),
+            );
+        }
+        Some(section.into_any_element())
+    }
+
     /// One-click workspace switching, then Settings.
-    fn switcher(
-        &mut self,
-        states: Option<&HashMap<String, AgentState>>,
-        width: gpui::Pixels,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn switcher(&mut self, width: gpui::Pixels, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
         let row = div()
             .flex()
@@ -930,12 +1645,61 @@ impl Browser {
                 let origin = self.navigation_origin(&space.id);
                 let id = space.id.clone();
                 let current = model.selected == id;
-                let needs_you = space.tabs.iter().any(|tab| self.tab_needs_you(tab, states));
+                let needs_you = space.tabs.iter().any(|tab| self.tab_needs_you(tab))
+                    || self
+                        .peer_inboxes
+                        .get(&id)
+                        .and_then(|(_, inbox, _)| inbox.read(cx).summary.as_deref())
+                        .is_some_and(|s| s.attention());
                 let glyph = icons::workspace(space.symbol.as_deref(), space.icon.as_deref());
                 let color = if current { c.accent } else { c.muted };
+                let dragged = WorkspaceDrag {
+                    browser: cx.entity_id(),
+                    workspace: id.clone(),
+                    name: space.name.clone(),
+                };
+                let (target, destination) = (id.clone(), id.clone());
                 let mut element = slot(SharedString::from(format!("workspace-slot-{id}")))
                     .when(current, |el| el.bg(c.accent_soft))
-                    .when(!current, |el| el.hover(|el| el.bg(colors().hover)));
+                    .when(!current, |el| el.hover(|el| el.bg(colors().hover)))
+                    .when(!self.save_failed, |el| {
+                        el.on_drag(dragged, start_drag(cx))
+                            .on_drag_move(cx.listener(
+                                move |browser,
+                                      event: &gpui::DragMoveEvent<WorkspaceDrag>,
+                                      _,
+                                      cx| {
+                                    let drag = event.drag(cx);
+                                    if drag.browser == cx.entity_id()
+                                        && browser.workspace_exists(&drag.workspace)
+                                    {
+                                        let position = event.event.position;
+                                        browser.track_landing(
+                                            &target,
+                                            event.bounds,
+                                            position,
+                                            true,
+                                            cx,
+                                        );
+                                    }
+                                },
+                            ))
+                            .on_drop(cx.listener(move |browser, dragged: &WorkspaceDrag, _, cx| {
+                                if dragged.browser != cx.entity_id() {
+                                    return;
+                                }
+                                let after = browser.dropped_after(&destination);
+                                browser.drop_reorder(
+                                    Reorder::Workspace {
+                                        source: dragged.workspace.clone(),
+                                        destination: destination.clone(),
+                                        after,
+                                    },
+                                    cx,
+                                );
+                            }))
+                    })
+                    .children(self.landing(&id, cx).map(|after| landing_line(true, after)));
                 element = match glyph {
                     Some(name) => element.child(ui::icon(name, t.size.icon_large, color)),
                     None => ui::text(element.text_color(color), &t.text.row_selected)
@@ -1003,7 +1767,7 @@ impl Browser {
 
 #[cfg(test)]
 mod tests {
-    use super::{SourceMatches, reorder_tab_proposal};
+    use super::reorder_tab_proposal;
 
     #[test]
     fn dragging_tabs_reorders_in_both_directions_without_changing_selection() {
@@ -1020,7 +1784,8 @@ mod tests {
         let layout = crate::library::WindowLayout::new(store.load().unwrap());
         let space = model.workspace().unwrap();
         let (first, second, third) = (&space.tabs[0].id, &space.tabs[1].id, &space.tabs[2].id);
-        let (mut base, down) = reorder_tab_proposal(&layout, &space.id, first, third).unwrap();
+        let (mut base, down) =
+            reorder_tab_proposal(&layout, &space.id, first, third, true).unwrap();
         assert_eq!(
             down.workspace()
                 .unwrap()
@@ -1033,40 +1798,318 @@ mod tests {
         assert_eq!(down.workspace().unwrap().selected, space.selected);
         assert!(!store.save(&mut base, &down).unwrap().conflict);
         let layout = crate::library::WindowLayout::new(store.load().unwrap());
-        let (_, up) = reorder_tab_proposal(&layout, &space.id, first, second).unwrap();
+        let (_, up) = reorder_tab_proposal(&layout, &space.id, first, second, false).unwrap();
         assert_eq!(up.workspace().unwrap().tabs, space.tabs);
         assert_eq!(up.workspace().unwrap().selected, space.selected);
-        assert!(reorder_tab_proposal(&layout, &space.id, "removed", second).is_none());
-        assert!(reorder_tab_proposal(&layout, "other-workspace", first, third).is_none());
-        assert!(reorder_tab_proposal(&layout, &space.id, first, "removed").is_none());
+        assert!(reorder_tab_proposal(&layout, &space.id, "removed", second, false).is_none());
+        assert!(reorder_tab_proposal(&layout, "other-workspace", first, third, false).is_none());
+        assert!(reorder_tab_proposal(&layout, &space.id, first, "removed", false).is_none());
+        // Third is already just before First: dropping it there changes nothing.
+        assert!(reorder_tab_proposal(&layout, &space.id, third, first, false).is_none());
+    }
+
+    use super::{
+        Reorder, click_ends_drag, landing_at, reorder_workspace_proposal, tab_row_draggable,
+    };
+
+    fn library(workspaces: &[(&str, &[&str])]) -> tempfile::TempDir {
+        let directory = tempfile::tempdir().unwrap();
+        drop(agent_interface_store::Store::open_or_create(directory.path()).unwrap());
+        let mut store =
+            agent_interface_store::Store::open_existing_writable(directory.path()).unwrap();
+        let mut base = store.load().unwrap();
+        let mut model = base.model().clone();
+        for (index, (name, tabs)) in workspaces.iter().enumerate() {
+            if index == 0 {
+                model.workspaces[0].name = (*name).into();
+            } else {
+                model.add_workspace((*name).into());
+            }
+            for tab in *tabs {
+                model.add_tab(Some((*tab).into()), "/work".into(), true);
+            }
+        }
+        let first = model.workspaces[0].id.clone();
+        model.choose_workspace(&first);
+        assert!(!store.save(&mut base, &model).unwrap().conflict);
+        directory
+    }
+
+    fn store(directory: &std::path::Path) -> agent_interface_store::Store {
+        agent_interface_store::Store::open_existing_writable(directory).unwrap()
+    }
+
+    fn workspace_names(model: &agent_interface_core::Layout) -> Vec<&str> {
+        model
+            .workspaces
+            .iter()
+            .map(|space| space.name.as_str())
+            .collect()
+    }
+
+    fn tab_names(model: &agent_interface_core::Layout) -> Vec<&str> {
+        let space = model.workspace().unwrap();
+        space.tabs.iter().map(|tab| tab.name.as_str()).collect()
     }
 
     #[test]
-    fn socket_matches_cache_aliases_and_never_match_failed_resolutions() {
-        let root = tempfile::tempdir().unwrap();
-        let socket = root.path().join("source");
-        let alias = root.path().join("alias");
-        std::os::unix::fs::symlink(&socket, &alias).unwrap();
-        let alias = alias.to_str().unwrap().to_owned();
-        let invalid = "invalid\0socket".to_owned();
-        let paths = [alias.clone(), invalid.clone(), "/other/socket".into()].into();
-        let matches = SourceMatches::resolve(Some(socket.clone()), paths);
-        assert!(
-            matches
-                == SourceMatches::resolve(
-                    Some(socket.clone()),
-                    [alias.clone(), invalid.clone(), "/other/socket".into()].into(),
-                )
+    fn after_a_drag_only_a_mouse_release_is_held_back_and_keys_still_activate() {
+        let at = gpui::point(gpui::px(20.), gpui::px(20.));
+        let mouse = gpui::ClickEvent::Mouse(gpui::MouseClickEvent {
+            down: gpui::MouseDownEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                modifiers: gpui::Modifiers::none(),
+                click_count: 1,
+                first_mouse: false,
+            },
+            up: gpui::MouseUpEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                modifiers: gpui::Modifiers::none(),
+                click_count: 1,
+            },
+        });
+        let bounds = gpui::Bounds::new(at, gpui::size(gpui::px(40.), gpui::px(30.)));
+        let enter = gpui::ClickEvent::Keyboard(gpui::KeyboardClickEvent {
+            button: gpui::KeyboardButton::Enter,
+            bounds,
+        });
+        let space = gpui::ClickEvent::Keyboard(gpui::KeyboardClickEvent {
+            button: gpui::KeyboardButton::Space,
+            bounds,
+        });
+        assert!(click_ends_drag(true, &mouse));
+        assert!(!click_ends_drag(false, &mouse));
+        for key in [&enter, &space] {
+            assert!(!click_ends_drag(true, key));
+            assert!(!click_ends_drag(false, key));
+        }
+    }
+
+    #[test]
+    fn a_dragged_tab_shows_a_landing_only_among_its_own_workspaces_tabs() {
+        let directory = library(&[("Work", &["First", "Second"]), ("Other", &["Third"])]);
+        let mut browser = super::Browser {
+            layout: Some(crate::library::WindowLayout::new(
+                store(directory.path()).load().unwrap(),
+            )),
+            directory: Some(directory.path().to_owned()),
+            ..Default::default()
+        };
+        let model = browser.layout.as_ref().unwrap().model().clone();
+        let (work, other) = (&model.workspaces[0], &model.workspaces[1]);
+        let first = work.tabs[0].id.clone();
+        let origin = browser.selected_navigation_origin();
+        assert!(browser.tab_drag_lands_here(origin.as_ref(), &work.id, &first));
+        assert!(!browser.tab_drag_lands_here(origin.as_ref(), &work.id, "removed"));
+        assert!(browser.workspace_exists(&other.id));
+        assert!(!browser.workspace_exists("removed"));
+        // Switched to another workspace mid-drag: its tabs show no landing.
+        browser
+            .layout
+            .as_mut()
+            .unwrap()
+            .model_mut()
+            .choose_workspace(&other.id);
+        assert!(!browser.tab_drag_lands_here(origin.as_ref(), &work.id, &first));
+    }
+
+    #[test]
+    fn a_running_save_leaves_tab_rows_draggable() {
+        assert!(tab_row_draggable(false, false));
+        assert!(!tab_row_draggable(true, false));
+        assert!(!tab_row_draggable(false, true));
+    }
+
+    #[test]
+    fn a_drop_lands_after_an_item_past_its_middle_and_only_where_its_list_shows_it() {
+        let bounds = gpui::Bounds::new(
+            gpui::point(gpui::px(10.), gpui::px(100.)),
+            gpui::size(gpui::px(40.), gpui::px(30.)),
         );
-        // Rendering needs only the snapshot, even if the alias is gone later.
-        std::fs::remove_file(&alias).unwrap();
-        assert!(matches != SourceMatches::resolve(Some(socket), [alias.clone()].into()));
-        assert!(matches.contains(None));
-        assert!(matches.contains(Some(&alias)));
-        assert!(!matches.contains(Some(&invalid)));
-        assert!(!matches.contains(Some("/other/socket")));
-        let failed = SourceMatches::resolve(Some(invalid.clone().into()), [invalid.clone()].into());
-        assert!(!failed.contains(None));
-        assert!(!failed.contains(Some(&invalid)));
+        let list = gpui::Bounds::new(
+            gpui::point(gpui::px(0.), gpui::px(0.)),
+            gpui::size(gpui::px(200.), gpui::px(400.)),
+        );
+        let at = |x: f32, y: f32| gpui::point(gpui::px(x), gpui::px(y));
+        assert_eq!(landing_at(bounds, list, at(45., 105.), false), Some(false));
+        assert_eq!(landing_at(bounds, list, at(15., 125.), false), Some(true));
+        assert_eq!(landing_at(bounds, list, at(15., 125.), true), Some(false));
+        assert_eq!(landing_at(bounds, list, at(45., 105.), true), Some(true));
+        assert_eq!(landing_at(bounds, list, at(5., 105.), false), None);
+        // The row's top is scrolled under the section header: no landing there.
+        let scrolled = gpui::Bounds::new(
+            gpui::point(gpui::px(0.), gpui::px(110.)),
+            gpui::size(gpui::px(200.), gpui::px(290.)),
+        );
+        assert_eq!(landing_at(bounds, scrolled, at(15., 105.), false), None);
+        assert_eq!(
+            landing_at(bounds, scrolled, at(15., 125.), false),
+            Some(true)
+        );
+    }
+
+    /// Save `change` to the library as another save would, and return its result.
+    fn save_change(
+        library: &mut agent_interface_store::Store,
+        change: impl FnOnce(&mut agent_interface_core::Layout),
+    ) -> agent_interface_store::Reconciliation {
+        let mut base = library.load().unwrap();
+        let mut changed = base.model().clone();
+        change(&mut changed);
+        library.save(&mut base, &changed).unwrap()
+    }
+
+    #[test]
+    fn a_drop_made_during_a_save_lands_after_it_unless_it_fails_conflicts_or_is_gone() {
+        let directory = library(&[("Work", &["First", "Second", "Third"]), ("Other", &[])]);
+        let mut library = store(directory.path());
+        let mut browser = super::Browser {
+            layout: Some(crate::library::WindowLayout::new(library.load().unwrap())),
+            directory: Some(directory.path().to_owned()),
+            ..Default::default()
+        };
+        let model = browser.layout.as_ref().unwrap().model().clone();
+        let space = model.workspace().unwrap();
+        let tab = |index: usize| space.tabs[index].id.clone();
+        let origin = browser.selected_navigation_origin();
+        let drop = |source: usize, destination: usize| Reorder::Tab {
+            origin: origin.clone(),
+            workspace: space.id.clone(),
+            tab: tab(source),
+            destination: tab(destination),
+            after: true,
+        };
+        // First after Third, dropped while a save runs: kept, nothing saved.
+        browser.saving = true;
+        assert!(browser.reorder_proposal(drop(0, 2)).is_none());
+        assert!(browser.queued_reorder.is_some());
+        // That save is stored: the drop is applied to the layout it left.
+        let stored = save_change(&mut library, |layout| {
+            layout.workspaces[0].name = "Working".into()
+        });
+        assert!(!stored.conflict);
+        browser.saving = false;
+        browser.layout = Some(crate::library::WindowLayout::new(library.load().unwrap()));
+        let queued = browser.finish_queued_reorder(Some(&stored)).unwrap();
+        let (mut base, proposed) = browser.reorder_proposal(queued).unwrap();
+        assert!(!library.save(&mut base, &proposed).unwrap().conflict);
+        let saved = library.load().unwrap();
+        assert_eq!(tab_names(saved.model()), ["Second", "Third", "First"]);
+        assert_eq!(saved.model().workspace().unwrap().selected, space.selected);
+        browser.layout = Some(crate::library::WindowLayout::new(saved));
+
+        // A workspace dropped during a save is applied the same way.
+        browser.saving = true;
+        let other_first = Reorder::Workspace {
+            source: model.workspaces[1].id.clone(),
+            destination: model.workspaces[0].id.clone(),
+            after: false,
+        };
+        assert!(browser.reorder_proposal(other_first).is_none());
+        browser.saving = false;
+        let queued = browser.finish_queued_reorder(Some(&stored)).unwrap();
+        let (_, proposed) = browser.reorder_proposal(queued).unwrap();
+        assert_eq!(workspace_names(&proposed), ["Other", "Working"]);
+
+        // A drop made during a save that fails is discarded.
+        browser.saving = true;
+        assert!(browser.reorder_proposal(drop(1, 0)).is_none());
+        browser.saving = false;
+        assert!(browser.finish_queued_reorder(None).is_none());
+        assert!(browser.queued_reorder.is_none());
+        // So is one made during a save that conflicts: the window's notice
+        // that its edit was not saved stays, and no further save hides it.
+        browser.saving = true;
+        assert!(browser.reorder_proposal(drop(1, 0)).is_none());
+        let mut stale = library.load().unwrap();
+        let latest = save_change(&mut library, |layout| {
+            layout.workspaces[0].tabs.rotate_right(1)
+        });
+        assert!(!latest.conflict);
+        let mut mine = stale.model().clone();
+        mine.workspaces[0].tabs.swap(0, 1);
+        let conflicted = library.save(&mut stale, &mine).unwrap();
+        assert!(conflicted.conflict);
+        browser.saving = false;
+        assert!(browser.finish_queued_reorder(Some(&conflicted)).is_none());
+        assert!(browser.queued_reorder.is_none());
+        // After a failed save waiting for Retry, a drop does nothing.
+        browser.layout = Some(crate::library::WindowLayout::new(library.load().unwrap()));
+        browser.save_failed = true;
+        assert!(browser.reorder_proposal(drop(1, 0)).is_none());
+        assert!(browser.queued_reorder.is_none());
+        browser.save_failed = false;
+
+        // The running save removed the dropped tab: nothing happens.
+        browser.saving = true;
+        assert!(browser.reorder_proposal(drop(1, 2)).is_none());
+        let second = tab(1);
+        let removed = save_change(&mut library, |layout| {
+            layout.workspaces[0].tabs.retain(|tab| tab.id != second)
+        });
+        browser.apply(crate::library::Update {
+            document: Some(library.load().unwrap()),
+            error: None,
+        });
+        browser.saving = false;
+        let queued = browser.finish_queued_reorder(Some(&removed)).unwrap();
+        assert!(browser.reorder_proposal(queued).is_none());
+    }
+
+    #[test]
+    fn a_moved_workspace_is_stored_and_merges_or_conflicts_with_another_writer() {
+        let directory = library(&[
+            ("Alpha", &["One"]),
+            ("Beta", &["Two"]),
+            ("Gamma", &["Three"]),
+        ]);
+        let mut library = store(directory.path());
+        let layout = crate::library::WindowLayout::new(library.load().unwrap());
+        let ids: Vec<String> = layout
+            .model()
+            .workspaces
+            .iter()
+            .map(|space| space.id.clone())
+            .collect();
+        let selected = layout.model().selected.clone();
+        // Beta before Alpha.
+        let (mut base, proposed) =
+            reorder_workspace_proposal(&layout, &ids[1], &ids[0], false).unwrap();
+        assert!(!library.save(&mut base, &proposed).unwrap().conflict);
+        let saved = library.load().unwrap();
+        assert_eq!(workspace_names(saved.model()), ["Beta", "Alpha", "Gamma"]);
+        assert_eq!(saved.model().selected, selected);
+        let layout = crate::library::WindowLayout::new(saved);
+
+        // Another writer renames Beta: Alpha after Gamma merges with it.
+        let mut other = store(directory.path());
+        let mut latest = other.load().unwrap();
+        let mut renamed = latest.model().clone();
+        renamed.workspaces[0].name = "Bravo".into();
+        assert!(!other.save(&mut latest, &renamed).unwrap().conflict);
+        let (mut base, proposed) =
+            reorder_workspace_proposal(&layout, &ids[0], &ids[2], true).unwrap();
+        assert!(!library.save(&mut base, &proposed).unwrap().conflict);
+        assert_eq!(
+            workspace_names(library.load().unwrap().model()),
+            ["Bravo", "Gamma", "Alpha"]
+        );
+        let layout = crate::library::WindowLayout::new(library.load().unwrap());
+
+        // Another writer moves Alpha first: a different move conflicts, and
+        // that writer's order stays.
+        let mut latest = other.load().unwrap();
+        let mut moved = latest.model().clone();
+        assert!(moved.move_workspace(&ids[0], &ids[1], false));
+        assert!(!other.save(&mut latest, &moved).unwrap().conflict);
+        let (mut base, proposed) =
+            reorder_workspace_proposal(&layout, &ids[1], &ids[0], true).unwrap();
+        assert!(library.save(&mut base, &proposed).unwrap().conflict);
+        assert_eq!(
+            workspace_names(library.load().unwrap().model()),
+            ["Alpha", "Bravo", "Gamma"]
+        );
     }
 }

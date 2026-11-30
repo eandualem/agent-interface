@@ -2,13 +2,13 @@
 //! crate's own types.
 //!
 //! The engine is `libghostty-vt`
-//! (`docs/ARCHITECTURE.md`). No engine type appears
+//! (`ARCHITECTURE.md`). No engine type appears
 //! in this crate's public API, so the engine can be replaced without changing
 //! other crates. This crate depends on no other project crate.
 //!
 //! Engine handles are not `Send`: construct, use and drop a [`Terminal`] on
 //! the thread that owns it
-//! (`docs/ARCHITECTURE.md`). The
+//! (`ARCHITECTURE.md`). The
 //! display data it hands out, a [`Screen`], is owned and can go to any thread.
 
 #![forbid(unsafe_code)]
@@ -24,7 +24,7 @@ use libghostty_vt::render::{CellIterator, RenderState, RowIterator};
 use libghostty_vt::screen::{CellContentTag, CellWide, Screen as EngineScreen, TrackedGridRef};
 use libghostty_vt::style::{self as engine_style, StyleColor};
 use libghostty_vt::terminal::{
-    Mode, Options, Point, PointCoordinate, ScrollViewport, Terminal as Engine,
+    Mode, Options, Point, PointCoordinate, PointSpace, ScrollViewport, Terminal as Engine,
 };
 
 pub use screen::{Attributes, Cell, Color, Cursor, Screen, Style, Underline, Width};
@@ -59,8 +59,21 @@ pub struct Terminal {
     last_mouse_motion: Vec<u8>,
     mouse_button: Option<input::Button>,
     rename: rename::Rename,
-    /// The oldest retained row: losing it invalidates history row numbers.
-    history_start: TrackedGridRef,
+    /// The last cell of the newest history row when the screen was last
+    /// read, or of the active area's first row while there is no history,
+    /// and its row then, counted from the oldest retained row. How far it
+    /// has moved up since is how many rows the history has dropped. History
+    /// rows move only when older ones are dropped, never with the screen's
+    /// scrolling. A row a line feed erases rather than drops moves it to the
+    /// first column, which its column shows. A scroll up by `CSI S` without
+    /// history leaves it in place, so rows keep their numbers there while
+    /// their text moves, as before.
+    anchor: TrackedGridRef,
+    anchor_row: usize,
+    anchor_col: u16,
+    /// Rows dropped from the top of the history since numbering began, so a
+    /// row keeps its number while the oldest rows make room for new ones.
+    dropped: usize,
     history_screen: EngineScreen,
     history_epoch: u64,
 }
@@ -74,10 +87,23 @@ impl Terminal {
     /// keeps more, and output with very many styles on every line can keep
     /// fewer. [`Terminal::history`] says how many lines it holds.
     pub fn new(cols: u16, rows: u16, scrollback: usize) -> Result<Self, Error> {
+        Self::with_history(cols, rows, history_bytes(cols, scrollback))
+    }
+
+    /// A streamed terminal keeps at most 32 MiB of history regardless of host dimensions.
+    pub fn for_stream(cols: u16, rows: u16) -> Result<Self, Error> {
+        Self::with_history(
+            cols,
+            rows,
+            history_bytes(cols, 10_000).min(32 * 1024 * 1024),
+        )
+    }
+
+    fn with_history(cols: u16, rows: u16, max_scrollback: usize) -> Result<Self, Error> {
         let mut engine = Engine::new(Options {
             cols,
             rows,
-            max_scrollback: history_bytes(cols, scrollback),
+            max_scrollback,
         })
         .map_err(Error)?;
         // tmux treats a grapheme cluster, such as an emoji sequence, as one
@@ -86,8 +112,11 @@ impl Terminal {
         engine
             .set_mode(Mode::GRAPHEME_CLUSTER, true)
             .map_err(Error)?;
-        let history_start = engine
-            .track_grid_ref(Point::Screen(PointCoordinate { x: 0, y: 0 }))
+        let anchor = engine
+            .track_grid_ref(Point::Active(PointCoordinate {
+                x: cols.saturating_sub(1),
+                y: 0,
+            }))
             .map_err(Error)?;
         Ok(Self {
             engine,
@@ -101,10 +130,36 @@ impl Terminal {
             last_mouse_motion: Vec::new(),
             mouse_button: None,
             rename: rename::Rename::default(),
-            history_start,
+            anchor,
+            anchor_row: 0,
+            anchor_col: cols.saturating_sub(1),
+            dropped: 0,
             history_screen: EngineScreen::Primary,
             history_epoch: 0,
         })
+    }
+
+    /// Apply a stream host's confirmed terminal dimensions.
+    pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), Error> {
+        let reflows = self.engine.cols().map_err(Error)? != cols;
+        self.engine.resize(cols, rows, 1, 1).map_err(Error)?;
+        if reflows {
+            // A new width rewraps rows, which can move the anchor up as if
+            // rows were dropped, so the numbering starts anew.
+            self.history_screen = self.engine.active_screen().map_err(Error)?;
+            self.dropped = 0;
+            self.history_epoch = self.history_epoch.wrapping_add(1);
+            self.set_anchor()
+        } else {
+            // A taller screen can pull the anchor's row out of the history,
+            // where the screen's scrolling would move it.
+            self.refresh_history_epoch()
+        }
+    }
+
+    /// Feed an unmodified terminal byte stream directly to Ghostty.
+    pub fn write_stream(&mut self, bytes: &[u8]) {
+        self.engine.vt_write(bytes);
     }
 
     /// Feeds pane output to the terminal, in the order the pane produced it.
@@ -149,6 +204,17 @@ impl Terminal {
         self.engine.is_cursor_pending_wrap().map_err(Error)
     }
 
+    /// Whether text reaching the right margin wraps to the next line.
+    pub fn autowrap(&self) -> Result<bool, Error> {
+        self.engine.mode(Mode::WRAPAROUND).map_err(Error)
+    }
+
+    /// Whether text is inserted, moving the rest of the line right, rather
+    /// than written over it.
+    pub fn insert_mode(&self) -> Result<bool, Error> {
+        self.engine.mode(Mode::INSERT).map_err(Error)
+    }
+
     /// Whether the pane has enabled its cursor, independently of whether
     /// that cursor is currently inside the displayed grid.
     pub fn cursor_enabled(&self) -> Result<bool, Error> {
@@ -170,7 +236,8 @@ impl Terminal {
             snapshot.rows().map_err(Error)?,
         );
         screen.mouse_input = mouse_input;
-        screen.top = bar.offset as usize;
+        screen.top = self.dropped + bar.offset as usize;
+        screen.first = self.dropped;
         screen.history_epoch = self.history_epoch;
         let mut rows = self.rows.update(&snapshot).map_err(Error)?;
         let mut row_number = 0;
@@ -238,25 +305,32 @@ impl Terminal {
         Ok(())
     }
 
-    /// Copies the history rows `rows` into `screen`, which then holds those
-    /// rows and no cursor. Rows beyond retained history are left out. The
-    /// displayed view is unchanged.
+    /// Copies the history rows `rows`, numbered as [`Screen::top`] numbers
+    /// them, into `screen`, which then holds those rows and no cursor. Rows
+    /// no longer or not yet retained are left out. The displayed view is
+    /// unchanged.
     pub fn read_rows(
         &mut self,
         rows: std::ops::Range<usize>,
         screen: &mut Screen,
     ) -> Result<(), Error> {
+        self.refresh_history_epoch()?;
+        let dropped = self.dropped;
+        let start = rows.start.max(dropped) - dropped;
         let scrolled = self.scrolled_row()?;
         let total = self.engine.scrollbar().map_err(Error)?.total as usize;
-        let end = rows.end.min(total).min(rows.start + usize::from(u16::MAX));
+        let end = (rows.end.max(dropped) - dropped)
+            .min(total)
+            .min(start + usize::from(u16::MAX));
         screen.clear(0, 0);
-        let copied = self.copy_history_rows(rows.start..end, screen);
+        let copied = self.copy_history_rows(start..end.max(start), screen);
         self.engine.scroll_viewport(match scrolled {
             Some(row) => ScrollViewport::Row(row),
             None => ScrollViewport::Bottom,
         });
         copied?;
-        screen.top = rows.start;
+        screen.top = dropped + start;
+        screen.first = dropped;
         screen.history_epoch = self.history_epoch;
         Ok(())
     }
@@ -277,12 +351,13 @@ impl Terminal {
                 screen.clear(view.cols(), (rows.end - rows.start) as u16);
             }
             // The engine clamps a row past the end of history.
-            let shown = view.top()..view.top() + usize::from(view.rows());
+            let top = view.top() - self.dropped;
+            let shown = top..top + usize::from(view.rows());
             if !shown.contains(&row) {
                 break;
             }
             for at in row..shown.end.min(rows.end) {
-                let line = (at - view.top()) as u16;
+                let line = (at - top) as u16;
                 for col in 0..view.cols() {
                     if let Some((text, cell)) = view.cell(line, col) {
                         screen.push(text, cell.width, cell.style);
@@ -295,16 +370,59 @@ impl Terminal {
         Ok(())
     }
 
+    /// Keeps row numbers as the history drops its oldest rows, and starts
+    /// numbering anew when they cannot be kept: after a switch between the
+    /// primary and alternate screens, a reset, or a resize that reflows rows.
     fn refresh_history_epoch(&mut self) -> Result<(), Error> {
         let active = self.engine.active_screen().map_err(Error)?;
-        if active != self.history_screen || !self.history_start.has_value() {
-            self.history_start = self
-                .engine
-                .track_grid_ref(Point::Screen(PointCoordinate { x: 0, y: 0 }))
-                .map_err(Error)?;
-            self.history_screen = active;
-            self.history_epoch = self.history_epoch.wrapping_add(1);
+        let moved = self.anchor.point(PointSpace::Screen).map_err(Error)?;
+        let kept = match moved.map(|point| (point.x, point.y as usize)) {
+            // In a single column, an erased row's anchor stays in the column,
+            // so reaching the first row from below ends the numbering too.
+            Some((col, row))
+                if active == self.history_screen
+                    && col == self.anchor_col
+                    && row <= self.anchor_row
+                    && (col > 0 || row > 0 || self.anchor_row == 0) =>
+            {
+                self.dropped += self.anchor_row - row;
+                Some(row)
+            }
+            _ => {
+                self.history_screen = active;
+                self.dropped = 0;
+                self.history_epoch = self.history_epoch.wrapping_add(1);
+                None
+            }
+        };
+        // The anchor stays where it is when it is already on the newest
+        // history row.
+        let history = self.engine.scrollback_rows().map_err(Error)?;
+        if history > 0 && kept == Some(history - 1) {
+            self.anchor_row = history - 1;
+            return Ok(());
         }
+        self.set_anchor()
+    }
+
+    /// Moves the anchor to the last cell of the newest history row, or of
+    /// the active area's first row when there is no history.
+    fn set_anchor(&mut self) -> Result<(), Error> {
+        let cols = self.engine.cols().map_err(Error)?;
+        let history = self.engine.scrollback_rows().map_err(Error)?;
+        self.anchor_col = cols.saturating_sub(1);
+        let x = self.anchor_col;
+        let point = match history.checked_sub(1) {
+            Some(last) => Point::History(PointCoordinate {
+                x,
+                y: u32::try_from(last).unwrap_or(u32::MAX),
+            }),
+            None => Point::Active(PointCoordinate { x, y: 0 }),
+        };
+        self.anchor.set(&mut self.engine, point).map_err(Error)?;
+        // Screen rows count the history first, so the newest history row is
+        // the last of them, and the active area's first row follows it.
+        self.anchor_row = history.saturating_sub(1);
         Ok(())
     }
 
@@ -360,7 +478,7 @@ impl Terminal {
 /// `lines` rows at the wider of `cols` and 215 columns, the engine's standard
 /// page width. A page grows when it holds many styles, so styled output keeps
 /// fewer lines in the same room. The headless benchmark reports the number
-/// of lines retained for each payload (`docs/BENCHMARKING.md`).
+/// of lines retained for each payload (`BENCHMARKING.md`).
 fn history_bytes(cols: u16, lines: usize) -> usize {
     const CELL_BYTES: usize = 8;
     const PAGE_COLS: usize = 215;
@@ -583,6 +701,134 @@ mod tests {
         assert_eq!(rows.rows(), 5);
         terminal.read_screen(&mut screen).unwrap();
         assert_eq!(screen.top(), 1);
+    }
+
+    #[test]
+    fn a_shorter_screen_keeps_its_rows_on_screen() {
+        let mut terminal = Terminal::new(10, 6, 100).unwrap();
+        terminal.write(b"prompt");
+        let mut screen = Screen::default();
+        terminal.read_screen(&mut screen).unwrap();
+        terminal.resize(10, 3).unwrap();
+        terminal.read_screen(&mut screen).unwrap();
+        let row: String = (0..6)
+            .map(|col| screen.cell(0, col).unwrap().0.to_owned())
+            .collect();
+        assert_eq!((terminal.history().unwrap(), row.as_str()), (0, "prompt"));
+    }
+
+    #[test]
+    fn rows_a_line_feed_erases_without_history_end_the_numbering() {
+        let mut terminal = Terminal::new(4, 3, 0).unwrap();
+        let mut screen = Screen::default();
+        terminal.read_screen(&mut screen).unwrap();
+        let epoch = screen.history_epoch();
+        terminal.write(b"a\r\nb\r\nc\r\nd\r\ne\r\nf");
+        terminal.read_screen(&mut screen).unwrap();
+        assert_ne!(screen.history_epoch(), epoch);
+        // So does a scroll of the whole alternate screen.
+        let mut terminal = Terminal::new(4, 3, 100).unwrap();
+        terminal.write(b"\x1b[?1049h");
+        terminal.read_screen(&mut screen).unwrap();
+        let epoch = screen.history_epoch();
+        terminal.write(b"a\r\nb\r\nc\r\nd\r\ne\r\nf");
+        terminal.read_screen(&mut screen).unwrap();
+        assert_ne!(screen.history_epoch(), epoch);
+    }
+
+    #[test]
+    fn scrolling_a_region_keeps_row_numbers() {
+        let mut terminal = Terminal::new(4, 4, 100).unwrap();
+        terminal.write(b"0\r\n1\r\n2\r\n3\r\n4\r\n5\r\nA\r\nB\r\nC\r\nD");
+        let mut screen = Screen::default();
+        terminal.read_screen(&mut screen).unwrap();
+        let (epoch, top) = (screen.history_epoch(), screen.top());
+        // Scroll rows 3 and 4 up by one; the history does not change.
+        terminal.write(b"\x1b[3;4r\x1b[4;1H\n\x1b[r");
+        terminal.read_screen(&mut screen).unwrap();
+        assert_eq!((screen.history_epoch(), screen.top()), (epoch, top));
+    }
+
+    #[test]
+    fn a_taller_screen_keeps_row_numbers_through_region_scrolls() {
+        let mut terminal = Terminal::new(4, 3, 100).unwrap();
+        terminal.write(b"0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9");
+        let mut screen = Screen::default();
+        terminal.read_screen(&mut screen).unwrap();
+        let (epoch, top) = (screen.history_epoch(), screen.top());
+        let mut rows = Screen::default();
+        terminal.read_rows(top - 2..top - 1, &mut rows).unwrap();
+        let before = rows.cell(0, 0).unwrap().0.to_owned();
+        terminal.resize(4, 5).unwrap();
+        terminal.write(b"\x1b[2;5r\x1b[5;1H\n\n\x1b[r");
+        terminal.read_screen(&mut screen).unwrap();
+        assert_eq!(screen.history_epoch(), epoch);
+        terminal.read_rows(top - 2..top - 1, &mut rows).unwrap();
+        assert_eq!(rows.cell(0, 0).unwrap().0, before);
+    }
+
+    #[test]
+    fn a_new_width_starts_row_numbers_anew() {
+        let mut terminal = Terminal::new(4, 3, 10).unwrap();
+        terminal.write(b"abcdefgh\r\nij\r\nkl\r\nmn");
+        let mut screen = Screen::default();
+        terminal.read_screen(&mut screen).unwrap();
+        let epoch = screen.history_epoch();
+        terminal.resize(4, 2).unwrap();
+        terminal.read_screen(&mut screen).unwrap();
+        assert_eq!(screen.history_epoch(), epoch);
+        // Widening joins the wrapped row, moving later rows up.
+        terminal.resize(8, 2).unwrap();
+        terminal.read_screen(&mut screen).unwrap();
+        assert_ne!(screen.history_epoch(), epoch);
+        assert_eq!(screen.first(), 0);
+    }
+
+    #[test]
+    fn rows_keep_their_numbers_while_full_history_drops_its_oldest() {
+        let mut terminal = Terminal::new(8, 3, 10).unwrap();
+        let mut next = 0;
+        let mut write = |terminal: &mut Terminal, count: usize| {
+            let mut out = String::new();
+            for _ in 0..count {
+                out.push_str(&format!("\r\nr{next}"));
+                next += 1;
+            }
+            terminal.write(out.as_bytes());
+        };
+        // Fill the history past its limit, so it is already dropping rows.
+        write(&mut terminal, 20_000);
+        let mut screen = Screen::default();
+        terminal.read_screen(&mut screen).unwrap();
+        let epoch = screen.history_epoch();
+        let held = terminal.history().unwrap();
+        assert!(held < 15_000, "{held}");
+        let row = screen.top();
+        let text = |screen: &Screen| -> String {
+            (0..screen.cols())
+                .filter_map(|col| screen.cell(0, col).map(|(text, _)| text.to_owned()))
+                .collect::<String>()
+                .trim()
+                .to_owned()
+        };
+        let mut rows = Screen::default();
+        terminal.read_rows(row..row + 1, &mut rows).unwrap();
+        let before = text(&rows);
+        assert!(before.starts_with('r'), "{before:?}");
+
+        write(&mut terminal, held / 2);
+        terminal.read_screen(&mut screen).unwrap();
+        assert_eq!(screen.history_epoch(), epoch);
+        assert!(screen.first() > 0);
+        assert!(row >= screen.first());
+        terminal.read_rows(row..row + 1, &mut rows).unwrap();
+        assert_eq!((rows.top(), text(&rows)), (row, before));
+
+        // Once the row itself is dropped, its number no longer names it:
+        // either it is before the first row held or numbering began anew.
+        write(&mut terminal, held * 2);
+        terminal.read_screen(&mut screen).unwrap();
+        assert!(screen.history_epoch() != epoch || row < screen.first());
     }
 
     #[test]

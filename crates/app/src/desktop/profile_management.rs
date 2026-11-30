@@ -1,4 +1,4 @@
-//! Explicit lifecycle controls. Provider receipts never activate a workspace.
+//! A profile's page in Settings. Provider receipts never activate a workspace.
 
 use super::{
     components as ui,
@@ -10,13 +10,12 @@ use crate::profiles::{
     journal,
 };
 use agent_interface_roster::profiles::{
-    Connection, Kind, Profile, State,
-    operations::{Action, Prepared, Status},
-    runtime_catalog::{Authentication, Catalog},
+    Connection, Item, Profile, State,
+    operations::{Action, Status},
+    runtime_catalog::Authentication,
 };
 use gpui::{Context, EventEmitter, FocusHandle, SharedString, Window, div, prelude::*, px};
 use std::{
-    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{
         Arc,
@@ -24,15 +23,14 @@ use std::{
     },
 };
 
+mod accounts;
 mod choices;
 pub(super) mod flow;
+mod secrets;
 mod setup;
+mod sign_in;
 
 const PAGE_SIZE: usize = 16;
-/// How many checks a sign-in opened from Settings gets, about five minutes.
-pub(super) const SIGN_IN_CHECKS: usize = 150;
-/// How often an open sign-in is checked. The provider's check is local and quick.
-const SIGN_IN_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Each CLI's sign-in, one request each. An unanswered read can't be told from
 /// a signed-out CLI, so it's reported as unavailable. Runs on an I/O worker.
@@ -46,13 +44,25 @@ fn read_accounts(connection: &Connection, ids: Vec<String>) -> Vec<(String, Auth
         })
         .collect()
 }
+
 pub(super) struct Back;
 
 /// A session setup leaves waiting for the person, to open in a workspace.
 #[derive(Clone)]
 pub(super) enum Open {
-    Agent { profile_id: String, name: String },
-    SignIn { profile_id: String, runtime: String },
+    Agent {
+        profile_id: String,
+        name: String,
+    },
+    SignIn {
+        profile_id: String,
+        runtime: String,
+    },
+    /// A profile shell to show, by its session on the profile's tmux server.
+    Shell {
+        profile_id: String,
+        session: String,
+    },
 }
 
 #[derive(Default)]
@@ -90,62 +100,57 @@ enum Page {
     },
 }
 
+pub(super) struct ShowConnections(pub String, pub String);
 pub(super) struct Management {
-    client: Client,
-    /// The one profile this page is for; its lists show only that profile's requests.
+    peer_identity: Option<PeerIdentity>,
+    copied_peer_id: bool,
+    client: Option<Client>,
+    /// The one profile this page is for; unfinished creates can lack a profile ID.
     profile_id: Option<String>,
     directory: Option<PathBuf>,
     setup: Option<(gpui::Entity<setup::Pane>, gpui::Subscription)>,
     choices: Option<(gpui::Entity<choices::Form>, gpui::Subscription)>,
+    /// A shell in a profile on the Rust service, with Git's commands to run there.
+    sign_in: Option<(gpui::Entity<sign_in::Pane>, gpui::Subscription)>,
+    /// The secrets of a profile on the Rust service.
+    secrets: Option<gpui::Entity<secrets::Section>>,
+    /// The CLI sign-ins of a profile on the Rust service.
+    logins: Option<(gpui::Entity<accounts::Section>, gpui::Subscription)>,
     controller: Option<Arc<Controller>>,
     page: Page,
     ticket: Ticket,
     busy: bool,
     error: Option<controller::Error>,
-    /// The profile's tools and sign-ins, when its service answered.
-    accounts: Option<Catalog>,
-    /// The profile's connection, when its service answered.
-    connection: Option<Connection>,
-    /// What each CLI last reported about its sign-in.
-    signed: BTreeMap<String, Authentication>,
-    /// Sign-ins opened from here and not yet reported as finished.
-    signing: BTreeSet<String>,
-    /// Sign-ins opened here for each CLI, so a late read can't end a newer one.
-    sign_ins: BTreeMap<String, u64>,
-    watching: Option<gpui::Task<()>>,
-    /// Lifecycle requests for this profile without a confirmed outcome.
-    unfinished: usize,
     /// The ⋯ menu is open.
     more: bool,
     pub focus: FocusHandle,
 }
 impl EventEmitter<Back> for Management {}
+impl EventEmitter<ShowConnections> for Management {}
 impl EventEmitter<Open> for Management {}
 impl Management {
     pub fn new(
-        client: Client,
+        client: Option<Client>,
         directory: Option<PathBuf>,
         profile: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut pane = Self {
+            peer_identity: None,
+            copied_peer_id: false,
             client: client.clone(),
             profile_id: profile.clone(),
             directory: None,
             setup: None,
             choices: None,
+            sign_in: None,
+            secrets: None,
+            logins: None,
             controller: None,
             page: Page::Loading,
             ticket: Ticket::default(),
             busy: true,
             error: None,
-            accounts: None,
-            connection: None,
-            signed: BTreeMap::new(),
-            signing: BTreeSet::new(),
-            sign_ins: BTreeMap::new(),
-            watching: None,
-            unfinished: 0,
             more: false,
             focus: cx.focus_handle(),
         };
@@ -165,11 +170,8 @@ impl Management {
                     Ok(opened) => {
                         pane.directory = Some(opened.directory);
                         pane.controller = opened.controller;
-                        pane.accounts = opened.accounts;
-                        pane.connection = opened.connection;
-                        pane.signed = opened.signed;
-                        pane.unfinished = opened.unfinished;
                         pane.complete(opened.page);
+                        pane.served_panes(cx);
                     }
                     Err(error) => pane.error = Some(error),
                 }
@@ -180,95 +182,68 @@ impl Management {
         pane
     }
 
-    /// Open a sign-in in the profile's workspace and show its result here.
-    fn sign_in(&mut self, runtime: String, cx: &mut Context<Self>) {
+    /// A sign-in pane for this profile closed: the Sign-in section reads that
+    /// CLI again.
+    pub fn sign_in_ended(&mut self, profile_id: &str, runtime: &str, cx: &mut Context<Self>) {
+        if self.profile_id.as_deref() != Some(profile_id) {
+            return;
+        }
+        if let Some((logins, _)) = &self.logins {
+            logins.update(cx, |section, cx| section.sign_in_ended(runtime, cx));
+        }
+    }
+
+    /// A profile's Sign-in and Secrets panes, which only a serving profile has.
+    fn served_panes(&mut self, cx: &mut Context<Self>) {
+        self.peer_identity = None;
+        self.copied_peer_id = false;
         let Page::Detail(profile) = &self.page else {
             return;
         };
-        let Some(connection) = self.connection.clone() else {
-            return;
-        };
-        let profile_id = profile.item().profile_id.clone();
-        self.signing.insert(runtime.clone());
-        *self.sign_ins.entry(runtime.clone()).or_default() += 1;
-        cx.emit(Open::SignIn {
-            profile_id,
-            runtime,
-        });
-        if self.watching.is_none() {
-            self.watching = Some(cx.spawn(async move |this, cx| {
-                for _ in 0..SIGN_IN_CHECKS {
-                    cx.background_executor().timer(SIGN_IN_CHECK).await;
-                    let Ok(ids) = this.read_with(cx, |pane, _| pane.signing.clone()) else {
-                        return;
-                    };
-                    let connection = connection.clone();
-                    let read = cx
-                        .background_executor()
-                        .spawn(async move { read_accounts(&connection, ids.into_iter().collect()) })
-                        .await;
-                    let finished = this.update(cx, |pane, cx| {
-                        for (id, authentication) in read {
-                            if authentication == Authentication::Authenticated {
-                                pane.signing.remove(&id);
-                            }
-                            pane.signed.insert(id, authentication);
-                        }
-                        cx.notify();
-                        pane.signing.is_empty()
-                    });
-                    if finished.unwrap_or(true) {
-                        break;
-                    }
-                }
-                let _ = this.update(cx, |pane, cx| {
-                    pane.signing.clear();
-                    pane.watching = None;
-                    cx.notify();
-                });
-            }));
-        }
-        cx.notify();
-    }
-
-    /// A sign-in pane for this profile closed: read that CLI once more and
-    /// stop waiting for it, rather than until the checks run out.
-    pub fn sign_in_ended(&mut self, profile_id: &str, runtime: &str, cx: &mut Context<Self>) {
-        if self.profile_id.as_deref() != Some(profile_id) || !self.signing.contains(runtime) {
+        if !has_served_panes(profile.item()) {
             return;
         }
-        let Some(connection) = self.connection.clone() else {
-            return;
-        };
-        let attempt = self.sign_ins.get(runtime).copied();
-        let runtime = runtime.to_owned();
-        let id = runtime.clone();
-        let read = cx
+        let peer_profile = profile.clone();
+        let identity = peer_profile.item().profile_id.clone();
+        let work = cx
             .background_executor()
-            .spawn(async move { read_accounts(&connection, vec![id]) });
+            .spawn(async move { peer_profile.connect() });
         cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let result = work.await;
             let _ = this.update(cx, |pane, cx| {
-                // Sign in was pressed again meanwhile: that attempt goes on.
-                if pane.sign_ins.get(&runtime).copied() != attempt {
+                if !matches!(&pane.page,Page::Detail(p) if p.item().profile_id==identity) {
                     return;
                 }
-                // A read that failed says nothing yet: keep checking.
-                if read
-                    .iter()
-                    .any(|(_, status)| *status == Authentication::Unavailable)
-                {
-                    return;
+                if let Ok(connection) = result {
+                    let inbox = super::peer_inbox::Inbox::shared(&connection, cx);
+                    let mut id = None;
+                    show_peer_id(&mut id, inbox.read(cx).summary.as_deref());
+                    let observing = cx.observe(&inbox, |pane, inbox, cx| {
+                        if let Some(identity) = &mut pane.peer_identity
+                            && show_peer_id(&mut identity.id, inbox.read(cx).summary.as_deref())
+                        {
+                            cx.notify();
+                        }
+                    });
+                    pane.peer_identity = Some(PeerIdentity {
+                        profile_id: inbox.read(cx).profile_id().to_owned(),
+                        id,
+                        _inbox: inbox,
+                        _observing: observing,
+                    });
+                    cx.notify();
                 }
-                pane.signed.extend(read);
-                pane.signing.remove(&runtime);
-                if pane.signing.is_empty() {
-                    pane.watching = None;
-                }
-                cx.notify();
             });
         })
         .detach();
+        let logins = cx.new(|cx| accounts::Section::new(profile.clone(), cx));
+        let subscription = cx.subscribe(&logins, |_, _, open: &Open, cx| cx.emit(open.clone()));
+        self.logins = Some((logins, subscription));
+        let pane = cx.new(|_| sign_in::Pane::new(profile.clone()));
+        let subscription = cx.subscribe(&pane, |_, _, open: &Open, cx| cx.emit(open.clone()));
+        self.sign_in = Some((pane, subscription));
+        let profile = profile.clone();
+        self.secrets = Some(cx.new(|cx| secrets::Section::new(profile, cx)));
     }
 
     fn complete(&mut self, result: Result<Page, controller::Error>) {
@@ -276,70 +251,19 @@ impl Management {
         match result {
             Ok(page) => {
                 self.page = page;
+                self.peer_identity = None;
+                self.copied_peer_id = false;
                 self.error = None;
             }
             Err(error) => self.error = Some(error),
         }
     }
+    pub(super) fn leave(&mut self) {
+        self.ticket.cancel();
+    }
     fn back(&mut self, cx: &mut Context<Self>) {
         self.ticket.cancel();
         cx.emit(Back);
-    }
-    fn start(&mut self, action: Action, expected: &Arc<AtomicBool>, cx: &mut Context<Self>) {
-        if self.busy
-            || self.setup.is_some()
-            || self.choices.is_some()
-            || !self.ticket.accepts(expected)
-        {
-            return;
-        }
-        let Page::Detail(profile) = &self.page else {
-            return;
-        };
-        let Some(controller) = self.controller.clone() else {
-            return;
-        };
-        let request = uuid::Uuid::new_v4().simple().to_string();
-        let prepared = match action {
-            Action::Start => Prepared::start(&request, profile),
-            Action::Stop => Prepared::stop(&request, profile),
-            _ => return,
-        };
-        let prepared = match prepared {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                self.error = Some(controller::Error::Client(crate::profiles::Error::Profile(
-                    error,
-                )));
-                cx.notify();
-                return;
-            }
-        };
-        self.submit_prepared(prepared, controller, cx);
-    }
-    fn submit_prepared(
-        &mut self,
-        prepared: Prepared,
-        controller: Arc<Controller>,
-        cx: &mut Context<Self>,
-    ) {
-        let key = Controller::key(prepared.request_id());
-        // Retain the key before even enqueueing: a failed sync can be ambiguous.
-        self.page = Page::Operation {
-            key: key.clone(),
-            snapshot: None,
-        };
-        self.error = None;
-        self.busy = true;
-        let ticket = self.ticket.begin();
-        let worker = ticket.clone();
-        let work = cx.background_executor().spawn(async move {
-            let result = controller
-                .enqueue(prepared)
-                .and_then(|_| controller.submit(&key, &|| worker.load(Ordering::Acquire)));
-            (controller.read(&key), result.err())
-        });
-        self.observe_operation(ticket, work, cx);
     }
     fn setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy || self.setup.is_some() || self.choices.is_some() {
@@ -348,8 +272,14 @@ impl Management {
         let Some(directory) = self.directory.clone() else {
             return;
         };
+        let Some(client) = self.client.clone() else {
+            self.error = Some(controller::Error::Client(
+                crate::profiles::Error::Unavailable,
+            ));
+            cx.notify();
+            return;
+        };
         self.ticket.begin();
-        let client = self.client.clone();
         let profile = self.profile_id.clone();
         let setup = cx.new(|cx| setup::Pane::new(client, directory, profile, cx));
         self.attach_setup(setup, window, cx);
@@ -401,16 +331,12 @@ impl Management {
             return;
         };
         let profile = profile.clone();
-        let client = self.client.clone();
+        let Some(client) = self.client.clone() else {
+            return;
+        };
         self.ticket.begin();
-        let signed_in = self
-            .signed
-            .iter()
-            .find(|(_, status)| **status == Authentication::Authenticated)
-            .map(|(id, _)| id.clone());
-        let form = cx.new(|cx| {
-            choices::Form::new(client, directory, profile, "Cancel", signed_in, window, cx)
-        });
+        let form =
+            cx.new(|cx| choices::Form::new(client, directory, profile, "Cancel", window, cx));
         window.focus(&form.read(cx).focus.clone(), cx);
         let subscription = cx.subscribe_in(
             &form,
@@ -423,28 +349,23 @@ impl Management {
                 {
                     return;
                 }
-                let setup =
-                    match event {
-                        // Only a guide opens its own pane; this form adds agents.
-                        choices::Event::Back | choices::Event::Opened(_) => None,
-                        choices::Event::Recover => {
-                            let Some(controller) = form.read(cx).controller() else {
-                                return;
-                            };
-                            let profile = Some(form.read(cx).profile_id().to_owned());
-                            Some(cx.new(|cx| setup::Pane::from_controller(controller, profile, cx)))
-                        }
-                        choices::Event::Submit => {
-                            let Some((prepared, controller)) =
-                                form.update(cx, |form, _| form.take_prepared())
-                            else {
-                                return;
-                            };
-                            Some(cx.new(|cx| {
-                                setup::Pane::from_prepared(controller, prepared, "Back", cx)
-                            }))
-                        }
-                    };
+                let setup = match event {
+                    // Only a guide opens its own pane; this form adds agents.
+                    choices::Event::Back | choices::Event::Opened(_) => None,
+                    choices::Event::Recover => {
+                        let Some(controller) = form.read(cx).controller() else {
+                            return;
+                        };
+                        let profile = Some(form.read(cx).profile_id().to_owned());
+                        Some(cx.new(|cx| setup::Pane::from_controller(controller, profile, cx)))
+                    }
+                    choices::Event::Submit => {
+                        let Some(request) = form.update(cx, |form, _| form.take_served()) else {
+                            return;
+                        };
+                        Some(cx.new(|cx| setup::Pane::served(request, "Back", cx)))
+                    }
+                };
                 pane.choices = None;
                 if let Some(setup) = setup {
                     pane.attach_setup(setup, window, cx);
@@ -522,17 +443,52 @@ impl Management {
         self.error = None;
         let ticket = self.ticket.begin();
         let worker = ticket.clone();
+        let profile = self.profile_id.clone();
         let work = cx.background_executor().spawn(async move {
-            let live = || worker.load(Ordering::Acquire);
-            let error = match command {
-                Command::Read => None,
-                Command::Submit => controller.submit(&key, &live).err(),
-                Command::Refresh => controller.refresh(&key, &live).err(),
-                Command::Retry => controller.retry(&key, &live).err(),
-            };
-            (controller.read(&key), error)
+            command.run(
+                &controller,
+                &key,
+                profile.as_deref(),
+                &|| worker.load(Ordering::Acquire),
+                super::onboarding::probe::profile_client,
+            )
         });
         self.observe_operation(ticket, work, cx);
+    }
+    /// Forget the open record when it can't be read; nothing is sent.
+    fn forget(&mut self, expected: &Arc<AtomicBool>, cx: &mut Context<Self>) {
+        if self.busy || !self.ticket.accepts(expected) {
+            return;
+        }
+        let Page::Operation { key, .. } = &self.page else {
+            return;
+        };
+        let Some(controller) = self.controller.clone() else {
+            return;
+        };
+        let key = key.clone();
+        self.busy = true;
+        self.error = None;
+        let ticket = self.ticket.begin();
+        let work = cx
+            .background_executor()
+            .spawn(async move { controller.forget_unreadable(&key) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |pane, cx| {
+                if !pane.ticket.accepts(&ticket) {
+                    return;
+                }
+                pane.busy = false;
+                match result {
+                    Ok(()) => pane.history(0, false, cx),
+                    Err(error) => pane.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
     fn history(&mut self, offset: usize, retain_ids: bool, cx: &mut Context<Self>) {
         if self.busy || self.setup.is_some() || self.choices.is_some() {
@@ -591,10 +547,35 @@ impl Management {
 enum Command {
     Read,
     Submit,
-    Refresh,
     Retry,
 }
 impl Command {
+    fn run(
+        self,
+        controller: &Controller,
+        key: &str,
+        profile: Option<&str>,
+        live: &dyn Fn() -> bool,
+        resolve: impl FnOnce() -> Option<Client>,
+    ) -> (
+        Result<Snapshot, controller::Error>,
+        Option<controller::Error>,
+    ) {
+        let read = || scoped_record(controller, key, profile);
+        let snapshot = read();
+        if matches!(self, Self::Read) || snapshot.is_err() {
+            return (snapshot, None);
+        }
+        let result = controller
+            .ensure_provider(resolve)
+            .and_then(|()| match self {
+                Self::Submit => controller.submit(key, live),
+                Self::Retry => controller.retry(key, live),
+                Self::Read => unreachable!(),
+            });
+        (read(), result.err())
+    }
+
     fn allowed(self, snapshot: Option<&Snapshot>) -> bool {
         if matches!(self, Self::Read) {
             return true;
@@ -604,7 +585,7 @@ impl Command {
                 && match self {
                     Self::Read => true,
                     Self::Submit => snapshot.phase == Phase::Prepared,
-                    Self::Refresh | Self::Retry => snapshot.phase == Phase::Submitted,
+                    Self::Retry => snapshot.phase == Phase::Submitted,
                 }
         })
     }
@@ -613,13 +594,9 @@ struct Opened {
     directory: PathBuf,
     controller: Option<Arc<Controller>>,
     page: Result<Page, controller::Error>,
-    accounts: Option<Catalog>,
-    connection: Option<Connection>,
-    signed: BTreeMap<String, Authentication>,
-    unfinished: usize,
 }
 fn open_management(
-    client: Client,
+    client: Option<Client>,
     directory: Option<PathBuf>,
     profile: Option<String>,
     live: &AtomicBool,
@@ -629,11 +606,15 @@ fn open_management(
     // Keep the resolved library location even if this independent journal is
     // unsafe. Setup recovery must still enforce and use its own journal checks.
     let controller = journal::Journal::open(&directory.join("profile-operations"))
-        .map(|journal| Arc::new(Controller::new(journal, &client)))
+        .map(|journal| Arc::new(Controller::for_history(journal, client.as_ref())))
         .map_err(controller::Error::Storage);
     let page = match &controller {
         Ok(controller) => match profile {
             Some(id) => client
+                .as_ref()
+                .ok_or(controller::Error::Client(
+                    crate::profiles::Error::Unavailable,
+                ))?
                 .show(&id, &|| live.load(Ordering::Acquire))
                 .map(Page::Detail)
                 .map_err(controller::Error::Client),
@@ -641,45 +622,10 @@ fn open_management(
         },
         Err(error) => Err(*error),
     };
-    let live = || live.load(Ordering::Acquire);
-    let (mut accounts, mut unfinished) = (None, 0);
-    let (mut connection, mut signed) = (None, BTreeMap::new());
-    if let (Ok(Page::Detail(profile)), Ok(controller)) = (&page, &controller) {
-        let id = &profile.item().profile_id;
-        unfinished = controller
-            .ids()
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|key| controller.read(key).ok())
-            .filter(|s| {
-                s.terminal.is_none() && s.identity.as_ref().is_some_and(|i| &i.profile_id == id)
-            })
-            .count();
-        accounts = profile
-            .expected_identity()
-            .ok()
-            .and_then(|identity| client.runtimes(&identity, &live).ok());
-        if profile.item().kind == Kind::Isolated
-            && let (Some(catalog), Ok(verified)) = (&accounts, profile.connect())
-        {
-            let ids = catalog
-                .items()
-                .iter()
-                .filter(|runtime| runtime.available && runtime.id != "shell")
-                .map(|runtime| runtime.id.clone())
-                .collect();
-            signed = read_accounts(&verified, ids).into_iter().collect();
-            connection = Some(verified);
-        }
-    }
     Ok(Opened {
         directory,
         controller: controller.ok(),
         page,
-        accounts,
-        connection,
-        signed,
-        unfinished,
     })
 }
 
@@ -690,60 +636,119 @@ fn history(
     offset: usize,
     live: &AtomicBool,
 ) -> Result<Page, controller::Error> {
-    let ids = match ids {
+    let cached = ids.is_some();
+    let mut ids = match ids {
         Some(ids) => ids,
-        None => controller
-            .ids()?
-            .into_iter()
-            .filter(|key| {
-                // A record that can't be read may be this profile's, so it stays.
-                profile.is_none_or(|id| match controller.read(key) {
-                    Ok(s) => s.identity.as_ref().is_some_and(|i| i.profile_id == id),
-                    Err(_) => true,
-                })
-            })
-            .collect(),
+        None => controller.ids()?,
     };
-    let offset = offset.min(ids.len().saturating_sub(1) / PAGE_SIZE * PAGE_SIZE);
+    // The requested offset belongs to the previously drawn list. Keep its
+    // first surviving unseen row when a request before it changes scope.
+    let mut removed_before = 0;
+    if profile.is_some() {
+        let mut position = 0;
+        ids.retain(|key| {
+            let keep = !matches!(
+                scoped_record(controller, key, profile),
+                Err(controller::Error::Missing)
+            );
+            if cached && !keep && position < offset {
+                removed_before += 1;
+            }
+            position += 1;
+            keep
+        });
+    }
+    let offset = offset.saturating_sub(removed_before);
+    let offset = if offset >= ids.len() {
+        ids.len().saturating_sub(1) / PAGE_SIZE * PAGE_SIZE
+    } else {
+        offset
+    };
     let mut rows = Vec::new();
     for key in ids.iter().skip(offset).take(PAGE_SIZE) {
         if !live.load(Ordering::Acquire) {
             return Err(controller::Error::Client(crate::profiles::Error::Cancelled));
         }
-        rows.push((key.clone(), controller.read(key)));
+        let record = scoped_record(controller, key, profile);
+        if !matches!(record, Err(controller::Error::Missing)) {
+            rows.push((key.clone(), record));
+        }
     }
     Ok(Page::History { ids, offset, rows })
+}
+fn scoped_record(
+    controller: &Controller,
+    key: &str,
+    profile: Option<&str>,
+) -> Result<Snapshot, controller::Error> {
+    let saved = controller.read(key)?;
+    if profile.is_some_and(|id| match &saved.identity {
+        Some(identity) => identity.profile_id != id,
+        None => saved.terminal.is_some(),
+    }) {
+        return Err(controller::Error::Missing);
+    }
+    Ok(saved)
 }
 fn action_label(action: Action) -> &'static str {
     match action {
         Action::Create => "Create profile",
-        Action::Start => "Start profile",
-        Action::Stop => "Stop profile",
     }
 }
 fn status(snapshot: &Snapshot) -> &'static str {
     match snapshot.terminal.as_ref().map(|receipt| receipt.status) {
         Some(Status::Succeeded) => "Succeeded",
         Some(Status::Failed) => "Failed",
-        Some(Status::Pending) => "Pending",
         None if snapshot.phase == Phase::Prepared => "Prepared, not submitted",
         None => "Outcome not yet confirmed",
     }
 }
+/// The line under a profile's name. A failed profile shows the service's own
+/// sentence, as given.
+fn state_line(item: &Item) -> SharedString {
+    match (&item.state, &item.reason) {
+        (State::Failed, Some(reason)) => reason.clone().into(),
+        (State::Failed, None) => "Creation didn't finish".into(),
+        (State::Ready, _) => "Its own agents, skills and policies".into(),
+        (State::Locked, _) => "Locked without Pro, and signed out. Nothing in it was deleted: \
+            sign up in Settings › Pro to use it again."
+            .into(),
+    }
+}
+
+/// Only a profile the service serves has Sign-in, a shell and Secrets.
+fn has_served_panes(item: &Item) -> bool {
+    item.state == State::Ready
+}
+
+/// Whether a saved record can't be read, so it can only be forgotten.
+fn unreadable(error: controller::Error) -> bool {
+    matches!(
+        error,
+        controller::Error::Invalid
+            | controller::Error::Storage(journal::Error::Invalid | journal::Error::TooLarge)
+    )
+}
+
 fn message(error: controller::Error) -> &'static str {
     use controller::Error::*;
     match error {
         Missing => "This operation record is missing. No request was sent by this read.",
-        Invalid => "This operation record could not be validated.",
+        Invalid | Storage(journal::Error::Invalid) => {
+            "This saved request could not be read. Forget it to continue."
+        }
         WrongPhase | Completed => "The operation changed. Reload its saved state.",
         Client(_) => {
-            "The provider result could not be confirmed. Keep this operation and check its original receipt."
+            "The service's answer could not be confirmed. Keep this request and try the same request again."
         }
         Storage(journal::Error::Unsafe) => "Operation storage is not private or safe to use.",
         Storage(journal::Error::Busy | journal::Error::Conflict) => {
             "Another operation update won. Reload the saved state."
         }
-        Storage(journal::Error::TooLarge) => "Operation storage has reached its capacity.",
+        // Too large to read, or too large to save: both can be forgotten.
+        Storage(journal::Error::TooLarge) => {
+            "This saved request is too large, or request storage is full. Forget it, or other requests, to continue."
+        }
         Storage(_) => "Operation storage could not be confirmed. Reload before retrying.",
     }
 }
@@ -777,12 +782,7 @@ impl Render for Management {
                         .items_center()
                         .gap(px(t.space.s12))
                         .py(px(t.space.s8))
-                        .child(ui::profile_mark(
-                            &item.profile_id,
-                            &item.display_name,
-                            item.kind == Kind::LegacyDefault,
-                            t.size.slot,
-                        ))
+                        .child(ui::profile_mark(&item.display_name, t.size.slot))
                         .child(
                             div()
                                 .flex_1()
@@ -793,12 +793,11 @@ impl Render for Management {
                                     ui::text(div().text_color(c.text), &t.text.group_title)
                                         .child(item.display_name.clone()),
                                 )
-                                .child(meta(match (&item.state, &item.kind) {
-                                    (State::Creating, _) => "Being created".into(),
-                                    (State::Failed, _) => "Creation didn't finish".into(),
-                                    (_, Kind::LegacyDefault) => "Uses your own sign-ins".into(),
-                                    _ => "Its own accounts, agents, skills and policies".into(),
-                                })),
+                                .child(meta(state_line(item)))
+                                .children(
+                                    super::profile_picker::whose_accounts(item.accounts)
+                                        .map(|words| meta(words.into())),
+                                ),
                         )
                         .child(ui::icon_button("management-more", "ellipsis").on_click(
                             cx.listener(|pane, _, _, cx| {
@@ -809,16 +808,6 @@ impl Render for Management {
                 );
                 if self.more && !self.busy {
                     let mut menu = ui::menu();
-                    if ready {
-                        let ticket = ticket.clone();
-                        menu = menu.child(
-                            ui::menu_item("management-start", None, "Start profile", None)
-                                .on_click(cx.listener(move |pane, _, _, cx| {
-                                    pane.more = false;
-                                    pane.start(Action::Start, &ticket, cx)
-                                })),
-                        );
-                    }
                     if self.controller.is_some() {
                         menu = menu.child(
                             ui::menu_item("management-history", None, "Saved requests", None)
@@ -839,118 +828,55 @@ impl Render for Management {
                     }
                     body = body.child(div().flex().justify_end().child(menu));
                 }
-                if self.unfinished > 0 {
+                if ready {
+                    let id = item.profile_id.clone();
+                    let name = item.display_name.clone();
+                    let mut section = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(t.space.s6))
+                        .child("Connection identity");
+                    if let Some(shareable) = self
+                        .peer_identity
+                        .as_ref()
+                        .filter(|identity| identity.profile_id == item.profile_id)
+                        .and_then(|identity| identity.id.clone())
+                    {
+                        section=section.child(ui::mono(shareable.clone())).child(ui::button("copy-profile-peer-id",if self.copied_peer_id{"Copied"}else{"Copy ID"},ui::Button::Secondary).on_click(cx.listener(move|p,_,_,cx|{
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(shareable.clone()));p.copied_peer_id=true;cx.notify();
+                        }))).child("Share outside the app so another profile can send a connection request. Agent Backbone owns keys, encryption and relay delivery.");
+                    } else {
+                        section = section.child("Connection ID unavailable");
+                    }
                     body = body.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(t.space.s10))
-                            .p(px(t.space.s12))
-                            .rounded(px(t.radius.popover))
-                            .bg(c.attention_soft)
-                            .child(ui::step_dot(ui::Step::Waits))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(div().text_color(c.text).child(
-                                        if self.unfinished == 1 {
-                                            "A request for this profile didn't finish".to_owned()
-                                        } else {
-                                            format!(
-                                                "{} requests for this profile didn't finish",
-                                                self.unfinished
-                                            )
-                                        },
-                                    ))
-                                    .child(meta(
-                                        "It may already have worked. Check it to be sure.".into(),
-                                    )),
+                        section.child(
+                            ui::button(
+                                "open-profile-connections",
+                                "Open connections",
+                                ui::Button::Secondary,
                             )
-                            .child(
-                                ui::button("management-check", "Check", ui::Button::Secondary)
-                                    .on_click(
-                                        cx.listener(|pane, _, _, cx| pane.history(0, false, cx)),
-                                    ),
-                            ),
+                            .on_click(cx.listener(
+                                move |_, _, _, cx| {
+                                    cx.emit(ShowConnections(id.clone(), name.clone()))
+                                },
+                            )),
+                        ),
                     );
                 }
-                body = body.child(ui::group_title("Accounts", ""));
-                match &self.accounts {
-                    None => {
-                        body = body.child(ui::group_note("Start the profile to see its accounts."))
-                    }
-                    Some(catalog) => {
-                        let mut card = ui::group_card();
-                        for (index, runtime) in catalog
-                            .items()
-                            .iter()
-                            .filter(|r| r.id != "shell")
-                            .enumerate()
-                        {
-                            let waiting = self.signing.contains(&runtime.id);
-                            let signed = self.signed.get(&runtime.id).copied();
-                            let state = if !runtime.available {
-                                "Not installed"
-                            } else if waiting {
-                                "Waiting for sign-in"
-                            } else {
-                                match signed.unwrap_or(runtime.authentication) {
-                                    Authentication::Authenticated => "Signed in",
-                                    Authentication::NotAuthenticated => "Not signed in",
-                                    Authentication::NotApplicable => "No account needed",
-                                    _ => "Couldn't check",
-                                }
-                            };
-                            let can_sign_in = runtime.available
-                                && item.kind == Kind::Isolated
-                                && signed != Some(Authentication::Authenticated);
-                            let id = runtime.id.clone();
-                            card = card.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(t.space.s10))
-                                    .h(px(t.size.group_row))
-                                    .px(px(t.space.s14))
-                                    .when(index > 0, |el| {
-                                        el.border_t(px(t.size.hairline)).border_color(c.line)
-                                    })
-                                    .when(!runtime.available, |el| el.opacity(0.6))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .text_color(c.text)
-                                            .child(runtime.display_name.clone()),
-                                    )
-                                    .child(meta(state.into()))
-                                    .when(can_sign_in, |el| {
-                                        el.child(
-                                            ui::button(
-                                                SharedString::from(format!("account-{id}")),
-                                                if waiting { "Sign in again" } else { "Sign in" },
-                                                ui::Button::Secondary,
-                                            )
-                                            .on_click(
-                                                cx.listener(move |pane, _, _, cx| {
-                                                    pane.sign_in(id.clone(), cx)
-                                                }),
-                                            ),
-                                        )
-                                    }),
-                            );
-                        }
-                        body = body.child(card);
-                    }
+                if self.logins.is_some() {
+                    body = body.child(ui::group_title("Sign-in", ""));
                 }
-                if ready
-                    && (item.kind == Kind::LegacyDefault
-                        || (self.directory.is_some() && item.kind == Kind::Isolated))
-                {
+                if let Some((section, _)) = &self.logins {
+                    body = body.child(section.clone());
+                }
+                if let Some((pane, _)) = &self.sign_in {
+                    body = body.child(pane.clone());
+                }
+                if let Some(section) = &self.secrets {
+                    body = body.child(section.clone());
+                }
+                if ready {
                     let expected = ticket.clone();
-                    let default = item.kind == Kind::LegacyDefault;
                     body = body.child(
                         div()
                             .flex()
@@ -960,13 +886,7 @@ impl Render for Management {
                             .child(
                                 ui::button("new-agent-setup", "Add agent", ui::Button::Secondary)
                                     .on_click(cx.listener(move |pane, _, window, cx| {
-                                        // Default keeps its host environment, so the provider refuses its
-                                        // bound setup; a new profile, with its own guide, is the way on.
-                                        if default {
-                                            cx.defer(super::new_profile);
-                                        } else {
-                                            pane.choices(&expected, window, cx)
-                                        }
+                                        pane.choices(&expected, window, cx)
                                     })),
                             ),
                     );
@@ -974,33 +894,24 @@ impl Render for Management {
                         body = body.child(form.clone());
                     }
                 }
-                if ready {
-                    let ticket = ticket.clone();
-                    body = body.child(
-                        div().flex().items_center().gap(px(t.space.s12)).pt(px(t.space.s20))
-                            .child(div().flex_1().min_w_0().child(meta("Stopping keeps everything. Start it again from ⋯ or one of its workspaces.".into())))
-                            .child(ui::button("Stop service", "Stop profile", ui::Button::Secondary)
-                                .flex_shrink_0()
-                                .on_click(cx.listener(move |pane, _, _, cx| pane.start(Action::Stop, &ticket, cx)))),
-                    );
-                }
             }
             Page::Operation { snapshot, .. } => {
                 body = body.child(ui::group_title(
                     snapshot
                         .as_ref()
                         .map_or("Request", |s| action_label(s.action)),
-                    "Leaving doesn't stop it. It finishes on its own.",
+                    "Leaving stops waiting for it. Try the same request again to finish it.",
                 ));
                 if let Some(snapshot) = snapshot {
-                    body = body.child(meta(status(snapshot).into()));
+                    body = body
+                        .child(meta(status(snapshot).into()))
+                        .child(meta(format!("Request ID {}", snapshot.request_id).into()));
                 }
                 if !self.busy {
                     let mut row = div().flex().flex_wrap().gap(px(t.space.s8));
                     for (command, label) in [
-                        (Command::Refresh, "Check again"),
-                        (Command::Submit, "Send it"),
                         (Command::Retry, "Try the same request again"),
+                        (Command::Submit, "Send it"),
                         (Command::Read, "Reload"),
                     ] {
                         if command.allowed(snapshot.as_ref()) {
@@ -1014,13 +925,25 @@ impl Render for Management {
                             );
                         }
                     }
+                    // A record that can't be read can only be forgotten.
+                    if snapshot.is_none() && self.error.is_some_and(unreadable) {
+                        let ticket = ticket.clone();
+                        row = row.child(
+                            ui::button(
+                                "operation-forget",
+                                "Forget this request",
+                                ui::Button::Secondary,
+                            )
+                            .on_click(cx.listener(move |pane, _, _, cx| pane.forget(&ticket, cx))),
+                        );
+                    }
                     body = body.child(row);
                 }
             }
             Page::History { ids, offset, rows } => {
                 body = body.child(ui::group_title(
                     "Saved requests",
-                    "Creating, starting and stopping profiles.",
+                    "Requests to create a profile. Unfinished requests can have no assigned profile yet.",
                 ));
                 if rows.is_empty() {
                     body = body.child(ui::group_note("No saved requests."));
@@ -1029,7 +952,10 @@ impl Render for Management {
                 for (index, (key, result)) in rows.iter().enumerate() {
                     let (label, detail) = match result {
                         Ok(snapshot) => (
-                            action_label(snapshot.action).to_owned(),
+                            snapshot
+                                .display_name
+                                .clone()
+                                .unwrap_or_else(|| action_label(snapshot.action).into()),
                             status(snapshot).to_owned(),
                         ),
                         Err(error) => (message(*error).to_owned(), String::new()),
@@ -1055,7 +981,10 @@ impl Render for Management {
                 if !self.busy {
                     let mut pages = div().flex().gap(px(t.space.s8));
                     for (offset, label) in [
-                        (offset.checked_sub(PAGE_SIZE), "Previous"),
+                        (
+                            (*offset > 0).then(|| offset.saturating_sub(PAGE_SIZE)),
+                            "Previous",
+                        ),
                         (
                             (offset + PAGE_SIZE < ids.len()).then_some(offset + PAGE_SIZE),
                             "Next",
@@ -1097,6 +1026,27 @@ impl Render for Management {
             }))
             .child(body)
     }
+}
+
+/// A detail page's shared peer inbox and the connection ID it shows from
+/// it, copied so that drawing never reads the inbox: a read while drawing
+/// would redraw the window on each of the inbox's changes.
+struct PeerIdentity {
+    profile_id: String,
+    id: Option<String>,
+    _inbox: gpui::Entity<super::peer_inbox::Inbox>,
+    _observing: gpui::Subscription,
+}
+
+/// Copy the connection ID `summary` shows into `shown`, and say whether it
+/// changed.
+fn show_peer_id(shown: &mut Option<String>, summary: Option<&super::peer_inbox::Summary>) -> bool {
+    let id = summary.map(|s| s.overview.local_id.as_str());
+    if shown.as_deref() == id {
+        return false;
+    }
+    *shown = id.map(str::to_owned);
+    true
 }
 
 #[cfg(test)]

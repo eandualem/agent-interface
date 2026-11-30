@@ -50,12 +50,16 @@ enum Page {
     Shortcuts,
     Agents,
     Profiles,
+    Pro,
 }
 
 pub struct SettingsWindow {
+    origin: super::settings_profiles::Origin,
     page: Page,
     /// Built when Profiles is first chosen, so other pages never ask Agent Backbone.
     profiles: Option<gpui::Entity<super::settings_profiles::Profiles>>,
+    /// Built when Pro is first chosen, so other pages never ask Agent Backbone.
+    pro: Option<gpui::Entity<super::settings_pro::Pro>>,
     error: Option<String>,
     focus: gpui::FocusHandle,
     /// The command waiting for its new keys, and why the last keys were refused.
@@ -142,12 +146,43 @@ pub fn may_quit(cx: &mut App) -> bool {
         .unwrap_or(true)
 }
 
+/// Bring Settings forward on its Pro page, where sign-up is.
+pub fn show_pro(cx: &mut App) {
+    // After the click that asked, so the workspace it came from can be read.
+    cx.defer(|cx| {
+        show(cx);
+        if let Some(handle) = cx.try_global::<Open>().map(|Open(handle)| *handle) {
+            let _ = handle.update(cx, |view, _, cx| {
+                view.select_page(Page::Pro, cx);
+                // As choosing a page does: a shortcut being recorded stops.
+                view.recording = None;
+                view.refusal = None;
+                cx.notify();
+            });
+        }
+    });
+}
+
 /// Bring the Settings window forward, opening it if it is not open.
 pub fn show(cx: &mut App) {
+    let origin = super::settings_profiles::Origin::capture(cx);
+    let active_browser = cx
+        .active_window()
+        .and_then(|w| w.downcast::<Browser>())
+        .is_some();
     let open = cx.try_global::<Open>().map(|Open(handle)| *handle);
     if let Some(handle) = open
         && handle
-            .update(cx, |_, window, _| window.activate_window())
+            .update(cx, |settings, window, cx| {
+                if settings
+                    .origin
+                    .retarget(active_browser.then(|| origin.clone()))
+                {
+                    settings.profiles = None;
+                    cx.notify();
+                }
+                window.activate_window();
+            })
             .is_ok()
     {
         return;
@@ -201,8 +236,10 @@ pub fn show(cx: &mut App) {
                 }
             });
             SettingsWindow {
+                origin,
                 page: Page::Appearance,
                 profiles: None,
+                pro: None,
                 error: None,
                 focus: cx.focus_handle(),
                 recording: None,
@@ -300,17 +337,40 @@ impl SettingsWindow {
         true
     }
 
+    fn leave_profiles(&mut self, cx: &mut Context<Self>) {
+        if let Some(profiles) = self.profiles.take() {
+            profiles.update(cx, |p, cx| p.leave(cx));
+        }
+    }
+
+    fn select_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page == Page::Profiles && self.page != page {
+            self.leave_profiles(cx);
+        }
+        // The page is kept while Settings is open, so a sign-up under way
+        // keeps its place; coming back reads the plan again.
+        if page == Page::Pro
+            && self.page != page
+            && let Some(pro) = &self.pro
+        {
+            pro.update(cx, |pro, cx| pro.refresh(cx));
+        }
+        self.page = page;
+    }
+
     /// Whether the window may close now. Unsaved theme edits are only
     /// dropped on a second request: the first shows the editor and asks.
     fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(editing) = &mut self.editing else {
+            self.leave_profiles(cx);
             return true;
         };
         if editing.discarding || editing.editor.read(cx).value() == editing.saved {
+            self.leave_profiles(cx);
             return true;
         }
         editing.discarding = true;
-        self.page = Page::Appearance;
+        self.select_page(Page::Appearance, cx);
         cx.notify();
         false
     }
@@ -568,6 +628,26 @@ impl SettingsWindow {
                     .into_any_element(),
             ]))
             .child(Self::section([
+                Self::label("TERMS").into_any_element(),
+                div()
+                    .flex()
+                    .gap(px(t.space.s8))
+                    .child(
+                        ui::button("terms-of-service", "Terms of Service", ui::Button::Secondary)
+                            .on_click(|_, _, cx| cx.open_url(super::terms::TERMS_URL)),
+                    )
+                    .child(
+                        ui::button("privacy-policy", "Privacy Policy", ui::Button::Secondary)
+                            .on_click(|_, _, cx| cx.open_url(super::terms::PRIVACY_URL)),
+                    )
+                    .into_any_element(),
+                Self::note(match Settings::current().terms {
+                    Some((version, at)) => format!("Accepted version {version} on {at}."),
+                    None => "Not accepted yet.".to_owned(),
+                })
+                .into_any_element(),
+            ]))
+            .child(Self::section([
                 Self::label("DIAGNOSTIC LOGGING").into_any_element(),
                 levels.into_any_element(),
                 Self::note("Off disables diagnostic records. Warnings is the quiet default. Debug records lifecycle events; Trace adds operation timings. Changes apply now and on future launches.").into_any_element(),
@@ -590,13 +670,10 @@ impl SettingsWindow {
             .map_or(editing.id.clone(), |(entry, _)| entry.name.clone());
         let file = themes::file(&editing.id)
             .map(|path| {
-                let path = path.display().to_string();
-                match std::env::var("HOME") {
-                    Ok(home) if !home.is_empty() && path.starts_with(&home) => {
-                        format!("~{}", &path[home.len()..])
-                    }
-                    _ => path,
-                }
+                super::pane_cards::home_relative(
+                    &path.display().to_string(),
+                    std::env::var("HOME").ok().as_deref(),
+                )
             })
             .unwrap_or_default();
         let save_key = if cfg!(target_os = "macos") {
@@ -622,7 +699,7 @@ impl SettingsWindow {
             None => Self::note(if unsaved {
                 format!("Unsaved changes. {save_key} saves and applies the theme.")
             } else {
-                "Saved and in use. Values you leave out come from the theme it extends; docs/DESIGN.md lists every token.".into()
+                "Saved and in use. Values you leave out come from the theme it extends; the theme guide in the documentation describes the tokens.".into()
             }),
         };
         div()
@@ -849,7 +926,7 @@ impl SettingsWindow {
                 })
                 .child(glyph)
         };
-        let (min, max) = (9, 24);
+        let (min, max) = (*settings::FONT_SIZES.start(), *settings::FONT_SIZES.end());
         let sizes = super::zoom::SIZES;
         let at = sizes
             .iter()
@@ -1248,14 +1325,6 @@ impl SettingsWindow {
 
     fn agents(&self, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
-        let (connected, detail) = match crate::roster::provider_directory(false) {
-            Ok(Some(path)) => (true, path.display().to_string()),
-            Ok(None) => (
-                false,
-                "Agent Backbone is not installed; the panel has no agents section.".into(),
-            ),
-            Err(error) => (false, format!("Unavailable: {error}")),
-        };
         // The preference lives with each window's library; show the first's.
         let shown = cx
             .windows()
@@ -1284,28 +1353,8 @@ impl SettingsWindow {
             .child(Self::heading("Agents"))
             .child(Self::section([
                 Self::label("AGENT BACKBONE").into_any_element(),
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(t.space.s6))
-                    .px(px(t.space.s14))
-                    .py(px(t.space.s12))
-                    .rounded(px(t.radius.pane))
-                    .bg(c.panel)
-                    .border(px(t.size.hairline))
-                    .border_color(c.line)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(t.space.s8))
-                            .font_weight(t.text.row_selected.weight())
-                            .child(ui::dot(if connected { c.ok } else { c.faint }))
-                            .child(if connected { "Connected" } else { "Not connected" }),
-                    )
-                    .child(ui::text(div().text_color(c.muted), &t.text.meta).child(detail))
+                Self::note("A workspace with a profile shows its agents. States change as Agent Backbone reports them.")
                     .into_any_element(),
-                Self::note("States refresh every two seconds.").into_any_element(),
             ]))
             .child(
                 div()
@@ -1367,6 +1416,7 @@ impl Render for SettingsWindow {
             (Page::Shortcuts, "Shortcuts", "keyboard"),
             (Page::Agents, "Agents", "bot"),
             (Page::Profiles, "Profiles", "layers"),
+            (Page::Pro, "Pro", "sparkles"),
         ];
         let mut nav = div()
             .w(px(t.size.settings_nav))
@@ -1401,7 +1451,7 @@ impl Render for SettingsWindow {
                     ))
                     .child(name)
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        view.page = page;
+                        view.select_page(page, cx);
                         view.recording = None;
                         view.refusal = None;
                         cx.notify();
@@ -1420,9 +1470,20 @@ impl Render for SettingsWindow {
             Page::Profiles => {
                 let profiles = self
                     .profiles
-                    .get_or_insert_with(|| cx.new(super::settings_profiles::Profiles::new))
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| {
+                            super::settings_profiles::Profiles::new(self.origin.clone(), cx)
+                        })
+                    })
                     .clone();
                 div().flex().flex_col().pt(px(t.space.s12)).child(profiles)
+            }
+            Page::Pro => {
+                let pro = self
+                    .pro
+                    .get_or_insert_with(|| cx.new(|cx| super::settings_pro::Pro::new(window, cx)))
+                    .clone();
+                div().flex().flex_col().pt(px(t.space.s12)).child(pro)
             }
         };
         let body = ui::text(

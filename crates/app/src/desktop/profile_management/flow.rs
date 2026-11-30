@@ -30,12 +30,8 @@ use std::{
     time::Duration,
 };
 
-/// The only baseline the provider can create today, so nobody has to know it.
-const BASELINE: &str = "core-v1";
 /// The name a first profile starts with; the person can change it.
 const FIRST_NAME: &str = "Personal";
-const GIT_MISSING: &str =
-    "This computer's Git name and email aren't both set. Fill them in, or leave both empty.";
 
 pub(in crate::desktop) enum Event {
     /// The new profile is ready: bind the workspace to it.
@@ -49,6 +45,8 @@ pub(in crate::desktop) enum Event {
     /// A request to make the profile, under this key, is about to be sent,
     /// with the Git name and email typed for it.
     Creating(String, Option<(String, String)>),
+    /// The saved request that could not be read was forgotten.
+    Forgotten,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,17 +59,23 @@ enum Screen {
 enum Stalled {
     /// The create request's outcome is not known: check that same request.
     Unconfirmed(String),
-    /// Made, but not started: start it again.
+    /// Made, but not reached yet: connect to it again.
     NotStarted,
     /// Nothing usable was made: a new request is safe.
     Failed,
+    /// Agent Backbone refused it for want of Pro: sign up, then try again.
+    NeedsPro,
     /// A profile made before couldn't be read: read it again.
     Lookup(String),
+    /// The saved create request can't be read: it can only be forgotten.
+    Unreadable(String),
 }
 
 struct Made {
     library: PathBuf,
     profile: Profile,
+    /// The create request asked for this computer's Git identity.
+    copies_git_identity: bool,
 }
 
 /// The Git name and email a new profile's agents commit as. A profile starts
@@ -88,7 +92,7 @@ struct Git {
 /// What the new profile's agents commit as.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Identity {
-    /// This computer's own, which the provider copies in.
+    /// This computer's own, which the app sets in the new profile.
     Computer,
     /// None yet; the profile can set them later.
     None,
@@ -117,7 +121,7 @@ pub(in crate::desktop) struct Flow {
     screen: Screen,
     busy: bool,
     stalled: Option<Stalled>,
-    error: Option<&'static str>,
+    error: Option<SharedString>,
     library: Option<PathBuf>,
     profile: Option<Profile>,
     git: Git,
@@ -229,7 +233,8 @@ impl Flow {
                     Err(_) if gone => {}
                     Err(_) => {
                         flow.stalled = Some(Stalled::Lookup(id));
-                        flow.error = Some("The profile made before couldn't be read. Check again.");
+                        flow.error =
+                            Some("The profile made before couldn't be read. Check again.".into());
                     }
                 }
                 flow.busy = false;
@@ -240,8 +245,9 @@ impl Flow {
         cx.notify();
     }
 
-    /// First run closed while its profile was being made: Check again looks
-    /// up that same request rather than making another profile.
+    /// First run closed while its profile was being made: Try the same
+    /// request again resends that request under its own ID, which the service
+    /// answers with the profile it made, rather than making another one.
     pub fn resume_request(
         &mut self,
         key: String,
@@ -264,7 +270,9 @@ impl Flow {
             None => Identity::None,
         });
         self.stalled = Some(Stalled::Unconfirmed(key));
-        self.error = Some("Setup closed while the profile was being made. Check again.");
+        self.error = Some(
+            "Setup closed while the profile was being made. Try the same request again.".into(),
+        );
         cx.notify();
     }
 
@@ -280,7 +288,7 @@ impl Flow {
                 self.busy = false;
                 self.stalled = Some(Stalled::NotStarted);
                 self.profile = Some(profile);
-                self.error = Some("Private storage for profile requests is unavailable.");
+                self.error = Some("Private storage for profile requests is unavailable.".into());
                 cx.notify();
                 return;
             }
@@ -356,8 +364,20 @@ impl Flow {
         cx.emit(Event::Close);
     }
 
-    /// Continue from the name: create the profile, start it, then connect.
+    /// Continue from the name: create the profile, then connect.
     fn create(&mut self, cx: &mut Context<Self>) {
+        if !self.busy && matches!(self.stalled, Some(Stalled::NeedsPro)) {
+            // Back here after sign-up, Continue asks again.
+            self.stalled = None;
+            cx.notify();
+            return super::super::settings_window::show_pro(cx);
+        }
+        if !self.busy
+            && let Some(Stalled::Unreadable(key)) = &self.stalled
+        {
+            let key = key.clone();
+            return self.forget_saved(key, cx);
+        }
         if !self.busy
             && let Some(Stalled::Lookup(id)) = &self.stalled
         {
@@ -378,17 +398,17 @@ impl Flow {
             return;
         }
         let resume = self.stalled.take();
-        let request = uuid::Uuid::new_v4().simple().to_string();
+        let request = uuid::Uuid::now_v7().simple().to_string();
         let prepared = match &resume {
             Some(Stalled::Unconfirmed(_) | Stalled::NotStarted | Stalled::Lookup(_)) => None,
             _ => match if self.identity(cx) == Identity::Computer {
-                Prepared::create_copying_git_identity(&request, &display, BASELINE)
+                Prepared::create_copying_git_identity(&request, &display)
             } else {
-                Prepared::create(&request, &display, BASELINE)
+                Prepared::create(&request, &display)
             } {
                 Ok(prepared) => Some(prepared),
                 Err(_) => {
-                    self.error = Some("Give the profile a name.");
+                    self.error = Some("Give the profile a name.".into());
                     cx.notify();
                     return;
                 }
@@ -427,6 +447,11 @@ impl Flow {
                 }
                 match result {
                     Ok(made) => {
+                        // A request resumed after the app closed keeps its own
+                        // choice; under the Rust service the app sets it.
+                        if made.copies_git_identity && flow.chosen == Some(Identity::None) {
+                            flow.chosen = Some(Identity::Computer);
+                        }
                         flow.library = Some(made.library);
                         flow.profile = Some(made.profile);
                         flow.connect(cx);
@@ -436,11 +461,8 @@ impl Flow {
                         if let Some(profile) = profile {
                             flow.profile = Some(*profile);
                         }
-                        if message == GIT_MISSING {
-                            flow.git.open = true;
-                        }
                         flow.stalled = Some(stalled);
-                        flow.error = Some(message);
+                        flow.error = Some(message.into());
                     }
                 }
                 cx.notify();
@@ -450,7 +472,38 @@ impl Flow {
         cx.notify();
     }
 
-    /// Verify the started profile, hand it to the workspace, then go on to
+    /// Forget the saved request `key`, which can't be read. Nothing is sent;
+    /// Continue then makes a new request.
+    fn forget_saved(&mut self, key: String, cx: &mut Context<Self>) {
+        let (client, directory) = (self.client.clone(), self.directory.clone());
+        self.busy = true;
+        self.error = None;
+        let ticket = self.ticket.begin();
+        let work = cx
+            .background_executor()
+            .spawn(async move { forget_unreadable(&client, directory.as_deref(), &key) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |flow, cx| {
+                if !flow.ticket.accepts(&ticket) {
+                    return;
+                }
+                flow.busy = false;
+                match result {
+                    Ok(()) => {
+                        flow.stalled = None;
+                        cx.emit(Event::Forgotten);
+                    }
+                    Err(message) => flow.error = Some(message.into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Verify the new profile, hand it to the workspace, then go on to
     /// its guide.
     fn connect(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.profile_id().map(str::to_owned) else {
@@ -470,6 +523,8 @@ impl Flow {
         let work = cx.background_executor().spawn(async move { attempt.run() });
         cx.spawn(async move |this, cx| {
             let completion = work.await;
+            // The service's own sentence on why it does not serve the profile.
+            let reason = completion.reason().map(SharedString::from);
             let _ = this.update(cx, |flow, cx| {
                 let Some(result) = flow.selection.accept(completion) else {
                     return;
@@ -478,7 +533,14 @@ impl Flow {
                 match result {
                     Ok(selected) => {
                         let connection = selected.connection().clone();
-                        if let Identity::Typed(name, email) = identity {
+                        let chosen = match identity {
+                            Identity::Typed(name, email) => Some((name, email)),
+                            // The service copies nothing, so a profile with its
+                            // own Git settings is given this computer's.
+                            Identity::Computer => flow.git.computer.clone(),
+                            Identity::None => None,
+                        };
+                        if let Some((name, email)) = chosen {
                             set_identity(connection.clone(), name, email, cx);
                         }
                         flow.connection = Some(connection);
@@ -488,7 +550,7 @@ impl Flow {
                     }
                     Err(error) => {
                         flow.stalled = Some(Stalled::NotStarted);
-                        flow.error = Some(crate::desktop::profile_picker::message(&error));
+                        flow.error = Some(failure_line(reason, &error));
                     }
                 }
                 cx.notify();
@@ -525,7 +587,7 @@ impl Flow {
             "Skip for now"
         };
         let form = cx.new(|cx| {
-            let mut form = choices::Form::new(client, library, profile, skip, None, window, cx);
+            let mut form = choices::Form::new(client, library, profile, skip, window, cx);
             form.as_guide(first, connection, window, cx);
             form
         });
@@ -601,18 +663,18 @@ impl Flow {
                     "New profile"
                 }
                 .into(),
-                line: "A profile keeps its own sign-ins, agents and settings, apart from your other work.".into(),
+                line: "A profile keeps its own agents and settings, apart from your other work.".into(),
                 body: self.name_body(window, cx).into_any_element(),
             },
             Screen::Guide => Parts {
                 key: "guide",
                 title: if self.first {
-                    "Start your guide"
+                    "Start your orchestrator"
                 } else {
-                    "Start its guide"
+                    "Start its orchestrator"
                 }
                 .into(),
-                line: "Your guide learns what you\u{2019}re working on and proposes the agents for it. You approve each one.".into(),
+                line: "Your orchestrator learns what you\u{2019}re working on and proposes the agents for it. You approve each one.".into(),
                 body: match (&self.setup, &self.form) {
                     (Some((setup, _)), _) => div()
                         .w_full()
@@ -642,15 +704,18 @@ impl Flow {
                 "Setting up {}…",
                 if typed.is_empty() { "profile" } else { &typed }
             ),
-            (false, Some(Stalled::Unconfirmed(_) | Stalled::Lookup(_))) => "Check again".to_owned(),
+            // It sends the create again, which may make the profile.
+            (false, Some(Stalled::Unconfirmed(_))) => "Try the same request again".to_owned(),
+            // It reads the profile made before again.
+            (false, Some(Stalled::Lookup(_))) => "Check again".to_owned(),
+            (false, Some(Stalled::Unreadable(_))) => "Forget it".to_owned(),
             (false, Some(Stalled::NotStarted | Stalled::Failed)) => "Try again".to_owned(),
+            (false, Some(Stalled::NeedsPro)) => "Sign up for Pro".to_owned(),
             (false, None) => "Continue".to_owned(),
         };
         let name_field = ui::setup_field(self.name.read(cx).focus.is_focused(window))
             .child(ui::profile_mark(
-                "new",
                 if typed.is_empty() { "?" } else { &typed },
-                true,
                 t.size.profile_mark,
             ))
             .child(
@@ -806,19 +871,21 @@ impl Flow {
                     ui::setup_button(
                         "profile-flow-continue",
                         label,
-                        !typed.is_empty() && self.git.computer.is_some(),
+                        // Forgetting a request that can't be read needs no name.
+                        matches!(self.stalled, Some(Stalled::Unreadable(_)))
+                            || (!typed.is_empty() && self.git.computer.is_some()),
                         self.busy,
                     )
                     .on_click(cx.listener(|flow, _, _, cx| flow.create(cx))),
                 ),
             )
-            .children(self.error.map(|error| {
+            .children(self.error.clone().map(|error| {
                 div()
                     .pt(px(t.space.s10))
                     .flex()
                     .justify_center()
                     .text_center()
-                    .child(meta(error.into(), c.attention_text))
+                    .child(meta(error, c.attention_text))
             }))
             .when(!self.first, |el| {
                 el.child(
@@ -955,9 +1022,11 @@ fn computer_identity() -> (String, String) {
 
 /// Set a Git name and email typed for a new profile inside it: a shell in
 /// the profile, with its own home, runs `git config --global` and exits.
-/// Agent Backbone can copy only this computer's own identity into a profile,
-/// so this is how a different one is set. Best effort: a failure is logged,
-/// and the profile still works.
+/// Agent Backbone copies none into a profile, so this is how one is set,
+/// this computer's own or one typed here. A shell whose `GIT_CONFIG_GLOBAL`
+/// is not in the profile's own folder shares this computer's settings, which
+/// are left alone. Best effort: a failure is logged, and the
+/// profile still works.
 fn set_identity(connection: Connection, name: String, email: String, cx: &mut Context<Flow>) {
     cx.background_executor()
         .spawn(async move {
@@ -973,9 +1042,15 @@ fn typed_identity(connection: &Connection, name: &str, email: &str) -> Result<()
     // The profile's shell may be fish, tcsh or nushell, which quote differently,
     // so it is typed only `exec /bin/sh <file>`, read alike by all of them. The
     // script removes its file, and the session ends when it finishes.
-    let script = identity_script(name, email);
+    // The profile's own folder holds its tmux socket.
+    let folder = connection
+        .tmux_socket()
+        .parent()
+        .and_then(std::path::Path::to_str)
+        .ok_or("the profile's folder is not known")?;
+    let script = identity_script(name, email, folder);
     let session = connection
-        .ensure_shell("git-identity", None)
+        .ensure_shell(&identity_shell_id(), None)
         .map_err(|error| format!("{error:?}"))?;
     let mut file = tempfile::Builder::new()
         .prefix("agent-interface-identity-")
@@ -1020,9 +1095,21 @@ fn typed_identity(connection: &Connection, name: &str, email: &str) -> Result<()
     Ok(())
 }
 
+/// A new shell's ID for the identity step: 12 lowercase hexadecimal
+/// digits, as the Rust service requires and pane shells already use.
+fn identity_shell_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..12].to_owned()
+}
+
 /// A `/bin/sh` script, run with its own path as `$0`, that sets the identity.
-fn identity_script(name: &str, email: &str) -> String {
+/// Given the profile's `folder`, it does so only where `GIT_CONFIG_GLOBAL`
+/// is a file inside it.
+fn identity_script(name: &str, email: &str, folder: &str) -> String {
     let mut script = String::from("rm -f -- \"$0\"\n");
+    script.push_str(&format!(
+        "case \"$GIT_CONFIG_GLOBAL\" in */../*) exit 0 ;; {}/*) ;; *) exit 0 ;; esac\n",
+        quote(folder)
+    ));
     for (key, value) in [("user.name", name), ("user.email", email)] {
         if !value.is_empty() {
             script.push_str(&format!("git config --global {key} {}\n", quote(value)));
@@ -1038,7 +1125,7 @@ fn quote(value: &str) -> String {
 
 type Failure = (Stalled, Option<Box<Profile>>, &'static str);
 
-/// Create (or confirm) the profile, then start it. Runs off the main thread.
+/// Create (or confirm) the profile. Runs off the main thread.
 fn make(
     client: Client,
     directory: Option<PathBuf>,
@@ -1049,7 +1136,7 @@ fn make(
 ) -> Result<Made, Failure> {
     let alive = || live.load(Ordering::Acquire);
     let storage = "Private storage for profile requests is unavailable.";
-    // A profile already made stays the one to start, whatever storage says.
+    // A profile already made stays the one to use, whatever storage says.
     let unavailable = |made: &Option<Profile>| match made {
         Some(profile) => (
             Stalled::NotStarted,
@@ -1063,32 +1150,38 @@ fn make(
     let controller = journal::Journal::open(&library.join("profile-operations"))
         .map(|journal| Controller::new(journal, &client))
         .map_err(|_| unavailable(&made))?;
-    let profile =
-        match (made, resume) {
-            // Read it again: the start names its current lifecycle, which an
-            // earlier attempt may have changed.
-            (Some(profile), Some(Stalled::NotStarted)) => client
-                .show(&profile.item().profile_id, &alive)
-                .unwrap_or(profile),
-            (_, resume) => {
-                let receipt = match (prepared, resume) {
-                    (Some(prepared), _) => {
-                        let key = Controller::key(prepared.request_id());
-                        let result = controller
-                            .enqueue(prepared)
-                            .and_then(|_| controller.submit(&key, &alive));
-                        result.map_err(|_| unconfirmed(key))?
-                    }
-                    (None, Some(Stalled::Unconfirmed(key))) => recover(&controller, &key, &alive)?,
-                    _ => return Err((Stalled::Failed, None, "Give the profile a name.")),
-                };
-                match (receipt.status, receipt.identity) {
-                    (Status::Succeeded, Some(identity)) => {
-                        client.show(&identity.profile_id, &alive).map_err(|_| {
+    let mut copies_git_identity = prepared.as_ref().is_some_and(Prepared::copies_git_identity);
+    let profile = match (made, resume) {
+        // Read it again: an earlier attempt may have changed it.
+        (Some(profile), Some(Stalled::NotStarted)) => client
+            .show(&profile.item().profile_id, &alive)
+            .unwrap_or(profile),
+        (_, resume) => {
+            let receipt = match (prepared, resume) {
+                (Some(prepared), _) => {
+                    let key = Controller::key(prepared.request_id());
+                    let result = controller
+                        .enqueue(prepared)
+                        .and_then(|_| controller.submit(&key, &alive));
+                    result.map_err(|_| unconfirmed(key))?
+                }
+                (None, Some(Stalled::Unconfirmed(key))) => {
+                    copies_git_identity = controller
+                        .read(&key)
+                        .is_ok_and(|saved| saved.copies_git_identity);
+                    recover(&controller, &key, &alive)?
+                }
+                _ => return Err((Stalled::Failed, None, "Give the profile a name.")),
+            };
+            match (receipt.status, receipt.identity) {
+                (Status::Succeeded, Some(identity)) => {
+                    client.show(&identity.profile_id, &alive).map_err(|_| {
                         // Made, then removed: only the list can say so, and
                         // then a new request is safe.
                         let gone = client.list(&alive).is_ok_and(|items| {
-                            items.iter().all(|item| item.profile_id != identity.profile_id)
+                            items
+                                .iter()
+                                .all(|item| item.profile_id != identity.profile_id)
                         });
                         if gone {
                             (
@@ -1100,48 +1193,40 @@ fn make(
                             unconfirmed(Controller::key(&receipt.request_id))
                         }
                     })?
-                    }
-                    (Status::Pending, _) | (Status::Succeeded, None) => {
-                        return Err(unconfirmed(Controller::key(&receipt.request_id)));
-                    }
-                    (Status::Failed, _) => {
-                        return Err((
-                            Stalled::Failed,
-                            None,
-                            if receipt.error_code.as_deref() == Some("git_identity_unavailable") {
-                                GIT_MISSING
-                            } else {
-                                "The profile could not be made. Try again."
-                            },
-                        ));
-                    }
+                }
+                (Status::Succeeded, None) => {
+                    return Err(unconfirmed(Controller::key(&receipt.request_id)));
+                }
+                (Status::Failed, _) if receipt.error_code.as_deref() == Some("pro_required") => {
+                    return Err((
+                        Stalled::NeedsPro,
+                        None,
+                        "Another profile needs Pro. Sign up in Settings › Pro, then come back \
+                             and continue.",
+                    ));
+                }
+                (Status::Failed, _) => {
+                    return Err((
+                        Stalled::Failed,
+                        None,
+                        "The profile could not be made. Try again.",
+                    ));
                 }
             }
-        };
-    let not_started = |profile: &Profile| {
-        (
-            Stalled::NotStarted,
-            Some(Box::new(profile.clone())),
-            "The profile was made but didn't start. Try again.",
-        )
+        }
     };
-    let request = uuid::Uuid::new_v4().simple().to_string();
-    let start = Prepared::start(&request, &profile).map_err(|_| not_started(&profile))?;
-    let key = Controller::key(start.request_id());
-    let receipt = controller
-        .enqueue(start)
-        .and_then(|_| controller.submit(&key, &alive))
-        .map_err(|_| not_started(&profile))?;
-    if receipt.status != Status::Succeeded {
-        return Err(not_started(&profile));
-    }
-    Ok(Made { library, profile })
+    // The service serves a profile from the moment it makes it.
+    Ok(Made {
+        library,
+        profile,
+        copies_git_identity,
+    })
 }
 
 /// The receipt of a create request sent before, reading what is saved first:
 /// after a restart it may never have been sent, or may already have finished.
-/// A lookup that fails resends the identical request under its original ID,
-/// which the provider treats as the same request, never a second profile.
+/// Asking again resends the identical request under its original ID, which
+/// the service treats as the same request, never a second profile.
 fn recover(
     controller: &Controller,
     key: &str,
@@ -1153,23 +1238,54 @@ fn recover(
             None,
             "The profile could not be made. Try again.",
         )),
+        Err(
+            controller::Error::Invalid
+            | controller::Error::Storage(journal::Error::Invalid | journal::Error::TooLarge),
+        ) => Err((
+            Stalled::Unreadable(key.to_owned()),
+            None,
+            "The saved request for this profile can't be read. Forget it to make the profile again.",
+        )),
         Ok(snapshot) => match (snapshot.terminal, snapshot.phase) {
             (Some(receipt), _) => Ok(receipt),
             (None, Phase::Prepared) => controller.submit(key, alive),
-            (None, Phase::Submitted) => controller
-                .refresh(key, alive)
-                .or_else(|_| controller.retry(key, alive)),
+            // Asking again resends the same request once; the service
+            // answers it with its first result.
+            (None, Phase::Submitted) => controller.retry(key, alive),
         }
         .map_err(|_| unconfirmed(key.to_owned())),
         Err(_) => Err(unconfirmed(key.to_owned())),
     }
 }
 
+/// Forget the unreadable saved create request `key` without running any
+/// command. Runs off the main thread.
+fn forget_unreadable(
+    client: &Client,
+    directory: Option<&std::path::Path>,
+    key: &str,
+) -> Result<(), &'static str> {
+    let storage = "Private storage for profile requests is unavailable.";
+    let library =
+        crate::library::location::create_library_directory(directory).map_err(|_| storage)?;
+    let journal =
+        journal::Journal::open(&library.join("profile-operations")).map_err(|_| storage)?;
+    Controller::new(journal, client)
+        .forget_unreadable(key)
+        .map_err(|_| "The saved request could not be forgotten. Try again.")
+}
+
+/// Why the new profile could not be reached: the service's own sentence
+/// when it gave one, as given.
+fn failure_line(reason: Option<SharedString>, error: &crate::profiles::Error) -> SharedString {
+    reason.unwrap_or_else(|| crate::desktop::profile_picker::message(error))
+}
+
 fn unconfirmed(key: String) -> Failure {
     (
         Stalled::Unconfirmed(key),
         None,
-        "It isn't confirmed yet whether the profile was made. Check again.",
+        "It isn't confirmed yet whether the profile was made. Try the same request again.",
     )
 }
 
@@ -1193,69 +1309,245 @@ impl Render for Flow {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_request_marked_sent_but_never_received_is_resent_unchanged() {
+    /// A stand-in for the service's `profiles create` in `root`: it counts
+    /// each call and prints `reply`, and its outcome is unknown until there is
+    /// one.
+    fn provider(root: &std::path::Path) -> Client {
         use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let provider = root.join("provider");
-        // The provider has no record of the request: every lookup fails.
+        // Executing a file that any process holds open for writing fails on Linux
+        // with ETXTBSY, and a child another test thread forks while this one writes
+        // inherits the descriptor. So `cp` writes the executed file, in its own
+        // process, and this process never opens it for writing.
+        let source = root.join("provider.sh");
         std::fs::write(
-            &provider,
-            "#!/bin/sh\nd=$(dirname \"$0\")\nprintf '%s\\n' \"$2\" >> \"$d/calls\"\n[ \"$2\" = operation ] && exit 1\n/bin/cat \"$d/reply\"\n",
+            &source,
+            "#!/bin/sh\nd=$(dirname \"$0\")\nprintf '%s\\n' \"$2\" >> \"$d/calls\"\nprintf '%s\\n' \"$*\" >> \"$d/arguments\"\n[ -f \"$d/reply\" ] || exit 4\n/bin/cat \"$d/reply\"\n",
         )
         .unwrap();
+        let provider = root.join("provider");
+        let copied = std::process::Command::new("/bin/cp")
+            .arg(&source)
+            .arg(&provider)
+            .status()
+            .unwrap();
+        assert!(copied.success());
         std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let client = Client::new(provider, "/usr/bin:/bin".into()).unwrap();
+        Client::new(provider, "/usr/bin:/bin".into()).unwrap()
+    }
+    fn made(root: &std::path::Path) {
+        std::fs::write(
+            root.join("reply"),
+            serde_json::json!({
+                "state": "serving", "protocol_version": 2, "profile_id": "0a1b2c3d4e5f",
+                "display_name": "Example", "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+                "machine": {"id": "5f2c9e0d1b7a4e38"}, "socket": "/run/profile/api.sock",
+                "tmux_socket": "/run/profile/tmux.sock", "credential_reference": {"type": "socket"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn settings_reopens_an_unconfirmed_create_and_only_resends_on_request() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let client = provider(&root);
+        let controller = Controller::new(
+            journal::Journal::open(&root.join("profile-operations")).unwrap(),
+            &client,
+        );
+        let prepared = Prepared::create("request-a", "Example").unwrap();
+        let key = controller.enqueue(prepared).unwrap().key;
+        // No answer yet: the send is recorded, but nothing came back.
+        assert!(controller.submit(&key, &|| true).is_err());
+        drop(controller);
+        let live = std::sync::atomic::AtomicBool::new(true);
+        let other = tempfile::tempdir().unwrap();
+        let other = other.path().canonicalize().unwrap();
+        let other_library = super::super::open_management(None, Some(other), None, &live).unwrap();
+        assert!(other_library.controller.unwrap().ids().unwrap().is_empty());
+        let reopened =
+            super::super::open_management(None, Some(root.clone()), None, &live).unwrap();
+        let controller = reopened.controller.unwrap();
+        let super::super::Page::History { rows, .. } = reopened.page.unwrap() else {
+            panic!("Settings did not reopen the saved requests");
+        };
+        assert_eq!(rows.len(), 1);
+        let snapshot = rows[0].1.as_ref().unwrap();
+        assert_eq!(snapshot.key, key);
+        assert_eq!(snapshot.display_name.as_deref(), Some("Example"));
+        assert_eq!(super::super::status(snapshot), "Outcome not yet confirmed");
+        let visible_from_profile = |id| {
+            let super::super::Page::History { ids, .. } =
+                super::super::history(&controller, Some(id), None, 0, &live).unwrap()
+            else {
+                panic!("expected saved requests")
+            };
+            ids.contains(&key)
+        };
+        assert!(visible_from_profile("0a1b2c3d4e5f"));
+        let (record, error) =
+            super::super::Command::Read.run(&controller, &key, None, &|| true, || {
+                panic!("reading history resolved a provider")
+            });
+        assert!(error.is_none());
+        assert_eq!(record.unwrap().request_id, "request-a");
+        assert_eq!(
+            std::fs::read_to_string(root.join("calls")).unwrap(),
+            "create\n"
+        );
+        made(&root);
+        let (saved, error) =
+            super::super::Command::Retry.run(&controller, &key, None, &|| true, || Some(client));
+        assert!(error.is_none());
+        assert_eq!(saved.unwrap().terminal.unwrap().status, Status::Succeeded);
+        let calls = std::fs::read_to_string(root.join("calls")).unwrap();
+        assert_eq!(calls, "create\ncreate\n");
+        let arguments = std::fs::read_to_string(root.join("arguments")).unwrap();
+        let lines: Vec<_> = arguments.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("--request-id request-a "));
+        assert_eq!(lines[0], lines[1]);
+        assert!(visible_from_profile("0a1b2c3d4e5f"));
+        assert!(!visible_from_profile("000000000001"));
+        let super::super::Page::History { ids, rows, .. } = super::super::history(
+            &controller,
+            Some("000000000001"),
+            Some(vec![key.clone()]),
+            0,
+            &live,
+        )
+        .unwrap() else {
+            panic!("expected saved requests");
+        };
+        assert!(ids.is_empty() && rows.is_empty());
+        let mut previous = vec![key.clone()];
+        for n in 1..18 {
+            let draft = Prepared::create(&format!("page-request-{n}"), "Example").unwrap();
+            previous.push(controller.enqueue(draft).unwrap().key);
+        }
+        let unseen = previous[16..].to_vec();
+        let super::super::Page::History { rows, .. } =
+            super::super::history(&controller, Some("000000000001"), Some(previous), 16, &live)
+                .unwrap()
+        else {
+            panic!("expected second page");
+        };
+        assert_eq!(
+            rows.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
+            unseen
+        );
+        let (record, _) = super::super::Command::Read.run(
+            &controller,
+            &key,
+            Some("000000000001"),
+            &|| true,
+            || None,
+        );
+        assert!(matches!(
+            record,
+            Err(crate::profiles::controller::Error::Missing)
+        ));
+    }
+
+    #[test]
+    fn leaving_settings_during_provider_resolution_keeps_the_request_prepared() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let client = provider(&root);
+        let journal = root.join("profile-operations");
+        let writer = Controller::new(journal::Journal::open(&journal).unwrap(), &client);
+        let key = writer
+            .enqueue(Prepared::create("before-resolve", "Example").unwrap())
+            .unwrap()
+            .key;
+        let reader = Controller::for_history(journal::Journal::open(&journal).unwrap(), None);
+        let mut ticket = super::super::Ticket::default();
+        let live = ticket.begin();
+        let (record, error) = super::super::Command::Submit.run(
+            &reader,
+            &key,
+            None,
+            &|| live.load(std::sync::atomic::Ordering::Acquire),
+            || {
+                ticket.cancel();
+                Some(client)
+            },
+        );
+        assert!(error.is_some());
+        assert_eq!(
+            record.unwrap().phase,
+            crate::profiles::controller::Phase::Prepared
+        );
+        assert!(!root.join("calls").exists());
+    }
+
+    #[test]
+    fn an_unanswered_request_is_asked_again_once_and_stays_unconfirmed() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let client = provider(&root);
         let controller = Controller::new(
             journal::Journal::open(&root.join("journal")).unwrap(),
             &client,
         );
-        let prepared = Prepared::create("request-a", "Example", BASELINE).unwrap();
+        let prepared = Prepared::create("request-a", "Example").unwrap();
         let key = controller.enqueue(prepared).unwrap().key;
-        // No reply yet: the send is recorded, but no receipt came back.
         assert!(controller.submit(&key, &|| true).is_err());
-        std::fs::write(
-            root.join("reply"),
-            serde_json::json!({
-                "schema_version": 1, "request_id": "request-a", "action": "create",
-                "profile_id": "profile-a", "installation_id": "installation-a",
-                "lifecycle_id": "lifecycle-a", "status": "succeeded", "error": null
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let Ok(receipt) = recover(&controller, &key, &|| true) else {
-            panic!("the request was not resent");
+        // Still no answer: one more send, and the outcome stays unknown.
+        let Err((Stalled::Unconfirmed(stalled), None, _)) = recover(&controller, &key, &|| true)
+        else {
+            panic!("an unanswered request was not left unconfirmed");
         };
-        assert_eq!(receipt.status, Status::Succeeded);
+        assert_eq!(stalled, key);
         let calls = std::fs::read_to_string(root.join("calls")).unwrap();
-        assert_eq!(calls, "apply\noperation\napply\n");
+        assert_eq!(calls, "create\ncreate\n");
+    }
+
+    #[test]
+    fn a_profile_that_cant_be_reached_shows_the_services_reason() {
+        use agent_interface_roster::profiles::Error as ProfileError;
+        let error = crate::profiles::Error::Profile(ProfileError::NotReady);
+        assert_eq!(
+            failure_line(Some("Its folder can't be read.".into()), &error),
+            "Its folder can't be read."
+        );
+        assert_eq!(
+            failure_line(None, &error),
+            crate::desktop::profile_picker::message(&error)
+        );
+    }
+
+    #[test]
+    fn a_saved_request_that_cant_be_read_is_forgotten_never_sent() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let client = provider(&root);
+        made(&root);
+        let journal = root.join("profile-operations");
+        let key = Controller::key("request-a");
+        crate::profiles::controller::tests::save_unreadable(&journal, &key);
+        let controller = Controller::new(journal::Journal::open(&journal).unwrap(), &client);
+        let Err((Stalled::Unreadable(stalled), None, _)) = recover(&controller, &key, &|| true)
+        else {
+            panic!("an unreadable request was not offered to be forgotten");
+        };
+        assert_eq!(stalled, key);
+        forget_unreadable(&client, Some(&root), &key).unwrap();
+        assert!(matches!(
+            controller.read(&key),
+            Err(controller::Error::Missing)
+        ));
+        assert!(!root.join("calls").exists());
     }
 
     #[test]
     fn a_saved_create_request_is_looked_up_never_made_again() {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let root = root.path().canonicalize().unwrap();
-        let provider = root.join("provider");
-        std::fs::write(
-            &provider,
-            "#!/bin/sh\nprintf '%s\\n' \"$2\" >> \"$(dirname \"$0\")/calls\"\n/bin/cat \"$(dirname \"$0\")/reply\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o700)).unwrap();
-        std::fs::write(
-            root.join("reply"),
-            serde_json::json!({
-                "schema_version": 1, "request_id": "request-a", "action": "create",
-                "profile_id": "profile-a", "installation_id": "installation-a",
-                "lifecycle_id": "lifecycle-a", "status": "succeeded", "error": null
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let client = Client::new(provider, "/usr/bin:/bin".into()).unwrap();
+        let client = provider(&root);
+        made(&root);
         let controller = Controller::new(
             journal::Journal::open(&root.join("journal")).unwrap(),
             &client,
@@ -1268,16 +1560,16 @@ mod tests {
             Err((Stalled::Failed, None, _))
         ));
         // Written, but closed before it was sent: send that same request.
-        let prepared = Prepared::create("request-a", "Example", BASELINE).unwrap();
+        let prepared = Prepared::create("request-a", "Example").unwrap();
         let key = controller.enqueue(prepared).unwrap().key;
         let Ok(receipt) = recover(&controller, &key, &|| true) else {
             panic!("the saved request was not sent");
         };
         assert_eq!(receipt.status, Status::Succeeded);
-        assert_eq!(calls(), "apply\n");
+        assert_eq!(calls(), "create\n");
         // Already finished: its saved receipt, with no command at all.
         assert!(recover(&controller, &key, &|| true).is_ok_and(|saved| saved == receipt));
-        assert_eq!(calls(), "apply\n");
+        assert_eq!(calls(), "create\n");
     }
 
     #[test]
@@ -1293,7 +1585,8 @@ mod tests {
         // Never the developer's own global configuration.
         let config = home.path().join("gitconfig");
         let (name, email) = (r"Sam O'Brien \ ops!", "ops!dev@example.com");
-        std::fs::write(&path, identity_script(name, email)).unwrap();
+        let folder = home.path().to_str().unwrap();
+        std::fs::write(&path, identity_script(name, email, folder)).unwrap();
         let isolated = |command: &mut std::process::Command| {
             command
                 .env("HOME", home.path())
@@ -1316,5 +1609,49 @@ mod tests {
         };
         assert_eq!(read("user.name"), format!("{name}\n"));
         assert_eq!(read("user.email"), format!("{email}\n"));
+    }
+
+    #[test]
+    fn the_identity_shell_has_an_id_the_rust_service_takes() {
+        let id = identity_shell_id();
+        assert_eq!(id.len(), 12);
+        assert!(
+            id.bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        );
+        assert_ne!(id, identity_shell_id());
+    }
+
+    #[test]
+    fn a_served_profile_writes_only_its_own_git_settings() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("profile o'k");
+        std::fs::create_dir(&folder).unwrap();
+        let own = home.path().join("computer.gitconfig");
+        let profile = folder.join("gitconfig");
+        // None, this computer's own file set by its shell, the same reached
+        // through the profile's folder, then the profile's own.
+        let through = folder.join("../computer.gitconfig");
+        for config in [None, Some(&own), Some(&through), Some(&profile)] {
+            let path = home.path().join("identity");
+            let script = identity_script("Sam", "sam@example.com", folder.to_str().unwrap());
+            std::fs::write(&path, script).unwrap();
+            let mut command = std::process::Command::new("/bin/sh");
+            command
+                .arg(&path)
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env_remove("GIT_CONFIG_GLOBAL");
+            if let Some(config) = config {
+                command.env("GIT_CONFIG_GLOBAL", config);
+            }
+            assert!(command.status().unwrap().success());
+            assert!(!path.exists());
+        }
+        assert!(!home.path().join(".gitconfig").exists());
+        assert!(!own.exists());
+        let written = std::fs::read_to_string(&profile).unwrap();
+        assert!(written.contains("sam@example.com"));
     }
 }

@@ -1,4 +1,4 @@
-//! In-memory equivalents of the Python workspace model operations. These do
+//! In-memory workspace model operations. These do
 //! not persist records or start/stop processes. Rename operations normalize
 //! proposed names; creation methods expect caller-validated values.
 
@@ -61,8 +61,8 @@ impl NameEdit {
 
     /// Apply to the same selected identity only if its original name still matches.
     /// The caller first refreshes shared data and cancels on a reconciliation
-    /// conflict. Empty input is reported before checking the target, matching the
-    /// Python editor. This does not refresh, persist or change terminal processes.
+    /// conflict. Empty input is reported before checking the target. This does
+    /// not refresh, persist or change terminal processes.
     #[must_use = "empty names keep editing; changed targets cancel the editor"]
     pub fn apply(&self, layout: &mut Layout, input: &str) -> RenameOutcome {
         let Some(name) = rename_value(input) else {
@@ -93,7 +93,7 @@ impl NameEdit {
 }
 
 fn rename_value(value: &str) -> Option<String> {
-    // Python str.strip additionally treats these four separators as whitespace.
+    // The four information separators also count as surrounding whitespace.
     let name: String = value
         .trim_matches(|ch: char| ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch))
         .chars()
@@ -278,6 +278,13 @@ impl Layout {
                     .iter()
                     .any(|pane| pane.id == pane_id && pane.empty && pane.attachment.is_none())
         });
+        if view.kind == crate::ViewKind::Connections
+            && self
+                .workspace()
+                .is_some_and(|space| space.connections_panes().next().is_some())
+        {
+            return false;
+        }
         if !empty || !view.is_valid() || !self.choose_pane(pane_id) {
             return false;
         }
@@ -312,7 +319,7 @@ impl Layout {
 
     /// Rename the selected workspace, even when it has no tabs. Trim surrounding
     /// whitespace, remove non-printing characters and keep at most 80 Unicode
-    /// scalar values, as in the Python name form. An empty result does nothing.
+    /// scalar values. An empty result does nothing.
     /// This changes only the name; persistence validation remains the caller's job.
     pub fn rename_workspace(&mut self, value: &str) -> bool {
         let (Some(name), Some(space)) = (rename_value(value), self.workspace_mut()) else {
@@ -461,6 +468,26 @@ impl Layout {
         true
     }
 
+    /// Move a workspace to just before or after another, by id. The
+    /// selection stays where it is. Missing ids, a workspace dropped on itself
+    /// and a move that leaves the order as it was do nothing.
+    pub fn move_workspace(&mut self, source: &str, destination: &str, after: bool) -> bool {
+        if source == destination || !self.workspaces.iter().any(|space| space.id == destination) {
+            return false;
+        }
+        let Some(from) = self.workspaces.iter().position(|space| space.id == source) else {
+            return false;
+        };
+        let space = self.workspaces.remove(from);
+        let to = self
+            .workspaces
+            .iter()
+            .position(|space| space.id == destination)
+            .map_or(from, |index| index + usize::from(after));
+        self.workspaces.insert(to, space);
+        to != from
+    }
+
     /// Move the selected tab to another workspace and select it there. Retain
     /// its complete tree and focus; the source selects its first remaining tab.
     /// Missing/current destinations, different profile bindings and empty sources do nothing.
@@ -469,17 +496,20 @@ impl Layout {
         let Some(source) = self.workspace() else {
             return false;
         };
+        let Some(target) = self.workspaces.iter().find(|space| space.id == destination) else {
+            return false;
+        };
+        let Some(tab) = self.tab() else {
+            return false;
+        };
         if source.id == destination
-            || !self
-                .workspaces
-                .iter()
-                .any(|space| space.id == destination && space.profile_id == source.profile_id)
+            || source.profile_id != target.profile_id
+            || (tab.connections_panes().next().is_some()
+                && target.connections_panes().next().is_some())
         {
             return false;
         }
-        let Some(tab) = self.tab().cloned() else {
-            return false;
-        };
+        let tab = tab.clone();
         self.close_tab();
         self.selected = destination.to_owned();
         let space = self.workspace_mut().expect("destination exists");
@@ -708,6 +738,58 @@ impl Layout {
         true
     }
 
+    /// Move a pane of the selected tab into another tab of the same
+    /// workspace, at the right of that tab, and select that tab. The pane's
+    /// identity and contents survive, and focus follows it. The tab it leaves
+    /// keeps at least one pane; anything else changes nothing.
+    pub fn transfer_pane(&mut self, source: &str, tab: &str) -> bool {
+        let Some(space) = self.workspace_mut() else {
+            return false;
+        };
+        let selected = space.selected.clone();
+        if selected == tab || !space.tabs.iter().any(|other| other.id == tab) {
+            return false;
+        }
+        let Some(from) = space.tabs.iter_mut().find(|other| other.id == selected) else {
+            return false;
+        };
+        let Some(leaf) = from
+            .tree
+            .leaves()
+            .into_iter()
+            .find(|leaf| leaf.id == source)
+            .cloned()
+        else {
+            return false;
+        };
+        let Some(rest) = remove_leaf(from.tree.clone(), source) else {
+            return false;
+        };
+        if from.focus == source {
+            from.focus = rest
+                .leaves()
+                .first()
+                .map(|leaf| leaf.id.clone())
+                .unwrap_or_default();
+        }
+        from.tree = rest;
+        from.expanded = false;
+        let Some(into) = space.tabs.iter_mut().find(|other| other.id == tab) else {
+            return false;
+        };
+        into.tree = Node::Split {
+            id: identity(),
+            direction: Direction::Right,
+            ratio: 0.5,
+            first: Box::new(into.tree.clone()),
+            second: Box::new(Node::Leaf(leaf)),
+        };
+        into.focus = source.into();
+        into.expanded = false;
+        space.selected = tab.into();
+        true
+    }
+
     /// Change only the focused leaf's attachment reference and end its chooser
     /// state. Names, cwd and the ordinary shell identity remain unchanged.
     /// The caller validates the session/socket reference before saving.
@@ -813,6 +895,14 @@ fn find_leaf<'a>(node: &'a mut Node, id: &str) -> Option<&'a mut Node> {
     }
 }
 
+impl Node {
+    /// This tree without the leaf `target`: its sibling takes the place of
+    /// their split. `None` when the tree was only that leaf.
+    pub fn without_leaf(self, target: &str) -> Option<Node> {
+        remove_leaf(self, target)
+    }
+}
+
 fn remove_leaf(node: Node, target: &str) -> Option<Node> {
     match node {
         Node::Leaf(ref leaf) if leaf.id == target => None,
@@ -845,6 +935,7 @@ mod tests {
     #[test]
     fn a_group_tab_puts_the_lead_left_and_tiles_the_others_in_equal_rows() {
         let attachment = |name: &str| Attachment {
+            remote_profile: None,
             session: name.into(),
             source_socket: Some("/fixture/source".into()),
         };
@@ -894,6 +985,7 @@ mod tests {
     #[test]
     fn a_finished_group_closes_only_tabs_still_showing_just_that_group() {
         let attachment = |name: &str| Attachment {
+            remote_profile: None,
             session: name.into(),
             source_socket: Some("/fixture/source".into()),
         };
@@ -931,6 +1023,7 @@ mod tests {
     fn moving_panes_preserves_contents_and_collapses_the_old_parent() {
         let mut model = Layout::initial("/tmp".into());
         model.attach(Some(Attachment {
+            remote_profile: None,
             session: "fixture".into(),
             source_socket: None,
         }));
@@ -994,6 +1087,47 @@ mod tests {
     }
 
     #[test]
+    fn a_pane_moves_to_another_tab_and_the_tab_it_leaves_keeps_one() {
+        let mut model = Layout::initial("/tmp".into());
+        let home = model.tab().unwrap().id.clone();
+        let stays = model.pane().unwrap().id.clone();
+        model.split(Direction::Right, "/tmp".into(), true);
+        let source = model.pane().unwrap().id.clone();
+        let moved = model.pane().unwrap().clone();
+        assert!(model.add_tab(None, "/tmp".into(), true));
+        let other = model.tab().unwrap().id.clone();
+        let resident = model.pane().unwrap().id.clone();
+        assert!(model.choose_tab(&home));
+        let original = model.clone();
+
+        assert!(!model.transfer_pane(&source, &home));
+        assert!(!model.transfer_pane(&source, "missing"));
+        assert!(!model.transfer_pane("missing", &other));
+        assert_eq!(model, original);
+
+        assert!(model.transfer_pane(&source, &other));
+        let tab = model.tab().unwrap();
+        assert_eq!((tab.id.as_str(), tab.focus.as_str()), (&*other, &*source));
+        let leaves = tab.tree.leaves();
+        assert_eq!(
+            leaves
+                .iter()
+                .map(|leaf| leaf.id.as_str())
+                .collect::<Vec<_>>(),
+            [resident.as_str(), source.as_str()]
+        );
+        assert_eq!(*leaves[1], moved);
+        assert!(model.choose_tab(&home));
+        let tab = model.tab().unwrap();
+        assert_eq!(tab.focus, stays);
+        assert!(matches!(&tab.tree, Node::Leaf(leaf) if leaf.id == stays));
+        // The last pane of a tab stays where it is.
+        let before = model.clone();
+        assert!(!model.transfer_pane(&stays, &other));
+        assert_eq!(model, before);
+    }
+
+    #[test]
     fn attachment_choices_keep_their_destination_and_refuse_changed_targets() {
         let mut model = Layout::initial("/tmp".into());
         let first = model.pane().unwrap().id.clone();
@@ -1002,6 +1136,7 @@ mod tests {
         model.split(Direction::Right, "/tmp".into(), false);
         let second = model.pane().unwrap().id.clone();
         let attachment = Attachment {
+            remote_profile: None,
             session: "work".into(),
             source_socket: Some("/tmp/source.sock".into()),
         };
@@ -1015,6 +1150,7 @@ mod tests {
 
         let target = model.attachment_target().unwrap();
         model.attach(Some(Attachment {
+            remote_profile: None,
             source_socket: Some("/tmp/peer.sock".into()),
             ..attachment
         }));
@@ -1034,6 +1170,7 @@ mod tests {
         assert_eq!(model.pane().unwrap().id, second);
 
         model.attach(Some(Attachment {
+            remote_profile: None,
             session: "other".into(),
             source_socket: None,
         }));
@@ -1052,6 +1189,7 @@ mod tests {
         assert!(model.show_view(&tab, &pane, View::of(ViewKind::Team)));
         let target = model.attachment_target().unwrap();
         let attachment = Attachment {
+            remote_profile: None,
             session: "work".into(),
             source_socket: None,
         };
@@ -1079,6 +1217,7 @@ mod tests {
         assert!(!model.fill_pane(&tab, &first, None));
         assert_eq!(model, before);
         let attachment = Attachment {
+            remote_profile: None,
             session: "work".into(),
             source_socket: Some("/tmp/source.sock".into()),
         };
@@ -1127,6 +1266,45 @@ mod tests {
         assert!(!model.show_view(&tab, &destination, usage));
         assert!(model.open_terminal());
         assert!(model.pane().unwrap().runs_terminal());
+    }
+
+    #[test]
+    fn a_workspace_moves_before_or_after_another_and_the_selection_stays() {
+        let mut model = Layout::initial("/tmp".into());
+        model.add_workspace("Second".into());
+        model.add_workspace("Third".into());
+        let ids: Vec<String> = model
+            .workspaces
+            .iter()
+            .map(|space| space.id.clone())
+            .collect();
+        let order = |model: &Layout| -> Vec<String> {
+            model
+                .workspaces
+                .iter()
+                .map(|space| space.id.clone())
+                .collect()
+        };
+        let selected = model.selected.clone();
+        assert!(model.move_workspace(&ids[0], &ids[2], true));
+        assert_eq!(
+            order(&model),
+            [ids[1].as_str(), ids[2].as_str(), ids[0].as_str()]
+        );
+        assert!(model.move_workspace(&ids[0], &ids[1], false));
+        assert_eq!(order(&model), ids);
+        assert!(model.move_workspace(&ids[2], &ids[1], false));
+        assert_eq!(
+            order(&model),
+            [ids[0].as_str(), ids[2].as_str(), ids[1].as_str()]
+        );
+        assert_eq!(model.selected, selected);
+        let before = model.clone();
+        assert!(!model.move_workspace(&ids[0], &ids[2], false));
+        assert!(!model.move_workspace(&ids[0], &ids[0], true));
+        assert!(!model.move_workspace("missing", &ids[0], false));
+        assert!(!model.move_workspace(&ids[0], "missing", true));
+        assert_eq!(model, before);
     }
 
     #[test]
@@ -1222,6 +1400,7 @@ mod tests {
     fn renaming_normalizes_names_and_preserves_terminal_identity() {
         let mut model = Layout::initial("/tmp".into());
         model.attach(Some(Attachment {
+            remote_profile: None,
             session: "worker".into(),
             source_socket: None,
         }));
@@ -1255,6 +1434,7 @@ mod tests {
         let original = model.pane().unwrap().clone();
         let tab_name = model.tab().unwrap().name.clone();
         let attached = Attachment {
+            remote_profile: None,
             session: "worker".into(),
             source_socket: Some("/tmp/source.sock".into()),
         };

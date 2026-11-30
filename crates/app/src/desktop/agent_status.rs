@@ -4,13 +4,15 @@
 use std::{
     cell::RefCell,
     collections::HashMap,
-    path::PathBuf,
     rc::{Rc, Weak},
 };
 
 use agent_interface_roster::{
     Snapshot,
-    profiles::{Connection, ConnectionKey, Identity},
+    profiles::{
+        Connection, ConnectionKey, Identity,
+        runs::{Run, Runs},
+    },
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, BorrowAppContext, Global, Task};
@@ -76,20 +78,49 @@ impl AgentState {
 pub(super) struct Status {
     pub state: AgentState,
     pub online: bool,
+    /// True when Backbone marked a non-offline state as `state_source: "stale"`.
+    pub stale: bool,
+    /// Sanitized evidence explaining why the state is stale (e.g. report age).
+    pub stale_reason: Option<String>,
     pub label: String,
     pub since: Option<f64>,
     pub reason: Option<String>,
+    /// What it waits on and how many runs it has, when the service says.
+    pub line: Option<String>,
+    /// Why its deliveries are held, when the service says they are.
+    pub held: Option<&'static str>,
+    /// Its own restart while it is under way.
+    pub restart: Option<agent_interface_roster::Restart>,
 }
 
 impl Status {
-    fn new(state: AgentState) -> Self {
+    pub fn new(state: AgentState) -> Self {
         Self {
             state,
             online: state.online(),
+            stale: false,
+            stale_reason: None,
             label: state.word().into(),
             since: None,
             reason: None,
+            line: None,
+            held: None,
+            restart: None,
         }
+    }
+
+    pub fn from_stale(state: AgentState, state_source: Option<&str>, evidence: &[String]) -> Self {
+        let mut status = Self::new(state);
+        if draws_evidence(state_source, state) {
+            status.stale = true;
+            status.stale_reason = stale_note(evidence);
+            status.label = if state == AgentState::Unknown {
+                "stale".into()
+            } else {
+                format!("{} · stale", status.label)
+            };
+        }
+        status
     }
 
     pub fn rank(&self) -> u8 {
@@ -102,12 +133,63 @@ impl Status {
     }
 }
 
+/// Choose the most informative single-line stale evidence entry, if any.
+pub(super) fn stale_note(evidence: &[String]) -> Option<String> {
+    let cleaned: Vec<String> = evidence
+        .iter()
+        .map(|entry| agent_interface_roster::profiles::setup::one_line(entry))
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    cleaned
+        .iter()
+        .find(|entry| {
+            let lower = entry.to_ascii_lowercase();
+            lower.contains("ago")
+                || lower.contains("stale")
+                || lower.contains("report")
+                || lower.contains("machine")
+        })
+        .or_else(|| cleaned.first())
+        .cloned()
+}
+
+/// An agent's active runs, as the agents panel shows them: its reviews
+/// under it. An agent with other runs only has none.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Activity {
+    /// Each active review.
+    pub reviews: Vec<super::agent_groups::Review>,
+}
+
 struct Current {
     snapshot: Option<Snapshot>,
     statuses: HashMap<String, Rc<Status>>,
     active: Option<Rc<HashMap<String, AgentState>>>,
     unknown: Rc<Status>,
     unavailable: Rc<Status>,
+    /// Background runs from the profile's book.
+    runs: Runs,
+    /// Active runs by the name of the agent that started them.
+    activity: HashMap<String, Rc<Activity>>,
+    /// The profile's running and queued runs together, when it has any.
+    background: Option<gpui::SharedString>,
+    /// The offline machines' labels as last drawn, with their last-seen ages.
+    offline_tick: Vec<String>,
+    /// Whether the newest failure was a read that could not be made, not a
+    /// refusal.
+    not_answering: bool,
+    /// What the roster last said about not answering, with the age it gave.
+    said: Option<String>,
+}
+
+impl Current {
+    /// Whether the roster is reported unavailable, as the status bar totals
+    /// and every state then show it.
+    fn reported_unavailable(&self) -> bool {
+        self.snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.error.is_some())
+    }
 }
 
 impl Default for Current {
@@ -118,7 +200,138 @@ impl Default for Current {
             active: None,
             unknown: Rc::new(Status::new(AgentState::Unknown)),
             unavailable: Rc::new(Status::new(AgentState::Unavailable)),
+            runs: Runs::default(),
+            activity: HashMap::new(),
+            background: None,
+            offline_tick: Vec::new(),
+            not_answering: false,
+            said: None,
         }
+    }
+}
+
+/// The non-zero ones of `{n} running` and `{n} queued`, joined by `separator`.
+pub(super) fn counted(running: u64, queued: u64, separator: &str) -> Option<String> {
+    let parts: Vec<String> = [(running, "running"), (queued, "queued")]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, word)| format!("{count} {word}"))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(separator))
+}
+
+/// The line under an agent's state: what it waits on, then its run counts.
+fn waits_and_runs(details: &agent_interface_roster::AgentDetails) -> Option<String> {
+    let waiting = details.waiting.as_ref().map(|waiting| {
+        let agent = waiting.on_agent.as_ref().map(|agent| format!(" {agent}"));
+        format!("waits on {}{}", waiting.on, agent.unwrap_or_default())
+    });
+    let runs = details
+        .background
+        .and_then(|counts| counted(counts.running, counts.queued, ", "));
+    match (waiting, runs) {
+        (Some(waiting), Some(runs)) => Some(format!("{waiting} · {runs}")),
+        (waiting, runs) => waiting.or(runs),
+    }
+}
+
+/// What holds an agent's terminal deliveries and how many wait, or `None`
+/// when nothing waits. `delivery` is whether a delivery could go to it now,
+/// as a code, which only an agent's inspection carries. The service sends changes within one of
+/// its agent-monitor passes, so this can trail the queue by about a minute.
+pub(super) fn deliveries(
+    held: Option<&agent_interface_roster::HeldQueue>,
+    queued: u64,
+    delivery: Option<&str>,
+) -> Option<String> {
+    let waiting = (queued > 0).then(|| format!("{queued} waiting"));
+    let Some(held) = held else {
+        // Only codes are matched, never the service's sentences; an
+        // unknown one gives no reason.
+        let why = match delivery {
+            Some("settling") => " · it has just gone idle",
+            Some("human_typing") => " · someone is typing",
+            Some("human_reading") => " · someone is reading its terminal",
+            Some("unattended_copy_mode") => " · its terminal is in copy mode",
+            Some("agent_working") => " · it is working",
+            Some("waiting_for_human") => " · it is waiting for a person",
+            Some("offline") => " · it is offline",
+            _ => "",
+        };
+        return waiting.map(|waiting| format!("{waiting}{why}"));
+    };
+    // The held one waits too.
+    let waiting = queued.max(1);
+    Some(match held.reason.as_deref() {
+        Some("uncertain_delivery") => {
+            format!(
+                "Deliveries held: a message may still be in the original terminal · {waiting} waiting"
+            )
+        }
+        _ => format!("Deliveries are held · {waiting} waiting"),
+    })
+}
+
+/// Why a navigation row's deliveries are held, as its tooltip says, or
+/// `None` when nothing holds them.
+pub(super) fn row_held(held: Option<&agent_interface_roster::HeldQueue>) -> Option<&'static str> {
+    Some(match held?.reason.as_deref() {
+        Some("uncertain_delivery") => {
+            "deliveries held: a message may still be in the original terminal"
+        }
+        _ => "deliveries are held",
+    })
+}
+
+/// Who a review asked, as its row shows it: its model, else its CLI, else
+/// the run's label, with its effort apart.
+fn review(run: &Run) -> super::agent_groups::Review {
+    let review = run.review.as_ref();
+    super::agent_groups::Review {
+        reviewer: review
+            .and_then(|review| review.model.clone().or_else(|| review.runtime.clone()))
+            .unwrap_or_else(|| run.label.clone()),
+        effort: review.and_then(|review| review.effort.clone()),
+        running: run.state == "running",
+        view: run.view().map(str::to_owned),
+    }
+}
+
+/// Each agent with active runs, and its reviews.
+fn activity(runs: &Runs) -> HashMap<String, Rc<Activity>> {
+    let mut started: HashMap<&str, Vec<&Run>> = HashMap::new();
+    // A stale list is no longer what runs.
+    for run in runs.active.iter().filter(|_| !runs.stale) {
+        if let Some(agent) = run.agent.as_deref() {
+            started.entry(agent).or_default().push(run);
+        }
+    }
+    started
+        .into_iter()
+        .map(|(agent, runs)| {
+            let reviews = runs
+                .into_iter()
+                .filter(|run| run.kind == "review")
+                .map(review)
+                .collect();
+            (agent.to_owned(), Rc::new(Activity { reviews }))
+        })
+        .collect()
+}
+
+/// How long failed reads keep showing the last roster before it is reported
+/// as unavailable.
+pub(super) const TOLERANCE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// What the person reads while Backbone does not answer, with how old the
+/// last good read is, when there was one.
+pub(super) fn not_answering(read: Option<std::time::Instant>) -> String {
+    match read {
+        Some(read) => format!(
+            "Agent Backbone is not answering · last read {} ago",
+            super::views::ago_now(read.elapsed().as_secs_f64())
+        ),
+        None => "Agent Backbone is not answering".into(),
     }
 }
 
@@ -127,6 +340,13 @@ impl Default for Current {
 pub(super) struct LiveAgents(Rc<Source>);
 
 impl LiveAgents {
+    /// A missing observation cannot establish that a saved attachment is an ordinary session.
+    pub fn registered(&self, name: &str) -> Option<bool> {
+        let current = self.0.current.borrow();
+        current.snapshot.as_ref().filter(|s| s.error.is_none())?;
+        Some(current.statuses.contains_key(name))
+    }
+
     pub fn get(&self, name: &str) -> Rc<Status> {
         let current = self.0.current.borrow();
         if name.is_empty() {
@@ -144,6 +364,143 @@ impl LiveAgents {
             .get(name)
             .cloned()
             .unwrap_or_else(|| current.unknown.clone())
+    }
+
+    /// Whether `name` is missing from a roster that was read: its newest
+    /// read succeeded, is still fresh, and does not list it. Not so before
+    /// any read, while the roster cannot be read, or from a cached read
+    /// past its tolerance.
+    pub fn absent(&self, name: &str) -> bool {
+        let current = self.0.current.borrow();
+        current.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.error.is_none()
+                && snapshot
+                    .observed_at
+                    .is_some_and(|read| read.elapsed() < TOLERANCE)
+                && !snapshot.states.contains_key(name)
+        })
+    }
+
+    /// The hosting machine from the current profile observation.
+    pub fn machine(&self, name: &str) -> Option<agent_interface_roster::Machine> {
+        let current = self.0.current.borrow();
+        let snapshot = current.snapshot.as_ref().filter(|s| s.error.is_none())?;
+        snapshot.details.get(name)?.machine.clone()
+    }
+
+    /// The durable registration ID from the current profile observation.
+    pub fn registration_id(&self, name: &str) -> Option<String> {
+        let current = self.0.current.borrow();
+        let snapshot = current.snapshot.as_ref().filter(|s| s.error.is_none())?;
+        snapshot.details.get(name)?.registration_id.clone()
+    }
+
+    /// The connected local machine's full ID for this profile source.
+    pub fn local_machine_id(&self) -> Option<String> {
+        self.0
+            .origin
+            .as_ref()
+            .map(|origin| origin.installation_id.clone())
+    }
+
+    /// Profile machines from `GET /api/status/services` and whether that list was read.
+    pub fn machines(&self) -> (Vec<agent_interface_roster::ProfileMachine>, bool) {
+        let current = self.0.current.borrow();
+        match current.snapshot.as_ref().filter(|s| s.error.is_none()) {
+            Some(snapshot) => (snapshot.machines.clone(), snapshot.machines_read),
+            None => (Vec::new(), false),
+        }
+    }
+
+    /// Best display name for `machine`, preferring the latest name from
+    /// `GET /api/status/services` over the agent's own cached name.
+    pub fn machine_display_name(&self, machine: &agent_interface_roster::Machine) -> String {
+        let current = self.0.current.borrow();
+        let from_services = current
+            .snapshot
+            .as_ref()
+            .filter(|s| s.error.is_none())
+            .and_then(|snapshot| {
+                snapshot
+                    .machines
+                    .iter()
+                    .find(|entry| entry.id == machine.id)
+                    .map(|entry| entry.name.as_str())
+                    .filter(|name| !name.trim().is_empty())
+            });
+        super::agent_groups::machine_display_name(
+            from_services.unwrap_or(&machine.name),
+            &machine.id,
+        )
+    }
+
+    /// Offline agents in the current observation with their last reported machine.
+    pub fn offline_with_machines(&self) -> Vec<(String, Option<agent_interface_roster::Machine>)> {
+        let current = self.0.current.borrow();
+        let Some(snapshot) = current.snapshot.as_ref().filter(|s| s.error.is_none()) else {
+            return Vec::new();
+        };
+        current
+            .statuses
+            .iter()
+            .filter(|(_, status)| status.state == AgentState::Offline)
+            .map(|(name, _)| {
+                let machine = snapshot
+                    .details
+                    .get(name)
+                    .and_then(|details| details.machine.clone());
+                (name.clone(), machine)
+            })
+            .collect()
+    }
+
+    /// Whether this profile spans more than one machine, considering both
+    /// `GET /api/status/services` and the provided/current agents.
+    pub fn is_multi_machine(&self, members: &[agent_interface_roster::views::Member]) -> bool {
+        let Some(local) = self.local_machine_id() else {
+            return false;
+        };
+        let is_remote = |id: &str| local != id;
+        let (machines, _) = self.machines();
+        if machines.iter().any(|machine| is_remote(&machine.id)) {
+            return true;
+        }
+        if members.iter().any(|member| {
+            member
+                .machine
+                .as_ref()
+                .is_some_and(|machine| is_remote(&machine.id))
+        }) {
+            return true;
+        }
+        let current = self.0.current.borrow();
+        current
+            .snapshot
+            .as_ref()
+            .filter(|s| s.error.is_none())
+            .is_some_and(|snapshot| {
+                snapshot.details.values().any(|details| {
+                    details
+                        .machine
+                        .as_ref()
+                        .is_some_and(|machine| is_remote(&machine.id))
+                })
+            })
+    }
+
+    /// The folders the newest observation's agents work in.
+    pub fn folders(&self) -> Vec<std::path::PathBuf> {
+        let current = self.0.current.borrow();
+        let Some(snapshot) = &current.snapshot else {
+            return Vec::new();
+        };
+        snapshot
+            .details
+            .values()
+            .filter_map(|details| details.dir.as_deref())
+            .filter(|dir| !dir.is_empty())
+            .map(std::path::PathBuf::from)
+            .collect()
     }
 
     pub fn active(&self) -> Option<Rc<HashMap<String, AgentState>>> {
@@ -168,20 +525,92 @@ impl LiveAgents {
         (snapshot.error.is_none() && snapshot.swarms_read).then(|| snapshot.swarms.clone())
     }
 
-    pub fn unavailable(&self) -> bool {
+    pub fn observed(&self) -> bool {
+        self.0.current.borrow().snapshot.is_some()
+    }
+
+    /// Whether the roster is reported unavailable because Backbone did not
+    /// answer, rather than because it refused the read.
+    pub fn not_answering(&self) -> bool {
+        let current = self.0.current.borrow();
+        current.not_answering && current.reported_unavailable()
+    }
+
+    /// When the roster shown was read, if it has been.
+    pub fn observed_at(&self) -> Option<std::time::Instant> {
         self.0
             .current
             .borrow()
             .snapshot
             .as_ref()
-            .is_some_and(|snapshot| snapshot.error.is_some())
+            .and_then(|snapshot| snapshot.observed_at)
     }
 
-    pub fn observed(&self) -> bool {
-        self.0.current.borrow().snapshot.is_some()
+    /// The background runs of the agent with this registration. While the
+    /// roster is reported unavailable, its active runs are not shown as
+    /// current; those that ended stay.
+    pub fn runs_of(&self, registration: &str) -> Runs {
+        let current = self.0.current.borrow();
+        let mut runs = current.runs.of(registration);
+        if current.reported_unavailable() {
+            runs.active.clear();
+        }
+        runs
     }
 
+    /// The active runs of the agent with this name, when it has any and the
+    /// roster is not reported unavailable.
+    pub fn activity(&self, name: &str) -> Option<Rc<Activity>> {
+        let current = self.0.current.borrow();
+        if current.reported_unavailable() {
+            return None;
+        }
+        current.activity.get(name).cloned()
+    }
+
+    /// Agents of the roster that are offline but still have active reviews,
+    /// which sit under them in the agents panel; none while the roster is
+    /// reported unavailable.
+    pub fn offline_with_reviews(&self) -> Vec<String> {
+        let current = self.0.current.borrow();
+        if current.reported_unavailable() {
+            return Vec::new();
+        }
+        current
+            .activity
+            .iter()
+            .filter(|(name, activity)| {
+                !activity.reviews.is_empty()
+                    && current
+                        .statuses
+                        .get(*name)
+                        .is_some_and(|status| status.state == AgentState::Offline)
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// The profile's running and queued runs together, as `1 running · 2
+    /// queued`; none when it has none or its roster is unavailable.
+    pub fn background(&self) -> Option<gpui::SharedString> {
+        self.0.current.borrow().background.clone()
+    }
+
+    /// A missed read is not yet an outage: the last roster stays shown while
+    /// the worker retries, so a slow provider does not flicker.
     pub fn update(&self, mut snapshot: Snapshot) -> bool {
+        if snapshot
+            .observed_at
+            .is_some_and(|read| read.elapsed() < TOLERANCE)
+        {
+            // A failed read carries the last good roster, which may be newer
+            // than the one shown when an unread success was replaced.
+            snapshot.error = None;
+        }
+        self.replace(snapshot)
+    }
+
+    fn replace(&self, mut snapshot: Snapshot) -> bool {
         // For online agents Backbone supplies the read time, not the time of
         // a state transition. Only offline timestamps have presentation meaning.
         // Normalizing here also preserves retained painting on unchanged polls.
@@ -194,13 +623,35 @@ impl LiveAgents {
                 details.state_since = None;
             }
         }
+        // Each offline machine's label as drawn, whose last-seen age moves
+        // on while the roster stays: compared on each read, it changes only
+        // when one of them reads otherwise.
+        let offline_tick: Vec<String> = snapshot
+            .machines
+            .iter()
+            .filter(|machine| {
+                snapshot.error.is_none()
+                    && machine.state == agent_interface_roster::MachineState::Offline
+                    && machine.last_seen.is_some()
+            })
+            .map(|machine| {
+                super::agent_groups::MachinePresence::Offline {
+                    last_seen: machine.last_seen.clone(),
+                }
+                .label()
+            })
+            .collect();
         let mut current = self.0.current.borrow_mut();
+        let tick_changed = current.offline_tick != offline_tick;
+        // The newest observation is kept, but compared as drawn.
         let changed = current.snapshot.as_ref().is_none_or(|old| {
             old.states != snapshot.states
-                || old.details != snapshot.details
+                || !drawn_alike(old, &snapshot)
                 || old.swarms != snapshot.swarms
+                || old.machines_read != snapshot.machines_read
                 || old.error != snapshot.error
         });
+        current.offline_tick = offline_tick;
         if changed {
             current.statuses = snapshot
                 .states
@@ -223,10 +674,41 @@ impl LiveAgents {
                         if let Some(suffix) = suffix.filter(|s| !s.is_empty()) {
                             status.label = format!("{} · {suffix}", status.state.word());
                         }
+                        if draws_evidence(details.state_source.as_deref(), status.state) {
+                            status.stale = true;
+                            status.stale_reason = stale_note(&details.evidence);
+                            status.label = if status.state == AgentState::Unknown {
+                                "stale".into()
+                            } else {
+                                format!("{} · stale", status.label)
+                            };
+                        }
+                        status.line = match (waits_and_runs(details), status.stale_reason.as_ref())
+                        {
+                            (Some(line), Some(stale)) => Some(format!("{line} · {stale}")),
+                            (Some(line), None) => Some(line),
+                            (None, Some(stale)) => Some(stale.clone()),
+                            (None, None) => None,
+                        };
+                        status.held = row_held(details.held_queue.as_ref());
+                        status.restart = details.restart.clone();
                     }
                     (name.clone(), Rc::new(status))
                 })
                 .collect();
+            let (running, queued) = snapshot
+                .details
+                .values()
+                .filter_map(|details| details.background)
+                .fold((0u64, 0u64), |(running, queued), counts| {
+                    (
+                        running.saturating_add(counts.running),
+                        queued.saturating_add(counts.queued),
+                    )
+                });
+            current.background = counted(running, queued, " · ")
+                .filter(|_| snapshot.error.is_none())
+                .map(Into::into);
             current.active = snapshot.error.is_none().then(|| {
                 Rc::new(
                     current
@@ -239,25 +721,96 @@ impl LiveAgents {
             });
         }
         current.snapshot = Some(snapshot);
-        changed
+        changed || tick_changed
     }
 }
 
-/// Keys describe origin, never the selected view or an agent's name.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum Origin {
-    Legacy(PathBuf),
-    Bound(Identity),
+/// Whether an agent's evidence is drawn: as the note of a stale state,
+/// which an offline agent does not show.
+pub(super) fn draws_evidence(state_source: Option<&str>, state: AgentState) -> bool {
+    state_source == Some("stale") && state != AgentState::Offline
+}
+
+/// Where a state came from and its evidence, as drawn: "stale" with the
+/// one note [`stale_note`] shows when [`draws_evidence`], else nothing,
+/// since neither push nor pull nor the evidence's ticking hook age shows.
+pub(super) fn drawn_evidence(
+    state_source: Option<&str>,
+    state: AgentState,
+    evidence: &[String],
+) -> (Option<String>, Vec<String>) {
+    if draws_evidence(state_source, state) {
+        (
+            Some("stale".into()),
+            stale_note(evidence).into_iter().collect(),
+        )
+    } else {
+        (None, Vec::new())
+    }
+}
+
+/// An agent's details, in `state`, as the views draw them, for telling
+/// whether a read changed anything shown.
+fn drawn_details<'a>(
+    details: &'a agent_interface_roster::AgentDetails,
+    state: Option<&String>,
+) -> std::borrow::Cow<'a, agent_interface_roster::AgentDetails> {
+    let state = state.map_or(AgentState::Unknown, |state| AgentState::from_runtime(state));
+    let (state_source, evidence) =
+        drawn_evidence(details.state_source.as_deref(), state, &details.evidence);
+    if details.state_source == state_source && details.evidence == evidence {
+        return std::borrow::Cow::Borrowed(details);
+    }
+    let mut drawn = details.clone();
+    drawn.state_source = state_source;
+    drawn.evidence = evidence;
+    std::borrow::Cow::Owned(drawn)
+}
+
+/// A machine as the views draw it: when it was last seen shows only while
+/// it is offline, so a heartbeat while it is anything else changes nothing.
+fn drawn_machine(
+    machine: &agent_interface_roster::ProfileMachine,
+) -> std::borrow::Cow<'_, agent_interface_roster::ProfileMachine> {
+    if machine.last_seen.is_none() || machine.state == agent_interface_roster::MachineState::Offline
+    {
+        return std::borrow::Cow::Borrowed(machine);
+    }
+    let mut drawn = machine.clone();
+    drawn.last_seen = None;
+    std::borrow::Cow::Owned(drawn)
+}
+
+/// Whether two roster reads draw the same agents and machines.
+fn drawn_alike(old: &Snapshot, new: &Snapshot) -> bool {
+    old.details.len() == new.details.len()
+        && old
+            .details
+            .iter()
+            .zip(&new.details)
+            .all(|((a_name, a), (b_name, b))| {
+                a_name == b_name
+                    && drawn_details(a, old.states.get(a_name))
+                        == drawn_details(b, new.states.get(b_name))
+            })
+        && old.machines.len() == new.machines.len()
+        && old
+            .machines
+            .iter()
+            .zip(&new.machines)
+            .all(|(a, b)| drawn_machine(a) == drawn_machine(b))
 }
 
 /// Windows and their child views own sources. The registry only deduplicates
 /// live owners, so closing the last view releases its poller and cached state.
+/// Keys are the provider's identity and the connection, never the selected view
+/// or an agent's name.
 #[derive(Default)]
-pub(super) struct Sources(HashMap<(Origin, Option<ConnectionKey>), Weak<Source>>);
+pub(super) struct Sources(HashMap<(Identity, ConnectionKey), Weak<Source>>);
 impl Global for Sources {}
 
 impl Sources {
-    fn get(&mut self, origin: &Origin, key: &Option<ConnectionKey>) -> Option<LiveAgents> {
+    fn get(&mut self, origin: &Identity, key: &ConnectionKey) -> Option<LiveAgents> {
         self.0.retain(|_, source| source.strong_count() > 0);
         self.0
             .get(&(origin.clone(), key.clone()))
@@ -266,23 +819,68 @@ impl Sources {
     }
 
     fn insert(&mut self, agents: &LiveAgents) {
-        if let Some(origin) = &agents.0.origin {
-            self.0.insert(
-                (origin.clone(), agents.0.connection_key.clone()),
-                Rc::downgrade(&agents.0),
-            );
+        if let (Some(origin), Some(key)) = (&agents.0.origin, &agents.0.connection_key) {
+            self.0
+                .insert((origin.clone(), key.clone()), Rc::downgrade(&agents.0));
         }
     }
 }
 
-enum Worker {
-    Legacy(crate::roster::RosterSource),
-    Bound(crate::roster::BoundRosterSource),
+/// Whether each open navigation window is visible. Only those windows show
+/// the roster; the settings window does not.
+#[derive(Default)]
+struct Windows {
+    visible: HashMap<gpui::WindowId, bool>,
+    /// A roster changed while none was visible; the next to show redraws.
+    missed: bool,
+}
+impl Global for Windows {}
+
+/// Whether the rosters are shown: while any navigation window is visible,
+/// or before one has said otherwise.
+fn shown<K>(windows: &HashMap<K, bool>) -> bool {
+    windows.is_empty() || windows.values().any(|visible| *visible)
+}
+
+fn rosters_shown(cx: &App) -> bool {
+    cx.try_global::<Windows>()
+        .is_none_or(|windows| shown(&windows.visible))
+}
+
+/// Note whether a navigation window is visible, or `None` once it closed,
+/// and pace every profile's roster to match: slowed while none is visible,
+/// read at once when one is. Redraws the windows only for a roster change
+/// none was visible to draw.
+pub(super) fn window_shown(window: gpui::WindowId, visible: Option<bool>, cx: &mut App) {
+    let windows = cx.default_global::<Windows>();
+    match visible {
+        Some(visible) => windows.visible.insert(window, visible),
+        None => windows.visible.remove(&window),
+    };
+    let redraw = visible == Some(true) && std::mem::take(&mut windows.missed);
+    let closed = windows.visible.is_empty();
+    if redraw {
+        cx.refresh_windows();
+    }
+    // The last window closing leaves the pace as it was; the rosters go
+    // with it, and a new first window sets it again.
+    if closed {
+        return;
+    }
+    let shown = rosters_shown(cx);
+    let Some(sources) = cx.try_global::<Sources>() else {
+        return;
+    };
+    for source in sources.0.values().filter_map(Weak::upgrade) {
+        if let Some(roster) = &source.roster.0 {
+            roster.set_shown(shown);
+        }
+    }
 }
 
 /// Joining a bounded in-flight request must never block the UI thread.
 #[derive(Default)]
-struct Roster(Option<Worker>);
+struct Roster(Option<crate::roster::BoundRosterSource>);
 impl Drop for Roster {
     fn drop(&mut self) {
         if let Some(worker) = self.0.take() {
@@ -293,7 +891,9 @@ impl Drop for Roster {
 
 #[derive(Default)]
 struct Source {
-    origin: Option<Origin>,
+    origin: Option<Identity>,
+    /// Like `origin`, None only for an empty `LiveAgents::default()`, which no
+    /// registry holds.
     connection_key: Option<ConnectionKey>,
     current: RefCell<Current>,
     roster: Roster,
@@ -302,49 +902,61 @@ struct Source {
 
 impl LiveAgents {
     pub fn belongs_to(&self, identity: &Identity) -> bool {
-        self.0.origin.as_ref() == Some(&Origin::Bound(identity.clone()))
+        self.0.origin.as_ref() == Some(identity)
     }
 
     fn update_bound(&self, mut update: crate::roster::BoundRosterUpdate) -> bool {
-        if self.0.origin.as_ref() != Some(&Origin::Bound(update.identity)) {
+        if self.0.origin.as_ref() != Some(&update.identity) {
             return false;
         }
-        if update.error.is_some() {
-            update.snapshot.unavailable();
-        }
-        self.update(update.snapshot)
+        let runs = {
+            let mut current = self.0.current.borrow_mut();
+            let changed = current.runs != update.runs;
+            if changed {
+                current.activity = activity(&update.runs);
+                current.runs = update.runs;
+            }
+            changed
+        };
+        self.0.current.borrow_mut().not_answering =
+            update.error == Some(agent_interface_roster::profiles::Error::Unavailable);
+        let roster = match update.error {
+            None => self.update(update.snapshot),
+            Some(error) => {
+                update.snapshot.unavailable();
+                // Only a read that could not be made is retried quietly. A
+                // refusal is the provider's answer and is shown at once.
+                if error == agent_interface_roster::profiles::Error::Unavailable {
+                    self.update(update.snapshot)
+                } else {
+                    self.replace(update.snapshot)
+                }
+            }
+        };
+        // The wording, and the age it gives, change while the roster stays.
+        let said = self.not_answering_text();
+        let reworded =
+            std::mem::replace(&mut self.0.current.borrow_mut().said, said.clone()) != said;
+        runs || roster || reworded
+    }
+
+    /// What the agents row says while Backbone is not answering.
+    fn not_answering_text(&self) -> Option<String> {
+        self.not_answering()
+            .then(|| not_answering(self.observed_at()))
     }
 
     fn take_update(&self) -> Option<bool> {
-        match self.0.roster.0.as_ref()? {
-            Worker::Legacy(source) => source.take_update().map(|snapshot| self.update(snapshot)),
-            Worker::Bound(source) => source.take_update().map(|update| self.update_bound(update)),
-        }
+        let source = self.0.roster.0.as_ref()?;
+        source.take_update().map(|update| self.update_bound(update))
     }
-}
-
-pub(super) fn start_legacy(directory: PathBuf, cx: &mut App) -> Option<LiveAgents> {
-    let origin = Origin::Legacy(directory.clone());
-    start(origin, None, cx, move |wake| {
-        crate::roster::RosterSource::start(directory, None, wake).map(Worker::Legacy)
-    })
 }
 
 /// Only an already-verified connection can start a bound source. Selection and
 /// workspace persistence are not enabled by this ownership primitive.
 pub(super) fn start_bound(connection: Connection, cx: &mut App) -> Option<LiveAgents> {
-    let origin = Origin::Bound(connection.identity().clone());
-    start(origin, Some(connection.connection_key()), cx, move |wake| {
-        crate::roster::BoundRosterSource::start(connection, wake).map(Worker::Bound)
-    })
-}
-
-fn start(
-    origin: Origin,
-    connection_key: Option<ConnectionKey>,
-    cx: &mut App,
-    worker: impl FnOnce(Box<dyn Fn() + Send>) -> std::io::Result<Worker>,
-) -> Option<LiveAgents> {
+    let origin = connection.identity().clone();
+    let connection_key = connection.connection_key();
     if !cx.has_global::<Sources>() {
         cx.set_global(Sources::default());
     }
@@ -354,13 +966,15 @@ fn start(
         return Some(agents);
     }
     let (wake, mut woken) = mpsc::unbounded();
-    let roster = worker(Box::new(move || {
+    let roster = crate::roster::BoundRosterSource::start(connection, move || {
         let _ = wake.unbounded_send(());
-    }))
+    })
     .ok()?;
+    // A roster started while every window is hidden reads slowly too.
+    roster.set_shown(rosters_shown(cx));
     let agents = LiveAgents(Rc::new(Source {
         origin: Some(origin),
-        connection_key,
+        connection_key: Some(connection_key),
         roster: Roster(Some(roster)),
         ..Source::default()
     }));
@@ -375,11 +989,15 @@ fn start(
                     return;
                 };
                 if let Some(changed) = LiveAgents(source).take_update() {
-                    // Notify discovery observers even on unchanged status.
-                    // Each window rechecks matches against its own handle.
+                    // Notify even on unchanged status: each window's observer
+                    // tries its pending swarm-tab closures again, which may
+                    // have waited for a save or edit to finish.
                     cx.update_global::<Sources, _>(|_, _| {});
-                    if changed {
+                    // While no window is visible, the change is drawn when one shows.
+                    if changed && rosters_shown(cx) {
                         cx.refresh_windows();
+                    } else if changed {
+                        cx.default_global::<Windows>().missed = true;
                     }
                 }
             });
@@ -392,6 +1010,18 @@ fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rosters_are_shown_while_any_navigation_window_is_visible() {
+        let mut windows = HashMap::new();
+        assert!(shown(&windows));
+        windows.insert(1, false);
+        assert!(!shown(&windows));
+        windows.insert(2, true);
+        assert!(shown(&windows));
+        windows.remove(&2);
+        assert!(!shown(&windows));
+    }
 
     #[test]
     fn consumers_share_observations_through_stop_failure_and_recovery() {
@@ -423,6 +1053,15 @@ mod tests {
         snapshot.update(br#"{"items":[{"name":"worker","state":"busy"}]}"#);
         first.update(snapshot.clone());
         snapshot.unavailable();
+        // A failure soon after a good read keeps the last roster.
+        assert!(!first.update(snapshot.clone()));
+        assert_eq!(second.get("worker").state, AgentState::Working);
+        // A consumer that never saw that good read takes it from the failure.
+        let late = LiveAgents::default();
+        late.update(snapshot.clone());
+        assert_eq!(late.get("worker").state, AgentState::Working);
+        snapshot.observed_at = std::time::Instant::now().checked_sub(TOLERANCE);
+        assert!(snapshot.observed_at.is_some());
         first.update(snapshot.clone());
         assert_eq!(second.get("worker").state, AgentState::Unavailable);
         assert_eq!(second.get("").state, AgentState::Unknown);
@@ -455,39 +1094,48 @@ mod tests {
         assert!(agents.get("future").online);
     }
 
-    fn origin(profile: &str, lifecycle: &str) -> Origin {
-        Origin::Bound(Identity {
+    fn origin(profile: &str, lifecycle: &str) -> Identity {
+        Identity {
             profile_id: profile.into(),
             installation_id: "installation".into(),
             lifecycle_id: lifecycle.into(),
-        })
+        }
     }
 
-    fn acquire(sources: &mut Sources, origin: Origin) -> LiveAgents {
-        acquire_key(sources, origin, None)
+    /// One verified connection's key, for the tests that key sources by origin
+    /// and connection.
+    fn key() -> ConnectionKey {
+        static KEY: std::sync::LazyLock<ConnectionKey> = std::sync::LazyLock::new(|| {
+            let (_directory, connection, server) =
+                crate::roster::content::tests::provider("a", vec![]);
+            server.join().unwrap();
+            connection.connection_key()
+        });
+        KEY.clone()
+    }
+
+    fn acquire(sources: &mut Sources, origin: Identity) -> LiveAgents {
+        acquire_key(sources, origin, key())
     }
 
     fn acquire_key(
         sources: &mut Sources,
-        origin: Origin,
-        connection_key: Option<ConnectionKey>,
+        origin: Identity,
+        connection_key: ConnectionKey,
     ) -> LiveAgents {
         if let Some(agents) = sources.get(&origin, &connection_key) {
             return agents;
         }
         let agents = LiveAgents(Rc::new(Source {
             origin: Some(origin),
-            connection_key,
+            connection_key: Some(connection_key),
             ..Source::default()
         }));
         sources.insert(&agents);
         agents
     }
 
-    fn observation(origin: &Origin, state: &str) -> crate::roster::BoundRosterUpdate {
-        let Origin::Bound(identity) = origin else {
-            panic!("expected bound origin")
-        };
+    fn observation(identity: &Identity, state: &str) -> crate::roster::BoundRosterUpdate {
         let mut snapshot = Snapshot::default();
         snapshot.update(
             &serde_json::to_vec(&serde_json::json!({
@@ -499,7 +1147,272 @@ mod tests {
             identity: identity.clone(),
             snapshot,
             error: None,
+            runs: Runs::default(),
         }
+    }
+
+    /// The service's fixture of a roster and of its active runs.
+    fn fixture(name: &str) -> &'static [u8] {
+        match name {
+            "agents" => include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../roster/src/profiles/runs/fixtures/agents.json"
+            )),
+            _ => include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../roster/src/profiles/runs/fixtures/runs.json"
+            )),
+        }
+    }
+
+    #[test]
+    fn the_list_line_and_the_profile_counts_come_from_the_roster() {
+        let agents = LiveAgents::default();
+        let mut snapshot = Snapshot::default();
+        snapshot.update(fixture("agents"));
+        agents.update(snapshot.clone());
+        assert_eq!(
+            agents.get("worker").line.as_deref(),
+            Some("waits on build slot · 1 running, 1 queued")
+        );
+        assert_eq!(agents.get("worker").label, "needs you · permission");
+        assert_eq!(agents.get("reviewer").line, None);
+        assert_eq!(agents.background().as_deref(), Some("1 running · 1 queued"));
+        snapshot.update(
+            br#"{"items":[{"name":"worker","state":"busy","background":{"running":0,"queued":2},
+            "waiting":{"on":"agent","on_agent":"reviewer","reason":null,"since":null}}]}"#,
+        );
+        agents.update(snapshot.clone());
+        assert_eq!(
+            agents.get("worker").line.as_deref(),
+            Some("waits on agent reviewer · 2 queued")
+        );
+        assert_eq!(agents.background().as_deref(), Some("2 queued"));
+        // An older service: the row and the status bar are as before.
+        snapshot.update(br#"{"items":[{"name":"worker","state":"busy"}]}"#);
+        agents.update(snapshot.clone());
+        assert_eq!(
+            (agents.get("worker").line.clone(), agents.background()),
+            (None, None)
+        );
+        // Counts are not shown from a roster that can no longer be read.
+        snapshot.update(fixture("agents"));
+        snapshot.unavailable();
+        snapshot.observed_at = std::time::Instant::now().checked_sub(TOLERANCE);
+        agents.update(snapshot);
+        assert_eq!(agents.background(), None);
+    }
+
+    #[test]
+    fn held_deliveries_say_why_on_the_row_and_the_agent_view_counts_them() {
+        let read = |body: &[u8]| {
+            let agents = LiveAgents::default();
+            let mut snapshot = Snapshot::default();
+            snapshot.update(body);
+            agents.update(snapshot);
+            // The row's tooltip.
+            agents.get("worker").held
+        };
+        let fixture = |name: &str| {
+            std::fs::read(format!(
+                "{}/../roster/src/profiles/runs/fixtures/{name}.json",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap()
+        };
+        assert_eq!(
+            read(&fixture("agents-held-queue")),
+            Some("deliveries held: a message may still be in the original terminal")
+        );
+        // A plain wait holds nothing.
+        assert_eq!(read(&fixture("agents-queued")), None);
+        assert_eq!(read(&fixture("agents")), None);
+        assert_eq!(
+            read(br#"{"items":[{"name":"worker","held_queue":{"reason":"later"},"queued":1}]}"#),
+            Some("deliveries are held")
+        );
+        assert_eq!(
+            read(br#"{"items":[{"name":"worker","held_queue":null,"queued":0}]}"#),
+            None
+        );
+        // The agent's view adds why from its inspection's delivery code.
+        assert_eq!(
+            deliveries(None, 2, Some("human_typing")).as_deref(),
+            Some("2 waiting · someone is typing")
+        );
+        for code in [Some("ready"), Some("later"), None] {
+            assert_eq!(deliveries(None, 2, code).as_deref(), Some("2 waiting"));
+        }
+        assert_eq!(deliveries(None, 0, Some("human_typing")), None);
+        // A held queue gives its own reason, never the delivery's.
+        let held = agent_interface_roster::HeldQueue {
+            reason: Some("uncertain_delivery".into()),
+        };
+        assert_eq!(
+            deliveries(Some(&held), 8, Some("human_typing")).as_deref(),
+            Some("Deliveries held: a message may still be in the original terminal · 8 waiting")
+        );
+        assert_eq!(
+            deliveries(Some(&Default::default()), 0, None).as_deref(),
+            Some("Deliveries are held · 1 waiting")
+        );
+    }
+
+    #[test]
+    fn runs_are_not_shown_as_current_while_the_roster_or_the_list_is_stale() {
+        let listed: serde_json::Value = serde_json::from_slice(fixture("runs")).unwrap();
+        let runs: Vec<Run> = serde_json::from_str(&listed["items"].to_string()).unwrap();
+        let profile = origin("a", "1");
+        let agents = LiveAgents(Rc::new(Source {
+            origin: Some(profile.clone()),
+            ..Source::default()
+        }));
+        let mut update = observation(&profile, "offline");
+        update.runs.active = runs.clone();
+        // A review the offline worker started, which keeps its row.
+        let mut review = runs[0].clone();
+        review.run_id = "0193a1b2c3d47e5f8a9b0c1d2e3f4a6f".into();
+        review.agent = Some("worker".into());
+        update.runs.active.push(review);
+        update.runs.finished = vec![runs[1].clone()];
+        agents.update_bound(update.clone());
+        let worker = "1234567890abcdef1234567890abcdef";
+        assert!(agents.activity("worker").is_some());
+        assert_eq!(agents.offline_with_reviews(), ["worker"]);
+        assert_eq!(agents.runs_of(worker).active.len(), 1);
+        // A refused read reports the roster unavailable: its runs aren't
+        // current any more, while those that ended stay.
+        let mut refused = update.clone();
+        refused.error = Some(agent_interface_roster::profiles::Error::Refused(401));
+        agents.update_bound(refused);
+        assert!(agents.activity("worker").is_none());
+        assert!(agents.offline_with_reviews().is_empty());
+        let card = agents.runs_of(worker);
+        assert!(card.active.is_empty());
+        assert_eq!(card.finished.len(), 1);
+        agents.update_bound(update.clone());
+        assert!(agents.activity("worker").is_some());
+        // A list that has failed for a while shows no active run either.
+        update.runs.stale = true;
+        agents.update_bound(update);
+        assert!(agents.activity("worker").is_none());
+        assert!(agents.offline_with_reviews().is_empty());
+        assert!(agents.runs_of(worker).active.is_empty());
+        assert_eq!(agents.runs_of(worker).finished.len(), 1);
+    }
+
+    #[test]
+    fn a_read_that_could_not_be_made_says_backbone_is_not_answering() {
+        use agent_interface_roster::profiles::Error;
+        let profile = origin("a", "1");
+        let agents = LiveAgents(Rc::new(Source {
+            origin: Some(profile.clone()),
+            ..Source::default()
+        }));
+        let good = observation(&profile, "busy");
+        agents.update_bound(good.clone());
+        assert!(!agents.not_answering());
+        // A missed read inside the tolerance shows the last roster as current.
+        let mut timed_out = good.clone();
+        timed_out.error = Some(Error::Unavailable);
+        agents.update_bound(timed_out.clone());
+        assert!(!agents.not_answering());
+        timed_out.snapshot.observed_at = std::time::Instant::now().checked_sub(TOLERANCE);
+        agents.update_bound(timed_out.clone());
+        assert!(agents.not_answering());
+        // A refusal is Backbone's answer, and keeps saying unavailable.
+        // The same retained roster still repaints when the wording changes.
+        let mut refused = timed_out;
+        refused.error = Some(Error::Refused(401));
+        assert!(agents.update_bound(refused));
+        assert!(!agents.not_answering());
+        agents.update_bound(good);
+        assert!(!agents.not_answering());
+        assert_eq!(not_answering(None), "Agent Backbone is not answering");
+        let read = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(150));
+        assert_eq!(
+            not_answering(read),
+            "Agent Backbone is not answering · last read 2m ago"
+        );
+    }
+
+    #[test]
+    fn runs_ride_a_bound_update_to_the_card_and_the_sidebar() {
+        let listed: serde_json::Value = serde_json::from_slice(fixture("runs")).unwrap();
+        let mut runs: Vec<Run> = serde_json::from_str(&listed["items"].to_string()).unwrap();
+        // A review without a model names its CLI; one without details, its label.
+        let mut unnamed = runs[0].clone();
+        unnamed.run_id = "0193a1b2c3d47e5f8a9b0c1d2e3f4a62".into();
+        unnamed.review.as_mut().unwrap().model = None;
+        // A run whose view the service names can be watched from its row.
+        unnamed.session = Some(format!("run-{}", unnamed.run_id));
+        let mut bare = runs[0].clone();
+        bare.run_id = "0193a1b2c3d47e5f8a9b0c1d2e3f4a63".into();
+        bare.review = None;
+        bare.state = "queued".into();
+        let mut test = runs[1].clone();
+        test.run_id = "0193a1b2c3d47e5f8a9b0c1d2e3f4a64".into();
+        test.kind = "test".into();
+        test.state = "running".into();
+        runs.extend([unnamed, bare]);
+        let profile = origin("a", "1");
+        let agents = LiveAgents(Rc::new(Source {
+            origin: Some(profile.clone()),
+            ..Source::default()
+        }));
+        let mut update = observation(&profile, "busy");
+        update.runs.active = runs.clone();
+        assert!(agents.update_bound(update.clone()));
+        // An unchanged roster with changed runs still redraws.
+        update.runs.active.push(test);
+        assert!(agents.update_bound(update.clone()));
+        assert!(!agents.update_bound(update));
+        let builder = agents.activity("builder").unwrap();
+        let review =
+            |reviewer: &str, effort: Option<&str>, running| super::super::agent_groups::Review {
+                reviewer: reviewer.into(),
+                effort: effort.map(str::to_owned),
+                running,
+                view: None,
+            };
+        assert_eq!(
+            builder.reviews,
+            [
+                review("gpt-example", Some("high"), true),
+                super::super::agent_groups::Review {
+                    view: Some("run-0193a1b2c3d47e5f8a9b0c1d2e3f4a62".into()),
+                    ..review("codex", Some("high"), true)
+                },
+                review("Review round 2, gpt-example", None, false),
+            ]
+        );
+        // An agent with other runs only is known to have runs.
+        let worker = agents.activity("worker").unwrap();
+        assert!(worker.reviews.is_empty());
+        assert!(agents.activity("reviewer").is_none());
+        // The card finds its agent's runs by registration.
+        let card = agents.runs_of("1234567890abcdef1234567890abcdef");
+        assert_eq!(card.active.len(), 2);
+        assert!(card.finished.is_empty());
+        let mut update = observation(&profile, "busy");
+        update.runs.active = vec![runs[1].clone()];
+        agents.update_bound(update);
+        assert!(agents.activity("worker").unwrap().reviews.is_empty());
+        assert!(agents.activity("builder").is_none());
+        assert!(agents.offline_with_reviews().is_empty());
+        // An offline agent whose only runs are not reviews has nothing to
+        // show under it; one with a review is named. One the roster doesn't
+        // know is not.
+        let mut update = observation(&profile, "offline");
+        update.runs.active = runs.clone();
+        agents.update_bound(update.clone());
+        assert!(agents.offline_with_reviews().is_empty());
+        let mut review = runs[0].clone();
+        review.run_id = "0193a1b2c3d47e5f8a9b0c1d2e3f4a6f".into();
+        review.agent = Some("worker".into());
+        update.runs.active.push(review);
+        agents.update_bound(update);
+        assert_eq!(agents.offline_with_reviews(), ["worker"]);
     }
 
     #[test]
@@ -562,7 +1475,7 @@ mod tests {
     }
 
     #[test]
-    fn fresh_verified_connections_do_not_reuse_retained_credential_workers() {
+    fn fresh_verified_connections_do_not_reuse_retained_connection_workers() {
         use crate::roster::content::tests::provider;
 
         // Two independently authenticated snapshots report the same full identity.
@@ -571,22 +1484,22 @@ mod tests {
         old_server.join().unwrap();
         new_server.join().unwrap();
         assert_eq!(old_connection.identity(), new_connection.identity());
-        let origin = Origin::Bound(old_connection.identity().clone());
+        let origin = old_connection.identity().clone();
         let mut sources = Sources::default();
         let old = acquire_key(
             &mut sources,
             origin.clone(),
-            Some(old_connection.connection_key()),
+            old_connection.connection_key(),
         );
         let retained = acquire_key(
             &mut sources,
             origin.clone(),
-            Some(old_connection.clone().connection_key()),
+            old_connection.clone().connection_key(),
         );
         let new = acquire_key(
             &mut sources,
             origin.clone(),
-            Some(new_connection.connection_key()),
+            new_connection.connection_key(),
         );
         assert!(Rc::ptr_eq(&old.0, &retained.0));
         assert!(!Rc::ptr_eq(&old.0, &new.0));
@@ -602,28 +1515,79 @@ mod tests {
         drop(retained);
         assert!(
             sources
-                .get(&origin, &Some(old_connection.connection_key()))
+                .get(&origin, &old_connection.connection_key())
                 .is_none()
         );
         assert!(
             sources
-                .get(&origin, &Some(new_connection.connection_key()))
+                .get(&origin, &new_connection.connection_key())
                 .is_some()
         );
     }
 
     #[test]
-    fn legacy_directories_and_standalone_observations_are_explicit() {
-        let mut sources = Sources::default();
-        let first = acquire(&mut sources, Origin::Legacy("/fixture/a".into()));
-        let same = acquire(&mut sources, Origin::Legacy("/fixture/a".into()));
-        let other = acquire(&mut sources, Origin::Legacy("/fixture/b".into()));
-        let standalone = LiveAgents::default();
+    fn stale_non_offline_agents_surface_evidence_while_offline_stays_offline() {
+        let agents = LiveAgents::default();
         let mut snapshot = Snapshot::default();
-        snapshot.update(br#"{"items":[{"name":"worker","state":"busy"}]}"#);
-        first.update(snapshot);
-        assert_eq!(same.get("worker").state, AgentState::Working);
-        assert_eq!(other.get("worker").state, AgentState::Unknown);
-        assert_eq!(standalone.get("worker").state, AgentState::Unknown);
+        snapshot.update(
+            br#"{"items":[
+                {"name":"remote-busy","state":"busy","state_source":"stale",
+                 "evidence":["runtime: codex","machine last reported 5m ago"]},
+                {"name":"remote-unknown","state":"unknown","state_source":"stale","evidence":[]},
+                {"name":"stopped","state":"offline","state_source":"stale",
+                 "evidence":["no tmux session with that name"]}
+            ]}"#,
+        );
+        assert!(agents.update(snapshot.clone()));
+        let busy = agents.get("remote-busy");
+        assert!(busy.stale);
+        assert_eq!(busy.label, "working · stale");
+        assert_eq!(
+            busy.stale_reason.as_deref(),
+            Some("machine last reported 5m ago")
+        );
+        assert_eq!(busy.line.as_deref(), Some("machine last reported 5m ago"));
+
+        let unknown = agents.get("remote-unknown");
+        assert!(unknown.stale);
+        assert_eq!(unknown.label, "stale");
+
+        let stopped = agents.get("stopped");
+        assert!(!stopped.stale);
+        assert_eq!(stopped.label, "offline");
+
+        // Machine state changes alone mark the snapshot changed so the UI redraws.
+        snapshot.update_machines(Some(
+            br#"{"machines":[{"id":"a","name":"laptop","home":true,"state":"online"}]}"#,
+        ));
+        assert!(agents.update(snapshot.clone()));
+        assert!(!agents.update(snapshot.clone()));
+        snapshot.update_machines(Some(
+            br#"{"machines":[{"id":"a","name":"laptop","home":true,"state":"offline","last_seen":"2026-11-22T12:00:00Z"}]}"#,
+        ));
+        assert!(agents.update(snapshot.clone()));
+        // An online machine's heartbeat and a fresh agent's ticking evidence
+        // are not drawn, so they change nothing; a stale agent's are.
+        snapshot.update_machines(Some(
+            br#"{"machines":[{"id":"a","name":"laptop","home":true,"state":"online","last_seen":"2026-11-22T12:00:00Z"}]}"#,
+        ));
+        assert!(agents.update(snapshot.clone()));
+        snapshot.update_machines(Some(
+            br#"{"machines":[{"id":"a","name":"laptop","home":true,"state":"online","last_seen":"2026-11-22T12:00:05Z"}]}"#,
+        ));
+        assert!(!agents.update(snapshot.clone()));
+        let fresh = |age: u8| {
+            format!(
+                r#"{{"items":[{{"name":"worker","state":"busy","state_source":"push","evidence":["hook {age}s ago"]}}]}}"#
+            )
+        };
+        snapshot.update(fresh(3).as_bytes());
+        agents.update(snapshot.clone());
+        snapshot.update(fresh(5).as_bytes());
+        assert!(!agents.update(snapshot.clone()));
+        snapshot.update(
+            br#"{"items":[{"name":"worker","state":"busy","state_source":"stale","evidence":["hook 9s ago"]}]}"#,
+        );
+        assert!(agents.update(snapshot));
     }
 }

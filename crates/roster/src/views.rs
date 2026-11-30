@@ -1,20 +1,19 @@
 //! Read-only data for the Backbone views a pane can show.
 //!
-//! Each [`Request`] is a few GETs of fixed local API paths, with the same
-//! address, credential, proxy and redirect rules as the roster. Decoding keeps
-//! only the fields a view draws; an item that does not decode is skipped.
+//! Each [`Request`] is a few GETs of fixed paths of the profile's API, on its
+//! verified connection, as the roster's reads are. Decoding keeps only the
+//! fields a view draws; an item that does not decode is skipped.
 //! Team-wide libraries are gathered in the private `library` module.
 
 use std::{
-    collections::{BTreeMap, HashSet},
-    path::Path,
+    collections::BTreeMap,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 
-use crate::{configuration::configured, transport, valid_agent, within_depth};
+use crate::{valid_agent, within_depth};
 
 pub mod bound;
 pub mod content;
@@ -48,20 +47,21 @@ fn bounded_groups(entries: impl Iterator<Item = (usize, usize)>) -> bool {
     true
 }
 
-/// Why a view has no data. The text is fixed and contains no response content.
-pub const UNAVAILABLE: &str = "Backbone is unavailable. Check that its service is running.";
-/// Backbone answered that it does not serve this read.
-pub const NOT_SERVED: &str = "This Backbone does not serve policies yet; it needs updating.";
+/// Why a view has no data: Backbone could not be reached, or did not answer
+/// with it. The text is fixed and contains no response content.
+pub const UNAVAILABLE: &str = "Agent Backbone could not provide this view.";
 /// A response this version cannot read.
-pub const UNREADABLE: &str = "Backbone answered with data this version cannot read.";
+pub const UNREADABLE: &str = "Agent Backbone answered with data this version cannot read.";
 
-const POLICY_LIMIT: &str = "Backbone's policies exceed this view's limits.";
+const POLICY_LIMIT: &str = "Agent Backbone's policies exceed this view's limits.";
 
 /// What a view asks Backbone for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     /// Every agent and the active swarms.
     Team,
+    /// Agent chooser rows from the roster independently of swarm discovery.
+    Members,
     /// Token usage over a recent period.
     Usage(Range),
     /// Recent deliveries and inbound events.
@@ -70,8 +70,6 @@ pub enum Request {
     Reports(ReportQuery, Option<String>),
     /// Refresh an open answer independently of its former list page.
     Response(u64),
-    /// One progress report explicitly linked from recorded history.
-    Report(u64),
     /// One explicitly requested durable HTML revision. Never polled.
     Document(u64),
     /// Every skill an agent can load, team-wide.
@@ -80,8 +78,6 @@ pub enum Request {
     Policies,
     /// What each tag brings.
     Tags,
-    /// One agent's card, with the part its shown section needs.
-    Agent(String, Part),
 }
 
 /// What an agent's view reads besides its card.
@@ -93,8 +89,8 @@ pub enum Part {
     Skills,
     /// What it receives at its next start.
     Policies,
-    /// Its usage over a range.
-    Usage(Range),
+    /// Its usage over the last 24 hours.
+    Usage,
 }
 
 /// A recent period ending now.
@@ -153,28 +149,22 @@ pub enum Data {
     Agent(Box<Agent>),
 }
 
-/// The transport for one read chain. Bound reads record transport failures so
-/// optional roster enrichment cannot hide a rejected connection binding.
-enum Provider<'a> {
-    Legacy {
-        url: String,
-        key: String,
-    },
-    Bound {
-        connection: &'a crate::profiles::Connection,
-        error: std::cell::Cell<Option<crate::profiles::Error>>,
-    },
-}
-
+/// One read chain on a verified connection. It records the first transport
+/// failure, so optional roster enrichment cannot hide a rejected binding.
 pub(crate) struct Api<'a> {
-    provider: Provider<'a>,
+    connection: &'a crate::profiles::Connection,
+    error: std::cell::Cell<Option<crate::profiles::Error>>,
     live: &'a dyn Fn() -> bool,
 }
 
 impl<'a> Api<'a> {
-    pub(crate) fn new(url: String, key: String, live: &'a dyn Fn() -> bool) -> Self {
+    pub(crate) fn new(
+        connection: &'a crate::profiles::Connection,
+        live: &'a dyn Fn() -> bool,
+    ) -> Self {
         Self {
-            provider: Provider::Legacy { url, key },
+            connection,
+            error: Default::default(),
             live,
         }
     }
@@ -184,25 +174,17 @@ impl<'a> Api<'a> {
     }
 
     fn fetch(&self, path: &str, limit: usize) -> Result<Vec<u8>, Option<u16>> {
-        // A read nobody is waiting for any more starts no further request.
-        if !self.live() {
+        // A read nobody is waiting for any more starts no further request,
+        // and once a chain loses its binding, neither does it.
+        if !self.live() || self.error.get().is_some() {
             return Err(None);
         }
-        match &self.provider {
-            Provider::Legacy { url, key } => transport::fetch(url, path, key, limit),
-            Provider::Bound { connection, error } => {
-                // Once a chain loses its binding, never start another request.
-                if error.get().is_some() {
-                    return Err(None);
-                }
-                match connection.response(path, None, limit) {
-                    Ok(response) if (200..300).contains(&response.status) => Ok(response.body),
-                    Ok(response) => Err(Some(response.status)),
-                    Err(failure) => {
-                        error.set(Some(failure));
-                        Err(None)
-                    }
-                }
+        match self.connection.response(path, None, limit) {
+            Ok(response) if (200..300).contains(&response.status) => Ok(response.body),
+            Ok(response) => Err(Some(response.status)),
+            Err(failure) => {
+                self.error.set(Some(failure));
+                Err(None)
             }
         }
     }
@@ -220,7 +202,6 @@ fn instructions(api: &Api<'_>, name: &str) -> Result<Instructions, &'static str>
     let path = format!("/api/agents/{name}/instructions");
     match api.fetch(&path, VIEW_LIMIT) {
         Ok(body) => Instructions::decode(&body),
-        Err(Some(404 | 405)) => Err(NOT_SERVED),
         Err(_) => Err(UNAVAILABLE),
     }
 }
@@ -230,52 +211,20 @@ fn usage_path(range: Range) -> String {
     format!("/api/usage?refresh=false&limit=1000&since={since}")
 }
 
-/// Each configured agent with its runtime and reported state, by name; absent
-/// when the roster cannot be read. Blocks like [`read`], so call it on an I/O
-/// worker.
-pub fn members(data_dir: &Path) -> Option<std::collections::BTreeMap<String, Member>> {
-    let (url, key) = configured(data_dir, None)?;
-    let live = || true;
-    let api = Api::new(url, key, &live);
-    library::agents(&api)
-        .map(|agents| {
-            agents
-                .into_iter()
-                .map(|agent| (agent.name.clone(), agent))
-                .collect()
-        })
-        .ok()
-}
-
-/// Read one request from an enabled provider. Blocks for up to three seconds
-/// per GET, so call it on an I/O worker. Configuration is re-read every time.
-/// A library read stops starting per-agent requests once `live` says no one
-/// is waiting for it any more.
-pub fn read(
-    data_dir: &Path,
-    url: Option<&str>,
-    request: &Request,
-    live: &dyn Fn() -> bool,
-) -> Result<Data, &'static str> {
-    let (url, key) = configured(data_dir, url).ok_or(UNAVAILABLE)?;
-    let api = Api::new(url, key, live);
-    read_using(&api, request)
-}
-
-fn read_using(api: &Api<'_>, request: &Request) -> Result<Data, &'static str> {
-    let data: Result<Data, &'static str> = match request {
-        Request::Team => Ok(Data::Team(Team::decode(
+fn read_using(api: &Api<'_>, request: &bound::Request) -> Result<Data, &'static str> {
+    match request {
+        bound::Request::Members => Ok(Data::Team(Team {
+            members: Team::members(&api.get("/api/agents")?)?,
+            swarms: Vec::new(),
+        })),
+        bound::Request::Team => Ok(Data::Team(Team::decode(
             &api.get("/api/agents")?,
             &api.get("/api/swarms")?,
         )?)),
-        Request::Usage(range) => Ok(Data::Usage(Usage::decode(&api.get(&usage_path(*range))?)?)),
-        Request::Reports(query, agent) => {
-            Ok(Data::Reports(reports::read(api, query, agent.as_deref())?))
+        bound::Request::Usage(range) => {
+            Ok(Data::Usage(Usage::decode(&api.get(&usage_path(*range))?)?))
         }
-        Request::Document(id) => Ok(Data::Document(documents::read(api, *id)?)),
-        Request::Response(id) => Ok(Data::Reports(reports::read_response(api, *id)?)),
-        Request::Report(id) => Ok(Data::Reports(reports::read_report(api, *id)?)),
-        Request::Activity => {
+        bound::Request::Activity => {
             // History is an addition: when it cannot be read, the timeline
             // still shows deliveries and states now, and says why.
             let changes = history(api, now().saturating_sub(3_600 + HISTORY_LOOKBACK));
@@ -289,35 +238,13 @@ fn read_using(api: &Api<'_>, request: &Request) -> Result<Data, &'static str> {
                 changes,
             )?))
         }
-        Request::Skills => Ok(Data::Skills(Box::new(SkillLibrary::read(api)?))),
-        Request::Policies => {
+        bound::Request::Skills => Ok(Data::Skills(Box::new(SkillLibrary::read(api)?))),
+        bound::Request::Policies => {
             let agents = library::agents(api)?;
             Ok(Data::Policies(Box::new(PolicyLibrary::read(api, &agents)?)))
         }
-        Request::Tags => Ok(Data::Tags(Box::new(TagLibrary::read(api)?))),
-        Request::Agent(name, part) => {
-            if !valid_agent(name) {
-                return Err(UNREADABLE);
-            }
-            let path = format!("/api/agents/{name}/inspect");
-            let mut agent = Agent::decode(&api.get(&path)?)?;
-            agent.launch = items_of::<Launch>(&api.get("/api/config/agents")?)
-                .into_iter()
-                .find(|launch| &launch.name == name);
-            agent.permissions = read_permissions(&agent.runtime, &agent.dir);
-            read_part(api, name, part, &mut agent);
-            Ok(Data::Agent(Box::new(agent)))
-        }
-    };
-    let mut data = data?;
-    if let Data::Reports(page) = &mut data
-        && let Provider::Legacy { url, .. } = &api.provider
-    {
-        for item in &mut page.items {
-            item.provider_url = url.clone();
-        }
+        bound::Request::Tags => Ok(Data::Tags(Box::new(TagLibrary::read(api)?))),
     }
-    Ok(data)
 }
 
 /// A section's own read failing leaves the card; the section says why.
@@ -331,9 +258,9 @@ fn read_part(api: &Api<'_>, name: &str, part: &Part, agent: &mut Agent) {
             );
         }
         Part::Policies => agent.brief = Some(instructions(api, name)),
-        Part::Usage(range) => {
+        Part::Usage => {
             agent.usage = Some(
-                api.get(&usage_path(*range))
+                api.get(&usage_path(Range::Day))
                     .and_then(|body| Usage::decode(&body))
                     .map(|usage| usage.of(name)),
             );
@@ -354,6 +281,9 @@ pub struct Team {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Member {
+    /// Machine reported by this profile, absent on older services.
+    #[serde(default, deserialize_with = "crate::lenient_object")]
+    pub machine: Option<crate::Machine>,
     /// Agent name.
     pub name: String,
     /// Durable registration from a bound list, absent for unregistered rows.
@@ -370,6 +300,12 @@ pub struct Member {
     pub state: String,
     /// Why it is waiting or blocked, when reported.
     pub reason: Option<String>,
+    /// Where the state came from (`push`, `pull`, `stale`, etc.).
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub state_source: Option<String>,
+    /// Observations explaining the state, including stale report age.
+    #[serde(default, deserialize_with = "crate::lenient_strings")]
+    pub evidence: Vec<String>,
     /// The issue it works on, when reported.
     pub current_issue: Option<u64>,
     /// When the state began, in seconds since the Unix epoch.
@@ -392,6 +328,17 @@ pub struct Swarm {
 }
 
 impl Team {
+    fn members(agents: &[u8]) -> Result<Vec<Member>, &'static str> {
+        Ok(items::<Member>(&document(agents)?)?
+            .into_iter()
+            .filter(|member| valid_agent(&member.name) && member.configured != Some(false))
+            .map(|mut member| {
+                member.machine = member.machine.filter(crate::Machine::valid);
+                member
+            })
+            .collect())
+    }
+
     fn decode(agents: &[u8], swarms: &[u8]) -> Result<Self, &'static str> {
         #[derive(Deserialize, Default)]
         #[serde(default)]
@@ -402,10 +349,7 @@ impl Team {
             status: String,
             members: Vec<Box<RawValue>>,
         }
-        let members = items::<Member>(&document(agents)?)?
-            .into_iter()
-            .filter(|member| valid_agent(&member.name) && member.configured != Some(false))
-            .collect();
+        let members = Self::members(agents)?;
         let swarms = items::<RawSwarm>(&document(swarms)?)?
             .into_iter()
             .filter(|swarm| !matches!(swarm.status.as_str(), "done" | "disbanded" | "failed"))
@@ -623,12 +567,9 @@ pub struct Activity {
 }
 
 /// The state history an activity read found.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum History {
-    /// This Backbone keeps no state history.
-    #[default]
-    NotServed,
-    /// Backbone keeps it, but it could not be read this time.
+    /// It could not be read this time.
     Failed(&'static str),
     /// Observations, oldest first, read from up to [`HISTORY_LOOKBACK`]
     /// before the hour so a state that began then is drawn from the hour's
@@ -640,6 +581,15 @@ pub enum History {
         /// Whether the read reached the oldest observation it asked for.
         complete: bool,
     },
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self::Observed {
+            changes: Vec::new(),
+            complete: true,
+        }
+    }
 }
 
 /// A state Backbone observed for an agent. `at` is when it was observed, not
@@ -714,7 +664,6 @@ fn history(api: &Api<'_>, since: u64) -> History {
         let path = format!("/api/agents/states?since={}&limit=500{cursor}", iso(since));
         let body = match api.fetch(&path, VIEW_LIMIT) {
             Ok(body) => body,
-            Err(Some(404 | 405)) => return History::NotServed,
             Err(_) => return History::Failed(UNAVAILABLE),
         };
         let (page, more, next) = match Change::page(&body) {
@@ -840,7 +789,8 @@ pub struct Skill {
     pub artifact_id: Option<String>,
     /// Skill name.
     pub name: String,
-    /// Its folder in the store, as Backbone reports it.
+    /// Its folder in the store, as Backbone reports it. In an agent's
+    /// skills, a skill the service keeps without a folder carries its name.
     pub path: String,
     /// When to use it.
     pub description: String,
@@ -955,14 +905,15 @@ pub struct Received {
 pub struct Agent {
     /// Agent name.
     pub name: String,
-    /// Whether Backbone knows it.
-    pub known: bool,
     /// Whether its session is running.
     pub online: bool,
     /// The CLI.
     pub runtime: String,
-    /// The configured model, when set.
+    /// The reported or configured model, when available.
     pub model: Option<String>,
+    /// The service's source for that model.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub model_source: Option<String>,
     /// Its working directory.
     pub dir: String,
     /// The repository it owns.
@@ -973,6 +924,15 @@ pub struct Agent {
     pub tags: Vec<String>,
     /// Its state.
     pub state: String,
+    /// Where the state came from (`push`, `pull`, `stale`, etc.).
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub state_source: Option<String>,
+    /// Observations explaining the state (e.g. how old a stale report is).
+    #[serde(default, deserialize_with = "crate::lenient_strings")]
+    pub evidence: Vec<String>,
+    /// Machine serving this agent, when reported.
+    #[serde(skip)]
+    pub machine: Option<crate::Machine>,
     /// Why it is waiting or blocked.
     pub reason: Option<String>,
     /// What the CLI said about a blocked state.
@@ -983,6 +943,11 @@ pub struct Agent {
     pub current_repo: Option<String>,
     /// How long it has been in its state.
     pub state_age_seconds: Option<f64>,
+    /// When it entered its state, in seconds since the Unix epoch by this
+    /// machine's clock: left for a reader to work out from
+    /// `state_age_seconds` and the time of its read.
+    #[serde(skip)]
+    pub state_began: Option<f64>,
     /// Its last reply, clipped by Backbone.
     pub last_message: Option<String>,
     /// Sources it is subscribed to.
@@ -990,12 +955,28 @@ pub struct Agent {
     /// Its most recent deliveries.
     #[serde(skip)]
     pub received: Vec<Received>,
-    /// How Backbone launches it, when Backbone configures it.
+    /// What it waits on outside itself; absent from an older service.
     #[serde(skip)]
-    pub launch: Option<Launch>,
-    /// What its CLI lets it do without asking.
+    pub waiting: Option<crate::Waiting>,
+    /// How much it runs in the background; absent from an older service.
     #[serde(skip)]
-    pub permissions: Permissions,
+    pub background: Option<crate::Background>,
+    /// What holds its terminal deliveries; absent when nothing does.
+    #[serde(skip)]
+    pub held_queue: Option<crate::HeldQueue>,
+    /// Messages waiting for its terminal, the held one included; 0 when an
+    /// older service does not say.
+    #[serde(skip)]
+    pub queued: u64,
+    /// Whether a delivery to it could go now, as a code such as `human_typing`.
+    #[serde(skip)]
+    pub delivery: Option<String>,
+    /// Its latest restart, finished or not.
+    #[serde(skip)]
+    pub restart: Option<crate::Restart>,
+    /// Processes it started that still run.
+    #[serde(skip)]
+    pub processes: Vec<Process>,
     /// The skills its next launch links, when its Skills section is shown.
     #[serde(skip)]
     pub skills: Option<Result<Loadout, &'static str>>,
@@ -1007,166 +988,16 @@ pub struct Agent {
     pub usage: Option<Result<Usage, &'static str>>,
 }
 
-/// How Backbone launches an agent, from its configuration.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct Launch {
-    /// Agent name.
-    pub name: String,
-    /// Started without permission prompts.
-    pub unattended: bool,
-    /// Kept running.
-    pub always_on: bool,
-    /// Receives messages only through its inbox.
-    pub inbox_only: bool,
-}
-
-/// One settings file a CLI reads its rules from.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct RuleFile {
-    /// Its path.
-    pub path: String,
-    /// Whether it was read completely and parsed successfully.
-    pub read: bool,
-    /// A fixed diagnostic when inspection failed; missing optional files are normal.
-    pub error: Option<&'static str>,
-}
-
-/// What an agent's CLI lets it do without asking, from the CLI's own
-/// settings files. Only the files named here are read.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Permissions {
-    /// The files consulted, in the CLI's order.
-    pub files: Vec<RuleFile>,
-    /// Actions allowed without asking.
-    pub allow: Vec<String>,
-    /// Actions always refused.
-    pub deny: Vec<String>,
-    /// Actions that always ask.
-    pub ask: Vec<String>,
-    /// Other settings that decide approval, as name and value.
-    pub modes: Vec<(String, String)>,
-}
-
-const RULE_FILE_LIMIT: usize = 1024 * 1024;
-
-fn read_bounded(path: &Path) -> Result<Option<String>, &'static str> {
-    use std::io::Read;
-    let file = match crate::configuration::regular_file(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err("Could not read file."),
-    };
-    let mut bytes = Vec::new();
-    file.take((RULE_FILE_LIMIT + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "Could not read file.")?;
-    if bytes.len() > RULE_FILE_LIMIT {
-        return Err("File exceeds 1 MiB.");
-    }
-    String::from_utf8(bytes)
-        .map(Some)
-        .map_err(|_| "File is not UTF-8.")
-}
-
-fn rule_file<T>(
-    path: &Path,
-    permissions: &mut Permissions,
-    parse: impl FnOnce(&str) -> Option<T>,
-) -> Option<T> {
-    let result = read_bounded(path).and_then(|text| {
-        text.map(|text| parse(&text).ok_or("Could not parse file."))
-            .transpose()
-    });
-    permissions.files.push(RuleFile {
-        path: path.display().to_string(),
-        read: matches!(result, Ok(Some(_))),
-        error: result.as_ref().err().copied(),
-    });
-    result.ok().flatten()
-}
-
-/// Read the approval rules of `runtime` for an agent working in `dir`.
-/// Claude Code: `~/.claude/settings.json`, then the directory's
-/// `.claude/settings.json` and `.claude/settings.local.json`. Codex:
-/// `~/.codex/config.toml`. Other CLIs: nothing.
-pub fn read_permissions(runtime: &str, dir: &str) -> Permissions {
-    rules(
-        runtime,
-        dir,
-        std::env::var_os("HOME").map(std::path::PathBuf::from),
-    )
-}
-
-fn rules(runtime: &str, dir: &str, home: Option<std::path::PathBuf>) -> Permissions {
-    let mut permissions = Permissions::default();
-    match runtime {
-        "claude" => {
-            let mut seen = [HashSet::new(), HashSet::new(), HashSet::new()];
-            let mut files = Vec::new();
-            files.extend(home.map(|home| home.join(".claude/settings.json")));
-            if Path::new(dir).is_absolute() {
-                files.push(Path::new(dir).join(".claude/settings.json"));
-                files.push(Path::new(dir).join(".claude/settings.local.json"));
-            }
-            for path in files {
-                #[derive(Deserialize, Default)]
-                #[serde(default, rename_all = "camelCase")]
-                struct Rules {
-                    allow: Vec<String>,
-                    deny: Vec<String>,
-                    ask: Vec<String>,
-                    default_mode: Option<String>,
-                }
-                #[derive(Deserialize, Default)]
-                #[serde(default)]
-                struct Settings {
-                    permissions: Rules,
-                }
-                let Some(settings) = rule_file(&path, &mut permissions, |text| {
-                    serde_json::from_str::<Settings>(text).ok()
-                }) else {
-                    continue;
-                };
-                let rules = settings.permissions;
-                for ((into, from), seen) in [
-                    (&mut permissions.allow, rules.allow),
-                    (&mut permissions.deny, rules.deny),
-                    (&mut permissions.ask, rules.ask),
-                ]
-                .into_iter()
-                .zip(&mut seen)
-                {
-                    for rule in from {
-                        if seen.insert(rule.clone()) {
-                            into.push(rule);
-                        }
-                    }
-                }
-                if let Some(mode) = rules.default_mode {
-                    permissions.modes.retain(|(name, _)| name != "defaultMode");
-                    permissions.modes.push(("defaultMode".into(), mode));
-                }
-            }
-        }
-        "codex" => {
-            if let Some(home) = home
-                && let Some(table) =
-                    rule_file(&home.join(".codex/config.toml"), &mut permissions, |text| {
-                        text.parse::<toml::Table>().ok()
-                    })
-            {
-                // Only the top-level approval settings.
-                for name in ["approval_policy", "sandbox_mode"] {
-                    if let Some(value) = table.get(name).and_then(toml::Value::as_str) {
-                        permissions.modes.push((name.into(), value.into()));
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-    permissions
+/// A process an agent started that still runs, as the Rust service reports it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Process {
+    /// Its process ID.
+    pub pid: u64,
+    /// Its command line, as the service wrote it.
+    pub command: String,
+    /// When it started, in RFC 3339 as the service wrote it.
+    #[serde(default, deserialize_with = "crate::lenient")]
+    pub started_at: Option<String>,
 }
 
 /// One source of an agent's startup instructions.
@@ -1178,7 +1009,9 @@ pub struct Source {
     pub artifact_id: Option<String>,
     /// The policy's name, or `base` or `swarm`.
     pub name: std::sync::Arc<str>,
-    /// Its file.
+    /// Its file, which also tells one source from another. A source the
+    /// service keeps without a file carries its name here.
+    #[serde(deserialize_with = "null_as_empty")]
     pub path: std::sync::Arc<str>,
     /// Why the agent gets it: `base`, `global`, `tag:…` or `swarm`.
     pub scope: std::sync::Arc<str>,
@@ -1222,6 +1055,13 @@ impl Instructions {
     }
 }
 
+// The Rust service sends null for a source that has no file.
+fn null_as_empty<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<std::sync::Arc<str>, D::Error> {
+    Ok(Option::<std::sync::Arc<str>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 // Both the team library and an individual agent use this decoder. Reject excess
 // rows before constructing the full list, including defaultable empty objects.
 fn policy_sources<'de, D: serde::Deserializer<'de>>(
@@ -1243,9 +1083,12 @@ fn policy_sources<'de, D: serde::Deserializer<'de>>(
             let mut rows = 0usize;
             let mut bytes = 0usize;
             while sources.len() < 4096 {
-                let Some(source) = sequence.next_element::<Source>()? else {
+                let Some(mut source) = sequence.next_element::<Source>()? else {
                     return Ok(sources);
                 };
+                if source.path.is_empty() {
+                    source.path = source.name.clone();
+                }
                 let count = source.scope.split(", ").count();
                 let size = source.name.len()
                     + source.path.len()
@@ -1279,41 +1122,6 @@ pub struct Subscription {
     pub priority: String,
 }
 
-/// The largest part of a SKILL.md that is read.
-pub const SKILL_LIMIT: usize = 256 * 1024;
-
-/// Read the SKILL.md in a skill folder Backbone reported, up to
-/// [`SKILL_LIMIT`] bytes ending at a whole character. Returns the text and
-/// whether it was cut. Nothing outside that one file is read. Blocking.
-pub fn read_skill(folder: &str) -> Result<(String, bool), &'static str> {
-    use std::io::Read;
-    const MISSING: &str = "This skill's SKILL.md cannot be read.";
-    let path = Path::new(folder);
-    if !path.is_absolute() {
-        return Err(MISSING);
-    }
-    let file = crate::configuration::regular_file(&path.join("SKILL.md")).map_err(|_| MISSING)?;
-    let mut bytes = Vec::new();
-    file.take(SKILL_LIMIT as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| MISSING)?;
-    let cut = bytes.len() > SKILL_LIMIT;
-    bytes.truncate(SKILL_LIMIT);
-    let text = match String::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(error) => {
-            let valid = error.utf8_error().valid_up_to();
-            if !cut || error.utf8_error().error_len().is_some() {
-                return Err(MISSING);
-            }
-            let mut bytes = error.into_bytes();
-            bytes.truncate(valid);
-            String::from_utf8(bytes).map_err(|_| MISSING)?
-        }
-    };
-    Ok((text, cut))
-}
-
 impl Agent {
     pub(crate) fn decode(body: &[u8]) -> Result<Self, &'static str> {
         let document = document(body)?;
@@ -1327,6 +1135,25 @@ impl Agent {
                 outcome: delivery.outcome,
                 preview: delivery.preview,
             })
+            .collect();
+        // Null or mistyped reads as absent, never as an unreadable card.
+        let field = |name: &str| document.get(name).map(|raw| raw.get());
+        agent.machine = field("machine")
+            .and_then(crate::object::<crate::Machine>)
+            .filter(crate::Machine::valid);
+        agent.waiting = field("waiting").and_then(crate::object);
+        agent.background = field("background").and_then(crate::Background::read);
+        agent.held_queue = field("held_queue").and_then(crate::object);
+        agent.queued = field("queued")
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or(0);
+        agent.delivery = field("delivery").and_then(|raw| serde_json::from_str(raw).ok());
+        agent.restart = field("restart").and_then(crate::object);
+        agent.processes = field("processes")
+            .and_then(|raw| serde_json::from_str::<Vec<&RawValue>>(raw).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|process| crate::object(process.get()))
             .collect();
         Ok(agent)
     }
@@ -1353,18 +1180,6 @@ fn document(body: &[u8]) -> Result<Document<'_>, &'static str> {
         return Err(UNREADABLE);
     }
     serde_json::from_slice(body).map_err(|_| UNREADABLE)
-}
-
-// A top-level array, skipping entries that do not decode.
-fn items_of<T: DeserializeOwned>(body: &[u8]) -> Vec<T> {
-    if body.len() > VIEW_LIMIT || !within_depth(body) {
-        return Vec::new();
-    }
-    serde_json::from_slice::<Vec<&RawValue>>(body)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|item| serde_json::from_str(item.get()).ok())
-        .collect()
 }
 
 // The required `items` array, skipping entries that do not decode.
@@ -1533,130 +1348,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn permission_inspection_distinguishes_missing_invalid_and_incomplete_files() {
-        let home = tempfile::tempdir().unwrap();
-        std::fs::create_dir(home.path().join(".codex")).unwrap();
-        let path = home.path().join(".codex/config.toml");
-        let inspect = || rules("codex", "/", Some(home.path().to_owned()));
-        assert_eq!(inspect().files[0].error, None);
-        assert!(!inspect().files[0].read);
-        let prefix = "approval_policy = 'never'\n#";
-        for length in [RULE_FILE_LIMIT - 1, RULE_FILE_LIMIT, RULE_FILE_LIMIT + 1] {
-            std::fs::write(
-                &path,
-                format!("{prefix}{}", " ".repeat(length - prefix.len())),
-            )
-            .unwrap();
-            let rules = inspect();
-            assert_eq!(rules.files[0].read, length <= RULE_FILE_LIMIT);
-            assert_eq!(rules.files[0].error.is_some(), length > RULE_FILE_LIMIT);
-            assert_eq!(rules.modes.is_empty(), length > RULE_FILE_LIMIT);
-        }
-        std::fs::write(&path, "invalid = [").unwrap();
-        assert_eq!(inspect().files[0].error, Some("Could not parse file."));
-        std::fs::write(&path, "").unwrap();
-        assert!(inspect().files[0].read);
-        assert!(inspect().modes.is_empty());
-        std::fs::remove_file(&path).unwrap();
-        std::fs::create_dir(&path).unwrap();
-        assert_eq!(inspect().files[0].error, Some("Could not read file."));
-
-        std::fs::create_dir(home.path().join(".claude")).unwrap();
-        let path = home.path().join(".claude/settings.json");
-        std::fs::write(&path, "{").unwrap();
-        assert_eq!(
-            rules("claude", "", Some(home.path().to_owned())).files[0].error,
-            Some("Could not parse file.")
-        );
-        let entries: Vec<_> = (0..4096).map(|i| format!("rule-{i}")).collect();
-        let duplicated = [entries.clone(), entries.clone()].concat();
-        std::fs::write(
-            &path,
-            serde_json::json!({"permissions":{"allow":duplicated}}).to_string(),
-        )
-        .unwrap();
-        assert_eq!(
-            rules("claude", "", Some(home.path().to_owned())).allow,
-            entries
-        );
-    }
-
-    #[test]
-    fn document_reads_reject_special_files_and_keep_regular_symlinks() {
-        let directory = tempfile::tempdir().unwrap();
-        let target = directory.path().join("source");
-        let path = directory.path().join("SKILL.md");
-        std::os::unix::fs::symlink(&target, &path).unwrap();
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&target)
-                .status()
-                .unwrap()
-                .success()
-        );
-        assert!(read_bounded(&path).is_err());
-        assert!(read_skill(directory.path().to_str().unwrap()).is_err());
-        std::fs::remove_file(&target).unwrap();
-        std::fs::write(&target, "# Document\n").unwrap();
-        assert_eq!(
-            read_bounded(&path).unwrap().as_deref(),
-            Some("# Document\n")
-        );
-        assert_eq!(
-            read_skill(directory.path().to_str().unwrap()),
-            Ok(("# Document\n".into(), false))
-        );
-    }
-
-    #[test]
-    fn skill_text_is_bounded_at_a_whole_character() {
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().to_str().unwrap();
-        std::fs::write(folder.path().join("SKILL.md"), "# Check\n").unwrap();
-        assert_eq!(read_skill(path), Ok(("# Check\n".into(), false)));
-        let long = format!("{}é", "a".repeat(SKILL_LIMIT - 1));
-        std::fs::write(folder.path().join("SKILL.md"), long).unwrap();
-        let (text, cut) = read_skill(path).unwrap();
-        assert!(cut && text.len() == SKILL_LIMIT - 1);
-        assert!(read_skill("relative").is_err());
-    }
-
-    #[test]
-    fn claude_rules_merge_across_files_and_policies_decode() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join(".claude")).unwrap();
-        std::fs::write(
-            dir.path().join(".claude/settings.json"),
-            r#"{"permissions":{"allow":["Bash(git *)"],"deny":["Read(.env)"],"defaultMode":"acceptEdits"}}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            dir.path().join(".claude/settings.local.json"),
-            r#"{"permissions":{"allow":["Bash(git *)","Bash(make *)"]}}"#,
-        )
-        .unwrap();
-        let rules = rules("claude", dir.path().to_str().unwrap(), None);
-        assert_eq!(rules.allow, ["Bash(git *)", "Bash(make *)"]);
-        assert_eq!(rules.deny, ["Read(.env)"]);
-        assert_eq!(
-            rules.modes,
-            [("defaultMode".to_owned(), "acceptEdits".to_owned())]
-        );
-        assert_eq!(rules.files.iter().filter(|file| file.read).count(), 2);
-        assert_eq!(read_permissions("other", "/").files.len(), 0);
-        let home = tempfile::tempdir().unwrap();
-        std::fs::create_dir(home.path().join(".codex")).unwrap();
-        std::fs::write(
-            home.path().join(".codex/config.toml"),
-            "approval_policy = 'never' # quiet\n[profiles.x]\nsandbox_mode = \"read-only\"\n",
-        )
-        .unwrap();
-        let codex = super::rules("codex", "/", Some(home.path().to_owned()));
-        assert_eq!(
-            codex.modes,
-            [("approval_policy".to_owned(), "never".to_owned())]
-        );
-
+    fn policies_decode() {
         let brief = Instructions::decode(
             br##"{"name":"worker","runtime":"claude","mode":"system","enabled":true,
             "sources":[{"name":"base","path":"/t/base.md","scope":"base","applied":true,"text":"# Base"},
@@ -1774,7 +1466,8 @@ mod tests {
             "event_type":"comment_created","sender":"someone","summary":"a comment",
             "received_at":"2026-10-23T08:00:00Z","outcome":null}]}"#;
         let agents = br#"{"items":[{"name":"worker","state":"busy"}]}"#;
-        let activity = Activity::decode(deliveries, events, agents, History::NotServed).unwrap();
+        let activity =
+            Activity::decode(deliveries, events, agents, History::Failed(UNAVAILABLE)).unwrap();
         assert_eq!(activity.entries.len(), 2);
         assert!(activity.entries[0].inbound);
         assert_eq!(
@@ -1805,5 +1498,125 @@ mod tests {
         assert_eq!(agent.watches, ["example/app"]);
         assert_eq!(agent.received[0].outcome, "queued");
         assert_eq!(Agent::decode(b"{\"name\":7}"), Err(UNREADABLE));
+        // An older service has none of the background fields.
+        assert_eq!((agent.waiting, agent.background), (None, None));
+        assert!(agent.processes.is_empty());
+    }
+
+    #[test]
+    fn inspection_keeps_the_model_when_the_source_is_unfamiliar_or_mistyped() {
+        for (body, expected) in [
+            (
+                br#"{"name":"worker","model":"example","model_source":"future"}"#.as_slice(),
+                Some("future"),
+            ),
+            (
+                br#"{"name":"worker","model":"example","model_source":42}"#.as_slice(),
+                None,
+            ),
+            (br#"{"name":"worker","model":"example"}"#.as_slice(), None),
+        ] {
+            let agent = Agent::decode(body).unwrap();
+            assert_eq!(agent.model.as_deref(), Some("example"));
+            assert_eq!(agent.model_source.as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn an_inspected_agent_carries_its_wait_and_background_from_the_services_fixture() {
+        let agent =
+            Agent::decode(include_bytes!("profiles/runs/fixtures/agent-inspect.json")).unwrap();
+        assert_eq!(
+            agent.machine,
+            Some(crate::Machine {
+                id: "5f2c9e0d1b7a4e38".into(),
+                name: "laptop".into(),
+            })
+        );
+        assert_eq!(agent.state_source.as_deref(), Some("push"));
+        assert_eq!(
+            agent.evidence,
+            [
+                "runtime: claude",
+                "hook state 'busy' written 4s ago (fresh)"
+            ]
+        );
+        assert_eq!(agent.waiting, None);
+        assert_eq!(
+            agent.background,
+            Some(crate::Background {
+                running: 1,
+                queued: 0,
+                processes: 1
+            })
+        );
+        assert_eq!(
+            agent.processes,
+            [Process {
+                pid: 48213,
+                command: "cargo test --workspace".into(),
+                started_at: Some("2026-11-10T10:14:02Z".into()),
+            }]
+        );
+        // The stream's agent.changed carries the same shape, with the agent waited on.
+        let changed = include_bytes!("profiles/runs/fixtures/agent-changed.json");
+        let waiting = Agent::decode(changed).unwrap().waiting.unwrap();
+        assert_eq!(
+            (waiting.on.as_str(), waiting.on_agent.as_deref()),
+            ("agent", Some("reviewer"))
+        );
+        // Mistyped fields read as absent and leave the card.
+        let agent = Agent::decode(
+            br#"{"name":"worker","waiting":"soon","background":{"running":-1},
+            "processes":[{"pid":"x","command":"a"},{"pid":7,"command":"b","started_at":null},
+            [8,"c","2026-11-10T10:14:02Z"],{"pid":9,"command":"d","started_at":7}]}"#,
+        )
+        .unwrap();
+        assert_eq!((agent.waiting, agent.background), (None, None));
+        // An array is not a process; a mistyped start time leaves the process.
+        let pids: Vec<_> = agent.processes.iter().map(|process| process.pid).collect();
+        assert_eq!(pids, [7, 9]);
+        assert_eq!(agent.processes[1].started_at, None);
+        let agent = Agent::decode(br#"{"name":"worker","background":[1,0,0]}"#).unwrap();
+        assert_eq!(agent.background, None);
+    }
+
+    #[test]
+    fn an_inspected_agent_carries_its_held_deliveries_from_the_services_fixtures() {
+        let decode = |body: &[u8]| Agent::decode(body).unwrap();
+        let held = decode(include_bytes!(
+            "profiles/runs/fixtures/agent-inspect-held-queue.json"
+        ));
+        assert_eq!(
+            (held.held_queue, held.queued, held.delivery.as_deref()),
+            (
+                Some(crate::HeldQueue {
+                    reason: Some("uncertain_delivery".into())
+                }),
+                8,
+                Some("agent_working")
+            )
+        );
+        let cleared = decode(include_bytes!(
+            "profiles/runs/fixtures/agent-inspect-held-queue-cleared.json"
+        ));
+        assert_eq!((cleared.held_queue, cleared.queued), (None, 0));
+        // Today's service gives neither field; mistyped ones leave the card.
+        let today = decode(include_bytes!("profiles/runs/fixtures/agent-inspect.json"));
+        assert_eq!((today.held_queue, today.queued), (None, 0));
+        let restarting = decode(include_bytes!(
+            "profiles/runs/fixtures/agent-inspect-restarting.json"
+        ));
+        let restart = restarting.restart.unwrap();
+        assert_eq!(
+            (restart.id, restart.phase.as_deref(), restart.result),
+            (Some(12), Some("waiting_for_turn"), Some(Default::default()))
+        );
+        assert_eq!(today.restart, None);
+        let mistyped = decode(br#"{"name":"worker","held_queue":[],"queued":"3","delivery":7}"#);
+        assert_eq!(
+            (mistyped.held_queue, mistyped.queued, mistyped.delivery),
+            (None, 0, None)
+        );
     }
 }

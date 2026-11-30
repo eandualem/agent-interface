@@ -1,35 +1,44 @@
-//! Profile contract r2: explicit discovery and a pinned local connection.
-//! Not used by legacy startup or the desktop profile selector.
+//! Agent Backbone profiles: explicit discovery and a pinned local connection.
 
 use std::{
-    fs::OpenOptions,
+    fmt,
     hash::{Hash, Hasher},
-    io::Read,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
+pub mod access;
+pub mod browsers;
 pub mod operations;
 
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
+pub mod accounts;
+pub mod peers;
+pub mod runs;
 pub mod runtime_catalog;
 pub mod runtime_context;
+pub mod secrets;
+mod served;
 pub mod setup;
+mod stream;
+pub mod terminal;
+
+pub use stream::Change;
 
 use crate::{RESPONSE_LIMIT, Snapshot, transport::local};
 
-/// A registered provider instance. Display names and baseline versions are not identity.
+/// A served profile. Display names are not identity.
+/// The Rust service has no installation or generation of its own: for its profiles
+/// both of those fields hold the machine's ID, which stays the same across restarts.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub struct Identity {
-    /// Stable profile, including across registered-instance replacement.
+    /// Stable profile.
     pub profile_id: String,
-    /// Existing provider signing audience.
+    /// The machine ID used in profile-scoped view keys.
     pub installation_id: String,
-    /// Instance generation, changed by replacement or restored activation.
+    /// The same machine ID in the lifecycle component of those keys.
     pub lifecycle_id: String,
 }
 
@@ -38,11 +47,11 @@ pub struct Identity {
 pub enum Error {
     /// Malformed, oversized or inconsistent discovery/identity data.
     Invalid,
-    /// The provider or wire schema does not support bound connections.
+    /// The service returned an unsupported version or profile state.
     Unsupported,
     /// Provisioning is incomplete or failed.
     NotReady,
-    /// The exact credential or local endpoint could not be read safely.
+    /// The local endpoint could not be reached safely.
     Unavailable,
     /// The authenticated provider requires a complete binding.
     BindingRequired,
@@ -52,6 +61,54 @@ pub enum Error {
     RegistrationChanged,
     /// Another HTTP refusal, retaining only its status.
     Refused(u16),
+    /// The service is older than [`MINIMUM_BACKBONE`]; it holds the version it reported.
+    Outdated(ReportedVersion),
+    /// The service reported no version this app can read.
+    VersionUnknown,
+}
+
+/// The lowest Agent Backbone version this app works with, compared with the
+/// `version` the service reports from `GET /health`: 0.2.0, the first
+/// release that speaks protocol 2.
+pub const MINIMUM_BACKBONE: semver::Version = semver::Version::new(0, 2, 0);
+
+/// A version a service reported, kept as its text so [`Error`] stays `Copy`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ReportedVersion {
+    text: [u8; 64],
+    len: u8,
+}
+
+impl ReportedVersion {
+    /// `None` when its text does not fit, so it is reported as unknown.
+    fn new(version: &semver::Version) -> Option<Self> {
+        let version = version.to_string();
+        let mut text = [0; 64];
+        text.get_mut(..version.len())?
+            .copy_from_slice(version.as_bytes());
+        Some(Self {
+            text,
+            len: version.len() as u8,
+        })
+    }
+
+    /// The version as the service reported it, such as `0.0.9`.
+    pub fn as_str(&self) -> &str {
+        // Only whole version text is stored, so it is always valid UTF-8.
+        std::str::from_utf8(&self.text[..usize::from(self.len)]).unwrap_or_default()
+    }
+}
+
+impl fmt::Display for ReportedVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl fmt::Debug for ReportedVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), f)
+    }
 }
 
 /// Why a skill or document was not added.
@@ -79,94 +136,100 @@ pub struct AddedSkill {
     pub warnings: Vec<String>,
 }
 
-/// Registry classification; it does not confer legacy connection eligibility.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    /// The original installation, registered in place.
-    LegacyDefault,
-    /// A separately provisioned profile.
-    Isolated,
-}
-
-/// Registry provisioning state, independent of whether the service is running.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// Whether the service serves the profile, independent of its agents.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
-    /// Not ready for content connections.
-    Creating,
-    /// Provisioned; still requires an authenticated identity handshake.
+    /// Served; still requires an authenticated identity handshake.
     Ready,
-    /// Provisioning failed and needs explicit recovery.
+    /// The service could not start serving it.
     Failed,
+    /// Kept but not served without Pro: Agent Backbone serves only the main
+    /// profile then. Nothing in it is deleted.
+    Locked,
 }
 
-/// Discovery metadata. `Ready` describes provisioning, not service availability.
-#[derive(Clone, Debug, Deserialize)]
+/// Discovery metadata. `Ready` describes the listing, not a verified connection.
+#[derive(Clone, Debug)]
 pub struct Item {
     /// Stable profile identity, never inferred from its name.
     pub profile_id: String,
     /// Human-readable label, not request authority.
     pub display_name: String,
-    /// How the profile was provisioned.
-    pub kind: Kind,
-    /// Whether a connection binding may be present.
+    /// Whether a connection binding is present.
     pub state: State,
+    /// Why the service does not serve the profile: its own sentence for a
+    /// person, shown as given. Its wording may change at any time.
+    pub reason: Option<String>,
+    /// The same, as the service's stable code, for logs.
+    pub failure: Option<Failure>,
+    /// Whose accounts the profile's agents use.
+    pub accounts: Accounts,
 }
 
-#[derive(Deserialize)]
-struct Catalog {
-    items: Vec<Item>,
+/// Whose CLI and GitHub accounts a profile's agents use, as the service
+/// reports it. A value this app does not know, `null` or an absent field
+/// is `Unknown`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Accounts {
+    /// The machine user's, in their home directory.
+    MachineUser,
+    /// The profile's own, kept in its directory.
+    Own,
+    /// Not known.
+    #[default]
+    #[serde(other)]
+    Unknown,
 }
 
-/// Decode a successful registry list. A registry command error must not call this.
+/// Why the service does not serve a profile, by its stable code. A code this
+/// app does not know is `Other`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Failure {
+    /// The profile's settings can't be read.
+    SettingsUnreadable,
+    /// No database server answered.
+    DatabaseUnreachable,
+    /// The profile's database doesn't exist and can't be made.
+    DatabaseNotCreated,
+    /// The database is one this service can't work with.
+    DatabaseIncompatible,
+    /// Another service already serves the profile.
+    AlreadyServed,
+    /// Anything else that stopped the start.
+    StartFailed,
+    /// A code this app doesn't know.
+    #[serde(other)]
+    Other,
+}
+
+/// Decode a successful `profiles list`. A command error must not call this.
 pub fn list(bytes: &[u8]) -> Result<Vec<Item>, Error> {
-    let catalog: Catalog = parse(bytes)?;
-    let mut ids = std::collections::HashSet::new();
-    for item in &catalog.items {
-        validate_item(item)?;
-        if !ids.insert(&item.profile_id) {
-            return Err(Error::Invalid);
-        }
+    if bytes.len() > RESPONSE_LIMIT {
+        return Err(Error::Invalid);
     }
-    Ok(catalog.items)
+    served::list(bytes)
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum Endpoint {
-    Unix { path: PathBuf },
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum Credential {
-    Dotenv { path: PathBuf, key: String },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Tmux {
     socket_path: PathBuf,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug)]
 struct Binding {
     installation_id: String,
     lifecycle_id: String,
-    endpoint: Endpoint,
-    credential_reference: Credential,
+    /// The owner-only socket, which is the credential: no key is read or sent.
+    socket: PathBuf,
     tmux: Tmux,
+    /// The service's run, new at each of its starts. It is checked when
+    /// connecting and never kept as identity.
+    instance: String,
 }
 
-#[derive(Deserialize)]
-struct Record {
-    #[serde(flatten)]
-    item: Item,
-    // Raw JSON distinguishes a required null from a missing binding field.
-    binding: Box<serde_json::value::RawValue>,
-}
-
-/// An atomic registry record; only `connect` can turn it into a verified connection.
+/// One entry of the service's profile list; only `connect` can turn it into a verified connection.
 #[derive(Clone, Debug)]
 pub struct Profile {
     item: Item,
@@ -174,35 +237,12 @@ pub struct Profile {
 }
 
 impl Profile {
-    /// Decode a bounded registry show reply and validate its binding consistency.
+    /// Decode a bounded `profiles show` reply and validate its binding.
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
-        let record: Record = parse(bytes)?;
-        validate_item(&record.item)?;
-        let binding: Option<Binding> =
-            serde_json::from_str(record.binding.get()).map_err(|_| Error::Invalid)?;
-        if (record.item.state == State::Ready) != binding.is_some() {
+        if bytes.len() > RESPONSE_LIMIT {
             return Err(Error::Invalid);
         }
-        if let Some(binding) = &binding {
-            let Endpoint::Unix { path } = &binding.endpoint;
-            let Credential::Dotenv {
-                path: credential,
-                key,
-            } = &binding.credential_reference;
-            if !valid_id(&binding.installation_id)
-                || !valid_id(&binding.lifecycle_id)
-                || !path.is_absolute()
-                || !credential.is_absolute()
-                || !binding.tmux.socket_path.is_absolute()
-                || key != "BACKBONE_API_KEY"
-            {
-                return Err(Error::Invalid);
-            }
-        }
-        Ok(Self {
-            item: record.item,
-            binding,
-        })
+        served::show(bytes)
     }
 
     /// Read metadata without probing or starting the provider.
@@ -210,8 +250,8 @@ impl Profile {
         &self.item
     }
 
-    /// Capture registry identity metadata without reading credentials or probing
-    /// the provider. This expectation alone does not authorize a connection.
+    /// Capture the entry's identity without probing the provider. This
+    /// expectation alone does not authorize a connection.
     pub fn expected_identity(&self) -> Result<Identity, Error> {
         let binding = self.binding.as_ref().ok_or(Error::NotReady)?;
         Ok(Identity {
@@ -221,27 +261,24 @@ impl Profile {
         })
     }
 
-    /// Read only the named credential, then authenticate and verify the exact provider.
+    /// Authenticate and verify the exact service on the profile's socket.
     /// Runs on an I/O worker; does not discover or start a service.
     pub fn connect(&self) -> Result<Connection, Error> {
         let binding = self.binding.as_ref().ok_or(Error::NotReady)?;
-        let Credential::Dotenv { path, .. } = &binding.credential_reference;
-        let key = credential(path)?;
-        let Endpoint::Unix { path: socket } = &binding.endpoint;
-        let connection = Connection {
+        supported(&binding.socket)?;
+        let mut connection = Connection {
             identity: Identity {
                 profile_id: self.item.profile_id.clone(),
                 installation_id: binding.installation_id.clone(),
                 lifecycle_id: binding.lifecycle_id.clone(),
             },
-            kind: self.item.kind.clone(),
-            socket: socket.clone(),
+            instance: binding.instance.clone(),
+            socket: binding.socket.clone(),
             tmux: binding.tmux.clone(),
-            credential_reference: path.clone(),
-            key,
             connection_key: ConnectionKey(Arc::new(())),
+            local_machine: served::LocalMachine::default(),
         };
-        connection.verify()?;
+        connection.local_machine = connection.handshake(Some(&binding.instance))?;
         Ok(connection)
     }
 }
@@ -264,41 +301,46 @@ impl Hash for ConnectionKey {
     }
 }
 
-/// Immutable identity, endpoint and credential snapshot for one connection's work.
-/// Intentionally has no Debug implementation because it holds a credential.
+/// Immutable identity and endpoint snapshot for one connection's work.
 #[derive(Clone)]
 pub struct Connection {
+    instance: String,
     identity: Identity,
-    kind: Kind,
     socket: PathBuf,
     tmux: Tmux,
-    credential_reference: PathBuf,
-    key: String,
     connection_key: ConnectionKey,
+    local_machine: served::LocalMachine,
 }
 
 impl Connection {
     /// Cache identity shared only by clones of this verified snapshot.
-    /// Fresh connections must not reuse workers holding older credentials.
+    /// Fresh connections must not reuse workers of an older connection.
     pub fn connection_key(&self) -> ConnectionKey {
         self.connection_key.clone()
+    }
+
+    /// Whether `other` verified the same identity and endpoints, so either can
+    /// stand in for the other.
+    pub fn same_snapshot(&self, other: &Self) -> bool {
+        self.identity == other.identity
+            && self.instance == other.instance
+            && self.socket == other.socket
+            && self.tmux == other.tmux
     }
 
     /// The authenticated identity retained by every operation on this connection.
     pub fn identity(&self) -> &Identity {
         &self.identity
     }
-    /// How this profile was provisioned, from the record that was connected.
-    pub fn kind(&self) -> &Kind {
-        &self.kind
+
+    /// Display name of the connected machine from `GET /api/profile`, when reported.
+    pub fn machine_name(&self) -> Option<&str> {
+        self.local_machine.name.as_deref()
     }
-    /// The tmux socket confirmed by the provider handshake.
+
+    /// The tmux socket the service's entry names for this profile.
     pub fn tmux_socket(&self) -> &Path {
         &self.tmux.socket_path
-    }
-    /// The original credential locator; this connection never re-reads it.
-    pub fn credential_reference(&self) -> &Path {
-        &self.credential_reference
     }
 
     /// Read the roster on this verified binding without re-reading configuration.
@@ -320,6 +362,14 @@ impl Connection {
             Ok(response) => successful(&response).is_ok().then_some(response),
         };
         snapshot.update_swarms(swarms.as_ref().map(|response| response.body.as_slice()));
+        // Machine status comes from the profile's services endpoint; an older
+        // service without it leaves machines unread without failing the roster.
+        let services = match self.response("/api/status/services", None, RESPONSE_LIMIT) {
+            Err(error @ (Error::BindingRequired | Error::BindingMismatch)) => return Err(error),
+            Err(_) => None,
+            Ok(response) => successful(&response).is_ok().then_some(response),
+        };
+        snapshot.update_machines(services.as_ref().map(|response| response.body.as_slice()));
         Ok(snapshot)
     }
 
@@ -327,10 +377,10 @@ impl Connection {
     /// which lives on this connection's tmux socket. The provider owns the shell's
     /// environment and tmux server; the name is opaque. Runs on an I/O worker.
     pub fn ensure_shell(&self, shell_id: &str, cwd: Option<&str>) -> Result<String, Error> {
+        // The socket is pinned, so the profile alone tells a foreign reply.
         #[derive(Deserialize)]
         struct Reply {
-            #[serde(flatten)]
-            identity: Identity,
+            profile_id: String,
             shell_id: String,
             session: String,
         }
@@ -341,12 +391,9 @@ impl Connection {
         }))
         .map_err(|_| Error::Invalid)?;
         let response = self.response("/api/profile/shells", Some(body), RESPONSE_LIMIT)?;
-        if response.status == 404 {
-            return Err(Error::Unsupported);
-        }
         successful(&response)?;
         let reply: Reply = parse(&response.body)?;
-        if reply.identity != self.identity {
+        if reply.profile_id != self.identity.profile_id {
             return Err(Error::BindingMismatch);
         }
         if reply.shell_id != shell_id || reply.session.is_empty() {
@@ -355,87 +402,51 @@ impl Connection {
         Ok(reply.session)
     }
 
-    /// Ask the provider for a session that signs a CLI account in for `runtime`
-    /// inside this profile, and return its name on this connection's tmux socket.
-    /// A repeat reuses the session while it is live. Runs on an I/O worker.
-    pub fn sign_in_session(&self, runtime: &str) -> Result<String, Error> {
-        #[derive(Deserialize)]
-        struct Reply {
-            #[serde(flatten)]
-            identity: Identity,
-            runtime: String,
-            session: String,
-        }
-        let body = serde_json::to_vec(&serde_json::json!({
-            "schema_version": 1,
-            "runtime": runtime,
-        }))
-        .map_err(|_| Error::Invalid)?;
-        let response =
-            self.response("/api/profile/accounts/sign-in", Some(body), RESPONSE_LIMIT)?;
-        if response.status == 404 {
-            return Err(Error::Unsupported);
-        }
-        successful(&response)?;
-        let reply: Reply = parse(&response.body)?;
-        if reply.identity != self.identity {
-            return Err(Error::BindingMismatch);
-        }
-        if reply.runtime != runtime || reply.session.is_empty() {
+    /// End the shell [`Connection::ensure_shell`] opened as `shell_id`. The
+    /// service answers alike whether it still ran or had ended already. Runs
+    /// on an I/O worker.
+    pub fn end_shell(&self, shell_id: &str) -> Result<(), Error> {
+        if !is_shell(&format!("{SHELL}{shell_id}")) {
             return Err(Error::Invalid);
         }
-        Ok(reply.session)
+        let path = format!("/api/profile/shells/{shell_id}");
+        successful(&self.write("DELETE", &path, None, None)?)
     }
 
-    /// Read whether `runtime` holds a stored sign-in in this profile. A stored
-    /// sign-in doesn't prove the account works. Runs on an I/O worker.
+    /// Ask the service for a session that signs a CLI account in for `runtime`
+    /// inside this profile, and return its name on this connection's tmux socket.
+    /// A repeat reuses the session while it is live; see
+    /// [`Connection::start_sign_in`]. A refusal keeps its status. Runs on an I/O
+    /// worker.
+    pub fn sign_in_session(&self, runtime: &str) -> Result<String, Error> {
+        self.start_sign_in(runtime)
+            .map(|started| started.session)
+            .map_err(accounts::Failure::error)
+    }
+
+    /// Read whether `runtime` holds a stored sign-in in this profile, as
+    /// [`Connection::stored_login`] reads it. A stored sign-in doesn't prove the
+    /// account works. Runs on an I/O worker.
     pub fn account_status(&self, runtime: &str) -> Result<runtime_catalog::Authentication, Error> {
-        #[derive(Deserialize)]
-        struct Reply {
-            runtime: String,
-            authentication: runtime_catalog::Authentication,
-        }
-        let path = format!(
-            "/api/profile/accounts/status?runtime={}",
-            crate::views::encode(runtime)
-        );
-        let response = self.response(&path, None, RESPONSE_LIMIT)?;
-        if response.status == 404 {
-            return Err(Error::Unsupported);
-        }
-        successful(&response)?;
-        let reply: Reply = parse(&response.body)?;
-        if reply.runtime != runtime {
-            return Err(Error::Invalid);
-        }
-        Ok(reply.authentication)
+        use runtime_catalog::Authentication;
+        self.stored_login(runtime)
+            .map(|stored| match stored.storage {
+                accounts::Storage::Present => Authentication::Authenticated,
+                accounts::Storage::Missing => Authentication::NotAuthenticated,
+                accounts::Storage::Unavailable => Authentication::Unavailable,
+            })
+            .map_err(accounts::Failure::error)
     }
 
     /// Start this stopped agent, continuing its saved conversation or opening a new
     /// one. The provider's start route takes the name only, so a replacement under
-    /// the same name would start instead. `defaults` go with the request when
-    /// the agent's runtime advertises support. Runs on an I/O worker.
-    pub fn start_agent(
-        &self,
-        name: &str,
-        resume: bool,
-        defaults: Option<crate::lifecycle::TerminalDefaults>,
-    ) -> crate::lifecycle::Outcome {
-        use crate::lifecycle::{Outcome, start_outcome, supports_defaults};
+    /// the same name would start instead. Runs on an I/O worker.
+    pub fn start_agent(&self, name: &str, resume: bool) -> crate::lifecycle::Outcome {
+        use crate::lifecycle::{Outcome, start_response};
         if !crate::valid_agent(name) {
             return Outcome::Refused("This session is not a registered agent.".into());
         }
-        let mut body = serde_json::json!({ "resume": resume, "wait": false });
-        let read = |path: &str| {
-            self.response(path, None, RESPONSE_LIMIT)
-                .ok()
-                .filter(|response| (200..300).contains(&response.status))
-                .map(|response| response.body)
-        };
-        if let Some(defaults) = defaults.filter(|_| supports_defaults(read, name)) {
-            body["terminal_defaults"] =
-                serde_json::to_value(defaults).expect("terminal colours JSON");
-        }
+        let body = serde_json::json!({ "resume": resume, "wait": false });
         let Ok(body) = serde_json::to_vec(&body) else {
             return Outcome::Unknown;
         };
@@ -444,28 +455,100 @@ impl Connection {
             Some(body),
             RESPONSE_LIMIT,
         ) {
-            Ok(response) if (200..300).contains(&response.status) => Ok(response.body),
-            Ok(response) => Err(Some(response.status)),
-            Err(_) => Err(None),
+            Ok(response) => Ok((response.status, response.body)),
+            Err(Error::BindingRequired | Error::BindingMismatch) => {
+                return Outcome::Refused(
+                    "The original profile binding was refused. Reconnect to that profile.".into(),
+                );
+            }
+            Err(_) => Err(()),
         };
-        start_outcome(name, resume, reply)
+        start_response(name, resume, reply)
+    }
+
+    /// Stop this registered agent through the profile service, whether local or
+    /// on another machine. When `expected_registration_id` is given, the service
+    /// stops only that durable registration. Runs on an I/O worker.
+    pub fn stop_agent(
+        &self,
+        name: &str,
+        expected_registration_id: Option<&str>,
+    ) -> crate::lifecycle::ActionOutcome {
+        use crate::lifecycle::{ActionOutcome, stop_response};
+        if !crate::valid_agent(name) {
+            return ActionOutcome::Refused("This session is not a registered agent.".into());
+        }
+        let query = match expected_registration_id {
+            Some(registration) if runtime_context::valid_registration(registration) => {
+                format!("?expected_registration_id={registration}")
+            }
+            Some(_) => {
+                return ActionOutcome::Refused(
+                    "This agent's registration could not be verified.".into(),
+                );
+            }
+            None => String::new(),
+        };
+        let reply = match self.response_within(
+            &format!("/api/agents/{name}/stop{query}"),
+            Some(Vec::new()),
+            RESPONSE_LIMIT,
+            Duration::from_secs(45),
+        ) {
+            Ok(response) => Ok((response.status, response.body)),
+            Err(Error::BindingRequired | Error::BindingMismatch) => {
+                return ActionOutcome::Refused(
+                    "The original profile binding was refused. Reconnect to that profile.".into(),
+                );
+            }
+            Err(_) => Err(()),
+        };
+        stop_response(name, reply)
+    }
+
+    /// Ask the profile service to stop this registered agent and start its
+    /// replacement, whether local or on another machine. Runs on an I/O worker.
+    pub fn restart_agent(&self, name: &str, resume: bool) -> crate::lifecycle::ActionOutcome {
+        use crate::lifecycle::{ActionOutcome, restart_response};
+        if !crate::valid_agent(name) {
+            return ActionOutcome::Refused("This session is not a registered agent.".into());
+        }
+        let body = serde_json::json!({ "resume": resume, "start": true });
+        let Ok(body) = serde_json::to_vec(&body) else {
+            return ActionOutcome::Unknown;
+        };
+        let reply = match self.response(
+            &format!("/api/agents/{name}/restart"),
+            Some(body),
+            RESPONSE_LIMIT,
+        ) {
+            Ok(response) => Ok((response.status, response.body)),
+            Err(Error::BindingRequired | Error::BindingMismatch) => {
+                return ActionOutcome::Refused(
+                    "The original profile binding was refused. Reconnect to that profile.".into(),
+                );
+            }
+            Err(_) => Err(()),
+        };
+        restart_response(name, reply)
     }
 
     /// Stop this agent's session and remove it from this profile, only while
     /// `registration` is still its durable registration. The provider checks it
     /// under the agent's lifecycle lock and refuses to remove a running agent, so
     /// the stop comes first. A forgotten agent is refused as `RegistrationChanged`;
-    /// a 404 from an older provider, which doesn't check the registration, counts
-    /// as removed. Runs on an I/O worker.
+    /// a 404 counts as removed. Runs on an I/O worker.
     pub fn remove_agent(&self, name: &str, registration: &str) -> Result<(), Error> {
         if !crate::valid_agent(name) || !runtime_context::valid_registration(registration) {
             return Err(Error::Invalid);
         }
         let query = format!("expected_registration_id={registration}");
-        let response = self.response(
+        // Stop can wait for an in-flight start and for the workspace to be sealed.
+        let response = self.response_within(
             &format!("/api/agents/{name}/stop?{query}"),
             Some(Vec::new()),
             RESPONSE_LIMIT,
+            Duration::from_secs(45),
         )?;
         if response.status == 404 {
             return Ok(());
@@ -474,7 +557,7 @@ impl Connection {
         let response = local::profile_delete(
             self.socket.to_str().ok_or(Error::Invalid)?,
             &format!("/api/agents/{name}?{query}"),
-            (&self.key, &self.identity),
+            &self.identity.profile_id,
             RESPONSE_LIMIT,
             Duration::from_secs(15),
         )
@@ -485,24 +568,15 @@ impl Connection {
     /// Copy the skill folder at `path` into this profile's store for every agent
     /// in the profile, leaving the folder in place. Runs on an I/O worker.
     pub fn add_skill(&self, path: &Path) -> Result<AddedSkill, AddError> {
-        let body = serde_json::to_vec(&serde_json::json!({
-            "path": path.to_str().ok_or(Error::Invalid)?,
-            "name": null,
-            "tags": ["all"],
-            "replace": false,
-            "mode": "copy",
-            "actor": "app",
-        }))
-        .map_err(|_| Error::Invalid)?;
+        let body = serde_json::to_vec(&served::skill(path)?).map_err(|_| Error::Invalid)?;
         let response = self.response("/api/skills", Some(body), RESPONSE_LIMIT)?;
         added(&response)?;
         Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
     }
 
-    /// Publish a person's own document on this profile and return its revision.
-    /// The request ID comes from the content, so a repeat is the same publication.
-    /// Runs on an I/O worker.
-    pub fn add_document(&self, title: &str, html: &str) -> Result<u64, AddError> {
+    /// Publish a person's own document on this profile under `request_id` and
+    /// return its revision. Runs on an I/O worker.
+    pub fn add_document(&self, title: &str, html: &str, request_id: &str) -> Result<u64, AddError> {
         #[derive(Deserialize)]
         struct Reply {
             record: Record,
@@ -511,56 +585,60 @@ impl Connection {
         struct Record {
             id: u64,
         }
-        let digest = Sha256::new()
-            .chain_update(title)
-            .chain_update([0])
-            .chain_update(html)
-            .finalize();
         let body = serde_json::to_vec(&serde_json::json!({
             "author": "operator",
-            "request_id": format!("app:{digest:x}"),
             "title": title,
             "html": html,
             "supersedes_id": null,
         }))
         .map_err(|_| Error::Invalid)?;
-        let response = self.response("/api/documents", Some(body), RESPONSE_LIMIT)?;
+        let response = self.write("POST", "/api/documents", Some(body), Some(request_id))?;
+        // A server error leaves the outcome unknown, whatever its message says;
+        // 503 and 507 refuse before anything is stored.
+        if response.status >= 500 && !matches!(response.status, 503 | 507) {
+            return Err(Error::Unavailable.into());
+        }
+        // The ID belongs to another request; this one changed nothing.
+        if response.status == 409
+            && serde_json::from_slice::<serde_json::Value>(&response.body)
+                .is_ok_and(|refusal| refusal["detail"]["code"] == "request_conflict")
+        {
+            return Err(Error::Refused(409).into());
+        }
         added(&response)?;
         let reply: Reply = serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
         Ok(reply.record.id)
     }
 
-    /// Verify again on the same binding, never by re-resolving registry or environment.
+    /// Verify again on the same binding, never by reading the profile list again.
     pub fn verify(&self) -> Result<(), Error> {
-        #[derive(Deserialize)]
-        struct Reply {
-            #[serde(flatten)]
-            identity: Identity,
-            baseline_version: String,
-            tmux: Tmux,
-        }
-        let response = self.response("/api/profile", None, RESPONSE_LIMIT)?;
-        if response.status == 404 {
-            return Err(Error::Unsupported);
-        }
-        successful(&response)?;
-        let reply: Reply = parse(&response.body)?;
-        if reply.baseline_version.is_empty() {
-            return Err(Error::Invalid);
-        }
-        if reply.identity != self.identity || reply.tmux != self.tmux {
-            return Err(Error::BindingMismatch);
-        }
-        Ok(())
+        self.handshake(None).map(|_| ())
     }
 
-    // Every request carries the tuple, including requests after a successful probe.
-    // Future content adapters must use this connection rather than legacy configuration.
+    fn handshake(&self, instance: Option<&str>) -> Result<served::LocalMachine, Error> {
+        let response = self.response("/api/profile", None, RESPONSE_LIMIT)?;
+        successful(&response)?;
+        served::verify(&response.body, &self.identity, instance)
+    }
+
+    // Every request names the profile, including requests after a successful
+    // probe. Content adapters use this connection for every request.
     pub(crate) fn response(
         &self,
         path: &str,
         body: Option<Vec<u8>>,
         limit: usize,
+    ) -> Result<local::Response, Error> {
+        self.response_within(path, body, limit, Duration::from_secs(15))
+    }
+
+    /// As [`Self::response`], waiting at most `wait` for each attempt.
+    fn response_within(
+        &self,
+        path: &str,
+        body: Option<Vec<u8>>,
+        limit: usize,
+        wait: Duration,
     ) -> Result<local::Response, Error> {
         // The agent list refuses a read until its next refresh after an agent is
         // removed. That is a moment to read again, not a failure to show anyone.
@@ -570,10 +648,10 @@ impl Connection {
             let response = local::profile_response(
                 self.socket.to_str().ok_or(Error::Invalid)?,
                 path,
-                (&self.key, &self.identity),
+                &self.identity.profile_id,
                 body.clone(),
                 limit,
-                Duration::from_secs(15),
+                wait,
             )
             .map_err(|_| Error::Unavailable)?;
             if retries == 0 || !registrations_settling(&response) {
@@ -590,6 +668,123 @@ impl Connection {
         }
         Ok(response)
     }
+
+    /// Change a record on this binding with `method`, under `request_id` when
+    /// one is given so a repeat after a lost reply gets the first result.
+    /// Refusals of the binding are typed as for reads. Runs on an I/O worker.
+    pub(crate) fn write(
+        &self,
+        method: &'static str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        request_id: Option<&str>,
+    ) -> Result<local::Response, Error> {
+        self.write_within(method, path, body, request_id, Duration::from_secs(15))
+    }
+
+    /// Post `body` under `request_id`, reading a reply of at most `limit` bytes.
+    pub(crate) fn post(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        request_id: &str,
+        limit: usize,
+    ) -> Result<local::Response, Error> {
+        self.write_limited(
+            "POST",
+            path,
+            Some(body),
+            Some(request_id),
+            limit,
+            Duration::from_secs(15),
+        )
+    }
+
+    fn write_within(
+        &self,
+        method: &'static str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        request_id: Option<&str>,
+        timeout: Duration,
+    ) -> Result<local::Response, Error> {
+        self.write_limited(method, path, body, request_id, RESPONSE_LIMIT, timeout)
+    }
+
+    fn write_limited(
+        &self,
+        method: &'static str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        request_id: Option<&str>,
+        limit: usize,
+        timeout: Duration,
+    ) -> Result<local::Response, Error> {
+        let response = local::profile_write(
+            self.socket.to_str().ok_or(Error::Invalid)?,
+            method,
+            path,
+            &self.identity.profile_id,
+            body,
+            request_id,
+            limit,
+            timeout,
+        )
+        .map_err(|_| Error::Unavailable)?;
+        if response.body.len() > limit {
+            return Err(Error::Invalid);
+        }
+        if let Some(error) = binding_refusal(&response) {
+            return Err(error);
+        }
+        Ok(response)
+    }
+}
+
+/// What the name of a pane's shell starts with, before its pane's ID.
+const SHELL: &str = "shell-";
+
+/// Whether `session` is named as a pane's shell is: `shell-` and 12
+/// lowercase hexadecimal digits. Each belongs to the pane it was opened for,
+/// so it is never a session to attach on its own.
+pub fn is_shell(session: &str) -> bool {
+    session.strip_prefix(SHELL).is_some_and(|id| {
+        id.len() == 12 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// Refuse a service older than [`MINIMUM_BACKBONE`], or one whose `GET /health`
+/// gives no version this app can read. `/health` names no profile.
+fn supported(socket: &Path) -> Result<(), Error> {
+    let response = local::service_response(
+        socket.to_str().ok_or(Error::Invalid)?,
+        "/health",
+        RESPONSE_LIMIT,
+        Duration::from_secs(15),
+    )
+    .map_err(|_| Error::Unavailable)?;
+    // A service without `/health` predates the version check.
+    if response.status == 404 {
+        return Err(Error::VersionUnknown);
+    }
+    if response.body.len() > RESPONSE_LIMIT {
+        return Err(Error::Invalid);
+    }
+    successful(&response)?;
+    let health: serde_json::Value =
+        serde_json::from_slice(&response.body).map_err(|_| Error::VersionUnknown)?;
+    // Only an object's string `version` counts.
+    let version = health
+        .as_object()
+        .and_then(|health| health.get("version")?.as_str())
+        .and_then(|version| semver::Version::parse(version).ok())
+        .ok_or(Error::VersionUnknown)?;
+    // Full semantic precedence: a pre-release of the minimum is older than it.
+    if version < MINIMUM_BACKBONE {
+        tracing::debug!(event = "provider_version_outdated", %version, minimum = %MINIMUM_BACKBONE, "Provider older than the supported minimum");
+        return Err(ReportedVersion::new(&version).map_or(Error::VersionUnknown, Error::Outdated));
+    }
+    Ok(())
 }
 
 fn successful(response: &local::Response) -> Result<(), Error> {
@@ -604,13 +799,18 @@ fn added(response: &local::Response) -> Result<(), AddError> {
     if (200..300).contains(&response.status) {
         return Ok(());
     }
+    // An action that needs Pro says which, and where to sign up.
+    if let Some(feature) =
+        crate::pro::Refusal::parse(&response.body).and_then(|refusal| refusal.pro_required())
+    {
+        return Err(AddError::Refused(format!(
+            "{} Sign up in Settings › Pro.",
+            feature.needs_pro()
+        )));
+    }
     let refusal: serde_json::Value = serde_json::from_slice(&response.body).unwrap_or_default();
-    let detail = match &refusal["detail"] {
-        serde_json::Value::Array(errors) => errors
-            .first()
-            .map_or("", |error| error["msg"].as_str().unwrap_or_default()),
-        detail => detail.as_str().unwrap_or_default(),
-    };
+    // The service's reason is the message beside its code.
+    let detail = refusal["detail"]["message"].as_str().unwrap_or_default();
     Err(if detail.is_empty() {
         AddError::Connection(Error::Refused(response.status))
     } else {
@@ -691,33 +891,6 @@ fn validate_item(item: &Item) -> Result<(), Error> {
     } else {
         Ok(())
     }
-}
-
-fn credential(path: &Path) -> Result<String, Error> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|_| Error::Unavailable)?;
-    let metadata = file.metadata().map_err(|_| Error::Unavailable)?;
-    if !metadata.is_file()
-        || metadata.uid() != rustix::process::geteuid().as_raw()
-        || metadata.mode() & 0o777 != 0o600
-    {
-        return Err(Error::Unavailable);
-    }
-    let mut text = String::new();
-    file.take((RESPONSE_LIMIT + 1) as u64)
-        .read_to_string(&mut text)
-        .map_err(|_| Error::Unavailable)?;
-    if text.len() > RESPONSE_LIMIT {
-        return Err(Error::Unavailable);
-    }
-    let key = crate::configuration::dotenv_key(&text)
-        .filter(|key| !key.is_empty())
-        .ok_or(Error::Unavailable)?;
-    http::HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| Error::Unavailable)?;
-    Ok(key)
 }
 
 #[cfg(test)]

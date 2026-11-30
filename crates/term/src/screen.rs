@@ -1,8 +1,5 @@
 //! Owned display data: a copy of a terminal's visible screen that a renderer
 //! can draw without access to the engine.
-//!
-//! This file uses nothing but the standard library, so that the benchmark's
-//! `rio-vt` program, which cannot link the engine, can include it.
 
 use std::mem::size_of;
 
@@ -10,7 +7,7 @@ use std::mem::size_of;
 ///
 /// A `Screen` holds no engine handle, so the thread that owns the terminal can
 /// hand it to the user-interface thread
-/// (`docs/ARCHITECTURE.md`). Reading
+/// (`ARCHITECTURE.md`). Reading
 /// into the same `Screen` again reuses its allocations.
 ///
 /// `Terminal::read_screen` fills a screen from the engine. Building one cell
@@ -27,9 +24,10 @@ pub struct Screen {
     pub(crate) cursor_in_viewport: bool,
     wrapped: Vec<bool>,
     pub(crate) mouse_input: bool,
-    /// The history row shown in the first row, counted from the oldest
-    /// retained row.
+    /// The history row shown in the first row; see [`Screen::top`].
     pub(crate) top: usize,
+    /// The number of the oldest retained row.
+    pub(crate) first: usize,
     pub(crate) history_epoch: u64,
 }
 
@@ -168,11 +166,17 @@ impl Screen {
         self.cursor_in_viewport
     }
 
-    /// The history row shown in the first row, counted from the oldest
-    /// retained row. A row keeps its number as output arrives, so a
+    /// The history row shown in the first row. A row keeps its number as
+    /// output arrives and as the oldest rows are dropped to make room, so a
     /// selection can follow it while the screen scrolls.
     pub fn top(&self) -> usize {
         self.top
+    }
+
+    /// The number of the oldest row the history still holds: rows before it
+    /// have been dropped.
+    pub fn first(&self) -> usize {
+        self.first
     }
 
     /// Changes when retained row numbers are invalidated by history loss or
@@ -184,6 +188,12 @@ impl Screen {
     /// Whether the displayed live program owns unmodified mouse clicks.
     pub fn mouse_input(&self) -> bool {
         self.mouse_input
+    }
+
+    /// Leaves clicks to the viewer even when the program tracks the mouse,
+    /// as for a screen shown read-only.
+    pub fn keep_mouse_local(&mut self) {
+        self.mouse_input = false;
     }
 
     /// Returns the text and the cell at `row` and `col`, counted from zero at
@@ -217,6 +227,7 @@ impl Screen {
         self.clear_cursor();
         self.mouse_input = false;
         self.top = 0;
+        self.first = 0;
         self.wrapped.clear();
         self.wrapped.resize(usize::from(rows), false);
     }

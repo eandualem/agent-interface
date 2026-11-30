@@ -1,17 +1,44 @@
 # Use Agent Interface
 
 Start with the [installation guide](INSTALL.md), which covers source builds
-and native packages. Terminal sessions require tmux 3.4 or newer. Agent views
-connect to a running Agent Backbone.
+and native packages. Terminal sessions require tmux 3.4 or newer. Agents and
+their views belong to a workspace with a profile, served by a running Agent
+Backbone; a workspace without a profile holds terminals and existing
+**Artifacts** panes.
+
+Before anything else, the first launch asks you to accept the
+[Terms of Service](https://agentinterface.dev/terms/) and
+[Privacy Policy](https://agentinterface.dev/privacy/). The screen sums them up:
+agents run on your own machines under your own CLIs, accounts and permissions;
+you review and are responsible for what they do; and the app is a preview,
+provided as is. Nothing opens or starts until you choose **Accept**; **Quit**
+closes the app. The app saves the version you accepted and when, in its
+settings file, and asks again only when that version changes. Updating from a
+version without this screen asks once. **Settings › General › Terms** links to both documents and shows the version
+you accepted; on macOS, the **Help** menu links to them too.
+Accepting covers the Agent Backbone the installer adds.
 
 If no library exists, the first launch creates one empty workspace. Add a tab
 with **+**, Command-T on macOS, or Ctrl+Shift+T on Linux, then choose **Open
-terminal** or **Attach a session**. Opening an empty workspace does not start a
+terminal** or pick a tmux session from its list. Opening an empty workspace does not start a
 shell. To open another saved library, open Settings, choose **Open another**,
 and select its folder. The shortcut is Command-O on macOS or Ctrl+Shift+O on Linux.
 
-Sessions run on the same computer as the app. Connecting to another host or
-synchronizing live sessions between computers is not supported.
+First run with Agent Backbone creates a profile and then starts its first agent,
+the orchestrator. Under **More options**, the **Orchestrator** switch gives it
+the orchestrator's role: the agent that speaks for the profile and may reach
+beyond its own repository. It starts on; turn it off to start an ordinary
+agent instead. Existing profiles are not changed. An Agent Backbone too old to
+take this choice says so; run `backbone upgrade`, or turn the choice off and
+start again.
+
+The first time the app opens, a short opening scene plays; any key, a click or
+**Skip** (bottom left) goes straight to setup, and **Interface size** stays at
+the bottom right throughout first run.
+
+Ordinary terminals and attached tmux sessions run on the same computer as the
+app. In a workspace with a profile, agents on the profile's other machines open
+in native panes too; see [Agents on other machines](#agents-on-other-machines).
 
 ## Navigate and use terminals
 
@@ -19,7 +46,8 @@ A **workspace** is a collection of tabs. A **tab** contains one or more
 **panes**. Each pane holds a terminal session, a native view such as Skills,
 or an experimental HTML artifact.
 A session is the running work shown inside a terminal pane; closing its pane
-does not send a session-termination command.
+does not send a session-termination command, except for the shell a profile's
+workspace opened for that pane (see Close Pane below).
 
 Use the workspace heading to choose a workspace, then choose a tab. The saved
 split layout contains actual sessions; click a terminal before typing. Command-1
@@ -61,26 +89,32 @@ Settings, chooses another folder containing `layouts.db`.
 Text in Skills, policies, agent briefs and report readers supports drag selection,
 double-click word selection, and Command-C to copy (Control-C on Linux).
 Command-A selects the document text (Control-A on Linux). **Copy Markdown** in
-a skill or policy copies the whole file when available; oversized skills offer
-**Copy Markdown preview** for the portion shown. The Edit menu offers Copy and Select All; on macOS
+a skill or policy copies its whole text. The Edit menu offers Copy and Select All; on macOS
 these also work with selected text inside HTML Documents.
 
 ## Find work and change appearance
 
-The window follows the Quiet Instrument design ([design language](DESIGN.md)).
+The window follows the Quiet Instrument design ([design language](../DESIGN.md)).
 The workspace icons at the bottom scroll horizontally when they do not fit.
 The agents list shows at most nine rows at once, with working and starting agents
 first; scroll to reach the remaining agents. Each row shows the name and its
-status symbol.
+status symbol. When messages wait for an agent's terminal, its view shows how
+many; when Agent Backbone holds them, hovering the agent's row says why. Agent Backbone
+reports a change within about a minute.
 
 The navigation panel on the left shows the current workspace (click it for the
 workspace menu), a **Jump** field (Command-K) that finds tabs, panes, agents and
 commands across every workspace, the tabs with a thumbnail of each layout, and,
-with Agent Backbone installed, the **AGENTS** section: agents needing you first,
-each with a state symbol. Click an agent to show the tab holding its session.
-An agent running swarms shows the number of swarm members beside its name
-instead of listing them separately. Click the arrow to list each swarm with its
-members under the agent. Click a swarm to show it in a tab named after it: the
+in a workspace with a profile, the **AGENTS** section: agents needing you first,
+each with a state symbol. Click an agent to show the tab holding its session;
+an agent on another machine without a pane opens in a new tab named after it,
+and clicking an offline agent opens its menu with **Resume** and **Start new**.
+What an agent started sits under it: its reviews, running or queued, its
+browser by its page's site, and its swarms with their members, each member
+shown by its name without the swarm's. Beside the name, counts of running reviews, swarm
+members and browsers stay in view while the agent is folded. Click the arrow
+to list what is under the agent; a swarm has its own arrow for its members.
+Click a swarm to show it in a tab named after it: the
 agent that started it on the left and its members tiled on the right.
 The tab closes by itself when the swarm finishes, unless you renamed it or
 added a pane of your own. A swarm stays grouped under the agent that started it
@@ -96,37 +130,42 @@ Double-click a pane header to expand it, then double-click again or press Escape
 to restore the split layout. Expansion belongs to that tab: switching tabs leaves
 their own layouts unchanged, and returning restores the tab's previous view.
 
-Settings (Command-comma) offers a theme, the interface size,
+Settings (Command-comma) has General, Appearance, Shortcuts, Agents, Profiles
+and Pro pages. It offers a theme, the interface size,
 the terminal text size, whether panes show headers (always, on hover or never) and editable shortcuts;
 changes apply to every window at once and are saved in
 `$XDG_CONFIG_HOME/agent-interface/settings.toml`, or
 `~/.config/agent-interface/settings.toml` when that variable is unset.
+Open **Settings → Profiles → Saved requests** to check a profile creation after
+closing the app. An unanswered create shows **Outcome not yet confirmed**.
+Reading it sends nothing. **Try the same request again** resends it using the
+original request ID.
+
 **Interface size** (75% to 200%) scales the whole window, terminals included,
 on top of the display's own scale. Use it when a screen draws the app too
-small or too large, such as a 4K display under WSL.
-**Themes.** Settings › Appearance shows Dark and Light, twelve popular themes
-(Dracula, One Dark, Tokyo Night, Catppuccin, Nord, Gruvbox, Solarized, GitHub
-and One Light) and your own. Click one to use it everywhere at once.
-**Customize…** copies the theme in use into a JSON file of your own and opens
-it in the editor, where you can change any colour, the interface and terminal
-fonts, type sizes and spacing; Command-S (Control-S on Linux) saves and
-applies it, and a mistake is marked on its line. When VS Code is installed,
+small or too large, such as a 4K display under WSL. **Themes.** Settings ›
+Appearance shows Dark and Light, twelve popular themes (Dracula, One Dark,
+Tokyo Night, Catppuccin, Nord, Gruvbox, Solarized, GitHub and One Light) and
+your own. Click one to use it everywhere at once. **Customize…** copies the
+chosen theme into a JSON file of your own and opens it in the editor, where
+you can change any colour, the interface and terminal fonts, type sizes and
+spacing; Command-S (Control-S on Linux) saves and applies it, and the editor
+shows a mistake, marking its line when it can. When VS Code is installed,
 **Import "…" from VS Code** brings in the colour theme you use there in one
-click; **Import VS Code theme file…** does the same for any colour theme
-file you choose. Your themes are
-files in `agent-interface/themes/` beside the settings file;
-[the design guide](DESIGN.md#themes) describes their format and every token.
-Some terminal programs choose their own colours when they start. If their colours
-remain from the previous theme, finish the current work and restart that program
-when convenient; changing the app theme does not restart running sessions.
-In **Settings → Shortcuts**, commands are grouped by Workspace, Tab and Pane,
-with separate Navigation, Terminal and Application groups. Click **Change**
-beside a shortcut and press the new keys. Changes apply and save immediately;
-Escape or **Cancel** stops editing. A conflict is shown beside the shortcut.
-Rows marked **Fixed** cannot be changed in this editor.
-If a new Close or Detach default conflicts with a saved shortcut after an
-upgrade, your saved shortcut wins; the new command shows **Not assigned** until
-you choose keys for it.
+click; **Import VS Code theme file…** does the same for any colour theme file
+you choose. Your themes are files in `agent-interface/themes/` beside the
+settings file; [Write a theme](THEMES.md) describes their format and tokens.
+Some terminal programs choose their own colours when they start. If their
+colours remain from the previous theme, finish the current work and restart
+that program when convenient; changing the app theme does not restart running
+sessions. In **Settings → Shortcuts**, commands are grouped by Workspace, Tab
+and Pane, with separate Navigation, Terminal and Application groups. Click
+**Change** beside a shortcut and press the new keys. Changes apply and save
+immediately; Escape or **Cancel** stops editing. A conflict is shown beside
+the shortcut. Rows marked **Fixed** cannot be changed in this editor. If a new
+Close or Detach default conflicts with a saved shortcut after an upgrade, your
+saved shortcut wins; the new command shows **Not assigned** until you choose
+keys for it.
 
 To investigate a problem, open **Settings → General → Diagnostic logging**.
 **Off** disables optional diagnostic records. **Warnings** is the quiet default. **Debug** records startup, terminal lifecycle,
@@ -156,7 +195,7 @@ scrubber. Settings reports unavailable logging, failed writes and dropped record
 A forced process termination can lose queued records.
 
 Off does not remove saved layouts/settings, setup requests and resumable progress,
-tmux terminal history, or data retained by Backbone and agent harnesses. Those
+tmux terminal history, or data retained by Agent Backbone and agent harnesses. Those
 are functional data with their own lifecycles. Operation errors remain visible.
 
 
@@ -166,13 +205,39 @@ pane after saving. Closing the last pane closes its tab. **Close Tab**
 tab and detaches its clients. Closing the last tab leaves the
 window open. Use the window close control or **Close Window** in the application
 menu to close the whole window. Ordinary shells keep running; external sessions
-retain their own tmux lifetime policy.
+retain their own tmux lifetime policy. In a profile's workspace, closing a pane or
+tab ends the shell the profile opened for each pane, and asks first while a command
+is still running in one.
 
-The agent roster refreshes immediately, then two seconds after each completed
-request. Team and agent views refresh three seconds after each read. A rotating
+The agent roster refreshes immediately, and at once when Agent Backbone reports
+a changed state. It is also read again two seconds after each completed request,
+or every 15 seconds while Agent Backbone's push stream is connected or no
+workspace window can be seen (a Settings window does not count). Team, Activity
+and the report, answer and document lists are read again three seconds after
+each read, Usage after 15 seconds, and Skills, Policies and Tags after 30; an
+open Document is read again only when you refresh it, but checks every three
+seconds for a newer revision. Current plans and Interactions are read every 20
+seconds while shown, and the Sheets shelf every three seconds; an open workbook
+when opened or refreshed.
+While a window is hidden, minimised or fully covered, its views stop reading.
+When it shows, they read again at once, and an open Document rereads its
+revision; the Sheets shelf checks again within three seconds, and an open
+workbook keeps what it shows until you refresh it. A Reports & updates pane
+reads its record lists only while one of them shows, not under Sheets, Current
+plans or Interactions, and reads again at once when you return to them. A pane
+that opens on Current plans reads a list once, for its agent filter.
+An agent's card rereads its overview and connections every three
+seconds, its usage every 15 and its skills and policies every 30. Its
+Background section lists the agent's runs, such as reviews and builds. A run
+that Agent Backbone keeps a view of shows **View** when the agent runs on this
+machine. It opens the run's output read-only in a pane beside the card. A view
+lasts about 30 minutes after the run's output ends; then the pane says it has
+ended and does not reconnect. A rotating
 ring marks working or starting agents; labels distinguish starting, working,
 blocked, needs you, idle and unknown. Failed requests show unavailable or stale
-data, rather than treating the last successful state as current. These are
+data, rather than treating the last successful state as current. When Agent
+Backbone does not answer in time, the sidebar says "not answering" and how long
+ago it last read the agents. These are
 polled observations, so changes appear after the next successful response.
 
 ## Organize workspaces and tabs
@@ -180,16 +245,32 @@ polled observations, so changes appear after the next successful response.
 Open the workspace menu by clicking or right-clicking the workspace block.
 Choose **New workspace**, or press Command-Shift-N, and enter a name. Enter
 saves it; Escape cancels. New workspaces have no tabs or shells.
-Choose **Delete workspace** to remove an empty workspace; the last workspace and
+Choose **Delete** to remove an empty workspace; the last workspace and
 workspaces with tabs cannot be deleted. Deleting selects the first remaining
 workspace and leaves its tabs and sessions intact.
 
+A workspace without a profile has **Choose profile…** in its menu. One whose
+profile cannot be reached has **Change profile…**, in its menu and on its
+**Workspace profile unavailable** screen. Pick a ready profile; the workspace
+keeps its tabs and panes, and panes attached to that profile's agents show
+them. In a workspace that had no profile, a pane follows the profile when its
+session is on the profile's tmux server, whether or not it is an agent's. A
+pane whose session is on another tmux server keeps that server, which the
+profile's panes do not connect to, even when the session has the name of one
+of the profile's agents. Such a pane says its session belongs to a different
+profile socket; choose **Detach** to return it to its chooser. The session
+keeps running in tmux. Ordinary shells become
+shells of the profile; the shells they showed keep running, and the app says
+how to list them when their panes close.
+
 Click **+** beside TABS or press Command-T to add an empty tab. Command-D splits
 right; Command-Shift-D splits below. Both split actions are also in tab options.
-Drag a tab onto another tab in the sidebar to move it to that position;
-the order is saved while the selected tab stays selected.
+Drag a tab in the sidebar above or below another tab, or a workspace in the
+switcher before or after another, to move it there: a line shows where it will
+land, and Escape lets go with nothing moved. The order is saved, and the
+selection stays where it was.
 The existing pane remains intact and the new pane asks what it should run: Open
-terminal, or Attach a session. New tabs
+terminal, or pick a tmux session from its list. New tabs
 use the launch directory, or your home folder when the app was opened from the
 Dock or Finder; splits inherit the ordinary shell’s remembered directory.
 The new arrangement appears after saving. Navigation made while saving stays local;
@@ -201,10 +282,16 @@ This declares the native viewport's size to tmux. Its `window-size` policy
 can change the shared window geometry seen by other clients. A changed tab or
 split tree cancels the gesture. Save errors offer the usual Retry or Discard.
 
-To rearrange panes within a tab, drag a pane's header onto the left, right,
-top or bottom edge of another pane. The highlight shows its destination.
-Release to move it into an equal split; its session or view stays intact.
-Drop in the center, outside the panes, or press Escape to cancel. Restore an
+To rearrange panes within a tab, drag a pane by its header. The pane comes
+with the pointer, and the other panes rearrange as you move to show where it
+would land: beside the nearest edge of the pane under the pointer, marked by
+a highlight. Release to move it into an equal split there; its session or
+view stays intact. Drop outside the panes, or press Escape, to cancel.
+
+To move a pane to another tab of the workspace, carry it over that tab in the
+sidebar. The tab opens with the pane at its right, and you place it there in
+the same way; a release anywhere leaves it in that tab, and Escape takes it
+back. The last pane of a tab stays in it. Restore an
 expanded pane before rearranging it. Terminal headers must be set to Always
 or On hover in Settings. Saving uses the same Retry and Discard controls.
 
@@ -218,9 +305,32 @@ and environment. Navigating away before saving finishes cancels pending startup;
 choose Open terminal again when returning. Exited shells retain their output and
 are not restarted by this action.
 
+In a zsh, bash or fish terminal of a workspace without a profile, typing
+`claude`, `codex` or `agy` first asks
+whether to start an Agent Backbone agent instead, since a session started by hand has
+no Agent Backbone skills, policies or messaging. Press Enter (or Y) and give the
+agent a name, by default the folder's, to start it with `backbone agent start`
+in that folder; it starts in the background, without the arguments you typed,
+and appears among the agents. Answer n to run the program as typed. Shells
+started before this check existed are not asked. Agent sessions, scripts, pipes and computers without Agent Backbone are
+never asked, and a `claude`, `codex` or `agy` function of your own is kept.
+
 Ordinary shells use the library's persistent tmux shell server; attachments use
 their saved source socket, or the source resolved from the launch environment.
-Use **Attach a session** in an empty pane, **Attach session** in tab options, or
+Moving the whole library folder on the same filesystem keeps its running ordinary
+shells when the app has previously registered the library. A copy can use its
+own server. For a move between volumes or one made before registration,
+close the app and identify the intended destination and the former absolute
+folder path. On Linux, run
+`agent-interface --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER`.
+With the standard macOS installation, run
+`"$HOME/Applications/Agent Interface.app/Contents/MacOS/agent-interface" --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER`.
+Reopen the destination library to reach its existing sessions. Choose
+**Open terminal** to start a separate shell for a copy. If you already started
+separate shells in the destination, exit them before recovering the original
+server.
+
+Pick a session from the list in an empty pane, or use **Attach session** in tab options or
 Command-Shift-A, to
 choose an existing source session. Type to filter names, use Up/Down and Enter,
 or click a row. Escape or Cancel closes the chooser. It retains its destination
@@ -231,14 +341,37 @@ leaves its shell on the library server. Saves refresh the current tab’s nonemp
 ordinary-shell directories, including parked shells, without copying external
 session directories. Failed reads retain saved paths. Return to shell in tab options restores the existing ordinary shell
 after saving; choose Open terminal if that shell is absent. The chooser lists tmux sessions
-without optional agent metadata.
+without optional agent metadata. In a profile's workspace it leaves out run views,
+which open from their agent's card, and the shells the profile opened for panes,
+which belong to their panes.
+
+In a profile's workspace the empty pane lists the profile's agents first, with
+what each one started folded under it: its reviews, its browser and its swarms,
+whose members show by their short names. Right arrow opens the selected agent
+or swarm; Left arrow closes it, or from a row under another goes up to that
+row. Once the filter holds text, the arrows move its caret instead, and the
+list shows every matching row under its agent, so typing `coder` finds the
+swarm members named so. Enter attaches the selected agent or member in the
+pane, opens a browser's view, opens a swarm's members together as a tab, or
+shows a review's output, read-only, when the service names a view for it; a
+review without one, or whose agent runs on another machine, cannot be chosen. **CONNECTIONS** follows, one row per
+connection of the profile and then **All connections**, each opening
+Connections in the pane. The number keys choose top-level rows only.
 
 Attached sessions reconnect automatically when the saved session returns on its
 source server. Attempts run at the two-second window-refresh interval and never
-start an agent or create a session on their own. When the pane shows a stopped
-Agent Backbone agent, **Resume** asks Backbone to continue its saved conversation
+start an agent or create a session on their own. A pane showing an agent on
+another machine retries after a dropped connection, and while its agent
+restarts: at once, then less often after each failure, until it waits 30
+seconds between tries while shown or two minutes while hidden. When the pane shows a stopped
+Agent Backbone agent, **Resume** asks Agent Backbone to continue its saved conversation
 and **Start new** starts a new one, both with the agent's saved runtime and model;
-the pane connects once the agent's session appears. **Detach** returns the pane
+the pane connects once the agent's session appears. While Agent Backbone restarts an
+agent that asked for a fresh session, its live terminal is marked **Restart
+pending**; once the old session ends, the pane says the agent is restarting,
+offers neither Resume nor Start new, and attaches the new session by itself. A
+restart that fails shows Agent Backbone's reason. This holds for an agent on another
+machine too. **Detach** returns the pane
 to its chooser. An ordinary terminal whose saved shell is no longer running, such
 as after a restart, starts a new shell in its saved directory once, automatically.
 If that fails, **Open terminal** tries again. Starting a new shell does not
@@ -255,16 +388,140 @@ remove its tab, open another library, or close its native window. The source’s
 session-lifetime policy still applies to an explicit detach. Connections preserve
 the session environment. A displayed
 terminal sizes its session to the pane under tmux's `window-size` option; text
-scales down only while another client keeps the window larger.
+scales to fit when the shared grid is larger. An agent tile reflows at its own width like any other. Hiding or closing an agent tile releases its size and lets tmux use other attached clients or the session’s default dimensions, at least 80 columns, so its prompt stays usable in the background.
+
+## Agents on other machines
+
+A profile can run agents on more than one machine. In the sidebar's **AGENTS**
+section, every agent is in one list, and an agent on another machine carries a
+tag with that machine's name. When that machine is offline or no longer in the
+profile, the tag says so, and pointing at it shows when the machine was last
+seen. Offline agents on another machine are dimmed and listed last unless
+something is listed under them. Right-click an agent,
+or use its **⋯** button, for **Open remote terminal**, **Restart**,
+**Restart (resume)** and **Stop**, or **Resume** and **Start new** when it is
+offline. The Team view can group agents by **Machine**, and Jump shows each
+agent's state and machine.
+
+A remote agent's pane is drawn natively like any other terminal. It shows
+**Remote terminal · Watch only** or **Remote terminal · Can type**, depending on
+what the profile allows. While it connects the pane shows **Connecting…**; after
+a failure it shows the reason with **Open again** and **Detach**.
+
+## Watch and use an agent's browser
+
+An agent that drives a browser with
+[agent-browser](https://github.com/vercel-labs/agent-browser) gets a
+**Browser** row under it in the sidebar's **AGENTS** section, showing the
+page's title or address. The row appears when the agent starts a session
+named exactly as the agent, for example
+`agent-browser --session <agent name> open https://example.com`, and goes
+when the session closes. Only agents on this computer are matched, and only
+sessions in agent-browser's usual folder: `AGENT_BROWSER_SOCKET_DIR`, else
+`$XDG_RUNTIME_DIR/agent-browser`, else `~/.agent-browser`. Sessions in an
+agent-browser namespace are not shown.
+
+Click the row to open the **Browser** view, in a visible empty pane or a new
+tab. An empty pane's chooser also lists each agent's browser under that
+agent; choosing one opens the view in that pane. The view's header
+names the agent and the page, by its title or else its site. Below it, the
+page fills the pane as a live picture: all of it, as large as the pane holds
+it, from the pane's top left corner. The agent's browser takes the pane's
+size, the way a terminal does, so the agent works on the page exactly as you
+see it: a tall pane gives it a tall page, and a narrow pane gives it the
+site's narrow layout. Closing the view leaves the agent's browser at that
+size. If the agent sets its own page size, it keeps it until you resize or
+choose the pane again.
+
+You can use the page in the view as in a browser while the agent keeps
+working on it: click links and buttons, double click, drag to select text,
+and scroll with the wheel or trackpad, also inside the page's own scrolling
+areas. Only left clicks reach the page, and as plain clicks: right and
+middle clicks, Ctrl-clicks and Cmd-clicks could open Chrome's own menu or a
+new tab that the view doesn't show, so they are not sent to the page (a
+Ctrl- or Cmd-click still selects the pane and gives the keyboard back to the
+app, as any click on a pane does), and Shift and Option
+are left off clicks, as a Shift-click opens a new window and an
+Option-click downloads the link. Click in the page to type into it: a thin ring around the page shows
+that your keys go there. Typing, Enter, Tab, Backspace, the arrows, Escape
+and the page's own shortcuts reach the page, and so does text from accented
+keys and input methods. Holding a key repeats it, as in a browser; type
+accents with dead keys, such as Option-E then E, or an input method. In an
+expanded pane, Escape first restores the layout. The app's shortcuts still work, as do Cmd-Q and
+Settings. Copy, paste and cut are not passed to the page yet. To give the
+keyboard back to the app, click the sidebar or another pane, or the view's
+header, or use a shortcut that moves to another pane. The
+pointer stays a plain arrow over the page. The agent's next snapshot shows
+what you did.
+
+**Open in Chrome** brings the agent's own Chrome window to the front, or, when the session runs
+without a window (headless), opens the page's address in your Chrome. When
+agent-browser attached to a browser it did not open, when a headless page
+has no web address, when the agent's browser has no profile of its own (it
+may be using your Chrome's), or on Linux, the button is disabled and says
+why when you point at it. When the browser closes the view says **The browser ended.**;
+if the page can't be reached the view says so and keeps trying. Only a
+browser that agent-browser opened itself can be watched; one it attached to
+can't be reached.
+
+A Browser view is not kept when the app restarts: its pane reopens empty,
+and the row opens it again.
+
+## Connections
+
+**Connections** shows a profile's links with other Agent Backbone profiles. Open
+it from the sidebar's **CONNECTIONS** section, from Jump, or in an empty pane
+under **Skills, usage, team…**; a workspace has one Connections pane. The
+section lists each connection and request by name with what waits on you.
+Clicking one shows it in the workspace's Connections pane; with none open,
+Connections takes an empty pane in the current tab, else opens beside the
+pane you are in, and Option-click opens it in a new tab instead. It shows
+this profile's connection ID with **Copy ID**, **Connect a profile** to send a
+request, incoming and outgoing requests to accept or decline, and a review gate
+for each direction of a connection. When Connections can't be read, the pane
+says why, with **Retry** and **Preview with sample data**, which shows example
+records that change nothing. Delivering messages between profiles needs a later
+Agent Backbone release.
+
+## Pro
+
+Without signing up, one profile on one machine has every feature but
+Connections. Pro adds more profiles on a machine, more machines in a profile,
+and Connections with other people's profiles. Signing up needs only an email
+and gives a month of Pro free.
+Agent Backbone keeps the licence and decides what is allowed; Agent Interface
+shows the plan and asks Agent Backbone to sign up.
+
+**Settings → Pro** shows the plan (Free, Pro trial, Pro or Owner), what it
+allows, when it ends and the account's email. To sign up, choose **Sign up**,
+type your email and choose **Send code**, then type the 6-digit code from the
+email and choose **Verify**. Until Pro sign-up opens, Agent Backbone answers
+that it isn't open yet, and the page says so. The code works for 10 minutes; **New code** goes
+back to the email to send another. Sign-up sends the terms version you accepted and when. **Forget
+this account**, chosen twice, deletes the account and removes Pro from this
+machine.
+
+When Agent Backbone refuses a new profile for want of Pro, **New profile** says
+so and its button becomes **Sign up for Pro**, which opens Settings → Pro;
+afterwards, **Continue** asks again. Other actions Agent Backbone refuses for
+want of Pro, such as a Connections request, say which feature needs Pro and to
+sign up in Settings → Pro. In Pro's last 7 days a quiet banner in
+each workspace window says when it ends; **×** hides it.
+
+When Pro ends, your main profile, the machine's first, stays fully usable.
+Other profiles are locked and their sign-ins are signed out: they show as
+**Locked · Pro** in Settings → Profiles and in the profile picker. Machine links
+stop, and Connections stop. Nothing is deleted, and signing up again unlocks
+them.
 
 ## Rename and save changes
 
-Changes saved by the Python app refresh automatically. Double-click the workspace
+Changes saved to the library elsewhere refresh automatically. Double-click the workspace
 name or the active tab's name to rename it. An inactive tab must first be selected.
 Command-R renames the active tab; Command-Shift-R renames the workspace. The tab's
 **⋯**, or right-clicking any tab, opens options to rename it, move it up/down or
 move its complete layout to another workspace. Workspace options also offer
-**Rename workspace**. A tab changed by another window must have its options
+**Rename**. A tab changed by another window must have its options
 opened again before editing it.
 
 The original name starts selected; Enter saves it, Escape or
@@ -282,75 +539,90 @@ above its terminal naming it on the right. When it has several windows, their
 names share that row: click one to view it without switching other clients.
 The chosen window is remembered locally when switching workspace tabs; reopening
 the library starts from the source's current window again.
-The list follows tmux, checking every two seconds. Custom tmux
+The list follows tmux within a few seconds of a change. Custom tmux
 prefix bindings, terminal input methods
 and key-release events are not yet wired into the product UI.
 
 ## Read reports and interactive artifacts
 
-In an empty pane, choose **Reports & updates** to read Agent Backbone's
-authored reports and retained answers. **Recent updates** shows report history;
+In a workspace with a profile, choose **Reports & updates** in an empty pane to
+read Agent Backbone's authored reports and retained answers. **Recent updates** shows report history;
 **Responses** shows questions, answers and their next actions. **Waiting on
 you** shows owner blockers from each agent's latest report. A report's age does
 not resolve its blocker, and an answer's action text is not a pending approval.
-Choose a row to read it; use Back or Escape to return. Previous/Next page browse
-older records, and Refresh returns to the newest page. Authored records cannot be
+Choose a row to read it; use Back or Escape to return. **Show older** and
+**Newer** browse pages, and the refresh button returns to the newest page. Authored records cannot be
 edited in the reader.
 
 **Documents** shows lasting rich documents stored by Agent Backbone. Each row
 is the newest revision of one document. Use the same agent filter, or open a
-document and choose **More from this author** to follow its stable author even
+document and choose **More from** its author to follow that stable author even
 after an agent is renamed or removed. **Back** restores the selected page and
-filter. **Refresh** returns to the newest documents.
+filter. The refresh button returns to the newest documents. A document an agent
+publishes appears within a few seconds, without leaving the list.
 
-An open report, Response or Document has a conversation with its author on
-the right edge. Choose its button, or press **C**, to open it; press **C** or
-Esc in the message field to close it again, keeping the draft. Enter adds a
-paragraph and **⌘↵** sends. The app sets no length limit; Agent Backbone sets
-its own (4,000 characters in 0.5.1, 64,000 in later versions), and a longer
-message shows **Not sent** with that reason. Each message includes a
+Choose the pin on a document's card to keep it at the top of the first page, in
+**Pinned**, newest first, until you choose the pin again. A pin follows the
+document through its revisions. Pins belong to the profile, are kept on this
+computer only and change nothing in Agent Backbone. A pinned document Agent Backbone
+no longer has loses its pin.
+
+An open report, Response or Document has a conversation with its author: a
+pill at the right end of the reader's toolbar. Choose it, or press **C**, to open it
+as a card beside the record; choose the card's minimize button, or press **C**
+or Esc in the message field, to close it again, keeping the draft. Enter sends
+(as does **⌘↵**, Ctrl-Enter on Linux) and Shift-Enter adds a paragraph. The app sets no length limit; Agent Backbone sets
+its own. A message Agent Backbone refuses, such as one over that limit, shows **Not
+sent**: with Agent Backbone's reason when it keeps the conversation, otherwise with
+"Agent Backbone refused this feedback. Your text is kept here." Each message includes a
 reference to the exact record being read, and the app checks that the author
 is still registered before sending. A message shows **Sending…** until Agent
 Backbone answers, then the time it was sent; **Not sent** offers **Retry**,
 and **Edit** to move the text back into an empty message field.
-When Agent Backbone keeps conversations, the thread is the record's stored
+When Agent Backbone knows the record, the thread is the record's stored
 conversation: your messages, the author's replies and the record's new
 revisions, in order, with a **new** divider before what arrived since you last
-looked. It is read every few seconds while open, and the rail shows a mark when
-something new arrives while it is closed. **Earlier messages** loads older
-ones. Retrying a message Backbone did not confirm is safe: it is stored once.
-A message whose delivery failed after Backbone stored it offers **Retry**,
+looked. It is read every five seconds while open, and every 25 seconds while
+closed, when its pill counts what is new. **Earlier messages** loads older
+ones. Retrying a message Agent Backbone did not confirm is safe: it is stored once.
+A message whose delivery failed after Agent Backbone stored it offers **Retry**,
 which delivers it again without adding it twice.
 
-With an Agent Backbone that does not keep conversations, the thread shows only
+When Agent Backbone has no record of the item, the thread shows only
 the messages sent from this pane, and if delivery is uncertain the message
 says so: check with the author before sending it again. Delivered or queued
 does not mean the author has read it. Threads and drafts remain with their
 record when switching tabs or workspaces; detaching or closing the pane or app
-discards the ones Backbone does not keep. A message never changes the authored
+discards the ones Agent Backbone does not keep. A message never changes the authored
 record.
 
-A shared skill or policy opened in its reader has the same conversation, so
-you can work on it with an agent. Backbone names a maintainer only when one has
-been set; until then, choose who to ask from the agents the skill reaches, the
-conversation's participants or the team. Skills kept in a repository or a CLI's
-own folder have no conversation.
+A shared skill or policy opened in its reader has the same conversation once
+its snapshot has been read from the profile, so you can work on it with an
+agent. Agent Backbone names a maintainer only when one has been set; until then,
+choose who to ask from the agents the skill reaches, the conversation's
+participants or the team. Skills kept in a repository or a CLI's own folder,
+base and swarm layers, and policies opened from an agent's brief have no
+conversation.
 
-Opening a document loads that exact revision. **Check for update** refreshes its
-correction information; **Open newer revision** opens the linked correction.
+Opening a document loads that exact revision. While it is open and in view, the
+app checks every three seconds whether a newer revision is published, reading
+only revision metadata; the notice that a newer one is published then offers
+**Open newer revision**, which opens the linked correction, or the newest
+revision when no correction is linked yet. Its refresh button rereads the
+revision and its correction information.
 An update never silently replaces the revision being read. Documents remain
 stored across agent restarts and ordinary report retention. Inline controls
-reset when the document is closed or its pane is hidden.
+reset when the document is closed or its pane is hidden; hiding, minimising or
+covering the window keeps them.
 
-Publish from an agent's configured Backbone environment:
+Publish from an agent's configured Agent Backbone environment:
 
 ```sh
 backbone documents publish --file explanation.html --title "Explanation"
 backbone documents publish --file revised.html --title "Explanation" --supersedes 7
 ```
 
-Documents need an Agent Backbone version with the Documents API. Older or
-unavailable providers show an explicit error. Rich HTML renders inside the app
+An Agent Backbone that can't provide Documents shows an explicit error. Rich HTML renders inside the app
 on macOS and Linux, including Windows through WSLg. Linux uses WebKitGTK 4.1
 and X11 (XWayland on Wayland desktops and WSLg).
 Self-contained HTML is limited to 4 MiB, including inline assets. Network
@@ -358,16 +630,26 @@ requests, external resources, new windows, downloads and host-command access
 are disabled. Native terminal rendering is unchanged.
 
 Existing **Artifacts** panes hold agent-created HTML documents in the current
-library and work without Backbone. This legacy view uses the same system renderer as Documents but is no longer
+library and work without Agent Backbone. This legacy view uses the same system renderer as Documents but is no longer
 offered in the new-pane chooser.
-To publish a document from the source build:
+To publish a document, run the installed binary. On macOS it is inside the
+app bundle:
 
 ```sh
-cargo run -p agent-interface-app -- artifact publish report.html \
-  --title "Architecture report" --author "worker"
+"$HOME/Applications/Agent Interface.app/Contents/MacOS/agent-interface" \
+  artifact publish report.html --title "Architecture report" --author "worker"
 ```
 
-The installed binary accepts the same `artifact publish` arguments. Add
+On Linux the installer links it at `~/.local/bin/agent-interface`; the full
+path works even when that folder is not on your `PATH`:
+
+```sh
+"$HOME/.local/bin/agent-interface" \
+  artifact publish report.html --title "Architecture report" --author "worker"
+```
+
+A source build takes the same arguments after
+`cargo run -p agent-interface-app --`. Add
 `--data-dir PATH` to select another library, using the same path as its window.
 Publication prints JSON containing the new document's ID, title, author and
 time. It copies the file, so the source can subsequently move or change.
@@ -379,7 +661,7 @@ Write one self-contained UTF-8 HTML file, up to 4 MiB including its assets.
 Inline CSS and JavaScript, SVG, canvas, animations and data URLs are supported.
 External scripts, styles, images and network requests do not load. Links cannot
 leave the document; downloads, popups, frames and form submissions are disabled.
-The document cannot call terminal commands or the Backbone API. Store any
+The document cannot call terminal commands or the Agent Backbone API. Store any
 results that must survive as part of the published HTML: document state resets
 when it is reloaded, closed or hidden by switching tabs or expanding another
 pane. Publication persists until its local artifact directory is removed.
@@ -408,7 +690,7 @@ important colour overrides. Keep text selectable. For example:
 Omit `--data-dir` to use `AGENT_INTERFACE_DATA_DIR`, then
 `$XDG_DATA_HOME/agent-interface`, or `~/.local/share/agent-interface` by default.
 On first launch, an absent library is created with one empty workspace. Add a
-tab and choose **Open terminal** or **Attach a session** to start working; no other
+tab and choose **Open terminal** or pick a tmux session to start working; no other
 setup is required. Existing libraries are opened without
 initialization or repair. An unreadable or invalid library shows an error and
 can be replaced through **Open Library…**. Keep its database and journal files
@@ -444,28 +726,6 @@ A customized desktop may reserve other combinations; use Settings to change the
 configurable commands. Saved shortcut strings keep their literal meaning:
 `cmd` means Command on macOS and Super on Linux. macOS defaults are unchanged.
 
-## Inspect a legacy keymap
-
-After the [source build setup](../CONTRIBUTING.md#build-and-test), print the effective
-legacy keymap or a complete compatible TOML configuration:
-
-```sh
-cargo run -p agent-interface-app -- --print-keymap help
-cargo run -p agent-interface-app -- --keymap ./keymap.toml --print-keymap toml
-cargo run -p agent-interface-app -- --no-keymap --print-keymap toml
-```
-
-Selection follows `--keymap`, then `AGENT_INTERFACE_KEYMAP`, then
-`$XDG_CONFIG_HOME/agent-interface/keymap.toml` (or
-`~/.config/agent-interface/keymap.toml`). `--no-keymap` uses shipped defaults.
-Only a missing implicit default is ignored; invalid or explicitly missing files
-report an error. These commands create no library, start no terminal and write
-no configuration. These options inspect the Python-compatible `keymap.toml`;
-they do not configure the native desktop. Use **Settings → Shortcuts** for native
-bindings, which are saved separately in `settings.toml`. The legacy prefix is not
-dispatched by the desktop.
-
-
 ## Current plans
 
 **Reports & updates → Current plans** shows one card per agent: what its
@@ -474,8 +734,34 @@ what the waiting steps wait on. Agents with something waiting come first; an
 agent that has not published a plan says so. Plans are what each agent
 declares it is doing, kept current by the agent; the view only reads them and
 rereads them every 20 seconds while open. A plan not updated for a day is
-marked stale, which does not mean it is complete. The section needs an Agent
-Backbone that offers current plans; an older one says it does not.
+marked stale, which does not mean it is complete.
+
+## Interactions
+
+**Reports & updates → Interactions** shows how agents and you have exchanged
+messages. The time window at the top is **Last hour**, **7 hours**, **24
+hours** or **Custom…**, a start and end in local time. The list shows each
+agent's sent and received counts, messages not delivered and retained
+activity; choose an agent to see its messages under hour headings, each marked
+with its direction and the other party. With an agent open, **Both**, **Sent**
+and **Received** filter by direction, and the counterparty menu narrows the
+list to one other party. Two kinds of row gather messages. Two or more
+messages in a row with you or with one agent, close together in time, show as
+a group; choose **Expand** to list its messages and **Collapse** to fold them
+again. A group can contain messages from different hours. A message, or
+several in a row, from one recorded conversation about a message shows as a
+conversation row, **Your conversation about …**; choosing it opens that
+conversation in the panel when the message it is about is still available and
+Agent Backbone supports discussing it. Choose a message to read it. When Agent
+Backbone supports a discussion for that message, **Discuss** and **Ask about
+this message** open the conversation panel to discuss it; for a message with
+another agent, **Center …’s messages** shows that agent's messages in the same
+time window. New messages wait behind **N new since …** until you choose it,
+so the list does not move while you read. Delivery and state updates for the
+messages shown refresh on their own when no new messages arrive; otherwise
+they wait with them. States shown along the timeline are what was observed: a
+stretch with missing coverage is marked as such and never shown as idle, and a
+quiet stretch does not mean the agent was inactive.
 
 ## Sheets
 
@@ -485,14 +771,22 @@ inspect the results and send feedback. Documents hold the longer explanation,
 Reports record progress, and Responses answer specific questions; link to the
 workbook from those artifacts so readers can inspect the underlying data.
 
-Open **Reports & updates → Sheets**, choose a workbook, then a tab. Agent Backbone
-must support Sheets and be configured through its normal private local connection.
-The grid is read-only. Select a cell or use Shift-click or Shift-arrow to select a
-range. Arrow keys and Tab move the selection. Row and column paging keep large
+Open **Reports & updates → Sheets**, choose a workbook, then a tab. The workspace's
+profile must be one that Agent Backbone serves. While the shelf is shown, a
+workbook an agent creates or changes appears within a few seconds. Choose the
+pin on a workbook's card to keep it at the top, in **Pinned**, newest update
+first. Pins work as they do for Documents, except that a pinned workbook
+Agent Backbone no longer lists is only hidden.
+The grid is read-only. Select a cell, then drag, Shift-click or Shift-arrow to select a
+range. Click a column letter or row number to select that column or row on the
+displayed page, and Shift-click another to select several. Arrow keys and Tab move the selection.
+**⌘C** (Ctrl+C on Linux) copies the selection as tab-separated rows, and
+double-clicking a cell copies its value; **Copied** shows briefly under the grid.
+Row and column paging keep large
 workbooks bounded; labels retain canonical A1 coordinates under saved views.
 
 The workbook's conversation with its author sits on the right, as it does
-beside Documents and Reports. Open it, write your message and press **⌘↵**.
+beside Documents and Reports. Open it, write your message and press Enter.
 The composer shows the cells it refers to, such as `Runs!C4`. Each message includes the
 displayed revision and selected cells (up to 100); without a selection it
 refers to the tab and whole workbook revision. Closing the conversation keeps
@@ -504,8 +798,10 @@ Each workbook keeps its own conversation. Delivery status
 does not mean the agent has
 answered. **Copy feedback receipt** preserves the identifiers for checking delivery.
 
-**History** opens earlier retained revisions. **Refresh** loads the latest revision.
-**Copy values** copies selected cells as tab-separated text. Text values that could
+The revision control's back arrow opens earlier retained revisions, and its
+forward arrow or the refresh button loads the latest revision. **Copy selected
+values** copies the selected cells as tab-separated text, or **Copy displayed
+values** the shown cells without a selection. Text values that could
 be interpreted as formulas receive a leading apostrophe for pasting into a spreadsheet;
 numeric values are preserved. **Export** saves the displayed revision. JSON/XLSX preserve supported workbook features, while CSV/TSV
 export one tab as values only. Read any export warnings. This is not a claim of full

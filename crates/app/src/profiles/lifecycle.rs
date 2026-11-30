@@ -2,9 +2,12 @@
 //! A timeout is an unknown outcome, never permission to allocate another ID.
 
 use super::{Client, Error, OUTPUT_LIMIT};
-use agent_interface_roster::profiles::{
-    self,
-    operations::{Prepared, Receipt},
+use agent_interface_roster::{
+    pro,
+    profiles::{
+        self,
+        operations::{Prepared, Receipt},
+    },
 };
 use std::{
     ffi::OsString,
@@ -14,14 +17,14 @@ use std::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(60);
-/// Longer than the provider's own 60-second limit, so its receipt arrives.
-const APPLY_TIMEOUT: Duration = Duration::from_secs(90);
+/// How long a create may take before its outcome is unknown.
+const CREATE_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// One operation owns both its exact request and captured executable/environment.
-/// Keep it after errors: only lookup or an explicit identical retry can resolve
+/// Keep it after errors: only asking again under the same ID can resolve
 /// uncertainty. No receipt is an authenticated content connection.
 pub struct Operation {
-    client: Client,
+    client: Option<Client>,
     prepared: Prepared,
 }
 
@@ -30,7 +33,7 @@ impl Operation {
     /// This does not run a command or change a service.
     pub fn new(client: &Client, prepared: Prepared) -> Self {
         Self {
-            client: client.clone(),
+            client: Some(client.clone()),
             prepared,
         }
     }
@@ -46,14 +49,29 @@ impl Operation {
 
     /// Restore under the current caller, however the app was launched this time.
     pub fn restore(client: &Client, bytes: &[u8]) -> Result<Self, Error> {
+        Self::restore_for_history(Some(client), bytes)
+    }
+
+    pub(super) fn restore_for_history(
+        client: Option<&Client>,
+        bytes: &[u8],
+    ) -> Result<Self, Error> {
         let state = super::recovery::restore_checkpoint(super::recovery::Kind::Lifecycle, bytes)?;
         let prepared = Prepared::restore(&state).map_err(Error::Profile)?;
-        Ok(Self::new(client, prepared))
+        Ok(Self {
+            client: client.cloned(),
+            prepared,
+        })
     }
 
     /// Original action for recovery presentation; never inferred from selection.
     pub fn action(&self) -> profiles::operations::Action {
         self.prepared.action()
+    }
+
+    /// The name the owner entered in this create request.
+    pub fn display_name(&self) -> Option<String> {
+        self.prepared.display_name()
     }
 
     /// Original durable ID, unchanged across submissions and unknown outcomes.
@@ -66,21 +84,33 @@ impl Operation {
         self.prepared.bytes()
     }
 
+    /// Whether the original create request asks for this computer's Git identity.
+    pub fn copies_git_identity(&self) -> bool {
+        self.prepared.copies_git_identity()
+    }
+
     /// A previously validated terminal result, retained through private recovery.
     pub fn terminal(&self) -> Option<&Receipt> {
         self.prepared.terminal()
     }
 
-    /// Original or provider-reserved tuple, never content connection authority.
+    /// The new profile's identity once made, never content connection authority.
     pub fn identity(&self) -> Option<&profiles::Identity> {
         self.prepared.identity()
     }
 
-    /// Submit or explicitly retry the exact original request off the UI thread.
-    /// Cancellation only stops waiting for this invocation; it does not claim
-    /// that the provider rolled back or cancelled its durable operation.
+    /// Submit the exact original request off the UI thread. Cancellation
+    /// only stops waiting for this invocation; it does not claim that the
+    /// service undid anything.
     pub fn apply(&mut self, live: &dyn Fn() -> bool) -> Result<Receipt, Error> {
-        self.apply_with_timeout(live, APPLY_TIMEOUT)
+        self.apply_with_timeout(live, CREATE_TIMEOUT)
+    }
+
+    /// Send the exact original request again after an unknown outcome. Only
+    /// the profile the service made settles it, or a refusal, which the
+    /// service gives only when nothing was made.
+    pub fn retry(&mut self, live: &dyn Fn() -> bool) -> Result<Receipt, Error> {
+        self.submit(live, CREATE_TIMEOUT, true)
     }
 
     fn apply_with_timeout(
@@ -88,51 +118,107 @@ impl Operation {
         live: &dyn Fn() -> bool,
         timeout: Duration,
     ) -> Result<Receipt, Error> {
+        self.submit(live, timeout, false)
+    }
+
+    fn submit(
+        &mut self,
+        live: &dyn Fn() -> bool,
+        timeout: Duration,
+        repeat: bool,
+    ) -> Result<Receipt, Error> {
         if !live() {
             return Err(Error::Cancelled);
         }
-        let input = super::invocation_file::InvocationFile::new(self.prepared.bytes())?;
-        let args: Vec<OsString> = vec![
-            "profiles".into(),
-            "apply".into(),
-            "--file".into(),
-            input.path().into(),
-            "--json".into(),
-        ];
-        // A start or stop that loses its command keeps its reservation in the
-        // provider, which then refuses every later one. Leaving a screen or quitting
-        // never stops it: the command finishes and releases the reservation itself.
-        // It may read `--file` only after this call returns, so the file goes with it.
-        let (status, bytes) = self.run(&args, live, timeout, Some(input))?;
-        self.observe(status, &bytes)
+        self.create_served(live, timeout, repeat)
     }
 
-    /// Read the original durable receipt without reissuing the action. Unknown
-    /// request replies remain errors and preserve all retained request state.
-    pub fn refresh(&mut self, live: &dyn Fn() -> bool) -> Result<Receipt, Error> {
+    /// Make the profile with the Rust service under this request's own ID.
+    /// It serves the profile at once, so there is nothing to start after.
+    /// A `repeat` follows an unknown outcome, so only what it shows of the
+    /// first send settles it.
+    fn create_served(
+        &mut self,
+        live: &dyn Fn() -> bool,
+        timeout: Duration,
+        repeat: bool,
+    ) -> Result<Receipt, Error> {
+        let name = self
+            .prepared
+            .display_name()
+            .ok_or(Error::Profile(profiles::Error::Invalid))?;
         let args: Vec<OsString> = vec![
             "profiles".into(),
-            "operation".into(),
-            "--json".into(),
-            "--".into(),
+            "create".into(),
+            "--starter".into(),
+            "core-v1".into(),
+            "--request-id".into(),
             self.request_id().into(),
+            "--json".into(),
+            // A name beginning with '-' is still the name.
+            "--".into(),
+            name.as_str().into(),
         ];
-        let (status, bytes) = self.run(&args, live, TIMEOUT, None)?;
-        self.observe(status, &bytes)
+        let (status, bytes) = self.run(&args, live, timeout)?;
+        // On a first send, 1 is a refusal and 3 a service it could not reach:
+        // nothing was made. 2 is a request it could not read, refused before
+        // sending, then and on any repeat. A repeat can be refused although
+        // the first send made the profile, such as when its ID is too old to
+        // accept, so it is settled only when no profile has the name. Any
+        // other failure, 4 included, leaves the outcome unknown, and asking
+        // again under the same ID reads it.
+        let refused = match status.code() {
+            Some(0) => {
+                let profile = profiles::Profile::parse(&bytes).map_err(Error::Profile)?;
+                return self
+                    .prepared
+                    .observe_created(&profile)
+                    .map_err(Error::Profile);
+            }
+            // Agent Backbone refuses a second profile without Pro.
+            Some(1) if !repeat || self.unnamed(&name, live)? => {
+                if pro::Refusal::parse(&bytes).is_some_and(|r| r.pro_required().is_some()) {
+                    "pro_required"
+                } else {
+                    "refused"
+                }
+            }
+            Some(2) => "refused",
+            Some(3) if !repeat => "unreachable",
+            _ => return Err(Error::CommandFailed),
+        };
+        self.prepared
+            .observe_refused(refused)
+            .map_err(Error::Profile)
     }
 
-    fn observe(&mut self, status: ExitStatus, bytes: &[u8]) -> Result<Receipt, Error> {
-        // A durable failure receipt may accompany a nonzero exit. A signal or
-        // unsuccessful process cannot establish successful/pending completion.
-        let value: serde_json::Value =
-            serde_json::from_slice(bytes).map_err(|_| Error::Profile(profiles::Error::Invalid))?;
-        if status.code().is_none()
-            || (!status.success()
-                && value.get("status").and_then(serde_json::Value::as_str) != Some("failed"))
-        {
-            return Err(Error::CommandFailed);
-        }
-        self.prepared.observe(bytes).map_err(Error::Profile)
+    /// Whether the machine lists no profile named `name`, so a refused repeat
+    /// made none. The service's own entries are read: one without a name, or
+    /// in a state this app does not know, may be the one made, and so may a
+    /// list that fails or cannot be read.
+    fn unnamed(&self, name: &str, live: &dyn Fn() -> bool) -> Result<bool, Error> {
+        use serde_json::Value;
+        let bytes = match self.client.as_ref().ok_or(Error::Unavailable)?.read(
+            &["profiles", "list", "--json"],
+            live,
+            TIMEOUT,
+        ) {
+            Ok(bytes) => bytes,
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(_) => return Ok(false),
+        };
+        let listed: Option<Value> = serde_json::from_slice(&bytes).ok();
+        let Some(entries) = listed.as_ref().and_then(|list| list["profiles"].as_array()) else {
+            return Ok(false);
+        };
+        Ok(entries.iter().all(|entry| {
+            matches!(
+                entry["state"].as_str(),
+                Some("serving" | "failed" | "inactive")
+            ) && entry["display_name"]
+                .as_str()
+                .is_some_and(|listed| listed != name)
+        }))
     }
 
     fn run(
@@ -140,7 +226,6 @@ impl Operation {
         args: &[OsString],
         live: &dyn Fn() -> bool,
         timeout: Duration,
-        keep_running: Option<super::invocation_file::InvocationFile>,
     ) -> Result<(ExitStatus, Vec<u8>), Error> {
         if !live() {
             return Err(Error::Cancelled);
@@ -151,6 +236,8 @@ impl Operation {
         let output = super::invocation_file::InvocationFile::new(&[])?.into_file();
         let child = self
             .client
+            .as_ref()
+            .ok_or(Error::Unavailable)?
             .command()
             .args(args)
             .stdin(Stdio::null())
@@ -158,10 +245,7 @@ impl Operation {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| Error::Unavailable)?;
-        let mut running = Invocation {
-            child: Some(child),
-            keep_running,
-        };
+        let mut running = Invocation { child: Some(child) };
         let deadline = Instant::now() + timeout;
         let mut bytes = Vec::new();
         loop {
@@ -215,8 +299,6 @@ fn drain(output: &std::fs::File, bytes: &mut Vec<u8>) -> Result<(), Error> {
 
 struct Invocation {
     child: Option<Child>,
-    /// Some to leave the child running, holding its request file until it exits.
-    keep_running: Option<super::invocation_file::InvocationFile>,
 }
 impl Invocation {
     fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
@@ -231,14 +313,6 @@ impl Drop for Invocation {
             return;
         };
         if child.try_wait().ok().flatten().is_some() {
-            return;
-        }
-        if let Some(input) = self.keep_running.take() {
-            // It writes to an anonymous file, so it outlives this process safely.
-            std::thread::spawn(move || {
-                let _ = child.wait();
-                drop(input);
-            });
             return;
         }
         let _ = child.kill();

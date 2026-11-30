@@ -72,7 +72,7 @@ pub(super) fn read(
 pub(super) fn key(snapshot: &Snapshot) -> String {
     format!(
         "{}\nskill\n{}\n{}",
-        super::seen::origin_key(Some(snapshot.artifact.identity()), ""),
+        super::seen::origin_key(snapshot.artifact.identity()),
         snapshot.artifact.id(),
         snapshot.revision_id
     )
@@ -96,8 +96,7 @@ mod tests {
     fn catalog(connection: &Connection) -> (Skill, Vec<String>) {
         let (wake, updates) = mpsc::channel();
         let source = super::super::source::Source::start(
-            None,
-            Some(connection),
+            connection,
             views::Request::Skills,
             Duration::from_secs(3600),
             move || {
@@ -166,7 +165,6 @@ mod tests {
         let artifact = open.artifact.clone();
         let job = thread::spawn(move || read(artifact, &ticket).unwrap());
         wait.recv_timeout(Duration::from_secs(5)).unwrap();
-        std::fs::write(a.credential_reference(), "BACKBONE_API_KEY=rotated\n").unwrap();
         let (other_record, other_team) = catalog(&b);
         let other = Open::capture(&b, Some(&other_record), &other_team);
         let other_snapshot = read(other.artifact.clone(), &other.ticket()).unwrap();

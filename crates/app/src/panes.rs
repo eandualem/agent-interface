@@ -1,6 +1,6 @@
 //! The panes of one control-mode connection, each kept as terminal state on a
 //! terminal worker thread
-//! (`docs/ARCHITECTURE.md`).
+//! (`ARCHITECTURE.md`).
 //!
 //! A reader thread reads the tmux client's output and decodes it. Each pane's
 //! output goes, in order, to the terminal worker, which owns every
@@ -29,6 +29,14 @@ use gpui::Rgba;
 /// The most pane output the reader queues for the worker before it stops
 /// reading, so a slow worker holds back tmux instead of growing a queue.
 const QUEUE_LIMIT: usize = 4 * 1024 * 1024;
+
+/// The most output a pane holds while its new snapshot waits; beyond this,
+/// only a snapshot can show it.
+const HELD_LIMIT: usize = 1024 * 1024;
+
+/// How long geometry must stay quiet before a snapshot, matching the quiet
+/// interval exercised by the resize fidelity harness.
+const SETTLE: Duration = Duration::from_millis(100);
 
 /// How much of the client's output the reader reads at a time.
 const READ_SIZE: usize = 64 * 1024;
@@ -81,8 +89,19 @@ struct State {
     /// Whether the client has exited: the reader has queued everything it
     /// will.
     closed: bool,
+    /// A hidden desktop tile can wait for a fresh snapshot until it is shown.
+    hidden: bool,
+    /// Pane recoveries started, for tests that count snapshots.
+    #[cfg(test)]
+    recoveries: usize,
+    /// Each pane's size in the worker's layout, for tests that wait for a
+    /// resize to reach it.
+    #[cfg(test)]
+    sizes: Vec<(PaneId, u16, u16)>,
     /// Whether the panes are being dropped, so pending work is abandoned.
     cancelled: bool,
+    /// The owned child has exited, after any ordered detach command.
+    detached: bool,
     /// Whether the worker has stopped, after handing over every change, or
     /// because the panes are being dropped.
     finished: bool,
@@ -92,8 +111,12 @@ struct State {
     gone: Vec<PaneId>,
     /// Last size queued for this client, retained when its view is hidden.
     declared_size: Option<(u16, u16)>,
+    /// A profile agent should return to its session default when the tile leaves.
+    agent_default: Option<(u16, u16)>,
     /// The default text and background colours tmux reports to each pane.
     colors: Option<Colors>,
+    /// Whether the session's windows changed since they were last listed.
+    windows_changed: bool,
 }
 
 /// Default text and background colours, as 8-bit RGB.
@@ -103,7 +126,8 @@ enum Event {
     Output(PaneId, Vec<u8>),
     Reply(Reply),
     Layout(layout::Change),
-    Geometry,
+    /// The content-geometry subscription's reported value.
+    Geometry(Vec<u8>),
     Encode(InputRequest),
     Read(ReadRequest),
 }
@@ -114,7 +138,7 @@ impl Event {
             Self::Output(_, bytes) => bytes.len(),
             Self::Reply(reply) => reply.lines.iter().map(Vec::len).sum(),
             Self::Layout(change) => change.panes.len() * std::mem::size_of::<PaneLayout>(),
-            Self::Geometry => 0,
+            Self::Geometry(value) => value.len(),
             Self::Encode(request) => request.input.size() + std::mem::size_of::<InputRequest>(),
             Self::Read(_) => 0,
         }
@@ -144,6 +168,7 @@ enum ReplyOwner {
     GeometrySubscription,
     SourceSubscription,
     Size,
+    GuardedSize,
     Colors,
 }
 
@@ -196,7 +221,9 @@ fn write_commands(
     requests: mpsc::Receiver<WriteRequest>,
     control: &Control,
     shared: &Shared,
+    session: Option<u32>,
 ) {
+    let mut sized = false;
     while let Ok(WriteRequest::Command { line, owner, sent }) = requests.recv() {
         if shared.lock().cancelled {
             break;
@@ -208,6 +235,15 @@ fn write_commands(
             .push_back(owner);
         let result = stdin
             .write_all(line.as_bytes())
+            .and_then(|()| {
+                if matches!(owner, ReplyOwner::GuardedSize) {
+                    // list-commands has no after hook. A user hook must not hold
+                    // the control queue behind our internal reply boundary.
+                    writeln!(stdin, "list-commands -F {SIZE_COMPLETE} list-commands")
+                } else {
+                    Ok(())
+                }
+            })
             .and_then(|()| stdin.flush());
         let failed = result.is_err();
         if let Err(error) = &result {
@@ -220,12 +256,43 @@ fn write_commands(
         if let Some(sent) = sent {
             let _ = sent.send(result);
         }
+        if !failed && matches!(owner, ReplyOwner::Size | ReplyOwner::GuardedSize) {
+            sized = true;
+        }
         if failed {
             // Closing stdin ends the reader. Let the worker drain its final
             // output. The UI can also report the retained write error.
             break;
         }
     }
+    // Keep stdin open until tmux processes the restore and the following detach.
+    // Shutdown already bounds how long the owned process can take to exit.
+    let default = shared.lock().agent_default;
+    if sized && let (Some(session), Some(size)) = (session, default) {
+        let line = release_agent_size(session, size);
+        if writeln!(stdin, "{line}detach-client")
+            .and_then(|()| stdin.flush())
+            .is_ok()
+        {
+            let _wait = shared
+                .changed
+                .wait_timeout_while(shared.lock(), Duration::from_secs(1), |state| {
+                    !state.detached
+                })
+                .unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+/// Restore while still participating, then withdraw. A sizing client in an
+/// unrelated session can otherwise prevent tmux from recalculating this window.
+// if-shell and each command in its chosen branch produce separate control replies.
+const SIZE_COMPLETE: &str = "agent-interface-size-complete";
+
+fn release_agent_size(session: u32, (cols, rows): (u16, u16)) -> String {
+    format!(
+        "if-shell -F '#{{==:#{{session_id}},${session}}}' {{ refresh-client -C {cols}x{rows} ; refresh-client -f ignore-size -C {cols}x{rows} }}\n"
+    )
 }
 
 struct LivePane {
@@ -241,6 +308,10 @@ struct LivePane {
     // pane's next output. tmux holds a partly received UTF-8 character there
     // without reporting it as pending, so that output can start inside one.
     expects_character_start: bool,
+    /// Output since a resize made an otherwise current pane stale, while its
+    /// new snapshot waits. If the client exits before that snapshot, it is
+    /// drawn at the new size as the best final frame there is.
+    held: Option<Vec<u8>>,
 }
 
 impl LivePane {
@@ -263,6 +334,7 @@ impl LivePane {
             needs_capture: false,
             recovery_deadline: None,
             expects_character_start,
+            held: None,
         })
     }
 
@@ -290,11 +362,22 @@ impl LivePane {
         }
         if self.captured || self.needs_capture {
             self.needs_capture |= !bytes.is_empty();
+            self.hold(bytes);
         } else {
             (_, self.needs_capture) = crate::stream::write_until_wrap(&mut self.terminal, bytes)
                 .map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+
+    fn hold(&mut self, bytes: &[u8]) {
+        if let Some(held) = &mut self.held {
+            if held.len() + bytes.len() > HELD_LIMIT {
+                self.held = None;
+            } else {
+                held.extend_from_slice(bytes);
+            }
+        }
     }
 }
 
@@ -303,8 +386,15 @@ struct WindowState {
     terminals: Vec<(PaneId, LivePane)>,
     geometry_changed: bool,
     settle_at: Option<Instant>,
+    /// Geometry alone made the view stale. New output or input needs the engine current.
+    idle_resize: bool,
+    /// The desktop tile is hidden, so a read of a stale pane can wait for
+    /// its snapshot. A shown tile's selection came from the current engine.
+    hidden: bool,
     generation: u64,
     inputs: Vec<InputRequest>,
+    /// History reads, each answered once its pane is current.
+    reads: Vec<ReadRequest>,
     /// The colours last reported, and the panes they were reported to.
     reported: Option<(Colors, Vec<PaneId>)>,
 }
@@ -368,6 +458,35 @@ impl WindowState {
         });
     }
 
+    /// Answer each history read whose pane is current. A pane waiting for its
+    /// snapshot would answer from rows that snapshot is about to replace.
+    fn serve_ready_reads(&mut self) {
+        self.reads.retain(|request| {
+            let visible = self.layout.panes.iter().any(|pane| pane.id == request.pane);
+            let result = match self
+                .terminals
+                .iter_mut()
+                .find(|(id, _)| *id == request.pane)
+            {
+                Some((_, terminal)) if self.hidden && visible && terminal.needs_capture => {
+                    return true;
+                }
+                // A pane kept only for its recovery reply is no longer shown.
+                Some((_, terminal)) if visible => {
+                    let mut screen = Screen::default();
+                    terminal
+                        .terminal
+                        .read_rows(request.rows.clone(), &mut screen)
+                        .map(|()| screen)
+                        .map_err(|error| error.to_string())
+                }
+                _ => Err("The pane is no longer visible".into()),
+            };
+            let _ = request.reply.send(result);
+            false
+        });
+    }
+
     /// The commands that report `colors` to each visible pane that has not
     /// had them yet. tmux answers a program's colour query (OSC 10 and 11)
     /// with them; a control client otherwise leaves the answer black.
@@ -402,9 +521,78 @@ impl WindowState {
             })
     }
 
+    /// Whether every pane was captured at the geometry and extended-key
+    /// format in `value`, the content-geometry subscription's report:
+    /// `%id/left/top/width/height;` for each pane, then `/format`.
+    fn holds(&self, value: &[u8]) -> bool {
+        let Some((panes, format)) = std::str::from_utf8(value)
+            .ok()
+            .and_then(|value| value.rsplit_once(";/"))
+        else {
+            return false;
+        };
+        let csi_u = format == "csi-u";
+        let mut reported = 0;
+        panes.split(';').all(|pane| {
+            reported += 1;
+            let mut fields = pane.split('/');
+            let id = fields.next().and_then(|id| id.strip_prefix('%'));
+            let mut number = || fields.next().and_then(|field| field.parse::<u16>().ok());
+            let (Some(id), Some(left), Some(top), Some(width), Some(height)) =
+                (id, number(), number(), number(), number())
+            else {
+                return false;
+            };
+            self.terminals.iter().any(|(pane, terminal)| {
+                id.parse() == Ok(pane.0)
+                    && !terminal.needs_capture
+                    && terminal.size == (width, height)
+                    && terminal.offset == (left, top)
+                    && terminal.terminal.extended_keys_csi_u() == csi_u
+            })
+        }) && reported == self.layout.panes.len()
+    }
+
+    /// Once no snapshot can be taken, draw each pane that only a resize made
+    /// stale at its new size, with the output it held. The result is close
+    /// to tmux's but not verified, which is better than the previous size's
+    /// frame without that output. Other stale panes are left as they were.
+    fn draw_held(&mut self, changed: &mut Vec<PaneId>) -> Result<(), String> {
+        for (id, terminal) in &mut self.terminals {
+            let Some(rect) = self.layout.panes.iter().find(|pane| pane.id == *id) else {
+                continue;
+            };
+            if !terminal.needs_capture {
+                continue;
+            }
+            let Some(held) = terminal.held.take() else {
+                continue;
+            };
+            terminal
+                .terminal
+                .resize(rect.cols, rect.rows)
+                .map_err(|e| e.to_string())?;
+            terminal.terminal.write(&held);
+            terminal.size = (rect.cols, rect.rows);
+            terminal.offset = (rect.left, rect.top);
+            terminal.needs_capture = false;
+            if !changed.contains(id) {
+                changed.push(*id);
+            }
+        }
+        Ok(())
+    }
+
     fn change_layout(&mut self, change: layout::Change, scrollback: usize) -> Result<(), String> {
+        let idle = self.terminals.iter().all(|(_, pane)| !pane.needs_capture);
+        self.idle_resize |= idle;
         for pane in &change.panes {
             if let Some((_, terminal)) = self.terminals.iter_mut().find(|(id, _)| *id == pane.id) {
+                // A pane current until now holds its output. A capture-only
+                // engine is not streamed into, so it cannot draw held output.
+                if !terminal.needs_capture && !terminal.captured {
+                    terminal.held = Some(Vec::new());
+                }
                 terminal.needs_capture = true;
             } else {
                 self.terminals.push((
@@ -418,6 +606,7 @@ impl WindowState {
                         needs_capture: true,
                         recovery_deadline: None,
                         expects_character_start: false,
+                        held: None,
                     },
                 ));
             }
@@ -425,8 +614,7 @@ impl WindowState {
         self.layout = change;
         self.generation += 1;
         self.geometry_changed = true;
-        // Match the quiet interval exercised by the resize fidelity harness.
-        self.settle_at = Some(Instant::now() + Duration::from_millis(100));
+        self.settle_at = Some(Instant::now() + SETTLE);
         Ok(())
     }
 }
@@ -554,7 +742,7 @@ impl Panes {
         let writer = spawn("tmux writer", {
             let control = Arc::clone(&panes.control);
             let shared = Arc::clone(&panes.shared);
-            move || write_commands(stdin, requests, &control, &shared)
+            move || write_commands(stdin, requests, &control, &shared, session)
         });
         match writer {
             Ok(writer) => panes.threads.push(writer),
@@ -600,6 +788,12 @@ impl Panes {
                     "refresh-client -B 'source-window::#{session_id}/#{W:#{window_id};}'\n",
                     ReplyOwner::SourceSubscription,
                 )?;
+                // Reports an added, removed, renamed or renumbered window, so
+                // nothing has to list the session's windows on a timer.
+                panes.control.send(
+                    "refresh-client -B 'session-windows::#{W:#{window_id} #{window_index} #{window_name};}'\n",
+                    ReplyOwner::SourceSubscription,
+                )?;
             }
         }
         let (ready, initialized) = mpsc::channel();
@@ -624,6 +818,34 @@ impl Panes {
             .map_err(|error| io::Error::other(format!("initializing terminal worker: {error}")))?
             .map_err(io::Error::other)?;
         Ok(panes)
+    }
+
+    /// Continue draining the control stream while the desktop tile is hidden.
+    /// Showing it wakes a worker whose next snapshot was deferred.
+    pub(crate) fn set_visible(&self, visible: bool) {
+        let mut state = self.shared.lock();
+        let hidden = !visible;
+        if state.hidden != hidden {
+            state.hidden = hidden;
+            if visible {
+                self.shared.changed.notify_all();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn recoveries(&self) -> usize {
+        self.shared.lock().recoveries
+    }
+
+    /// Waits until the worker's layout gives `pane` this size.
+    #[cfg(test)]
+    fn wait_for_size(&self, pane: PaneId, size: (u16, u16)) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !self.shared.lock().sizes.contains(&(pane, size.0, size.1)) {
+            assert!(Instant::now() < deadline, "the worker never saw {size:?}");
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// Takes the waiting update, if there is one.
@@ -693,10 +915,6 @@ impl Panes {
     /// Encode a key or paste using this pane's modes on its owning worker,
     /// then deliver it as one ordered input operation. Call off the UI thread.
     /// Recovery may delay encoding, bounded by the same capture deadline.
-    pub fn send_encoded_input(&self, pane: PaneId, input: Input) -> io::Result<()> {
-        self.send_reserved_input(pane, input, None)
-    }
-
     pub(crate) fn send_reserved_input(
         &self,
         pane: PaneId,
@@ -751,19 +969,32 @@ impl Panes {
             .map_err(io::Error::other)
     }
 
+    /// Setting an agent policy never changes tmux until the tile declares a size.
+    pub(crate) fn set_agent_default(&self, size: Option<(u16, u16)>) -> bool {
+        let mut state = self.shared.lock();
+        let default = size.map(|(cols, rows)| (cols.max(80), rows));
+        let changed = state.agent_default != default;
+        state.agent_default = default;
+        changed
+    }
+
     /// Declares this client's size, as an ordinary tmux client in a terminal
     /// of `cols` by `rows` would. tmux then sizes the session's windows by its
     /// `window-size` option, counting this client from now on.
     pub fn set_size(&self, cols: u16, rows: u16) -> io::Result<()> {
         let mut state = self.shared.lock();
+        // A shown tile reflows at its own width; only the release on hide or
+        // close keeps an agent at least as wide as its session default.
         let size = (cols.max(1), rows.max(1));
-        self.control.send(
-            &format!(
-                "refresh-client -f '!ignore-size' -C {}x{}\n",
-                size.0, size.1
+        let command = format!("refresh-client -f '!ignore-size' -C {}x{}", size.0, size.1);
+        let (line, owner) = match (state.agent_default, self.source) {
+            (Some(_), Some((session, _))) => (
+                format!("if-shell -F '#{{==:#{{session_id}},${session}}}' {{ {command} }}\n"),
+                ReplyOwner::GuardedSize,
             ),
-            ReplyOwner::Size,
-        )?;
+            _ => (format!("{command}\n"), ReplyOwner::Size),
+        };
+        self.control.send(&line, owner)?;
         state.declared_size = Some(size);
         Ok(())
     }
@@ -782,15 +1013,31 @@ impl Panes {
     /// Keep the client connected without contributing to tmux window sizing.
     pub(crate) fn ignore_size(&self) -> io::Result<()> {
         let state = self.shared.lock();
-        let Some((cols, rows)) = state.declared_size else {
+        let Some(declared) = state.declared_size else {
             return Ok(());
         };
-        // Changing flags alone does not recalculate background windows.
-        // Repeat the declared size to apply the flag to the whole session.
-        self.control.send(
-            &format!("refresh-client -f ignore-size -C {cols}x{rows}\n"),
-            ReplyOwner::Size,
-        )
+        let (line, owner) = match (state.agent_default, self.source) {
+            (Some(size), Some((session, _))) => {
+                (release_agent_size(session, size), ReplyOwner::GuardedSize)
+            }
+            _ => (
+                format!(
+                    "refresh-client -f ignore-size -C {}x{}\n",
+                    declared.0, declared.1
+                ),
+                ReplyOwner::Size,
+            ),
+        };
+        self.control.send(&line, owner)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn control_replies_drained(&self) -> bool {
+        self.control
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
     }
 
     /// Returns a terminal recovery or input transport failure.
@@ -809,6 +1056,19 @@ impl Panes {
         state.finished && state.update.is_none()
     }
 
+    /// Returns whether the client has exited, whether or not its last
+    /// update has been taken.
+    pub(crate) fn closed(&self) -> bool {
+        let state = self.shared.lock();
+        state.closed || state.finished
+    }
+
+    /// Returns whether the session's windows changed since the last call.
+    /// Only a client started in its session reports this.
+    pub fn take_windows_changed(&self) -> bool {
+        std::mem::take(&mut self.shared.lock().windows_changed)
+    }
+
     /// Cancel before releasing the UI's reference: an input writer may hold
     /// another reference while blocked on this client's pipe. Only the owned
     /// control client is terminated if it cannot detach promptly.
@@ -820,13 +1080,17 @@ impl Panes {
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
             match client.try_wait() {
-                Ok(Some(_)) => return,
+                Ok(Some(_)) => break,
                 Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
-                _ => break,
+                _ => {
+                    let _ = client.kill();
+                    let _ = client.wait();
+                    break;
+                }
             }
         }
-        let _ = client.kill();
-        let _ = client.wait();
+        self.shared.lock().detached = true;
+        self.shared.changed.notify_all();
     }
 }
 
@@ -924,7 +1188,11 @@ fn read(
             Message::Notification(line)
                 if line.starts_with(b"%subscription-changed content-geometry ") =>
             {
-                batch.push(Event::Geometry);
+                let value = line
+                    .windows(3)
+                    .position(|part| part == b" : ")
+                    .map_or(&[][..], |at| &line[at + 3..]);
+                batch.push(Event::Geometry(value.to_vec()));
             }
             Message::Notification(line)
                 if session.is_some()
@@ -943,6 +1211,11 @@ fn read(
                     shared.lock().failure = Some("Selected window left the source session".into());
                     exited = true;
                 }
+            }
+            Message::Notification(line)
+                if line.starts_with(b"%subscription-changed session-windows ") =>
+            {
+                shared.lock().windows_changed = true;
             }
             Message::Notification(line) if line == b"%exit" || line.starts_with(b"%exit ") => {
                 let reason = match line.strip_prefix(b"%exit ").unwrap_or_default() {
@@ -1052,8 +1325,11 @@ fn work(
         terminals,
         geometry_changed: false,
         settle_at: None,
+        idle_resize: false,
+        hidden: false,
         generation: 0,
         inputs: Vec::new(),
+        reads: Vec::new(),
         reported: None,
     };
     let _ = ready.send(Ok(()));
@@ -1061,6 +1337,8 @@ fn work(
     let mut capture_unavailable = false;
     let mut changed: Vec<PaneId> = layout.panes.iter().map(|pane| pane.id).collect();
     let mut state = shared.lock();
+    let mut hidden = state.hidden;
+    window.hidden = hidden;
     loop {
         if state.cancelled || state.failure.is_some() {
             break;
@@ -1070,6 +1348,25 @@ fn work(
             window.encode_ready_inputs(&mut changed);
             state = shared.lock();
         }
+        if !window.reads.is_empty() {
+            drop(state);
+            window.serve_ready_reads();
+            state = shared.lock();
+        }
+        if hidden
+            && !state.hidden
+            && window.idle_resize
+            && window
+                .terminals
+                .iter()
+                .any(|(_, terminal)| terminal.needs_capture)
+        {
+            // The first paint after showing declares the tile's size. Wait
+            // for the resize it may cause, so one snapshot serves both.
+            window.settle_at = Some(Instant::now() + SETTLE);
+        }
+        hidden = state.hidden;
+        window.hidden = hidden;
         if let Some(colors) = state.colors {
             let lines = window.unreported_colors(colors);
             if !lines.is_empty() {
@@ -1081,10 +1378,16 @@ fn work(
                 state = shared.lock();
             }
         }
-        if capture_unavailable && state.closed && state.queue.is_empty() && !window.ready() {
-            // The new geometry cannot be verified without another capture.
-            // Preserve the previous display and report transport failure.
-            changed.clear();
+        if state.closed && state.queue.is_empty() && recovering.is_none() && !window.ready() {
+            if let Err(error) = window.draw_held(&mut changed) {
+                state.failure = Some(error);
+                break;
+            }
+            if capture_unavailable && !window.ready() {
+                // The new geometry cannot be verified without another capture.
+                // Preserve the previous display and report transport failure.
+                changed.clear();
+            }
         }
         if window
             .settle_at
@@ -1092,11 +1395,44 @@ fn work(
         {
             window.settle_at = None;
         }
+        // An ongoing recovery chain goes first, against its original
+        // deadline. Then waiting input or a history read: its caller has one
+        // deadline however many other panes are stale.
+        let stale = |pane: &PaneId| {
+            window
+                .layout
+                .panes
+                .iter()
+                .any(|visible| visible.id == *pane)
+                && window
+                    .terminals
+                    .iter()
+                    .any(|(id, terminal)| id == pane && terminal.needs_capture)
+        };
+        let wanted = window
+            .terminals
+            .iter()
+            .filter(|(_, terminal)| terminal.recovery_deadline.is_some())
+            .map(|(pane, _)| *pane)
+            .chain(window.inputs.iter().map(|request| request.pane))
+            .chain(window.reads.iter().map(|request| request.pane))
+            .find(stale);
         if !capture_unavailable
             && window.settle_at.is_none()
             && recovering.is_none()
             && let Some((pane, terminal)) = window.terminals.iter_mut().find(|(pane, terminal)| {
-                terminal.needs_capture
+                wanted.is_none_or(|wanted| wanted == *pane)
+                    && terminal.needs_capture
+                    // An exited client answers no capture: held output is
+                    // drawn instead once the queue is drained.
+                    && !(state.closed && terminal.held.is_some())
+                    // Finish an ongoing chain against its original deadline.
+                    // Queued input and the final update also need current state.
+                    && (!state.hidden
+                        || !window.idle_resize
+                        || state.closed
+                        || !window.inputs.is_empty()
+                        || terminal.recovery_deadline.is_some())
                     && window
                         .layout
                         .panes
@@ -1106,6 +1442,10 @@ fn work(
         {
             let prefix = buffers.map(|_| agent_interface_tmux::buffers::prefix());
             let (recovery, line) = Recovery::start(*pane, scrollback, prefix);
+            #[cfg(test)]
+            {
+                state.recoveries += 1;
+            }
             let leftover = buffers.map_or_else(Leftover::default, |socket| {
                 Leftover::new(socket, recovery.buffers())
             });
@@ -1118,10 +1458,11 @@ fn work(
             if let Err(error) = sent {
                 if state.transport_failure.is_some() {
                     capture_unavailable = true;
-                } else {
-                    state.failure = Some(error.to_string());
-                    break;
+                    // The final frame is decided at the top of the loop.
+                    continue;
                 }
+                state.failure = Some(error.to_string());
+                break;
             } else {
                 recovering = Some((recovery, deadline, window.generation, leftover));
             }
@@ -1216,6 +1557,12 @@ fn work(
                 &mut changed,
             );
             state = shared.lock();
+            #[cfg(test)]
+            {
+                state.sizes = (window.layout.panes.iter())
+                    .map(|pane| (pane.id, pane.cols, pane.rows))
+                    .collect();
+            }
             match result {
                 Ok(Some(pane)) => {
                     window.layout.panes.retain(|rect| rect.id != pane);
@@ -1295,18 +1642,14 @@ fn apply(
 ) -> Result<Option<PaneId>, String> {
     let terminals = &mut window.terminals;
     match event {
-        Event::Encode(request) => window.inputs.push(request),
+        Event::Encode(request) => {
+            window.idle_resize = false;
+            window.inputs.push(request);
+        }
         Event::Read(request) => {
-            let mut screen = Screen::default();
-            let result = match terminals.iter_mut().find(|(id, _)| *id == request.pane) {
-                Some((_, terminal)) => terminal
-                    .terminal
-                    .read_rows(request.rows, &mut screen)
-                    .map(|()| screen)
-                    .map_err(|error| error.to_string()),
-                None => Err("The pane is no longer visible".into()),
-            };
-            let _ = request.reply.send(result);
+            window.idle_resize = false;
+            window.reads.push(request);
+            window.serve_ready_reads();
         }
         Event::Layout(change) => {
             if change.window == window.layout.window {
@@ -1314,15 +1657,35 @@ fn apply(
                 *changed = window.layout.panes.iter().map(|pane| pane.id).collect();
             }
         }
-        Event::Geometry => {
-            window.change_layout(window.layout.clone(), scrollback)?;
-            *changed = window.layout.panes.iter().map(|pane| pane.id).collect();
+        Event::Geometry(value) => {
+            // tmux reports a subscription's first value although nothing
+            // changed, and repeats a layout change the panes already hold.
+            if !window.holds(&value) {
+                window.change_layout(window.layout.clone(), scrollback)?;
+                *changed = window.layout.panes.iter().map(|pane| pane.id).collect();
+            }
         }
         Event::Output(pane, bytes) => {
+            if std::mem::take(&mut window.idle_resize)
+                && window.settle_at.is_none()
+                && recovering.is_none()
+                && terminals
+                    .iter()
+                    .any(|(_, terminal)| terminal.held.is_some())
+            {
+                // A session that is ending prints its last output just before
+                // its client exits, which then answers no snapshot. Wait one
+                // quiet interval, so its held output is drawn instead.
+                window.settle_at = Some(Instant::now() + SETTLE);
+            }
             if let Some((recovery, _, _, _)) = recovering.as_mut()
                 && recovery.pane() == pane
             {
                 recovery.output(&bytes);
+                // Kept too in case the client exits before the snapshot.
+                if let Some((_, terminal)) = terminals.iter_mut().find(|(id, _)| *id == pane) {
+                    terminal.hold(&bytes);
+                }
                 return Ok(None);
             }
             if let Some((_, terminal)) = terminals.iter_mut().find(|(id, _)| *id == pane) {
@@ -1370,6 +1733,14 @@ fn apply(
                 // A rejected size leaves the window as it was; the view scales.
                 // tmux before 3.5 rejects colour reports; programs then see
                 // its default answer.
+                Some(ReplyOwner::GuardedSize) => {
+                    if reply.ok
+                        && reply.lines.len() == 1
+                        && reply.lines[0] == SIZE_COMPLETE.as_bytes()
+                    {
+                        pending.pop_front();
+                    }
+                }
                 Some(ReplyOwner::Size | ReplyOwner::Colors) => {
                     pending.pop_front();
                 }
@@ -1380,12 +1751,14 @@ fn apply(
                     let missing = missing_pane(&reply, pane);
                     let mut step = recovery.reply(reply).map_err(|e| e.to_string())?;
                     let read = matches!(step, Step::Read(_));
-                    if read {
+                    if let Step::Read(listed) = step {
                         // The line is done. Reading its buffers runs another
                         // tmux client, which input must not wait behind.
                         pending.pop_front();
                         drop(pending);
-                        let contents = leftover.take(*deadline).map_err(|e| e.to_string())?;
+                        let contents = leftover
+                            .take(&listed, *deadline)
+                            .map_err(|e| e.to_string())?;
                         step = recovery.captured(contents).map_err(|e| e.to_string())?;
                         pending = control.pending.lock().unwrap_or_else(|e| e.into_inner());
                     }
@@ -1548,12 +1921,16 @@ mod tests {
                     needs_capture: false,
                     recovery_deadline: None,
                     expects_character_start: false,
+                    held: None,
                 },
             )],
             geometry_changed: false,
             settle_at: None,
+            idle_resize: false,
+            hidden: false,
             generation: 0,
             inputs: vec![],
+            reads: vec![],
             reported: None,
         };
         let mut spare = vec![];
@@ -1563,6 +1940,106 @@ mod tests {
         let screens = window.copy_screens([PaneId(1)], &mut spare).unwrap();
         assert!(!screens[0].1.cursor_in_viewport());
         assert!(!screens[0].1.cursor().visible);
+    }
+
+    #[test]
+    fn held_output_is_drawn_at_the_new_size_when_no_snapshot_can_be_taken() {
+        let live = |held: Option<&[u8]>| LivePane {
+            terminal: Terminal::new(10, 2, 0).unwrap(),
+            size: (10, 2),
+            offset: (0, 0),
+            captured: false,
+            needs_capture: true,
+            recovery_deadline: None,
+            expects_character_start: false,
+            held: held.map(<[u8]>::to_vec),
+        };
+        let rect = |id| layout::Pane {
+            id: PaneId(id),
+            left: 0,
+            top: 0,
+            cols: 20,
+            rows: 3,
+        };
+        let mut window = WindowState {
+            layout: layout::Change {
+                window: 0,
+                panes: vec![rect(1), rect(2)],
+            },
+            terminals: vec![
+                (PaneId(1), live(Some(b"final"))),
+                // Stale for another reason: its old frame stays as it was.
+                (PaneId(2), live(None)),
+            ],
+            geometry_changed: true,
+            settle_at: None,
+            idle_resize: false,
+            hidden: false,
+            generation: 0,
+            inputs: vec![],
+            reads: vec![],
+            reported: None,
+        };
+        let mut changed = vec![];
+        window.draw_held(&mut changed).unwrap();
+        assert_eq!(changed, [PaneId(1)]);
+        let (_, drawn) = &window.terminals[0];
+        assert_eq!((drawn.size, drawn.needs_capture), ((20, 3), false));
+        let screens = window.copy_screens([PaneId(1)], &mut vec![]).unwrap();
+        let screen = &screens[0].1;
+        let row: String = (0..screen.cols())
+            .filter_map(|col| screen.cell(0, col).map(|(text, _)| text.to_owned()))
+            .collect();
+        assert!(row.starts_with("final"), "{row:?}");
+        assert!(window.terminals[1].1.needs_capture);
+    }
+
+    #[test]
+    fn a_subscription_value_the_panes_already_hold_needs_no_recapture() {
+        let pane = PaneLayout {
+            id: PaneId(1),
+            cols: 10,
+            rows: 2,
+            left: 0,
+            top: 1,
+        };
+        let mut window = WindowState {
+            layout: layout::Change {
+                window: 0,
+                panes: vec![pane],
+            },
+            terminals: vec![(
+                PaneId(1),
+                LivePane {
+                    terminal: Terminal::new(10, 2, 0).unwrap(),
+                    size: (10, 2),
+                    offset: (0, 1),
+                    captured: false,
+                    needs_capture: false,
+                    recovery_deadline: None,
+                    expects_character_start: false,
+                    held: None,
+                },
+            )],
+            geometry_changed: false,
+            settle_at: None,
+            idle_resize: false,
+            hidden: false,
+            generation: 0,
+            inputs: vec![],
+            reads: vec![],
+            reported: None,
+        };
+        assert!(window.holds(b"%1/0/1/10/2;/xterm"));
+        assert!(window.holds(b"%1/0/1/10/2;/"));
+        // A moved pane, another format, another pane set or a malformed value.
+        assert!(!window.holds(b"%1/0/0/10/3;/xterm"));
+        assert!(!window.holds(b"%1/0/1/10/2;/csi-u"));
+        assert!(!window.holds(b"%1/0/1/10/2;%2/0/4/10/2;/xterm"));
+        assert!(!window.holds(b"%2/0/1/10/2;/xterm"));
+        assert!(!window.holds(b""));
+        window.terminals[0].1.needs_capture = true;
+        assert!(!window.holds(b"%1/0/1/10/2;/xterm"));
     }
 
     #[test]
@@ -1765,6 +2242,23 @@ mod tests {
     }
 
     #[test]
+    fn reader_notes_a_change_of_the_sessions_windows() {
+        let shared = Shared {
+            state: Mutex::new(State::default()),
+            changed: Condvar::new(),
+        };
+        read(
+            &shared,
+            &b"%subscription-changed session-windows $1 - - - : @1 0 main;\n"[..],
+            Decoder::new(),
+            1,
+            Some(1),
+            vec![],
+        );
+        assert!(shared.lock().windows_changed);
+    }
+
+    #[test]
     fn successful_recovery_does_not_lend_its_deadline_to_the_next_margin() {
         let expired = Instant::now() - Duration::from_secs(1);
         let mut terminal = LivePane {
@@ -1775,14 +2269,18 @@ mod tests {
             needs_capture: false,
             recovery_deadline: None,
             expects_character_start: false,
+            held: None,
         };
         terminal
             .resume_after_recovery(b"restored\r\n", Some(expired))
             .unwrap();
         assert_eq!(terminal.recovery_deadline, None);
-        // A new full-width row, already queued or newly received, gets a
-        // fresh deadline when the worker starts its recovery.
-        terminal.output(&[b'x'; 80]).unwrap();
+        // A new full-width row followed by a backspace, already queued or
+        // newly received, gets a fresh deadline when the worker starts its
+        // recovery.
+        terminal
+            .output(&[[b'x'; 80].as_slice(), b"\x08"].concat())
+            .unwrap();
         assert!(terminal.needs_capture);
         assert_eq!(terminal.recovery_deadline, None);
         terminal
@@ -1801,6 +2299,7 @@ mod tests {
             needs_capture: false,
             recovery_deadline: None,
             expects_character_start,
+            held: None,
         };
         // The last two bytes of a box-drawing line, U+2500, whose first byte
         // tmux's parser held when the snapshot was taken.
@@ -1818,12 +2317,24 @@ mod tests {
 
     #[test]
     fn writer_failure_is_reported_without_discarding_queued_output() {
-        use std::os::unix::net::UnixStream;
-        let (stdin, peer) = UnixStream::pair().unwrap();
-        drop(peer);
+        // A client whose input is gone. A real socket or pipe would depend on
+        // no other test's process holding a copy of its other end.
+        struct Closed;
+        impl Write for Closed {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let stdin = Closed;
+        // The request goes through a sender dropped before the writer runs,
+        // so a write that unexpectedly succeeds ends the loop instead of
+        // waiting for a next request for ever.
         let (commands, requests) = mpsc::channel();
         let control = Control {
-            commands,
+            commands: mpsc::channel().0,
             pending: Mutex::new(VecDeque::new()),
         };
         let shared = Shared {
@@ -1835,15 +2346,15 @@ mod tests {
             .queue
             .push_back(Event::Output(PaneId(1), b"last frame".to_vec()));
         let (sent, received) = mpsc::channel();
-        control
-            .commands
+        commands
             .send(WriteRequest::Command {
                 line: "send-keys\n".into(),
                 owner: ReplyOwner::Input(PaneId(1)),
                 sent: Some(sent),
             })
             .unwrap();
-        write_commands(stdin, requests, &control, &shared);
+        drop(commands);
+        write_commands(stdin, requests, &control, &shared, None);
         assert!(received.recv().unwrap().is_err());
         let state = shared.lock();
         assert!(
@@ -1902,8 +2413,16 @@ mod tests {
         drop(seed);
         client.kill().unwrap();
         client.wait().unwrap();
+        // A full-width line and a backspace, which needs a capture there.
         let mut margin = b"\x1b[2J\x1b[H".to_vec();
         margin.extend(vec![b'x'; usize::from(layout.panes[0].cols)]);
+        margin.push(0x08);
+        let mut probe = Terminal::new(layout.panes[0].cols, layout.panes[0].rows, 0).unwrap();
+        assert!(
+            crate::stream::write_until_wrap(&mut probe, &margin)
+                .unwrap()
+                .1
+        );
         let shared = Shared {
             state: Mutex::new(State {
                 queue: VecDeque::from([
@@ -2045,6 +2564,8 @@ mod tests {
         .unwrap();
         panes.set_colors(gpui::rgb(0x111111), gpui::rgb(0xf7f4ee));
         // Ask until the report has reached tmux, which otherwise answers black.
+        // The answer clears the screen first: control mode streams no output
+        // for the screen reset of `respawn-pane`, so the old prompt remains.
         server
             .run(&[
                 "respawn-pane",
@@ -2053,11 +2574,215 @@ mod tests {
                 TmuxServer::SESSION,
                 &format!(r"stty -echo -icanon min 0 time 2; i=0; while [ $i -lt 50 ]; do
                     printf '\033]11;?\033\\'; r=$(dd bs=64 count=1 2>/dev/null | tr -d '\033\\')
-                    case $r in *{expected}*) printf 'BG %s' $r; exec sleep 60;; esac; i=$((i+1)); done
+                    case $r in *{expected}*) printf '\033[H\033[2JBG %s' $r; exec sleep 60;; esac; i=$((i+1)); done
                   printf NONE; exec sleep 60"),
             ])
             .unwrap();
         wait_for_row(&panes, &woken, pane, &format!("BG ]11;rgb:{expected}"));
+    }
+
+    #[test]
+    fn idle_hidden_resizes_share_one_recovery_on_show() {
+        let server = TmuxServer::start().unwrap();
+        server
+            .run(&[
+                "respawn-pane",
+                "-k",
+                "-t",
+                TmuxServer::SESSION,
+                "exec sleep 60",
+            ])
+            .unwrap();
+        let layout = layout(&server);
+        let pane = layout.panes[0].id;
+        let client = server
+            .control(&[
+                "attach-session",
+                "-f",
+                "no-output,ignore-size,new-layouts",
+                "-t",
+                TmuxServer::SESSION,
+            ])
+            .unwrap();
+        let (wake, woken) = mpsc::channel();
+        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
+            let _ = wake.send(());
+        })
+        .unwrap();
+        wait_for_row(&panes, &woken, pane, "");
+        panes.set_visible(false);
+        let before = panes.recoveries();
+        for width in ["93", "107"] {
+            server
+                .run(&[
+                    "resize-window",
+                    "-t",
+                    TmuxServer::SESSION,
+                    "-x",
+                    width,
+                    "-y",
+                    "28",
+                ])
+                .unwrap();
+        }
+        panes.wait_for_size(pane, (107, 28));
+        // Past the quiet interval, a shown tile would have taken a snapshot.
+        assert!(woken.recv_timeout(SETTLE * 3).is_err());
+        assert_eq!(panes.recoveries(), before);
+        panes.set_visible(true);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            woken
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            if panes.take_update().is_some_and(|update| {
+                update
+                    .layout
+                    .iter()
+                    .any(|p| p.id == pane && (p.cols, p.rows) == (107, 28))
+            }) {
+                break;
+            }
+        }
+        // Both resizes share one snapshot, taken at the final size. tmux can
+        // repeat the geometry subscription during it, which costs one more.
+        let taken = panes.recoveries() - before;
+        assert!((1..=2).contains(&taken), "{taken} snapshots");
+
+        // Output arriving after another hidden resize still reaches the worker.
+        panes.set_visible(false);
+        server
+            .run(&[
+                "resize-window",
+                "-t",
+                TmuxServer::SESSION,
+                "-x",
+                "94",
+                "-y",
+                "29",
+            ])
+            .unwrap();
+        panes.send_input(pane, b"streaming").unwrap();
+        wait_for_row(&panes, &woken, pane, "streaming");
+    }
+
+    /// A hidden pane stale from a resize, on a fresh fixture server.
+    fn hidden_after_resize(command: &str) -> (TmuxServer, Panes, mpsc::Receiver<()>, PaneId) {
+        let server = TmuxServer::start().unwrap();
+        server
+            .run(&["respawn-pane", "-k", "-t", TmuxServer::SESSION, command])
+            .unwrap();
+        let layout = layout(&server);
+        let pane = layout.panes[0].id;
+        let client = server
+            .control(&[
+                "attach-session",
+                "-f",
+                "no-output,ignore-size,new-layouts",
+                "-t",
+                TmuxServer::SESSION,
+            ])
+            .unwrap();
+        let (wake, woken) = mpsc::channel();
+        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
+            let _ = wake.send(());
+        })
+        .unwrap();
+        wait_for_row(&panes, &woken, pane, "");
+        panes.set_visible(false);
+        server
+            .run(&[
+                "resize-window",
+                "-t",
+                TmuxServer::SESSION,
+                "-x",
+                "107",
+                "-y",
+                "28",
+            ])
+            .unwrap();
+        panes.wait_for_size(pane, (107, 28));
+        // Past the quiet interval, a shown tile would have taken a snapshot.
+        assert!(woken.recv_timeout(SETTLE * 3).is_err());
+        (server, panes, woken, pane)
+    }
+
+    #[test]
+    fn encoded_input_to_a_hidden_stale_pane_waits_for_its_snapshot() {
+        let (_server, panes, woken, pane) = hidden_after_resize("exec cat");
+        let before = panes.recoveries();
+        panes
+            .send_reserved_input(pane, Input::Paste("typed".into()), None)
+            .unwrap();
+        // Encoding waited for the pane's snapshot, then delivered the paste.
+        // A repeated geometry subscription can cost one more snapshot.
+        assert!((1..=2).contains(&(panes.recoveries() - before)));
+        wait_for_row(&panes, &woken, pane, "typed");
+    }
+
+    #[test]
+    fn a_history_read_of_a_hidden_stale_pane_answers_after_its_snapshot() {
+        let (_server, panes, _woken, pane) = hidden_after_resize("exec sleep 60");
+        let before = panes.recoveries();
+        let screen = panes.read_rows(pane, 0..1).unwrap();
+        // The read did not answer from the rows the snapshot replaces.
+        assert!((1..=2).contains(&(panes.recoveries() - before)));
+        assert_eq!(screen.cols(), 107);
+    }
+
+    #[test]
+    fn final_output_of_a_hidden_stale_pane_is_drawn_when_its_client_exits() {
+        // The pane prints once told to and exits, ending its private session.
+        // The short pause lets tmux forward the output before the pane goes,
+        // which it need not do under load. Which of the snapshot and the exit
+        // comes first depends on timing, and both must show the output.
+        let (server, panes, woken, pane) =
+            hidden_after_resize("exec sh -c 'stty -echo; read x; printf done; sleep 0.05'");
+        server
+            .run(&["send-keys", "-t", TmuxServer::SESSION, "Enter"])
+            .unwrap();
+        wait_for_row(&panes, &woken, pane, "done");
+    }
+
+    #[test]
+    fn a_capture_only_pane_holds_no_output_through_a_resize() {
+        let pane = LivePane {
+            terminal: Terminal::new(10, 2, 0).unwrap(),
+            size: (10, 2),
+            offset: (0, 0),
+            captured: true,
+            needs_capture: false,
+            recovery_deadline: None,
+            expects_character_start: false,
+            held: None,
+        };
+        let mut window = WindowState {
+            layout: layout::Change {
+                window: 0,
+                panes: vec![],
+            },
+            terminals: vec![(PaneId(1), pane)],
+            geometry_changed: false,
+            settle_at: None,
+            idle_resize: false,
+            hidden: false,
+            generation: 0,
+            inputs: vec![],
+            reads: vec![],
+            reported: None,
+        };
+        let resized = layout::Change {
+            window: 0,
+            panes: vec![layout::Pane {
+                id: PaneId(1),
+                left: 0,
+                top: 0,
+                cols: 20,
+                rows: 3,
+            }],
+        };
+        window.change_layout(resized, 0).unwrap();
+        assert!(window.terminals[0].1.held.is_none());
     }
 
     #[test]
@@ -2349,11 +3074,14 @@ mod tests {
         let signal = server.shell_command(&["wait-for", "-S", "seed-ready"]);
         let received_input = server.address().0.join("received-input");
         let producer_done = received_input.with_file_name("producer-done");
+        // Every thousandth full-width line backs up from the margin, so
+        // recoveries run while the input is in flight.
         let script = format!(
             "stty -echo -icanon; {signal}; head -c 1 >/dev/null; \
-             (head -c 6291456 /dev/zero | tr '\\000' x; : > '{}') & producer=$!; \
+             c=$(stty size | cut -d' ' -f2); \
+             (awk -v c=\"$c\" 'BEGIN {{ l = sprintf(\"%\" c \"s\", \"\"); gsub(/ /, \"x\", l); for (i = 0; i < 6291456 / c; i++) {{ printf \"%s\", l; if (i % 1000 == 0) printf \"\\b\\r\\n\" }} }}'; echo $? > '{}') & producer=$!; \
              head -c 524288 > '{}'; wait $producer; \
-             printf '\\033[2J\\033[HDONE'; exec sleep 60",
+             printf '\\r\\033[2J\\033[HDONE'; exec sleep 60",
             producer_done.display(),
             received_input.display()
         );
@@ -2380,20 +3108,22 @@ mod tests {
             .unwrap(),
         );
         wait_for_row(&panes, &woken, pane, "");
+        note_captures(&server);
         panes.send_input(pane, b"g").unwrap();
         let (sent, received) = mpsc::channel();
         let writing = Arc::clone(&panes);
         let input: Vec<u8> = (0..524288).map(|i| b'a' + (i % 26) as u8).collect();
         let expected = input.clone();
+        // Moving 6 MiB out and 512 KiB in takes about 3 s, but over a minute
+        // on a starved machine. A regression deadlocks instead, which a long
+        // wait still catches.
+        let patience = Duration::from_secs(120);
         let writer = thread::spawn(move || {
             let _ = sent.send(writing.send_input(pane, &input));
         });
-        received
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap()
-            .unwrap();
+        received.recv_timeout(patience).unwrap().unwrap();
         writer.join().unwrap();
-        wait_for_row_with_diagnostics(&panes, &woken, pane, "DONE", || {
+        wait_for_row_with_diagnostics(&panes, &woken, pane, "DONE", patience, || {
             let actual = std::fs::read(&received_input);
             let received = actual.as_ref().map(|bytes| bytes.len());
             let mismatch = actual
@@ -2412,6 +3142,8 @@ mod tests {
             )
         });
         assert_eq!(std::fs::read(received_input).unwrap(), expected);
+        assert_eq!(std::fs::read_to_string(&producer_done).unwrap().trim(), "0");
+        assert!(captured(&server), "the output never needed a capture");
         assert_eq!(panes.failure(), None);
     }
 
@@ -2550,7 +3282,13 @@ mod tests {
                 "wait-for recovery-release",
             ])
             .unwrap();
-        panes.send_input(pane, &[b'x'; 200]).unwrap();
+        // The erase echoed after a full-width line needs a capture.
+        panes
+            .send_input(
+                pane,
+                &[vec![b'x'; usize::from(layout.panes[0].cols)], vec![0x7f]].concat(),
+            )
+            .unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
         while panes.failure().is_none() && Instant::now() < deadline {
             let _ = woken.recv_timeout(deadline.saturating_duration_since(Instant::now()));
@@ -2599,23 +3337,36 @@ mod tests {
         .unwrap();
         wait_for_row(&panes, &woken, pane, "live-ready");
         panes
-            .send_encoded_input(pane, Input::Scroll(Scroll::Top))
+            .send_reserved_input(pane, Input::Scroll(Scroll::Top), None)
             .unwrap();
         wait_for_row(&panes, &woken, pane, "history-first");
-        // Another private-fixture client produces a wrapping line while this
-        // viewer reads history. Its capture recovery must keep the local view.
+        // Another private-fixture client fills the line and backs up from the
+        // margin while this viewer reads history. Its capture recovery must
+        // keep the local view.
+        note_captures(&server);
         server
             .run(&[
                 "send-keys",
                 "-l",
                 "-t",
                 &format!("%{}", pane.0),
-                &"x".repeat(usize::from(layout.panes[0].cols) + 5),
+                &format!(
+                    "{}\x08",
+                    "x".repeat(usize::from(layout.panes[0].cols) - "live-ready".len())
+                ),
             ])
             .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !captured(&server) {
+            assert!(
+                Instant::now() < deadline,
+                "the output never needed a capture"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
         wait_for_row(&panes, &woken, pane, "history-first");
         panes
-            .send_encoded_input(pane, Input::Paste("typed".into()))
+            .send_reserved_input(pane, Input::Paste("typed".into()), None)
             .unwrap();
         wait_for_row(&panes, &woken, pane, "live-readyxxx");
         assert_eq!(panes.failure(), None);
@@ -2679,17 +3430,18 @@ mod tests {
         .unwrap();
         wait_for_row(&panes, &woken, pane, "arrow-ready");
         panes
-            .send_encoded_input(
+            .send_reserved_input(
                 pane,
                 Input::Key(KeyPress {
                     key: "up".into(),
                     ..Default::default()
                 }),
+                None,
             )
             .unwrap();
         wait_for_row(&panes, &woken, pane, "extended-ready1b4f41");
         panes
-            .send_encoded_input(
+            .send_reserved_input(
                 pane,
                 Input::Key(KeyPress {
                     key: "h".into(),
@@ -2697,11 +3449,12 @@ mod tests {
                     shift: true,
                     ..Default::default()
                 }),
+                None,
             )
             .unwrap();
         wait_for_row(&panes, &woken, pane, &format!("paste-ready{extended}"));
         panes
-            .send_encoded_input(pane, Input::Paste("ok\n".into()))
+            .send_reserved_input(pane, Input::Paste("ok\n".into()), None)
             .unwrap();
         wait_for_row(&panes, &woken, pane, "paste:1b5b3230307e6f6b0a1b5b3230317e");
         let pointer = Pointer {
@@ -2714,10 +3467,10 @@ mod tests {
             ..Default::default()
         };
         panes
-            .send_encoded_input(pane, Input::Click(pointer, Button::Left))
+            .send_reserved_input(pane, Input::Click(pointer, Button::Left), None)
             .unwrap();
         panes
-            .send_encoded_input(pane, Input::Wheel(pointer, -1))
+            .send_reserved_input(pane, Input::Wheel(pointer, -1), None)
             .unwrap();
         wait_for_row(
             &panes,
@@ -2726,22 +3479,25 @@ mod tests {
             "mouse:1b5b3c303b333b344d1b5b3c303b333b346d1b5b3c36343b333b344d",
         );
         panes
-            .send_encoded_input(
+            .send_reserved_input(
                 pane,
                 Input::Mouse(pointer, MouseAction::Press(Button::Left)),
+                None,
             )
             .unwrap();
         let moved = Pointer { x: 4.5, ..pointer };
         panes
-            .send_encoded_input(
+            .send_reserved_input(
                 pane,
                 Input::Mouse(moved, MouseAction::Move(Some(Button::Left))),
+                None,
             )
             .unwrap();
         panes
-            .send_encoded_input(
+            .send_reserved_input(
                 pane,
                 Input::Mouse(moved, MouseAction::Release(Button::Left)),
+                None,
             )
             .unwrap();
         wait_for_row(
@@ -2752,7 +3508,11 @@ mod tests {
         );
         assert!(
             panes
-                .send_encoded_input(PaneId(u32::MAX), Input::Paste("wrong destination".into()))
+                .send_reserved_input(
+                    PaneId(u32::MAX),
+                    Input::Paste("wrong destination".into()),
+                    None
+                )
                 .is_err()
         );
         assert_eq!(panes.failure(), None);
@@ -2795,9 +3555,10 @@ mod tests {
                 &format!("kill-pane -t '%{}'", gone.0),
             ])
             .unwrap();
-        panes
-            .send_input(gone, &vec![b'x'; usize::from(layout.panes[0].cols)])
-            .unwrap();
+        // The erase echoed after a full-width line needs a capture.
+        let mut line = vec![b'x'; usize::from(layout.panes[0].cols)];
+        line.push(0x7f);
+        panes.send_input(gone, &line).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while !panes.shared.lock().gone.contains(&gone) {
             assert!(
@@ -2813,9 +3574,38 @@ mod tests {
         assert_eq!(panes.failure(), None);
     }
 
+    /// Notes each capture on this private fixture server from now on.
+    fn note_captures(server: &TmuxServer) {
+        server
+            .run(&[
+                "set-hook",
+                "-g",
+                "after-capture-pane",
+                "set-option -g @captured 1",
+            ])
+            .unwrap();
+    }
+
+    /// Whether the fixture server has captured a pane since
+    /// [`note_captures`].
+    fn captured(server: &TmuxServer) -> bool {
+        !server
+            .run(&["show-option", "-gqv", "@captured"])
+            .unwrap()
+            .trim()
+            .is_empty()
+    }
+
     /// Waits until the pane's screen shows `text` on its first row.
     fn wait_for_row(panes: &Panes, woken: &mpsc::Receiver<()>, pane: PaneId, text: &str) {
-        wait_for_row_with_diagnostics(panes, woken, pane, text, String::new);
+        wait_for_row_with_diagnostics(
+            panes,
+            woken,
+            pane,
+            text,
+            Duration::from_secs(10),
+            String::new,
+        );
     }
 
     fn wait_for_row_with_diagnostics(
@@ -2823,9 +3613,10 @@ mod tests {
         woken: &mpsc::Receiver<()>,
         pane: PaneId,
         text: &str,
+        wait: Duration,
         diagnostics: impl Fn() -> String,
     ) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + wait;
         let mut last_row = None;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -2892,6 +3683,8 @@ mod tests {
             assert!(Instant::now() < deadline, "the reader did not close");
             thread::sleep(Duration::from_millis(10));
         }
+        // Closed already, though its last update is still to be taken.
+        assert!(panes.closed() && !panes.is_finished());
         assert!(panes.send_input(pane, b"too late").is_err());
         assert!(panes.take_update().is_some());
         wait_for_row(&panes, &woken, pane, "first second");
@@ -3049,10 +3842,10 @@ mod tests {
         })
         .unwrap();
         wait_for_row(&panes, &woken, quiet, "");
-        // Consume partial echoes before holding the old rectangle. The final
-        // byte alone must trigger recovery, without an earlier partial screen
-        // joining the waiting update.
-        let prefix = "x".repeat(usize::from(layout.panes[0].cols) - 1);
+        // Consume the full line's echo before holding the old rectangle. The
+        // erase echoed at the margin must trigger recovery, without an
+        // earlier partial screen joining the waiting update.
+        let prefix = "x".repeat(usize::from(layout.panes[0].cols));
         panes.send_input(quiet, prefix.as_bytes()).unwrap();
         wait_for_row(&panes, &woken, quiet, &prefix);
         // Remove the fixture's subscription to reproduce the interval before its
@@ -3097,11 +3890,21 @@ mod tests {
                 "set-hook",
                 "-g",
                 "after-capture-pane",
-                "wait-for -S recovered-geometry",
+                "set-option -g @recovered-geometry 1",
             ])
             .unwrap();
-        panes.send_input(quiet, b"x").unwrap();
-        server.run(&["wait-for", "recovered-geometry"]).unwrap();
+        // The erase's backspace moves the cursor relative to the margin,
+        // which needs a capture.
+        panes.send_input(quiet, b"\x7f").unwrap();
+        while server
+            .run(&["show-option", "-gqv", "@recovered-geometry"])
+            .unwrap()
+            .trim()
+            .is_empty()
+        {
+            assert!(Instant::now() < deadline, "no capture recovered the pane");
+            thread::sleep(Duration::from_millis(5));
+        }
         while !panes.control.pending.lock().unwrap().is_empty() {
             assert!(Instant::now() < deadline);
             thread::sleep(Duration::from_millis(5));
@@ -3118,7 +3921,7 @@ mod tests {
                     (rectangle.cols, rectangle.rows),
                     (screen.cols(), screen.rows())
                 );
-                assert!((0..screen.cols()).all(|col| screen.cell(0, col).unwrap().0 == "x"));
+                assert!((0..screen.cols() - 1).all(|col| screen.cell(0, col).unwrap().0 == "x"));
                 break;
             }
             let _ = woken.recv_timeout(Duration::from_millis(10));

@@ -1,0 +1,2450 @@
+# Architecture
+
+Agent Interface is a native desktop client for tmux. The app owns the window
+and saved arrangement; tmux owns sessions and their processes. Terminals are
+drawn with GPUI, using Ghostty's terminal core to interpret output. Terminals never use a web view. HTML Documents use an isolated system
+webview; the app runs no daemon.
+
+## Processes and connections
+
+A **library** is a directory containing `layouts.db`. It stores workspaces,
+tabs and split layouts. Each leaf in a layout either opens an ordinary shell
+on the library's persistent tmux server, attaches to a local session, or opens a profile agent terminal stream.
+An empty leaf starts no shell.
+
+An ordinary shell that is zsh, bash or fish also defines `claude`, `codex` and
+`agy` as shell functions, loaded after the person's own start-up files from
+`shell-guard/` beside the library's tmux socket. Typed at a terminal, each one
+asks whether to start an Agent Backbone agent (`backbone agent start`) instead of an
+unmanaged session; inside an agent's session (`BACKBONE_AGENT`), from a script
+or pipe, or without the `backbone` program, it runs the program as typed. A
+function of the same name from the person's own files is left in place. zsh
+reads the files through `ZDOTDIR`, which they unset again so the person's own
+files come from their home or the `ZDOTDIR` their `~/.zshenv` sets, and
+defines the functions at its first prompt. A `ZDOTDIR` set in the system's
+`zshenv` replaces the app's before zsh reads it, so such a shell starts without
+the guard and runs the programs as typed. fish reads them with
+`--init-command`. bash starts with `--rcfile`, which reads the login start-up
+files as `bash -l` would, because macOS's bash 3.2 ignores `ENV` in POSIX mode.
+The shell then reports itself as not a login shell and does not read
+`~/.bash_logout`, and where bash was built to read `/etc/bash.bashrc`, as on
+Debian and Ubuntu, that file runs a second time from `/etc/profile`. Other
+shells start unchanged. Profile workspaces' shells belong to the Backbone
+service.
+
+Local terminals connect on first display and retain their control-mode clients (`tmux -C`)
+when tabs or workspaces change. The owning native window keeps each connection
+until its target is removed or replaced, the library changes, or the window
+closes. Hidden terminals continue consuming output, preserving their state at
+the cost of retaining their workers and scrollback. A saved Detach action clears
+the pane’s attachment or view and returns the same pane to its chooser, including
+ordinary terminals. The ordinary shell remains available to reopen. Detach never
+sends a session-termination command, and neither do Close Pane and Close Tab outside a
+profile's workspace; in one, they end the profile's shells of the closed panes (see
+the bound shells below). Closing the final pane closes
+its tab. An attached session retains its own lifetime policy, including tmux's
+`destroy-unattached` option.
+
+A displayed terminal, profile agent or ordinary shell, declares the native viewport dimensions, so a narrow tile reflows at its own width. When a profile agent is hidden or detached, its control client withdraws using the session’s configured default dimensions, at least 80 columns, so a background prompt stays usable. tmux applies its window sizing policy if other clients are present. Hidden
+clients keep their connections with `ignore-size`; their next paint restores
+sizing participation at the current viewport dimensions. Resizing a viewport can
+change the geometry seen by other clients of the same window. Choosing a tmux
+window within an attachment is local to that native leaf; it does not switch
+another client's selected window.
+
+For a remote agent, the roster and new-pane chooser use the agent's machine ID
+and the verified profile's local machine ID to select the transport. The layout
+retains the agent name and profile ID. On restore, the client verifies the selected
+service instance. The profile home resolves the agent's current machine.
+The roster crate authenticates the Unix peer and upgrades a profile-scoped
+HTTP request to `backbone-terminal-v1`. The service grants watch or type access.
+A reader decodes bounded newline-delimited JSON frames and preserves output bytes
+across frame boundaries. A separate worker owns one Ghostty engine and publishes
+screen updates to the same native grid used for local terminals.
+
+Older layout readers retain the agent name with a directory as its socket field,
+so replacing or detaching it clears the stream target. A restarted profile
+instance is resolved again for each workspace that shared its binding.
+Hiding a remote pane pauses its view. A buffer overrun triggers a full repaint.
+A watch grant keeps the host's grid dimensions. Only a typing grant permits
+encoded input and resize requests. Closing the pane detaches the socket. A
+refusal or ended stream leaves the reason and an explicit reopen action in the pane.
+
+## Crate boundaries
+
+| Crate | Responsibility |
+| --- | --- |
+| `core` | Workspace, tab and split models; validation; local navigation; three-way merge rules |
+| `store` | Initializing, reading and transactionally saving schema-v2 `layouts.db` files |
+| `tmux` | Server discovery and validation, control-mode protocol, pane capture, recovery and input commands |
+| `term` | Terminal engine ownership, input encoding and owned display snapshots |
+| `roster` | Agent Backbone roster and pane-view reads, plus explicit user feedback and access changes through bounded local requests |
+| `native-fs` | Safe descriptor-based native filesystem checks and child signal-mask reset; narrowly scoped Darwin ACL and signal-mask FFI, no paths or application state |
+| `webview-host` | Borrowed XCB-to-Xlib window-handle adaptation for Linux document embedding; no application state or process ownership |
+| `app` | Native windows, input routing, storage and terminal workers, and integration between the other crates |
+| `install` | The installer's `backbone-install` commands: verify an Agent Backbone release and put Backbone in place; no app state |
+| `release` | Vendored from Agent Backbone: verifies a Backbone release's signed manifest, version and archive digest |
+
+`app` connects the product crates. `store` also depends on `core`, and
+`install` on `release`; the other product libraries do not depend on one
+another. `install` has no GPUI, so the installer tests build it alone. GPUI
+stays inside `app` and terminal-engine types stay inside `term`. The
+dependency constraints are encoded in [`deny.toml`](deny.toml).
+
+Development-only crates are separate: `test-support` provides disposable tmux
+fixtures and `bench` runs measurements. `bench` also builds the stress test's
+libraries with `core` and writes them through `store`, so they pass the app's
+own schema checks.
+
+Pane rearrangement lives in `app::desktop::pane_drag`; `core` moves an existing
+leaf within its tab and collapses its previous parent. While a pane is dragged
+it follows the pointer, and the others are drawn in the arrangement a release
+would save. The pointer is read against the tab without the dragged pane, so
+the moving preview never changes what the pointer is over.
+`app::desktop::pane_motion` places every pane at a rectangle that eases toward
+its place in the previewed tree, and keeps doing so after release until all
+have arrived; then the split layout draws them again. Terminals keep the size
+they last declared to tmux throughout and scale what they show, so pointer
+motion does not resize sessions: each declares its new size once, when the
+panes have settled. On release, the existing save worker commits the detached
+tree. Carrying a pane over another tab's row in the sidebar selects that tab
+and continues the gesture there: the detached layout moves the leaf to that
+tab's right with `core`'s tab-to-tab move, and the release saves that move
+together with the previewed place. Leaf identities retain their terminal/view
+entities. A changed tab or tree, in the shown tab or the one the pane came
+from, cancels an in-progress drag; persistence keeps the existing schema and
+conflict rules.
+
+Tabs and workspaces are reordered by dragging their rows and switcher slots in
+`app::desktop::sidebar`; `core` moves a workspace by id. A line on the row or
+slot under the pointer shows where a release lands, and Escape ends the drag
+with nothing changed. A drop saves through the same save worker. A drop made
+while another save runs is kept by id and applied to the layout that save
+leaves, or discarded if that save fails or conflicts, so the notice that the
+edit was not saved stays shown.
+
+## Output, drawing and input
+
+A background reader decodes tmux control messages into pane output, command
+replies and layout events. A terminal worker owns the engine handles and feeds
+output into each pane's terminal state. It publishes owned `Screen` data for the
+UI thread to draw, so drawing does not borrow a live engine or wait for I/O.
+If copying a screen fails, the worker reports a connection failure and stops
+publishing updates. Partially copied frames never replace the last complete
+display. Embedded attachments retry the saved socket and session on the
+two-second window-refresh loop: at once, then half as often after each failure,
+up to every 30 seconds while shown and every two minutes while hidden. Showing
+the pane, or a change in its agent, starts again from two seconds. Retries never
+create a session. A hidden terminal keeps its connection but does not query its
+session's window list until it is shown. A stopped
+Backbone agent's pane can ask Backbone to start or resume it (one authenticated
+local request, never retried), after which the same loop connects. An
+agent's pane, local or on another machine of the bound profile, follows the
+agent's own restart from the roster list, and reads
+the agent's inspection once when a restart it saw leaves the list, to learn
+how it ended. An ordinary
+shell that cannot be reached is started once through the same guarded creation
+path as Open terminal, which refuses when the owning server cannot be verified.
+
+On macOS the desktop process raises the standard 256 open-file soft limit to
+at most 1,024, within its inherited hard limit. Each retained local terminal
+client needs two pipes even while hidden. Other starting limits are preserved.
+
+Before attaching, the app reads the selected session’s layout and then its
+window list in separate tmux queries, so output from a user's hooks cannot mix
+into the window records. It checks the server and session identity on both
+replies and verifies the new control client after attachment.
+
+On connection or recovery, the worker captures the pane's current state and
+only the history its local scrollback retains, then continues with subsequent
+output. Capture and restore segments share immutable hyperlink strings, avoiding
+per-segment copies of long targets. Initial snapshots are released after restoration. The reader queues
+output only for panes in its selected window. A hidden local tile keeps its
+control client and drains output. After an idle resize it defers a new
+snapshot until the tile is shown, produces more output, receives input or a
+history read, or its client exits. Showing the tile or new output waits one
+quiet interval first: the first paint can resize the tile again, so one
+snapshot serves both, and a session that is ending exits in that interval and
+gets its held output drawn. Input for a stale pane, and a hidden tile's history reads, wait until its
+snapshot arrives or its final frame is drawn, and that pane is captured before
+other stale panes. A shown tile's reads answer from the rows it displays. Output arriving
+during the wait is held, up to 1 MB. A client that has exited answers no
+snapshot, so the held output is then drawn at the new size as the best final
+frame available; a pane whose engine copy is only a capture keeps its last
+frame.
+In-flight recovery and disconnect handling still run while hidden. Recovery uses the state tmux
+can report; it cannot reconstruct every historical parser or input mode.
+tmux does not report a partly received UTF-8 character as pending, so when the
+first output after a snapshot starts inside a character, the pane is rebuilt
+again instead of drawing the rest as replacement characters.
+
+tmux writes a capture's text into the control connection unchanged, so a
+captured line could match the line that ends tmux's reply and make the reader
+take the rest of the capture for messages from tmux. The app requires tmux 3.4
+or newer and writes each capture into a named buffer
+instead of its reply, with a name unique to that line and process. The line
+then lists its own buffers, which saves starting a tmux client for that. After
+the line's replies, a separate tmux client on the same socket reads each listed
+buffer by its size using `show-buffer` and deletes it; one client cannot read
+several, because tmux closes its output after the first. This unattached client
+receives exact bytes without invoking the user's `after-save-buffer` hook.
+A rebuild that does not finish tries to
+delete the buffers its line named, on a separate thread; this is best effort,
+and a process exit or a failing tmux can leave them. No other buffer is read
+or deleted. Version checks cover both the executable and the connected server
+before capture or input is enabled. tmux 3.4 is the minimum because it excludes
+named buffers from an ordinary paste; older servers are rejected rather than
+falling back to captures in the reply stream.
+
+The UI handles application shortcuts first. Other keys and paste operations
+are encoded for the destination pane's reported input modes and sent as literal
+bytes to that exact pane. Navigation does not redirect queued input to another
+pane. Input waits until a newly selected destination is ready. If an older tmux
+server cannot report bracketed-paste state, multiline paste is refused until the
+shell enables that mode in observed output; single-line paste remains available.
+Each view admits at most 64 outstanding input operations and 8 MiB of payload,
+including input retained by an encoding request after its caller times out,
+with a reserved slot and 64 bytes for a
+mouse release. A single paste remains limited to 4 MiB. Excess input is rejected
+visibly without blocking the UI.
+
+The focused terminal exposes its active pane and input caret through GPUI's
+native accessibility bridge. Text ranges preserve terminal grapheme clusters
+and cell positions. The caret follows an in-viewport program cursor even when
+the program hides its drawing. An off-viewport cursor or capture-only recovery
+placeholder is not exposed. When that position is unavailable, the node exposes
+output as a plain value without text-run children, disabling native text-range
+attributes rather than letting the macOS adapter invent a selection at zero.
+Embedded terminals bypass GPUI's drawing cache while accessibility is active,
+because that cache does not replay accessibility nodes or focus. On macOS accessibility
+is active from window creation, so embedded terminals always bypass this cache.
+The terminal role distinguishes inspectable program output from an editable
+document: dictation tools can locate the input and send a normal
+paste, while replacing the output buffer through a value setter is unsupported.
+
+Closing a pane allows queued input, including a final mouse release, up to one
+second to drain, then cancels the connection. A control client that cannot
+detach within another second is terminated; its tmux session is not terminated.
+An input write that times out terminates its connection before returning, so
+queued input cannot arrive later. Disconnect diagnostics retain tmux exit
+reasons and transport failures.
+
+The app uses background workers for storage and terminal work. The library
+crates expose synchronous operations; `app` owns scheduling, cancellation and
+shutdown. Workers pass owned data rather than engine or database handles to the
+UI thread.
+
+`app::diagnostics` owns the desktop process's `tracing` subscriber. Product
+libraries emit structured events without choosing a destination or initializing
+global logging. The saved `logging` preference selects Off, Warnings (the default),
+Debug or Trace and reloads the filter immediately. Off disables new events; queued
+records may drain, and existing files are not erased. The writer defers filesystem
+initialization on an Off launch until logging is enabled and a record arrives. Neither development builds
+nor `RUST_LOG` enables verbose output. Only the explicitly instrumented app,
+tmux and roster targets are admitted; dependency HTTP logging is not enabled. Events cover lifecycle boundaries and operation
+timings; terminal byte parsing, painting and input carry no per-character logs.
+
+The JSON formatter feeds a lossy 1,024-record background queue. Queue saturation
+does not block the UI or terminal workers; the drop count and write failures are
+visible in Settings. The writer rotates four 4 MiB files, rejects records larger
+than 16 KiB and uses a private owned directory and regular files. A separate
+advisory lock serializes rotation across desktop processes; lock contention is
+reported as a failed write, rather than blocking producers. The worker guard
+drains queued records during normal shutdown. Forced termination may lose queued
+records. Instrumentation records pane/process/session IDs, classifications and
+timings rather than terminal bytes, input or HTTP payloads. Error context and
+identifiers may still be sensitive; this is not a universal secret-scrubbing
+boundary. Users explicitly select detailed logging and manage its local retention.
+Off does not disable functional storage (layouts, settings and resumable setup
+state), tmux history, or user-visible operation errors. Failure logging leaves
+existing lifecycle decisions and errors unchanged.
+
+## Saving and shared libraries
+
+An absent library is initialized with one empty workspace. SQLite builds the
+initial database in memory; its serialized bytes are written through the securely
+created staging file handle, so SQLite never reopens a replaceable staging path.
+Reads validate ordinary stored columns and the record in one database snapshot,
+using dedicated PRAGMA statements that cannot resolve database-defined views.
+SQLite values are bounded to the 16 MiB record budget plus 1 KiB for row metadata.
+Writes require the canonical table declaration without added constraints, triggers
+or indexes; object association checks follow SQLite's case-insensitive identifiers.
+Existing databases are opened without automatic repair or replacement. Invalid or unreadable files
+remain intact and produce an error in the UI.
+
+A storage worker polls for changes made by other windows or compatible library
+writers. Edits are reconciled against the document they started from using the
+shared merge rules. Structural changes are saved before replacing the visible
+arrangement. Conflicting edits refresh the shared arrangement and ask the user
+to repeat the edit; failed saves offer Retry or Discard.
+
+Workspace and tab selection, pane expansion, and attachment-window selection
+are local to each native window. Header double-click and the pane shortcut toggle
+expansion for the selected tab without changing the saved split tree; Escape
+restores that tab. Each tab retains its own expansion during navigation and shared
+library refreshes. The schema-v2 root `focus` flag still seeds only the initially
+selected tab; other tabs start unexpanded in a new window. Ordinary-shell identities belong to the saved
+library. Closing a native window detaches its clients without issuing
+session-termination commands; navigation keeps them attached.
+
+## First-run setup
+
+Until setup is explicitly completed, an ordinary launch shows first run as a
+layer over the workspace window (`desktop/onboarding.rs`, hosted by
+`Browser::start_onboarding`). No other window opens or closes during first run.
+Existing libraries and preferences are preserved
+and do not count as completed setup. An explicit `--data-dir` launch opens that
+library directly.
+
+First run is the person's first profile. A profile is where agents, sign-ins,
+skills and policies live, so first run makes one with New profile's own screens
+and asks for nothing it can check or default instead. On a ready computer it
+takes two presses: Continue on the name, then Start on the orchestrator.
+
+It opens with a scene of about five seconds, played once: the app's face
+laughs, looks around and winks into the icon, with the same keyframes as the
+website, then shrinks and rises to the top of the first-run column, where it
+stays while each screen's words change under it. Any key, a click or Skip jumps
+to its handoff, and a system that asks for reduced motion opens without it. The
+scene is a pure function of time, redrawn every frame, so tests check its beats
+and that its last frame is the app icon. Its clock starts on the second painted
+frame, so a slow first frame cannot eat the laugh.
+
+Behind the scene, first run checks this computer. tmux uses the terminal pane's
+`tmux_binary` resolver. Git and the Backbone CLI are looked up after the user's
+interactive login shell runs its startup files, because an app opened from the
+Dock has a short PATH. The probe itself runs in `/bin/sh` so non-POSIX login
+shells can supply PATH too. Standard installation directories, including
+OpenCode's `~/.opencode/bin`, are appended without overriding the shell's PATH
+order. The shell has an eight-second deadline; its output goes to a temporary
+file instead of a pipe, with positional reads limited to 256 KiB. Backbone
+counts as answering when the first profile it serves lists, shows, connects and
+returns its roster; these reads change nothing. The scene waits on the icon at its
+handoff until the check has answered, and the tagline then reads "Getting
+things ready…".
+
+The agent service is started without asking and is not named on screen
+unless the person opens Details, or no `backbone` command is installed. When it doesn't answer, first run runs Agent
+Backbone's own setup, `backbone setup --file REQUEST --jsonl` with a schema-3
+`initialize` request (`profile_name: Default`, `service: user` and the
+`core-v1` starter), which decides what the computer is: it keeps a profile the
+computer has (`existing_preserved`), or makes the first one and the login
+service (`initialized`), starting this installation's own login service. The
+app restarts no service itself: it can't tell safely whose a login service is,
+and setup starts this installation's. The request lives in memory for the run:
+after lost output, an answer its exit code contradicts, or `outcome_unknown` or
+`setup_failed` with `same_request`, the same request is sent again under the
+same ID, up to three sends. Any other answer is shown in setup's own words,
+such as how to start the service (`service_unavailable`, which names
+`backbone up --detach`) or PostgreSQL; when setup says the same request may
+follow, Try again sends it again, else a new one. The service is then given
+30 seconds to answer. If it still does not answer, "Agents can't start yet" offers Try again
+and Continue with terminals; Details holds the technical reason and where the
+service's log is. Without a `backbone` command nothing has failed: "Agent
+Backbone isn't installed" offers Continue with terminals and Check again. tmux and Git, when missing, are one screen with one Install
+button. They install through the system's own installer: Apple's command line
+tools or Homebrew on macOS, and on Linux the package manager behind `pkexec`'s
+graphical password prompt; without a package manager or that prompt, the
+screen says so. Installs run off the UI thread with a fifteen-minute deadline,
+write their output to a temporary file, and explain a failure with its last
+line. First run checks again when an install ends and every few seconds while a
+system installer it opened is running. GitHub CLI is not checked: nothing in
+the app depends on it.
+
+The first profile's screens are New profile's `Flow` in first-run mode
+(`profile_management/flow.rs`): "Name your first profile", with Personal
+selected so typing replaces it, and no way back, since there is nothing to go
+back to. Under the name, a line shows the Git name and email the profile's
+agents will commit as: this computer's own (`git config --global`), never
+another profile's. With both set and unchanged, the app sets them inside the
+new profile once it is running, as it does with a typed pair. Change opens two
+fields; left empty, the profile starts with none. Continue creates the profile, which the
+service serves at once, and runs the authenticated selection, as New profile
+does. Profile requests
+keep their journal in the library folder, so creation makes that folder (0700,
+as the library does) when first run reaches it before the window's library
+has. The workspace window then binds the library's untouched starting
+workspace to the profile (a new workspace when the library already holds
+more), as soon as its library has loaded.
+
+The orchestrator's screen (`profile_management/choices.rs` in guide mode) has its
+name, the tool it runs in and Start. Each tool card says whether that tool is
+signed in in the profile, will ask for sign-in when it starts, or needs installing.
+Install uses the tool's official installer and the login shell's PATH. The first choice is a signed-in tool, else an installed one.
+Folder, instructions, model, greeting and orchestrator sit under More options; the
+orchestrator switch starts on for a profile's first agent. The
+orchestrator starts as `orchestrator`, working in `~/Agents/orchestrator`, which setup creates
+(`create_directory`); a folder the person chooses must already exist. Its brief
+is the coordinating `orchestrator-v1` template or the person's own
+instructions. The orchestrator starts through setup's schema-3 `first_agent`
+request, saved in the profile's setup journal before it runs and retried or
+cancelled as that saved request. While it starts, setup's steps show as one
+status line under the button, and as soon as setup says its CLI runs
+(`agent_ready`), its pane opens: a sign-in, trust or terms screen may still
+wait in that terminal. The layer then fades over `reveal_ms` while the panel
+eases in. Use a terminal instead leaves the workspace on a terminal. A start
+that fails keeps the choices. While its saved request is open, Try again sends
+that request again when setup allows it, whatever was changed since; a new one
+follows only once it is closed, cancelled or forgotten under Earlier setups.
+Add agent starts the agent with `POST /api/agents/start` on the profile
+socket, carrying `x-backbone-request-id` (a UUIDv7) so a repeat after a lost
+reply gets the first result, and the tool list comes from
+`backbone runtimes --json`. When `GET /api/profile/machines` lists another
+machine, the form offers a Machine choice, this machine first and offline
+machines shown but not choosable. On another machine the agent works in a
+repository (`owner/name`, sent as `repo`) or a folder there (sent as `dir`),
+checked as text only and never made on this machine; the start names the
+machine by its full ID, and its tools come from
+`GET /api/profile/machines/{id}/runtimes`. A service without that route, or a
+machine whose Backbone is too old to list its tools (a 503 `unavailable`
+naming that machine), starts the profile's default tool. No pane opens here
+for an agent on another machine: it appears in the panel with that machine's
+tag.
+
+The layer offers the same persistent interface-size setting as the workspace,
+including during the opening scene. Progress is saved as `[setup]` in
+`settings.toml`: an interrupted first run resumes without the scene, and a
+profile made before the app closed (`profile`) goes straight to its orchestrator.
+**New Profile…** in the application menu shows the same two screens in the
+content area, titled "New profile" and "Start its orchestrator", with Cancel and Skip
+for now. An explicit library directory skips first run.
+
+Before any of this, and before the workspace window exists, `desktop::terms`
+asks for acceptance of the Terms of Service and Privacy Policy in a window of
+its own. Until Accept, no library opens, no session is restored, the agent
+service is not started, and New Window, New Profile, Open Library and Settings
+only bring that window forward. Accept saves `[terms]` (`version`,
+`accepted_at` in RFC 3339) in `settings.toml` and, only once that save has
+succeeded, opens the app as a launch normally would; a failed save is shown on
+the screen and Accept tries again. Enter accepts too. Because the check compares the saved version with
+`terms::VERSION`, an install that predates the screen and a changed version
+both ask once, explicit library directories included. The documents are hosted
+on the website; the app only links to them, from Settings and, on macOS, the
+Help menu (the pinned GPUI does not draw application menus on Linux).
+
+### Limitations
+
+- The Git name and email are not part of the create request. Once the profile
+  is running, first run opens a shell in it (`ensure_shell`, which starts in
+  the profile's home) and runs `git config --global` there. This is best
+  effort: a failure is logged, the profile still works, and the person can set
+  them later inside the profile.
+- Access to repositories is not set up. A profile that keeps its own accounts
+  has its own home, so the GitHub CLI sign-in and SSH keys of the person's own
+  account are not visible to its agents. Running `gh auth login` and `gh auth setup-git` in a
+  shell in that profile is the supported way today.
+- First run's setup sets up the Default profile and its login service only,
+  and restarts no service. Under WSL it needs systemd enabled in
+  `/etc/wsl.conf`; without it setup can't start the login service and first run
+  offers Continue with terminals. WSL has not been verified with this flow.
+
+## Appearance and integrations
+
+Native appearance and shortcuts are saved separately in `settings.toml` under
+`$XDG_CONFIG_HOME/agent-interface`, or `~/.config/agent-interface`. Shared colors,
+spacing and components are described in [Design](DESIGN.md). The settings reader
+accepts regular files up to 64 KiB, including symlinks to them; unreadable,
+oversized or invalid settings keep the defaults without waiting on a pipe.
+Saves replace the destination atomically and clean up only temporaries they
+created. Failure to start a save worker follows the normal save-error callback
+and releases its pending-write accounting.
+Application shutdown waits up to ten seconds for accepted layout writes and
+two seconds for settings writes, including writes from already-closed windows.
+The wait tracks file workers, independently of their UI result handlers. A
+write still blocked beyond that shutdown allowance may remain unfinished.
+
+Themes are JSON files: twelve bundled into the binary and the person's own
+in `themes/` beside `settings.toml`, read up to 256 KiB each (VS Code imports
+up to 1 MiB). `settings.toml` stores only the chosen theme's id. A theme is
+merged over the TOML table of the theme it extends, so one checked reader
+(`design.rs`) builds every theme, and each mistake is reported with its token
+path, which the JSON lexer turns into a line and column. The theme in use is
+an interned `&'static` design behind a lock read once per lookup: views keep
+calling `tokens()` and `colors()` as before, and a theme switch repaints every
+window. The cost is that each distinct theme applied stays in memory until
+the app quits, a few kilobytes each; the editor applies only on save. Terminals
+take their colours and font from the theme when they are created and when
+appearance changes, never per cell. Files are saved atomically, and a theme
+that fails to read leaves Dark in use with the reason shown in Settings.
+
+Agent Backbone is reached only through a profile the service serves. The
+`roster::profiles` adapter reads `backbone profiles list --json` and
+`backbone profiles show --json`: one entry per profile, tagged `serving` or
+`failed`; an entry in a state the app does not know is not offered. A serving
+entry names the profile's API and tmux sockets. The owner-only socket is the
+credential, so no key is read or sent. The socket must be owned by the app's
+effective user with mode 0600, inside a directory owned by that user with mode
+0700, and the connected peer's UID must match before any HTTP is sent. This
+authenticates the OS account, not an individual process within that account.
+There is no TCP fallback. Every request for a profile carries
+`X-Backbone-Profile-ID`, and a request that changes a record may carry
+`X-Backbone-Request-ID`, so a repeat after a lost reply gets the first
+result. A repeat counts only from the same caller, with the same method,
+target (query included) and body, and only for seven days after the ID's own time, so a retry resends
+the request unchanged. The app speaks Backbone protocol 2, in which this
+header is the only place for a request ID: a request body never carries one.
+A profile served under another protocol version is refused as unsupported.
+Conversation messages, redelivery, sheet feedback and Document publication
+send a UUIDv7 here. Adding the same document again within six days reuses the
+ID of a recent publication that Backbone took or did not answer, so a lost
+reply cannot publish it twice. When Backbone answers `409 request_conflict`,
+the ID was already used for a different request and nothing changed: a
+conversation message shows as not sent and takes a new ID for its next send,
+and a document addition starts a new request. A failed entry keeps the service's
+`reason`, a sentence for a person that the workspace shows as given.
+
+Connecting first reads the service's `GET /health`, which names no profile,
+and compares its `version` with `MINIMUM_BACKBONE` in `roster::profiles`, the
+lowest Agent Backbone the app works with, by semantic-version precedence. An
+older service, including a pre-release of the minimum, is refused with both
+versions and a request to run `backbone upgrade`; a missing or unreadable
+version, or a service without `/health`, is refused the same way rather than
+treated as compatible. The minimum is 0.2.0, the first Agent Backbone release
+that speaks protocol 2.
+
+Connecting then reads `GET /api/profile` and compares the profile, the machine and
+the service's `instance_id` with the entry just read. The instance changes at
+every service start, so later checks on the same connection compare only the
+profile and the machine; the machine ID fills the identity's installation and
+lifecycle fields used in profile-scoped view keys. A saved workspace binds by
+profile ID. A create checkpoint records the profile and machine IDs. The shell reply names
+the profile and the service's run, so the profile alone is compared there.
+`Connection::roster` reads the agents endpoint on that same binding. A failed
+refresh must not present an old agent state as current. The core does not
+depend on Backbone. The `roster::views` adapter reads and decodes view data;
+`app::desktop::views` renders it in native panes. `roster::profiles::access`
+reads each agent's role, place, confinement, grants and GitHub reach from the
+agents endpoint, and the requests for access, and sends the Access pane's
+changes on the same binding: grants, revocations, ceilings, confinement and
+placement, and decisions on requests. `roster::profiles::browsers` reads and
+changes Backbone's named browsers (separate Chrome profiles the owner signs in
+to once and gives to agents through grants and ceilings naming them) on the
+`/api/browsers` routes, and follows their `browser.changed` events on the push
+stream on a worker of the pane's own while it lives. The pane applies each
+reply as Backbone returns it and reads again; it never changes anything ahead
+of Backbone's answer. Each Unix request owns a
+short-lived runtime and connection so timeouts cancel all associated work.
+Selection changes coalesce and cancel obsolete request chains. Views and
+empty-pane choosers hidden by an expanded pane pause their polling. So do they,
+and the chooser for attaching a session, while their window is hidden,
+minimised or fully covered. Shown again, polling sources and choosers read at
+once and an open Document rereads its revision; an open workbook draws what it
+already has until refreshed. A pane's view source starts paused and reads
+first in the frame that places the pane, so a pane made in a hidden window
+reads nothing until it shows. A Reports pane's source also pauses while Sheets,
+Current plans or Interactions draws over its record feed. Current plans show
+its agent filter, so a pane that opens on them reads the feed once for the
+filter's choices, redrawing only if they change. The feed reads at once when a
+feed section is chosen again. The choosers redraw only when a session or
+Team read changes what they list. A window hidden
+that way keeps its panes' Document and artifact pages, which a pane the layout
+hides lets go. Revealing a
+chooser refreshes session availability and Team data, preserving its filter and
+selection while those reads finish. Agent Usage refreshes every 15 seconds, like
+the team-wide Usage view. Skill previews keep their 256 KiB limit.
+
+The service also pushes agent state changes on `GET /api/stream`, as
+Server-Sent Events. `Connection::watch` follows that stream on a worker of its
+own. An `agent.state` (state, reason, since and the issue the agent works
+on) or `agent.changed` (what an agent waits on, its background counts and its
+held and waiting deliveries) is applied to the agent with that name and
+registration and published at once, before any read; a state just reported is
+no longer stale. A `current_issue` of `null` means the agent works on no
+issue. An older service sends no `current_issue`, so its new state also asks
+for a read behind it, which corrects the row's issue number. The opening
+`hello`, `run.changed`, `agent.restart` (each step of an agent's own restart),
+`resync`, and a change for a registration the roster doesn't hold or can't be
+read each ask the roster worker for a read at once. A read that was out when a change
+arrived applies that change again to what it read, so an older read never puts
+an older state back on screen. A service that does not know a kind ignores it.
+No cursor is kept, so a stream opened again starts with a read. `agent.place`
+is not followed, because the app shows no role or superior. A stream that
+breaks, or stays silent for 45 seconds against the
+service's 15-second heartbeat, is opened again two seconds later; a 404
+stops the worker. Without the stream, the roster is polled as before. While
+the stream is open, from its first frame until it ends, the next read starts
+15 seconds after the start of the last good one instead of two seconds after
+it ends (a pass whose roster, swarms, machines or runs list could not be read
+is still followed by a read after two), because agents leaving the roster, a change of issue
+without a change of state, `state_source` and its evidence, swarms and machines
+are not pushed. Fifteen seconds is the service's heartbeat and half the 30
+seconds after which a roster or runs list stops counting as current. When the
+stream ends, the worker reads at once and polls every two seconds until it is
+open again. While no navigation window of the app is visible, it reads every 15
+seconds instead, and at once when one shows; the stream is followed as before.
+A change read then redraws the windows only when one shows.
+
+Each agent in the service's list may say what it waits on outside itself and
+how many runs (reviews, builds, tests) and processes it has in the
+background; an older service has neither field, and the app then shows what
+it showed before. After publishing each roster, the worker reads the active
+runs with `GET /api/runs`, but only while an agent reports queued or running
+runs or some were active at the last read, so an older service is never asked;
+a 404 stops the asking for the worker's life. The new list is published at
+once; then each run that has left it is read once by its ID, and kept when
+it has ended, newest first by end time and at most 32. The service lists
+only active runs, so the finished history starts empty when the app starts
+and holds only runs the app saw queued or running and then read after they
+ended: at most 8 lookups per list read, all within 5 seconds of the list
+read starting, each runs read waiting at most 3 seconds. A run that starts
+and ends between two reads is not recorded. Once the list has not been
+read for 30 seconds, whichever read failed, its active runs are no longer
+shown; the 30 seconds run from the roster read that the last good list
+read followed, so the runs stop showing when the roster does. The next good read
+shows the list again and still finds the runs that ended meanwhile. The
+runs ride the roster update to `LiveAgents`, which the Team rows, the sidebar,
+the status bar and the agent card read.
+
+The explicit `app::roster::BoundRosterSource` owns one connection for its entire
+worker lifetime, with a private coalescing cache. Every update carries its
+verified identity and typed failure; a failed read retains only that worker's
+previous metadata and observation time, marked stale. A running worker cannot
+be rebound. Dropping it interrupts the polling wait, stops the stream worker
+and joins its bounded in-flight request, so UI owners must dispose of it off the UI thread.
+Desktop status observations are owned by explicit `LiveAgents` handles passed
+from each window to its views and child readers. A weak source registry shares
+one live poller per verified profile identity and connection. Closing the last owner
+releases its cache and disposes of the poller off the UI thread. Deferred wakes
+refer weakly to their original source, and bound updates must match that source's
+identity. Failed reads keep the last roster for 30 seconds while the poller
+retries; after that they hide its active rows and show unavailable status
+without changing another source's attention state. That status appears in the
+sidebar only and never takes space from a pane, so it cannot resize a session.
+When the read could not be made (a timeout or no connection), unlike a
+refusal, the AGENTS and CONNECTIONS headers say "not answering" and the agents
+row says how long ago the last good read was. A view's banner over its last
+data says the same. No global selected source supplies
+status to readers. Authored reports and historical events never update this model.
+`roster::views::content` reads only retained Reports, Responses and Documents
+through a captured connection, including pagination and roster enrichment.
+Document fetches keep their larger wire limit and digest validation. Transport
+failures remain typed and invalidate the whole read even during optional
+metadata enrichment. Each observation retains its full identity and request.
+Bound reads use the socket captured by their connection.
+`app::roster::BoundContentSource` owns that connection for its lifetime. Selection
+and visibility changes invalidate pending results and in-flight generations;
+a Document's HTML waits for explicit refresh. Its wake callback belongs to the original
+owner. Dropping the source waits for its bounded in-flight request, so UI owners
+must drop it off the UI thread. A view redraws when a read changes what it
+draws, not after every read. Hiding its source drops a read still pending and
+discards one that lands, keeping the last data shown; showing it again starts
+a fresh read. Work a view started that finishes while it is hidden, such as
+a send, an agent action or an older page, is kept and drawn when it shows.
+Ages and day names it shows ask for a single redraw when their
+text next changes.
+They do not start services or configure runtime accounts.
+
+`roster::library_snapshots` reads shared Skill and Policy catalogs using one
+verified connection. Each selectable artifact retains its catalog identity and
+connection; opening it selects a version and fetches that exact revision,
+checking the revision ID and SHA-256 digest before exposing text. Source paths are
+display metadata and never authorize local file reads. Cancellation and binding
+refusals stop the chain. Repository and runtime-local skills are excluded, and
+native library navigation remains separate from this reader.
+
+Disposable Unix-socket checks cover the handshake, follow-up request headers,
+independent roster
+workers with delayed responses, stale-cache ownership and replacement refusal;
+these checks do not establish complete runtime or application profile isolation.
+
+Native document readers share selection state across styled text blocks and source
+text. GPUI text layouts map pointer positions to UTF-8 offsets, snapped to grapheme
+boundaries. Copy uses the displayed text; selection resets when that text changes.
+Native Copy and Select All menu actions follow the focused field or reader.
+On macOS, Cmd+C and Cmd+A go to an HTML Document's page whenever the page is
+the window's first responder, even while GPUI focus stays in its conversation.
+Native Markdown copying preserves authored link labels and restores abbreviated
+bare addresses to their full URLs. Native links open only HTTP and HTTPS destinations; other schemes and
+document anchors remain plain text.
+Inline highlights use a sorted boundary sweep with active counts, preserving
+nested formatting without rescanning every mark for each span.
+Markdown nesting beyond 32 containers falls back to the complete source text,
+bounding parsing, element-tree rendering and destruction. URL recognition scans
+forward and closes each link by replacing only entries within its own label.
+Parsed blocks are kept by source text in a per-thread cache bounded at 8 MiB of
+source, dropping the entries used longest ago when full, so a frame that draws
+unchanged text parses nothing: a 40 KB document costs about 18 µs to look up
+against 555 µs to parse (release build, the ignored `parse_cost` test in
+`views/markdown.rs`). Table columns share the width by their longest cell.
+`views/reading.rs` names the colours of tables, code, quotes, rules, links and
+selection once; native Markdown draws from it and the stylesheet for HTML
+documents is generated from it, so both surfaces show the same element alike.
+WebKit handles those selectors through the macOS responder chain, without a
+clipboard JavaScript bridge.
+
+A started agent's CLI learns the terminal's colours once Interface attaches;
+attached clients continue reporting their current defaults. A CLI that caches
+colours at startup may need a user-requested restart to adapt
+to a later appearance change; Interface does not restart it or reinterpret its
+explicit RGB output.
+
+File pastes and drops share the terminal's bounded input queue. Copied file paths
+take precedence over Finder display names and are quoted for terminal input.
+The macOS adapter accepts file URLs and raw PNG, TIFF and JPEG drags. Raw images
+are checked against those formats before constructing a decoder and staged as
+PNG in a private temporary directory. Image file URLs from any folder are also
+received as PNG at drop time, because access granted to the app need not extend
+to an already-running terminal process. Mixed drops preserve file order and
+ordinary paths. Drops are bounded to 64 files and 64 MiB of encoded images; each
+decoder has dimension and allocation limits and applies EXIF orientation. Staged files are deleted on
+cancellation and retained after an accepted drop for the receiving program to
+read. This is invoked only by a user drag, with no screenshot monitoring.
+
+Agent views cache unchanged render trees; data, size, focus and appearance
+changes invalidate them. Visible working and starting indicators animate using GPUI; other states are
+static. State labels retain the distinction between starting and busy, and
+between blocked and waiting for a person. Each connection-owned roster worker reads
+immediately and then two seconds after each completed request, or 15 seconds
+after the start of a good one while the push stream is open, or 15 seconds
+after each while no navigation window is visible. After a good
+roster it also reads the running swarms and the profile's machines (`GET /api/status/services`), which only arrange agents in the
+navigation panel and Team view (swarms fold under their initiator; machines are a tag in the panel and groups in Team): a failed swarm read clears swarm folding and a failed machine-status read clears machine reachability (`status unknown`) without marking agent
+states stale; remote agents still carrying `machine` from `/api/agents` keep their machine tag. Machine IDs are compared in full against the connected profile's local machine ID; names are display-only. The panel lists every agent in one tree (`agent_groups::tree`, a pure function of the roster, swarms and runs): an agent on another machine carries a tag with that machine's name, which reads `name · offline` when the machine is offline or not in the profile, with its last-seen age on hover; offline agents on another machine are dimmed rows sorted last unless something under them lifts them, and an agent's active review runs, its browser and its swarms with their members fold under it. The panel and Team view surface stale `state_source` observations with their evidence, and offer Start, Stop and Restart directly through the profile service, reporting the service's refusal reason when a machine cannot be reached. Each window remembers the swarms it has seen running; when a
+readable list stops naming one, it closes the tabs still named after that swarm
+whose every pane attaches to a session seen in that swarm, on its tmux server. A failed or partly unreadable list never counts as
+a finish, and a swarm that ends while the app is closed leaves its tab. Its live model
+constructs each agent's status, label and ordering once per observation; windows,
+navigation badges, choosers and information views retain that connection's model.
+Shared UI components render its symbol, colour and label. Roster changes
+invalidate retained view painting even when an authored record or plan is held
+open. Offline stays distinct from idle; an unavailable roster suppresses working
+indicators rather than presenting cached observations as current. Requests on
+a profile connection have a fifteen-second deadline. Right after an agent is removed, a profile's agent list refuses
+reads until its next refresh, so the roster read tries again every quarter second
+for up to ten seconds. Team and agent-card metadata still poll every three
+seconds; these reads do not supply live status. Activity's historical spans
+remain separate from its current-state labels.
+Team-wide libraries (`roster::views::library`) are gathered from per-agent
+reads, the store, each agent's skill preview and its brief, for at most 32
+agents per refresh, merged by file path so no row names an agent. Skill paths and
+tag membership use indexed lookup. Policy text and metadata share immutable
+allocations between groups. Expanded skill and policy groups are limited to 4,096
+rows and 16 MiB of display work; policy sources are bounded while decoding for
+both team and agent views, and each collected brief must fit the team's remaining
+budget. Excessive responses leave the last view stale. They poll
+every 30 seconds, as do an agent view's Skills and Policies sections. An agent
+view reads only the part its shown section needs.
+The Activity timeline draws the last hour from `/api/agents/states`, the
+states Backbone observed. It reads from six hours before the hour, so a state
+that began within those six hours is drawn from the hour's start; an older
+one is not known. It follows the `before_id` cursor for up to four pages of
+500, says so when that limit leaves the oldest observations unread, and stops
+when the pane closes. Deliveries are ticks and
+each agent's state now sits beside its lane. When history fails to load, the
+timeline still shows deliveries and current states, and the legend says so.
+A saved view records the agent section it opens on (`view_section`); a pane
+saved by an earlier version as one agent's policies opens on that agent's
+Policies section and is written in the new form with the next change.
+
+Reports use Backbone's existing read-only `/api/reports` and `/api/responses`
+feeds. The native pane keeps report history, latest owner blockers and retained
+answers distinct. Pagination follows each feed's cursor; Refresh starts at the
+newest page. An optional agent filter is sent to both feeds and retained across
+view changes and pagination; choosing another agent restarts at the newest page.
+The picker reads configured agents, with page authors as a fallback when the
+roster is unavailable. Each row opens the complete authored record, including
+its sections and links. An open record keeps its contents through background refreshes.
+An open Response is polled by ID so its correction metadata stays current even
+after newer publications move it off its former list page.
+Report tags explicitly identify the authored report status; the adjacent agent
+symbol comes from the shared live model. Authored status and blocker text do not
+change runtime state or grant approval.
+
+Every reader places one native conversation (`views/conversation.rs`) beside
+the authored content: a pill at the end of the reader's toolbar while
+closed, a card with a thread and a message box while open.
+No authored HTML can reach it. It retains its thread and draft by provider,
+author and record identity while its saved pane exists, including hidden tabs.
+Hidden readers pause polling; one the layout hides, as on switching tabs, also
+releases its web surface, which a minimised or covered window keeps. Delivery workers
+can still finish and retain their result. On explicit send,
+`roster::feedback` re-reads the exact record, checks the original stable author ID
+and current registered name, then uses the existing authenticated `/api/messages`
+POST as `agent-interface-app`. The message carries
+the record kind and ID plus the user's text, not the original content. This is
+ordinary feedback, without signed owner-confirmation provenance. The existing
+name-based API cannot make source lookup and recipient routing atomic. Each
+message is sent once; a refused message can be retried, and an unknown delivery
+is marked without automatic resubmission. That is the path for a record
+Backbone keeps no conversation for.
+
+Otherwise `roster::conversations` reads and writes the record's conversation (`/api/conversations/{kind}/{id}`). A record names its
+conversation: a document by its stable document ID, a report or answer by the
+root of its correction chain. Requests go only to the provider the record was
+read from; after a connection change they are refused until it is reopened.
+Only the conversation shown in a visible pane polls, every 5 seconds while
+open and every 25 while closed, and re-reads the newest page; entries that page
+no longer holds stay with the older ones, which load on request, and older
+owner messages still pending or held are re-read by ID with each poll. Until
+Backbone first answers, a message waits rather than choosing a path, and a
+retry always takes the path the message first took. Each message carries a
+client request ID in its `X-Backbone-Request-ID` header, so a send whose
+outcome is unknown is retried with the same ID and stored at most once; a stored message whose delivery failed is redelivered without a new
+entry. Opening the panel reveals the newest messages; later arrivals follow only
+while the reader stays at the bottom. A painted frame at the bottom advances
+the owner's read marker through that frame's fetched entries. The "new" divider
+stays at the marker from when the panel opened. Read acknowledgements retry at
+most once per polling interval, including after failure. The service's `not_found`
+for an artifact it has no record of switches the conversation to one-way feedback;
+any other 404 shows as an error. A shared skill or policy has
+no record, so its conversation finds its identity on the first read: the
+current provider, then the `artifact_id` that `/api/skills` or `/api/policies`
+lists for its source path. Without a maintainer, a message names the agent the
+person chose.
+
+`roster::conversations::Client` owns a verified connection and one artifact's
+kind and ID; `roster::feedback::Client` owns a connection and the original
+record. Both verify that the record belongs to the same profile and machine
+before construction. Clones retain the original connection; reads,
+pagination, read markers, sends and redelivery never resolve the current
+selection. Callers retain the message's request ID, recipient and anchor when
+retrying an uncertain conversation send. Feedback verifies the author and
+submits on that same binding, with no automatic retry after an unknown result.
+Binding refusals remain explicit. Native retained-content readers can use these adapters while keeping their
+connection for the pane's lifetime. Deferred operations capture that pane's
+client; they never look up the selected profile. The record's conversation
+entity keeps its draft, pending sends and retry identities across hiding and
+navigation. Bound read workers check origin and selection generation before
+applying an update. Document revision navigation retains the same pane origin.
+
+Bound seen-state and discussion keys include the profile and machine IDs,
+so one profile's records are never marked seen by another's. The explicit
+constructor currently supports Reports,
+Responses, Documents, Usage, Activity and Skills and requires matching live-status
+ownership. Usage range changes and Activity refreshes share the bound content
+worker, including generation checks, hidden-pane cancellation and the original
+connection. General Agent, Policy and terminal navigation remain
+unavailable through this constructor.
+
+Native bound Skills retain the rendered catalog row, stable artifact ID and
+verified connection when opened. Preview reads select an immutable provider
+revision and verify its digest; provider paths never become local file reads.
+Closing or reopening uses a new completion ticket, so an obsolete response cannot
+populate the next opening. The reader keeps its original metadata through catalog
+refreshes. Discussions are keyed by full origin, artifact and displayed revision,
+and retain that revision in outgoing message anchors and retries. Missing IDs and
+repository/runtime-local previews show unavailable; they do not fall back to local
+SKILL.md files.
+
+The general read-only adapter in `roster::views::bound` captures the same
+verified connection for Team, Usage, Activity, Skills, Policies and Tags. Its
+closed request set excludes Agent inspection and local runtime or skill-file
+reads. Optional history or per-agent enrichment cannot hide a connection
+refusal; cancellation discards the complete observation. Native navigation and
+actions are wired separately.
+
+The app's `profiles` discovery client invokes only the provider's local
+`profiles list/show` commands using an explicit executable and captured operator
+environment. It preserves managed-agent identity so the provider's operator
+boundary still applies. A nonblocking pipe bounds retained output and supplies backpressure; duration
+and cancellation are bounded. Each command owns a process group, cleaned before
+reaping its leader so wrappers cannot leave background writers behind.
+Nonzero exits stay errors, and `show` must return the requested profile ID.
+Discovery does not connect, start or repair a provider. Returned records require the normal authenticated
+handshake before content use.
+
+`roster::profiles::operations` prepares an immutable request to create a
+profile and records what became of it: the profile the service made, or a
+bounded refusal code. The first result is kept and cannot change. Provider
+error prose is dropped. These models execute no command and grant no content
+authority: a made profile still needs the authenticated identity handshake.
+Bound first-agent setup remains a separate contract.
+
+Durable Documents use Backbone's metadata-only `/api/documents` list and exact
+`/api/documents/{revision_id}` JSON reads. Backbone owns immutable revisions,
+stable document and author identities, publication authorization and retention;
+Interface owns native selection, filtering and rendering. The list is latest
+per document, not per author. Agent-name and stable-author filters persist across
+paging. The reader keeps the selected revision until an explicit navigation;
+checking for a correction does not replace its contents. Document lists poll
+like the report feeds; a body is read only on an explicit request or reveal.
+While a Document is open and its pane visible, the reader reads
+`/api/documents/{document_id}/revisions?limit=1` every three seconds, metadata
+without HTML, and offers a newer revision it finds. Backbone has no change
+stream for Documents or Sheets, so these poll.
+
+Pins (`desktop::views::pins`) live in `pins.json` beside `seen.json`, keyed by
+profile and by a document's `document_id` or a workbook's sheet ID; they change
+nothing in Backbone. A pinned document keeps its newest revision's metadata as
+last read. After each read of the list's first page, each pinned document not on
+it is checked through the same metadata-only history, which brings the kept
+revision, time and author names up to date without reading HTML. The history
+lists no title or size, so those stay as last read until the document is on a
+page read or opened. A document Backbone answers
+404 for loses its pin. Pinned items lead the first page, newest first; older
+pages show them in place.
+An open HTML reader remains uncached so native child creation is replayed when
+overlays close; native report lists retain their usual rendering cache.
+
+Only exact-document reads allow a response of `6 × 4 MiB + 8192` bytes, covering
+JSON escaping of the bounded UTF-8 HTML. The native adapter validates the decoded
+body size, metadata envelope, revision ID, byte count and SHA-256 before passing
+HTML to the same isolated system-webview surface. A missing list is an error, distinct from an empty catalog. No
+local artifact is automatically imported under an authenticated author name.
+
+A Document carries no code of its own. To show a change or a passage of code
+it holds a pointer to Git: `<figure data-backbone-diff="1" data-repo="owner/name"
+data-base="…" data-head="…" data-paths='["src/a.rs"]'>` for `git diff BASE HEAD`
+of two commits' trees (`data-paths` optional), or `<figure data-backbone-code="1"
+data-repo="owner/name" data-commit="…" data-path="src/a.rs" data-lines="40-58">`
+for a file's lines (`data-lines` optional), with full 40-digit commit IDs and
+an optional `figcaption`. Before the reader serves a verified revision,
+`app::code_figures` puts a static view in place of each pointer's content, on
+a thread of its own. The reader says it is reading the document until then,
+for at most 8 seconds; after that it serves the page as stored, and what Git
+had read by then is kept for the next opening. Leaving the reader, or a newer
+revision, stops that work, a running Git command included. Refresh reads the
+pointers again, so a commit fetched since then appears; a pointer that could
+not be read is never remembered.
+
+- **Finding pointers.** The `html5ever` tokenizer reads the page as a browser
+  does, so markup in comments, attribute values, scripts, styles, text areas,
+  titles, `noscript`, SVG and MathML is not a pointer. The page is fed to it in
+  pieces that each end at a `>`, which places the end of every tag at an exact
+  byte offset: only the figure's content is replaced, and every other byte,
+  the figure's own tags included, is served as stored. A figure with another
+  version, a short or non-hexadecimal commit, a path that is absolute or has
+  `..`, empty parts, backslashes or control characters, unreadable JSON, a
+  repeated attribute, or content other than whitespace, comments and one
+  caption is not a pointer. A caption holds text and only these elements,
+  each closed in the order opened, with no link inside a link: `em`,
+  `strong`, `b`, `i`, `u`, `s`, `small`, `code`, `a`, `span`, `kbd`, `samp`,
+  `var`, `sub`, `sup`, `mark`, `abbr`, `cite`, `q`, `time`, `bdi`, and the
+  empty `br` and `wbr`. It becomes the view's summary, and anything else
+  (an unclosed `table`, say) could make a browser build the view inside it. A page's first 64 pointers are read. The page is fed to the
+  tokenizer in steps of at most 1 KiB, with the deadline and cancellation
+  checked between steps. The tokenizer compares each new attribute of a tag
+  with all before it, so a tag with very many attributes is slow to read;
+  the slowest step measured, late in a 4 MiB tag of distinct attributes, took
+  about 0.11 s. Such a page holds one background thread until the deadline,
+  then it is served as stored; the reader is never blocked.
+- **Finding a checkout.** The candidates are the saved folders of the
+  window's panes, then the folders of the profile's agents as `/api/agents`
+  reports them, each counted once, up to 64. Each resolves to its Git top
+  level, one per clone (common Git directory), and matches when its `origin`
+  URL as stored (not rewritten by `url.*.insteadOf`) is the pointer's GitHub
+  repository in one of these forms only: `https://github.com/…`,
+  `ssh://…github.com/…` (port 22 at most), `git@github.com:…`, or
+  `ssh://…ssh.github.com:443/…`; and it has the commits as commit objects.
+  Partial clones (`extensions.partialClone`, or a remote with `promisor` or
+  `partialclonefilter`) are left out, since Git fills them in from the network,
+  and so are clones whose object format is not SHA-1, where a 40-digit ID
+  could name something else.
+- **Reading Git.** `git`, as found on the app's own PATH, is not run at all
+  when it is macOS's `/usr/bin/git` stub with no developer tools installed
+  (checked once, on the file system). It runs without the
+  inherited Git environment, without system or user configuration
+  (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`), with
+  `GIT_OPTIONAL_LOCKS=0`, no terminal prompt, no pager, literal pathspecs,
+  `GIT_NO_REPLACE_OBJECTS=1` (a commit ID names that commit, never a local
+  replacement), and `GIT_NO_LAZY_FETCH=1` with `-c protocol.allow=never` and
+  an empty `GIT_ALLOW_PROTOCOL`, so no transport runs and nothing is fetched.
+  A file over 16 MiB is shown as binary (`core.bigFileThreshold=16m`): Git
+  compares two regular files over that size by size alone, but reads any
+  other changed blob whole, and finding renames reads blobs too. So a diff
+  is first listed with `--raw -z --no-renames --no-abbrev`, which reads no
+  blob, and one `git rev-list --filter=blob:limit=…` names the listed blobs
+  over 16 MiB; a diff that would make Git read a changed blob over 16 MiB
+  is not read, so rename detection never sees one.
+  A diff is read with `--no-ext-diff --no-textconv`, so no configured program
+  runs, and `--submodule=short`, which overrides `diff.submodule`, so Git
+  never reads inside a submodule. Its file list comes from
+  `--raw -z --ignore-submodules=none` with no patch option, so that pass
+  writes no patch; its lines come from the patch, which is not read when the
+  list holds a submodule. Attributes, such as which files
+  are binary, come from the new commit (`--attr-source`), not from the
+  checkout's files or system or user attribute files (`GIT_ATTR_NOSYSTEM=1`,
+  `core.attributesFile=/dev/null`); the clone's own configuration still
+  applies, as it is the person's. Diffs need Git 2.41 or later and code
+  references Git 2.31 or later; with older Git a pointer is shown as its
+  author wrote it. Git 2.31 does not honour `GIT_CONFIG_GLOBAL`, so there the
+  user's own global configuration applies.
+  A file is read with `git cat-file blob`, once `git cat-file -s` says it is
+  at most 4 MiB. Each command stops after 3 seconds or 4 MiB of output,
+  no command starts after a page's 8 seconds, and a diff or code view holds at
+  most 20,000 rows, counted while it is read and drawn. The app bounds Git's
+  output, its time, the number of changed entries and the sizes of the
+  blobs a pointer names directly; what Git reads internally to produce them
+  (the head commit's `.gitattributes` files along the changed paths, and
+  delta bases) is bounded by the repository's own objects. Commits do not change,
+  so answers are kept for the session, up to 64 MiB, by the clone that gave
+  them and what Git read (a file at a commit, or a diff's commits and paths,
+  so excerpts of one file share one read), and used again only while that
+  clone is still a candidate and still has the commits. Nothing is
+  written to a checkout.
+- **The view.** Each pointer becomes `<details open>`, so it collapses and
+  expands without a script. It reads left to right as code does, in a page
+  of any direction; a caption keeps its own direction. For one file or a code reference, its summary is
+  the caption with the file's header under it, or else the header (`old → new`
+  for a rename; a file with no lines to show, a binary one included, is
+  marked added, deleted or renamed, or else mode changed); a diff of several
+  files holds one `<details open>` per
+  file, under the caption or the number of files. Rows show old and new line numbers, the sign
+  as text, and added and removed lines in the theme's `--ai-diff-*` colours,
+  set by `views/reading.rs` for every theme, with each sign readable on its
+  row's fill, and styled by
+  `assets/document/theme.css`; long lines scroll inside the view. Only UTF-8
+  text is shown, and text from Git is escaped. No script, bridge or network access is added, and the
+  content policy is unchanged.
+- **Nothing to show.** A pointer with no matching checkout or commit, a code
+  pointer's path missing at that commit, a diff that touches a submodule, a
+  diff with more than 2,000 changed entries, counted before renames are
+  paired (a moved file counts twice), a diff with a file over 16 MiB on
+  either side unless both sides are regular files over that size, which Git
+  compares by size alone and shows as binary (so one added, deleted,
+  renamed, grown past or shrunk from that size, or changed to or from a
+  link, as a rename is a deletion and an addition there), a code pointer
+  to a file over 4 MiB, a binary file at a code pointer, a path or text that is not UTF-8 or holds a
+  NUL byte, a read that is too large or too slow, or a view past 32 MiB of
+  views on the page stays exactly as authored. A diff's `data-paths` only
+  filter it: a listed path with no change is not shown, and a diff with no
+  changes in its paths shows "0 files changed".
+
+The experimental Artifacts pane is independent of Backbone. `app::artifacts`
+copies a UTF-8 HTML document and small metadata record into an immutable UUID
+directory under the selected library's `artifacts/`, publishing by atomic
+rename. The CLI does this without starting a window, tmux client or daemon.
+Discovery reads metadata off the UI thread every two seconds while the list
+is visible, not while a document is open, and once when the list shows again;
+the catalog retains the newest 200 entries. HTML is read only on opening a
+document and is limited to 4 MiB, including inline assets.
+
+`desktop::views::artifact_web` is the system-webview boundary. On macOS and
+Linux it creates a Wry/WebKit child view only for an opened document, positions
+it in the pane's content rectangle, and runs the host theme script
+(`assets/document/theme.js`, built once per theme by `views/reading.rs`).
+Stored HTML is not rewritten; the script changes the page in memory:
+
+- **Colours are mapped, not erased.** Each colour in the document's own style
+  rules (imported sheets too) and inline styles becomes the theme colour
+  playing the same part: a neutral by where it sits between the document's own
+  page and text colour, a chromatic colour by the theme colour nearest in hue,
+  placed as far from the page as the authored colour was: a pale tint stays a
+  tint, a deep badge under light text stays deep. Text, borders and other
+  foregrounds reach the full theme colour by halfway to the text colour, where
+  most text colours sit. Cards, status colours and chips keep their meaning,
+  and a document written for a light page reads correctly in a dark theme
+  whatever the system appearance. Any CSS colour syntax is read, including
+  `oklch()`, `lab()` and `color()`, converted through a one-pixel canvas.
+- **Variables.** A custom property is mapped where it is defined when it holds
+  one colour, a gradient, a colour function or a `var()` reference with a
+  fallback, so CSS resolves it on each element as written. A property used as
+  the channels of a colour, as in `rgb(var(--bg))` or
+  `hsl(var(--background))`, directly or through aliases and their fallbacks,
+  is mapped in its own format, keeping any alpha it carries. Separate
+  component properties, as in `rgb(var(--r) var(--g) var(--b))`, are mapped
+  together where one block defines all three; components defined in different
+  blocks keep their values. A colour function whose alpha is a `var()` keeps
+  that alpha; in any other colour function with a `var()`, such as
+  `color-mix()`, the literal colours and channel fallbacks are mapped and the
+  references kept. A `background`, `border` or other colour shorthand written
+  with `var()` is mapped as a whole.
+- **Left as authored:** shadows, SVG (its inline styles, rules that reach only
+  SVG, state rules such as `svg:hover` included, and the colour custom
+  properties it uses from outside), images, video, canvas, keyframes and any
+  style sheet the page cannot read. A graphic holds the authored values of
+  those properties through a host rule with no specificity, so its own rules
+  (such as `svg:hover`) and inline style still win; the values are taken again
+  after any change to the page, after hover and focus changes, and after a
+  resize. A rule kept for SVG alone is mapped once it reaches other elements.
+- **Theme changes** map from the authored values, which the script keeps, with
+  no reload; so does a change of the system appearance, which can switch the
+  document's own light or dark rules, and so does a resize, after it settles,
+  since a media query can change the page's own colours. The document's
+  transitions are held while colours are restored, measured and mapped, and in
+  a document that uses `light-dark()` the theme's light or dark scheme already
+  applies, so it is measured as it will be drawn.
+- **Later changes** are mapped too: style elements and style sheet links (also
+  inside added subtrees, when their attributes change, and when a sheet
+  finishes loading), inline styles, any attribute of the root or body, and
+  rules changed through `insertRule`, `deleteRule`, `replace`, `replaceSync`,
+  `setProperty` and `removeProperty`. A rule changed by assigning a style
+  property directly is mapped at the next of those.
+- **Reading elements.** `assets/document/theme.css` gives tables, code,
+  quotes, rules and links the shared reading look. It forces only their lines
+  and shape; fills and text colours are defaults, so a fill the document gives
+  an element keeps the text mapped for it. Unstyled form controls take the
+  theme's field and text colours. Code, a code block or a table header takes
+  the default fill only where all the text in it reads on it. It exposes the
+  theme as `--ai-*` custom properties that a document may use.
+- **Links, inline code and quotes** take the theme's link, code and muted
+  colours unless those would read below 3:1 against the fill behind them
+  (translucent fills laid over what is behind them); then they keep the colour
+  mapped for that fill, or take the theme's text or page colour, whichever
+  reads, when the document gives them none. A part of a link with its own fill
+  is checked the same way. All of them are checked again shortly after any
+  change to the page (a selector such as `.selected + a` reaches beyond the
+  changed element), after a resize, after a transition or animation ends, and
+  after hover, focus, press and form input when the document has rules for
+  those states.
+- **Selection.** Selected text keeps its own colour over a translucent accent,
+  as in native readers, unless the document styles its own selection.
+
+Layout and media keep their authored presentation. The web view is a native
+rectangle laid over the pane card, so where it meets the card's rounded bottom
+corners it would cover them and the focus outline. While laying out, each card
+notes its inside for its window (`pane_cards` calls `artifact_web::note_card`;
+a window forgets its cards each time it renders, so a closed pane's card is
+never found). A web view whose bottom corners meet a card's handles only those
+corners: on macOS it rounds its own layer to the card's inner radius
+(`gpui_macos::round_bottom_corners`, beside `artifact_configuration`, since
+the app crate forbids unsafe code), choosing the corner pair from the layer's
+effective flip; on Linux, where the view is a separate X11 child window that
+can only be clipped to aliased steps, it stops one pane radius short of the
+card's bottom and the card's own surface shows in that strip. A view beside a
+panel meets only the card's outer bottom corner and handles that one; only a
+view that meets neither bottom corner, such as one above a footer, stays
+square. The tradeoff on Linux is a strip of the pane's surface colour under a
+page that paints its own background.
+The view is hidden while native overlays or pane dragging need that space. Closing the document or
+hiding its pane releases the web view, so reopening starts a fresh document
+runtime. Native terminals, menus and report views do not use WebKit.
+WebKit's platform processes belong to the renderer; the app adds no daemon.
+Linux uses WebKitGTK on X11, with XWayland on Wayland desktops and WSLg;
+the integration and event loop are described below.
+
+Artifacts use a private in-memory URL, an ephemeral browser session and a
+content policy that permits inline HTML/CSS/JavaScript, SVG, canvas and data
+assets but blocks external resources, network requests, frames and form
+submission. Navigation, downloads, new windows and permission requests are
+denied. WebRTC peer connections are disabled in native WebKit preferences before
+loading content, because CSP does not govern their sockets. On macOS this uses WebKit's
+private preference SPI; Linux uses its public settings API. Both are checked at runtime; if unavailable or ineffective, HTML
+rendering fails closed. The supplied configuration explicitly keeps an ephemeral
+data store. The sole JavaScript bridge reports pointer focus to select the owning
+pane; it exposes no terminal commands, filesystem access or Backbone API.
+This isolates the integration, but does not make arbitrary animations free:
+visible documents still consume WebKit CPU and memory according to their code.
+
+## Dependencies and licences
+
+The project is MIT-licensed. [`Cargo.toml`](Cargo.toml) declares dependency
+versions, `Cargo.lock` records the resolved graph, and `deny.toml` checks licences,
+advisories and permitted sources.
+The audit runs separately for both architectures on macOS and Linux. Wry uses
+system WebKit on macOS and GTK/WebKitGTK on Linux; unused Android dependencies
+are not part of a supported build. The GTK compatibility patch and narrow
+build-time advisory exception are described below.
+
+- **`async-executor` 1.14.1:** MIT OR Apache-2.0, locked for the Linux
+  accessibility and asynchronous service stack. This replaces yanked 1.14.0
+  and fixes its executor-teardown use-after-free regression.
+- **GPUI (`gpui-pre`, `gpui-pre-platform` and `gpui-pre-macos`):** native windowing and GPU drawing,
+  pinned as one package family. Apache-2.0. The macOS 0.3.9 backend is
+  [vendored with a narrow native focus correction](native/gpui-macos/README.md):
+  window focus queries reach the content-view accessibility adapter, and the
+  adapter starts with the window's current key status. A web page that is the
+  window's first responder keeps plain Cmd+C and Cmd+A. Accessibility is primed
+  on window creation so the first external query sees the rendered text tree.
+  This builds accessibility data during rendering even before a client connects;
+  it trades some rendering work for reliable first-use dictation detection.
+  The app wraps GPUI's platform to provide the interface size setting: the
+  wrapper multiplies each window's display scale by the chosen size and
+  converts logical coordinates at the boundary, so views stay unaware of it.
+  Text input handlers are registered through the same module, so input-method
+  candidate windows follow the caret. A window keeps the minimum size it opened with until reopened.
+  The macOS artifact web view sits outside GPUI and is positioned and zoomed
+  separately, and rounds its own bottom corners where they meet a pane card's.
+- **`raw-window-handle` 0.6.2:** the window handle traits that wrapper
+  forwards. MIT OR Apache-2.0 OR Zlib, pinned exactly; GPUI already builds
+  this version, so it adds no package.
+  The dependency graph remains unchanged.
+- **Plasma Wayland protocols:** GPUI's Linux backend uses the MIT-licensed
+  `wayland-protocols-plasma` wrapper. Its vendored protocol definitions also
+  carry LGPL-2.1-or-later, MIT-CMU and BSD terms, preserved in the
+  [Linux protocol notices](packaging/wayland-notices.txt). Cargo licence
+  metadata alone does not describe those generated-binding inputs.
+- **Bundled colour themes:** colour values from MIT-licensed theme projects
+  (Dracula, One Dark Pro, Tokyo Night, Catppuccin, Nord, Gruvbox, Solarized,
+  GitHub Primer, One Light), stored as the app's own theme JSON. Their
+  copyright notices are in
+  [`packaging/extra-notices.txt`](packaging/extra-notices.txt). No code is
+  taken from them, and no crate is added.
+- **`libghostty-vt`:** terminal emulation behind the `term` boundary, pinned with
+  its native binding, `libghostty-vt-sys`, which `term` lists only to hold that
+  pin. Both MIT OR Apache-2.0; Ghostty's core is MIT-licensed. The benchmark's
+  tests also use `libghostty-vt` to encode input for a protocol probe.
+- **`rusqlite`:** transactional access to the existing SQLite library format.
+  MIT. Its bundled SQLite uses SQLite's public-domain dedication. Runtime limits
+  bound values; serialization writes the initial database through an open file handle.
+- **`libc`:** Unix constants for nonblocking configuration reads in the app,
+  the existing process integration, and resident-memory readings in
+  the terminal tests and the benchmark; `native-fs` uses its system types.
+  MIT OR Apache-2.0.
+- **`wry` 0.57.1:** system WebKit child views for HTML Documents and legacy
+  artifacts on macOS and Linux, pinned exactly. MIT OR Apache-2.0.
+  The local `native/wry` patch enables the Linux process sandbox before view
+  construction. It does not render terminals or supply a bundled browser engine.
+- **`gtk` 0.18.2, `gdkx11` 0.18.2 and `webkit2gtk` 2.0.2:** MIT-licensed Rust bindings, pinned
+  exactly, for the Linux system WebKitGTK 4.1 runtime, native security settings
+  and GTK event dispatch. Their MIT `glib` 0.18.5 dependency uses the local
+  `native/glib` backport of upstream gtk-rs-core#1343, fixing the mutable
+  output-pointer bug in `VariantStrIter` (RUSTSEC-2024-0429); an optimized Linux
+  regression test in `webview-host`, its one direct user, exercises both
+  iteration directions. GTK and WebKitGTK remain dynamically linked system
+  libraries, installed and updated through the distribution's package manager.
+- **`target-lexicon` 0.12.16:** Apache-2.0 WITH LLVM-exception; build-time
+  target detection through GTK's `system-deps`. GTK's build-time
+  `proc-macro-error` 1.0.4 is unmaintained (RUSTSEC-2024-0370), with no vulnerability
+  in that advisory; the narrowly documented audit exception remains until the
+  GTK3 binding graph can be replaced.
+- **`gpui-pre-linux` 0.3.9:** existing Apache-2.0 platform implementation,
+  now selected explicitly for the X11 host needed by embedded WebKitGTK.
+- **`hyper` 1.12.0, `hyper-util` 0.1.21, `http-body-util` 0.1.5 and `tokio` 1.53.3:**
+  MIT HTTP/runtime dependencies, pinned exactly, for HTTP over a connected
+  Unix socket after the peer identity check.
+- **`rustix` 1.1.6:** effective-UID access for that check. MIT OR Apache-2.0
+  OR Apache-2.0 WITH LLVM-exception. The app also uses this pinned workspace
+  dependency for safe nonblocking pipes and owned discovery-process cleanup.
+  Test fixtures use it to check process liveness and probe private Unix sockets.
+- **`objc2-web-kit` 0.3.2:** MIT-licensed bindings, pinned exactly, used by the
+  macOS bridge to configure WebKit peer connections and its
+  ephemeral data store before document execution. The app calls a safe bridge
+  function through the existing GPUI macOS package, pinned to 0.3.9.
+- **`sha2`:** existing MIT OR Apache-2.0 workspace dependency, also used by
+  the document adapter to verify the server-provided HTML digest and by the
+  roster to check library snapshots' digests. With `serde_json`, it is also a
+  build dependency of `term`, whose build script checks the native patch
+  against `native/ghostty.json`. The benchmark's stress fixture uses both for
+  its served profile's replies and its Documents' digests, and records the
+  SHA-256 of each app build it launches. The `install` crate's tests use `sha2`
+  0.11.1 to write the digests of fixture releases.
+- **`html5ever` 0.39.0:** MIT OR Apache-2.0, pinned exactly. Its tokenizer
+  finds Git pointers in Documents. `Cargo.lock` already listed it through
+  Wry's Android target, so no version is added; macOS and Linux builds now
+  also compile `markup5ever` 0.39.0, `tendril` 0.5.1, `web_atoms` 0.2.6,
+  `string_cache` 0.9.0 and `string_cache_codegen` 0.6.1 (MIT OR Apache-2.0),
+  and `phf_codegen` 0.13.1, `precomputed-hash` 0.1.1 and
+  `new_debug_unreachable` 1.0.6 (MIT). On macOS `phf`, `phf_shared` and
+  `phf_generator` 0.13.1 (MIT) are new to the build as well.
+- **`backbone-release` 0.1.0 (vendored):** Agent Backbone's release
+  verifier, from agent-backbone-rs `crates/release` at commit `0294cd55`,
+  MIT. Its sources are unchanged; its manifest writes out the workspace
+  fields. It uses `minisign-verify` 0.3.0 (MIT, no dependencies of its own),
+  `semver` 1.0.28 and `sha2` 0.11.1 (MIT OR Apache-2.0), pinned exactly to
+  the versions Agent Backbone builds it with. `sha2` 0.11.1 brings its own
+  `digest` 0.11.3, `block-buffer` 0.12.1, `crypto-common` 0.2.2,
+  `hybrid-array` 0.4.15, `const-oid` 0.10.3 and `cpufeatures` 0.3.1 (MIT OR
+  Apache-2.0), beside the workspace's `sha2` 0.10.9.
+- **`semver` 1.0.28:** MIT OR Apache-2.0, pinned exactly as above. The
+  `roster` crate also uses it to compare the version a service reports with
+  the lowest Backbone the app supports, and the `install` crate to read the
+  installed Backbone's version, the lowest a release may have.
+- **`tar` 0.4.46:** MIT OR Apache-2.0, pinned exactly with default features
+  off, as Agent Backbone pins it; reads Backbone's release archive in the
+  `install` crate. It adds `filetime` 0.2.30 (MIT OR Apache-2.0). The existing
+  **`flate2` 1.1.10** (MIT OR Apache-2.0), now pinned exactly there,
+  decompresses the archive.
+- **`minisign` 0.10.0:** MIT, development only. It signs fixture releases in
+  the `install` crate's tests and the installer tests' example program. Its
+  `scrypt` 0.11.0, `salsa20` 0.10.2 (MIT OR Apache-2.0), `ct-codecs` 1.1.8
+  (MIT), `rpassword` 7.5.5 and `rtoolbox` 0.0.6 (Apache-2.0) are in test
+  builds only.
+- **`base64` 0.23.1:** MIT OR Apache-2.0, pinned exactly. The roster sends a
+  skill folder's files to the Rust Backbone service in Base64 and carries a
+  remote terminal's data in Base64 frames, and the app reads the screencast
+  frames of agents' browsers from Base64. The benchmark encodes the inline
+  images of its stress-test Documents with it.
+- **`serde`, `serde_json`, `uuid` and `tempfile`:** existing workspace
+  dependencies also used by artifact metadata, publication IDs and atomic
+  staging. `tempfile` 3.27.0 is a caret requirement, used in production by the
+  app, `store` and `install` for atomic writes and staging, and by
+  `test-support` and the benchmark for private tmux and work directories.
+  Each is MIT OR Apache-2.0.
+- **`pulldown-cmark` 0.13.6:** MIT-licensed CommonMark parser, pinned exactly
+  with default features off, behind the one Markdown reader that skills,
+  policies, reports, answers, conversation messages, interaction messages and
+  plan step details use (`views/markdown.rs`).
+  Authored messages treat a leading `---` as a rule rather than front matter.
+  It adds tables,
+  strikethrough and task lists; the app draws the parsed blocks natively.
+  Its transitive `unicase` 2.10.0 dependency (MIT OR Apache-2.0) supplies
+  case-insensitive matching for Markdown reference labels.
+- **`tracing` 0.1.44:** MIT-licensed structured diagnostic events in app, tmux
+  and roster; pinned exactly. **`tracing-subscriber` 0.3.23** and
+  **`tracing-appender` 0.2.5** (MIT, exact pins) provide the app-owned JSON
+  formatter, reloadable filter and nonblocking background writer. The small
+  app-owned file writer adds size-based rotation and explicit write-health
+  reporting; it does not implement another logging facade.
+- **`tungstenite` 0.30.0:** MIT OR Apache-2.0, pinned exactly with only its
+  `handshake` feature: the client of an agent's Chrome DevTools page
+  endpoint on `127.0.0.1`, for its screencast, without TLS. It adds `sha1` 0.11.0, `digest` 0.11.3, `block-buffer`
+  0.12.1, `crypto-common` 0.2.2, `hybrid-array` 0.4.15, `const-oid` 0.10.3,
+  `cpufeatures` 0.3.1, `rand` 0.10.4, `rand_core` 0.10.1 and `chacha20` 0.10.2
+  (each MIT OR Apache-2.0), and `data-encoding` 2.11.1 (MIT).
+- **`image` 0.25.10:** MIT OR Apache-2.0, pinned exactly with only its `jpeg`
+  feature. It decodes the screencast's frames off the UI thread. It was already in
+  the graph through GPUI.
+- **`objc2-app-kit` 0.3.2:** Zlib OR Apache-2.0 OR MIT, pinned exactly, macOS
+  only, with the `NSApplication`, `NSResponder` and `NSRunningApplication`
+  features: Open in Chrome yields activation to the agent's Chrome process and
+  activates it, as macOS 14 expects, or activates it directly on earlier
+  versions. It and the workspace's
+  `objc2` 0.6.5 (MIT) were already in the graph through GPUI.
+- **`chrono` 0.4.45:** MIT OR Apache-2.0, pinned exactly with only its `clock`
+  feature. It names local days and times for records and messages without
+  `unsafe` code in the app. GPUI already builds the same version and feature,
+  so it adds no package to the graph.
+- **`futures` 0.3.34:** MIT OR Apache-2.0. Channels, streams and futures that
+  carry results from the app's background work to its windows.
+- **`toml` 0.8.23:** MIT OR Apache-2.0, pinned exactly. Reads the design tokens
+  and the app's `settings.toml`.
+- **`uzers` 0.12.2:** MIT, pinned exactly with default features off. Looks up
+  the current user's ID and home folder for the library location, the shell
+  servers and the diagnostics' ownership checks in the app, and the home folder
+  of `tmux`'s shells when `HOME` is unset.
+- **`unicode-segmentation` 1.13.3:** MIT OR Apache-2.0, pinned exactly.
+  Grapheme boundaries for the app's text fields, theme editor and selection.
+- **`unicode-properties` 0.1.4:** MIT/Apache-2.0, pinned exactly with only its
+  general categories, with which `core`, `store`, `tmux` and the app's name
+  field classify the characters of names and queries, such as keeping out
+  control, format and separator characters.
+- **`caseless` 0.2.2:** MIT, pinned exactly. Full Unicode case folding for
+  attachment filters in `core`.
+- **`memchr` 2.8.3:** Unlicense OR MIT. Fast byte searches in the `tmux`
+  control-mode decoder and `term`'s escape-sequence scanning.
+- **`thiserror` 2.0.21:** MIT OR Apache-2.0. The error types of `store`,
+  `term` and `tmux`.
+- **`signal-hook` 0.4.5:** MIT OR Apache-2.0. Lets `test-support` stop the
+  private tmux servers of tests and benchmarks on an interrupt. The
+  benchmark's agent-style output generator also watches for resizes with it,
+  and `stress launch` notes SIGINT, SIGTERM and SIGHUP with it, to stop the
+  run it supervises in order.
+- **`x11rb` 0.13.2:** MIT OR Apache-2.0, pinned exactly, Linux only. Sets
+  decoration hints on the app's own X11 windows.
+- **The benchmark's macOS display stack:** `block2` 0.6.2 (MIT),
+  `objc2-foundation` 0.3.2 (MIT), and `dispatch2` 0.3.1,
+  `objc2-core-foundation`, `objc2-core-graphics`, `objc2-core-media`,
+  `objc2-core-video` and `objc2-screen-capture-kit` 0.3.2 (each Zlib OR
+  Apache-2.0 OR MIT), with the workspace's `objc2`. Gates 2 to 4 capture
+  windows with ScreenCaptureKit and list windows and post key events through
+  Core Graphics. They are the versions GPUI's macOS backend uses, so they add
+  no second copies.
+
+`deny.toml` ignores eight advisories, each for an unmaintained crate with no
+known vulnerability: `proc-macro-error` (RUSTSEC-2024-0370, through GTK, above),
+`paste` (RUSTSEC-2024-0436, through GPUI's `metal` and `image`), `rustybuzz`
+(RUSTSEC-2026-0206, through GPUI's `usvg`), `ttf-parser` (RUSTSEC-2026-0192,
+in `gpui-pre` and `usvg`), `zvariant`, `zbus_names` and `zvariant_derive`
+(RUSTSEC-2026-0370, RUSTSEC-2026-0371 and RUSTSEC-2026-0372, through GPUI's
+Linux backend, `accesskit_unix` and `zbus` 5) and `chrono` (RUSTSEC-2026-0543,
+with no safe upgrade). Beside the allowed licences, it makes three narrow
+exceptions: Apache-2.0 WITH LLVM-exception for `target-lexicon` (above), and
+MPL-2.0 for `cbindgen`, a build dependency of GPUI's Apple backend, and
+`option-ext`, through `dirs-sys`, each unmodified.
+
+The native terminal source is prepared from a pinned Ghostty commit plus
+[`native/ghostty.patch`](native/ghostty.patch). Among its changes, the patch
+discards an operating system command (OSC) longer than 1 MiB, tmux's default
+input limit, so a sequence that never ends holds bounded memory. The preparation
+script checks the source and patch digests and reuses immutable prepared directories. See
+[the native build instructions](CONTRIBUTING.md#the-terminal-engines-native-build)
+for Zig, build modes, CPU targets and offline builds.
+
+## Reading the code
+
+Start with `core::Layout` for the saved model and `app::library` for storage and
+per-window reconciliation. `app::panes` owns terminal workers; `app::view` draws
+their snapshots. `app::desktop` provides the product UI. Read `tmux::control` and
+`tmux::recovery` for the wire protocol, then `term::Terminal` for the engine
+boundary. Tests that start tmux use `test_support::TmuxServer` to isolate their
+servers from real sessions.
+
+## Native distribution
+
+`scripts/package.py` builds the product binary in release mode for the host,
+with Ghostty explicitly set to `ReleaseFast` and the baseline CPU target. It
+packages embedded UI assets, the app icon from `packaging/icon/`, dependency
+notices and source/build metadata.
+macOS receives an ad-hoc-signed `Agent Interface.app` bundle; Linux receives a glibc
+binary linked to the system desktop libraries. Neither package includes a
+language runtime, build toolchain, tmux server or application daemon. The
+installer then installs Agent Backbone from its signed release, as described
+below; first run finds the `backbone` command and runs its own setup.
+
+Archive transfers use curl's progress bar; quiet commands emit elapsed-time
+updates from a shell helper that is stopped and reaped when the command
+finishes. No extra
+progress library is required. Each run resolves the latest release to a fixed tag
+before fetching its checksum and archive, so retries cannot switch releases.
+Downloads resume from a private cache beside the
+installation, protected by the installer lock and keyed by the published SHA-256
+checksum. Five attempts with exponential backoff tolerate interrupted connections;
+a 60-second stalled-transfer timeout replaces a total download deadline. A later
+installer run reuses partial or verified bytes for the same checksum. A changed
+checksum invalidates the cache, and range rejection or checksum failure starts a
+fresh transfer. Verification still precedes extraction and execution. WSL runtime
+installation and its sudo prompt occur after the archive is verified, so a long
+download does not consume the authorization window.
+
+The shell installer verifies the archive checksum and target, stages a
+per-user replacement, and preserves the data directories. Linux desktop and
+window identifiers use `io.github.eandualem.agent-interface`; macOS uses the same
+bundle identifier. The executable, workspace crates, package archives and new
+install, configuration and data directories use `agent-interface`. The installer
+replaces only an installation and launchers that carry its own marker, and rolls
+back the app and launchers on failure. The ordinary-shell registry in the user's private socket directory maps
+a library directory and database identity to its tmux socket. A rename preserves
+both identities. Registration is serialized and committed atomically before
+publishing the portable `.shell-server.json` marker. A hard link kept outside
+the library indicates whether the source still holds its marker. It lives
+beside the registry when possible, otherwise in a private sibling directory
+on the source volume. A different filesystem identity requires the owner's
+choice when the original disappears and matching sessions remain. This
+distinguishes an intended destination from a backup carrying the same marker.
+A legacy path-named socket at the original location is registered when it
+contains a saved pane's exact session. The guide covers recovery across
+volumes and after moving a library before registration.
+The Linux launcher uses the packaged Agent Interface icon.
+Under WSL, the installer installs missing Ubuntu runtime packages through apt
+and registers its desktop entry in `/usr/share/applications`, which
+WSLg scans for Windows Start integration. These steps require sudo; the app and
+Backbone still run as the invoking user. The system entry carries the installer
+marker and home directory, is checked before replacement, and participates in
+launcher rollback. An ordinary Linux desktop keeps its per-user XDG launcher.
+
+Linux windows request client decorations and draw a matching right-side caption
+with minimize, maximize/restore and close controls, plus invisible resize edges.
+The app sets Motif decoration hints on its own X11 windows through pinned
+`x11rb` 0.13.2 (MIT OR Apache-2.0), so an opaque caption also works without
+a compositor or GTK shadow extensions, including the WSLg X11 host. Theme
+variant hints follow the selected appearance. A failed X11 connection retains
+GPUI’s decoration fallback; window-manager ownership and functions are unchanged. macOS retains the native traffic lights. Linux uses
+DejaVu Sans Mono (the documented runtime font) for terminal cells, avoiding a
+proportional fallback for the macOS-only Menlo family. Graphical Ubuntu CI checks
+ASCII font metrics and exercises the actual window controls on a private X11
+desktop, retaining screenshots; this does not establish WSLg hardware compatibility.
+
+Build-only `cargo-about` 0.9.2 (MIT OR Apache-2.0) generates Rust dependency
+notices. Hash-pinned native notices supplement Cargo's graph for Ghostty,
+uucode/Unicode, simdutf, Highway, X11 color data and compiler runtimes. The
+package retains Lucide's ISC notice and SQLite's public-domain dedication.
+The manual package workflow uses `actions/upload-artifact` v7.0.0 (MIT), pinned
+to a full commit, to retain build artifacts; it does not publish releases.
+
+### Agent Backbone from its signed release
+
+Once the app is in place, the installer installs Agent Backbone from its own
+releases in this repository: `backbone-latest` holds only the current
+version's `backbone-release-manifest` and its minisign signature, and
+`backbone-vX.Y.Z` holds that version's archives. The shell downloads only
+these fixed `releases/download/...` URLs, with curl, and makes no API calls.
+Every check is made by the new app binary's `backbone-install` commands, in
+the `install` crate, through `release`: Agent Backbone's `backbone-release`
+crate, vendored from `crates/release` at commit `0294cd55` (MIT) with only
+its manifest changed.
+
+1. `check` refuses when the build has no release key or an earlier Backbone
+   is in the way, before anything is downloaded. It takes the target, like the
+   other two, because the target's archive decides the layout below.
+2. `verify-manifest` verifies the manifest's signature against the release key
+   built into the app, refuses a version older than the installed one, and
+   prints the version and this target's archive name. The two files of
+   `backbone-latest` are replaced one after the other, so a signature that does
+   not hold, or a missing file, gets one more download five seconds later.
+3. `install` verifies the manifest again, checks the archive's SHA-256 against
+   it and puts Backbone in place, by the layout of the target's archive.
+
+Every archive holds `LICENSE` and `THIRD-PARTY-NOTICES` at its top level, and
+`install` refuses one without both. Before it writes the marker, `install`
+puts each text in `agent-backbone` under `XDG_DATA_HOME` when that is an
+absolute path, else under `~/.local/share`, with mode 0644, by a rename over
+the earlier copy from a temporary file in that folder. It writes nothing else
+there and removes nothing from it: the earlier Python Backbone kept its data
+in the same folder. The texts are never written inside the program's folder or
+the bundle, whose signature would then no longer hold.
+
+On Linux the archive holds exactly `backbone` and the two texts, as regular
+files. `install` unpacks `backbone` and renames it over `~/.local/bin/backbone`
+from a temporary file in that directory, so nothing partial is ever in place.
+
+On macOS, a target ending in `-apple-darwin`, Backbone is a signed app bundle,
+so that macOS keeps one named Local Network permission for it across upgrades.
+The archive holds `Agent Backbone.app/` and the two texts. `install` accepts
+only the texts as regular files, and folders and regular files under
+`Agent Backbone.app/`, each once and by a plain relative path, and refuses
+links, other entry types, absolute paths, `.` or `..` components and anything
+else at the root.
+`Agent Backbone.app/Contents/MacOS/backbone` must be present. Files keep the
+archive's permission bits, without setuid, setgid or sticky bits, so the
+program stays executable and the bundle's signature holds; the installer never
+writes inside a placed bundle and never signs it. In order, `install`:
+
+1. removes folders named `.agent-backbone.*` in `~/Applications`, which an
+   interrupted run left; links and files with that name are not its own and
+   stay;
+2. unpacks the bundle into a new such folder, so a refused archive changes
+   nothing more;
+3. puts the texts in place;
+4. writes the marker;
+5. renames a bundle already in place into that folder, and the new bundle to
+   `~/Applications/Agent Backbone.app`;
+6. renames a new symbolic link to the bundle's program over
+   `~/.local/bin/backbone`;
+7. removes the folder, and the previous bundle with it.
+
+The release key's signature of the manifest is the root of trust. The archive
+is trusted only through the digest the signed manifest names, and nothing in
+the manifest is read before its signature holds, so neither GitHub nor the
+connection needs to be trusted. The key's public half is the constant
+`RELEASE_KEY` in the `install` crate (key ID `7BE270324422E708`). A build
+without it trusts no release, and the installer says Backbone is not published
+yet. The installer tests sign their fixture releases with a key they make,
+through an example program of the `install` crate that packaging never builds.
+
+The installer replaces `~/.local/bin/backbone` only while its marker
+`~/.local/bin/.agent-interface-backbone` exists. The marker lies outside the
+app's installation, so app updates and rollbacks keep it, and `backbone
+upgrade` replacing the program or the bundle in place keeps it the
+installer's. On macOS the marker also names the link and the bundle, and the
+installer owns them while `~/.local/bin/backbone` is missing or a link to
+exactly `~/Applications/Agent Backbone.app/Contents/MacOS/backbone`, and the
+bundle, if present, is a folder. A marker of the other layout owns nothing. The
+installed version, against which an older release is refused, is the one
+the owned program reports for `--version`, run through the link on macOS; a
+program the installer does not own is never run. The marker is written before
+the renames, so an interruption leaves either no program or an owned one. On
+macOS an owned link that is missing or leads to a missing program counts as no
+installed version, which a rerun completes. A program, link or bundle the
+installer does not own, or a defined login service of the earlier Backbone
+(`~/Library/LaunchAgents/dev.agent-backbone.plist`, or the systemd user unit
+`agent-backbone.service`), is left in place and Backbone is not installed.
+Each outcome has its own exit status for the installer to report. A refusal
+or failure leaves the app installed, and the installer still exits 0, since
+the app's installation succeeded. `--archive` installs only the given app
+archive, offline, and skips Backbone.
+
+
+### Retained Sheets
+
+`agent-interface-roster::sheets` owns the typed workbook protocol and bounded local
+transport through the existing authenticated private Unix socket. Stable workbook,
+revision, tab, row and column identifiers are validated before constructing URLs.
+Reads pin one immutable revision and never combine pages from different revisions.
+Range and metadata response-size refusals reduce page size without changing the
+revision or discovery/history cursor. Other failures do not trigger automatic retries.
+Agent Backbone owns canonical data, calculated results, engine versions, storage
+admission and atomic updates. The app does not calculate formulas.
+
+An explicitly bound Sheets client retains its verified profile identity and
+connection through pagination, range reads, exports and feedback. Prepared
+feedback retains that client for exact retries; another profile cannot submit
+them. Binding refusals preserve drafts.
+
+`desktop::views::sheets` supplies a read-only native GPUI grid beside Documents and
+Responses in Reports & updates. Agents manage workbook creation, cell and structural
+edits, saved views and imports through Backbone. The native UI exposes inspection,
+selection, history, copying values, export and contextual feedback. Virtualized rows
+and bounded column pages limit rendering work. Labels retain canonical A1 coordinates
+under saved sort/filter views. The shelf reads up to 20 metadata pages, rejects
+cursor cycles, and orders unread revisions first, newest updates first within each
+group. It has no separate page controls. Grid navigation appears only when more
+rows or columns exist. Copy uses selected cells or the displayed range; the label
+states its scope. Export uses an occluding deferred menu above the grid.
+No spreadsheet widget or formula engine is added. An explicitly bound Reports
+pane opens Sheets with the same verified connection. Shelf refreshes, navigation,
+exports and prepared feedback keep that original source and connection. While
+the shelf is shown and visible, it reads its first page every three seconds and
+reads the whole shelf again only when that page's workbooks or revisions differ
+from what it shows, since Backbone lists the most recently changed first. The
+check reads the whole shelf only if the shelf is still shown and visible. A pin
+for a workbook the shelf does not list is kept but not drawn, since a list read
+that began before the workbook existed does not prove it is gone.
+Read markers and retained workbook conversations include the profile and machine IDs. Workspace routing supplies the verified connection when a profile workspace opens.
+
+`roster::plans::Client` and `roster::interactions::Client` retain a verified
+profile connection for all list, history and detail pages. Bound interaction
+snapshots retain that client for later detail reads. Every bound request names
+the profile. Binding refusal from optional state-history enrichment invalidates
+the whole snapshot, while a failed state-history read remains an optional error.
+Plan pagination captures its connection once per complete read.
+Native profile panes consume these clients through their retained connection.
+
+`roster::plans` reads Backbone's `/api/current-plans` list over the same
+authenticated local transport as Sheets, on a worker, every 20 seconds while
+the Current plans section is open. It is read-only: it publishes, approves and
+changes nothing. A missing list is reported as unavailable, and a failed
+reread keeps the plans last read. Each refresh also reads the agents' runtime
+metadata; failure of either read preserves the last complete snapshot and shows
+the read-error notice in both the list and opened plan. Working states
+come from the shared live roster, independently of the plan refresh.
+Explicitly bound panes read plans and runtime metadata through the same captured
+connection. Plan frames reject another profile's deferred result, and discussions
+retain the connection, author, observed revision and step. Their draft keys include
+the profile and machine IDs. Refreshing or switching
+sections cannot redirect an existing discussion. Workspace selection supplies the connection without rewriting an existing pane.
+The section draws through the pane, like the record readers, so
+an opened plan's text can be selected and copied. Its selected step uses the shared
+conversation panel, addressed by the plan author's stable identity. Drafts are
+kept by provider, author, observed revision and step; changing steps or refreshing
+a plan cannot retarget them. Messages and retries retain that revision and item
+anchor. Plan refresh pauses while a draft or unresolved delivery exists, keeping
+its step reachable until the person finishes it. The panel requires stored conversation support and never falls back to
+unanchored feedback for plans.
+
+`roster::interactions` reads the versioned interaction summary, logical-message
+history, standalone originals and paged delivery evidence over the authenticated
+private socket. It never claims the inbox or scrapes terminal transcripts. Reads
+are bounded by response size, nesting, page count and record count; malformed
+timestamps, missing full bodies and unrelated conversation recipients are rejected.
+Summary and history share the provider's snapshot token. Stable registration IDs
+identify participants, including retired registrations; an unknown sender remains
+unknown. A reverse relation keeps its recorded source ID. Full-body retention is
+separate from the start of retained history.
+
+Explicitly bound interaction panes retain one verified connection for summary,
+state/history reads, detail navigation and linked reports or responses. Deferred
+snapshots and link requests check the full origin. Interaction and referenced
+artifact discussions retain the same connection and profile-scoped draft keys;
+unavailable or refused bound reads are shown as such.
+
+`desktop::views::interactions` owns the visible window, filters, selected original,
+peer-navigation stack and discussions. Reads run on a worker every 20 seconds
+while visible; numbered requests prevent an older selection's read from replacing
+newer state. New logical messages wait behind an explicit insertion control.
+Selection and discussion survive filtering and changes to the time window; a
+missing or failed reread leaves retained data visible. `ledger` builds fixed-height
+rows and `layout` maps their shared time edges to the rail. Long gaps are
+compressed, labels hold time still, and same-second messages keep separate marks.
+Only rows near the viewport become native elements. Explicitly anchored
+conversation entries group into contiguous runs, so an intervening unrelated
+message never produces a backwards time span. Counts remain logical messages,
+not delivery attempts or collapsed groups.
+
+Consecutive exchanges with the same recorded counterparty collapse from two
+messages, including both directions, when adjacent messages are at most fifteen
+minutes apart. A different counterparty or an anchored discussion ends the run;
+unknown actors are never grouped by a guessed identity. Expanding a group shows
+its individual messages and preserves the original selected message.
+
+State spans have a separate snapshot and stable registration identity. They are
+sampled evidence: gaps and conflicting overlaps stay unknown. Message coverage
+comes from finite provider-verified capture intervals, independently of state
+coverage. Quiet rows require the complete unfiltered message population and
+subtract every overlapping logical-message lifecycle, including pending spans.
+A failed state refresh retains earlier observations with a stale notice.
+
+The original is selectable plain text. Follow-up questions use the existing
+stored conversation component with kind `interaction`, pinned to the provider
+and immutable message ID. A closed discussion is a pill in the reader's toolbar
+from the first supported selection, before the thread is opened; it takes no width.
+The reader keeps direction, participants and navigation in one header, with the
+timestamp beneath; delivery evidence and technical attempts have separate sections,
+and the primary Ask action also opens the same retained discussion. Eligible
+recipients come from the recorded participants. The focused agent is selected by
+default for both sent and received messages when eligible; the owner can switch
+the recipient before sending. With no eligible focused agent, a sole participant
+is selected, otherwise an explicit choice is required. A retry retains the chosen
+registration ID. A changed connection cannot silently redirect it. These discussions never fall back to unanchored feedback,
+edit the original, or infer an explanation for its send. No additional process,
+web renderer or third-party dependency is introduced.
+
+Sheets shows the same `desktop::views::conversation::Conversation` entity as the
+record readers, beside the grid, with its native text field, draft preservation,
+focus restoration, delivery states and thread. A record's conversation sends
+through `roster::feedback` and restores focus to its web surface on close. Sheets
+creates the conversation in owner-delivered mode: it supplies the workbook's
+author and the selected cells as the anchor, receives each send and retry as an
+event, handles the provider's feedback transaction and reports the outcome back.
+Feedback carries the immutable observed revision and stable
+selected cell identities. Navigation cannot move a draft to another revision.
+
+A prepared feedback request retains exact bytes and its retry key after an uncertain
+response. The composer freezes while that request is unresolved and offers a retry of
+the same operation. Accepted feedback retains its receipt and distinguishes delivery
+states without claiming an agent answer. No agent workflow or service is started by
+the view. The typed adapter exposes only reads, export and feedback submission;
+agents change workbooks through Backbone.
+
+JSON/XLSX exports preserve supported workbook features; CSV/TSV export one tab as
+values. Export warnings are bounded and displayed; malformed diagnostics fail
+visibly. The first integration does not claim full Excel formula compatibility,
+Google account integration, macros, network formulas, charts, pivots or live keystroke
+coediting. The provider isolates calculation in a bounded worker; macOS resident
+memory monitoring can overshoot between samples and is not a hard allocation sandbox.
+
+### Linux HTML document host
+
+Linux uses WebKitGTK 4.1 inside the same native window. GPUI exposes an XCB
+window; `webview-host` borrows that window identity as an Xlib handle for Wry.
+The adapter changes only the representation of the XID and retains the source
+handle's lifetime. It does not create a second connection or own the window.
+The application selects X11 on Linux; Wayland desktops and Windows WSLg use
+XWayland. A Wayland session without XWayland cannot host these child views.
+Terminals and all navigation remain native GPUI rendering.
+
+GTK initializes on the main thread with the X11 backend. A foreground task
+services its events beside GPUI's loop, bounded to 64 iterations or 2 ms per
+turn. It wakes every 16 ms with live document views, otherwise every 250 ms.
+Native GTK key events forward configured application shortcuts and the fixed
+window, library, settings and quit shortcuts to GPUI, while
+ordinary typing and text editing stay in WebKit; authored IPC cannot invoke
+those shortcuts. The child follows pane bounds, interface zoom, theme and overlay visibility;
+closing or hiding a document destroys its ephemeral view. Child placement uses
+physical pixels on Linux, and page zoom compensates for GPUI's fractional display
+scale versus GTK's integer scale. Teardown and queued GTK event dispatch trap
+GDK X errors: closing the GPUI parent can destroy its child XID before a queued
+property update runs. Expected BadWindow errors are logged at debug level; other
+X errors are warnings. The trap is scoped to the document bridge, so a late child
+update cannot terminate other native windows.
+Native document clicks focus the GTK child so moving the pointer does not redirect
+subsequent typing. Late page focus notifications are ignored while native overlays
+or geometry gestures occlude the page, preserving the active native input field.
+Native interface clicks restore X input focus to the original GPUI parent, not GTK's
+intermediary window. GTK retains its registered GdkWindow, reparented beneath the
+X11 container; replacing that window with a foreign one breaks GTK teardown.
+The Wry patch destroys the GTK owner before the owned container synchronously,
+including without a window manager, and uses a weak view reference in the IPC handler so
+closing a document or switching revisions does not retain its ephemeral context.
+
+Authored HTML loads only after native settings disable WebRTC (not governed
+by CSP), DNS prefetch, hyperlink auditing and scripted clipboard/file access.
+File chooser requests are cancelled. The shared content policy blocks network
+requests, subframes, objects and forms; navigation stays within the document,
+new windows and downloads are denied, and the only IPC message reports focus.
+The local MIT/Apache-2.0 Wry patch enables the ephemeral WebKit context process
+sandbox before constructing any view; the app verifies
+that it is enabled before loading authored content. A bounded bubblewrap probe
+runs before any web view; denied namespace creation disables Documents with an
+explicit error while native views remain usable. Renderer load/process failures
+also reach the native error view. The unsafe WebKit sandbox environment override
+is refused. On restricted Ubuntu hosts the installer can enable the distribution's
+`bwrap-userns-restrict` policy for the root-owned helper, preserving existing
+policy and without changing global sysctls or granting userns to writable app
+paths. Its child profile restricts capabilities. This optional system setup
+requires sudo; refusal or failure does not block installing native views. `LIBGL_ALWAYS_SOFTWARE=1` selects
+WebKitGTK's nonaccelerated drawing policy for headless/software environments.
+
+### Profile Connections
+
+A Connections pane belongs to the selected workspace's profile. The sidebar,
+Jump and the new-pane chooser share one navigation path. It finds the pane by
+its saved view kind across the workspace's tabs. Opening it uses an empty pane,
+else splits the focused pane to the right in the current tab, through the
+library's normal save path; Option-click on a panel row creates a tab instead. The store rejects
+concurrent edits that would leave two Connections panes in one workspace. It
+saves the pane as an extension on an empty chooser so earlier schema-v2 readers
+can reopen the library. Folded sidebar sections retain their state in each window's Browser.
+
+The pane reads peer records through the workspace profile's verified owner
+socket. A separate reader follows the profile event stream, preserving the
+last cursor across reconnects. Its hello and change events trigger a fresh
+overview, pending reviews and the selected generation's history. Changes during
+a read schedule another read. The service owns the identities, message bytes,
+review decisions, keys and relay. A relay upload has no terminal receipt.
+The service's Connections fixtures are copied byte for byte into
+`crates/roster/src/profiles/peers/fixtures/`, and tests read them through the
+client types and compare the client's request bodies with them.
+
+The pane sends explicit owner actions on its bound connection. A retry after a
+lost response reuses the same request key and body. Incoming messages can be
+passed or declined. Outgoing drafts can also be returned to the local agent
+with a revision note. After a local disconnect the thread reads "Stopped
+here, remote confirmation pending" until the peer acknowledges the revocation.
+If the relay refuses the revocation for good, the thread says so with the
+relay's code, because the peer may then never learn of the disconnect.
+History pagination uses the service cursor. When reads
+fail the pane retains the last snapshot and pauses changes. The separate sample
+preview uses in-memory records and decisions which expire when the person exits.
+They are held in the service's own record shapes, so the preview is drawn by
+the same code as the live pane. Whether a workspace's peer list is minimised is
+saved in `settings.toml` under `[connections]`, keyed by profile and workspace
+ID, or by the workspace ID alone when there is no profile; only a choice made
+at the wide width is saved, so a narrow Connections pane never overwrites it.
+Neither path sends keystrokes to a terminal.
+
+### Agent browsers
+
+An agent that drives a browser with
+[agent-browser](https://github.com/vercel-labs/agent-browser) gets a Browser
+row under it in the sidebar. `agent_browser` finds the sessions from the files
+agent-browser keeps next to each session's socket, in
+`AGENT_BROWSER_SOCKET_DIR`, else `$XDG_RUNTIME_DIR/agent-browser`, else
+`~/.agent-browser`; sessions in a namespace (`AGENT_BROWSER_NAMESPACE`) are not
+read. Every two seconds a background read lists `<session>.pid` files and keeps
+those whose daemon is running (`kill(pid, 0)`). It reads the tab's DevTools id
+and address from `<session>.target`. It starts no
+process and opens no connection, so without agent-browser it costs one failed
+directory read. A session named exactly as an agent on this machine belongs to
+that agent; other sessions are not shown.
+
+The Browser view is a pane that stays in memory: the library saves it as an
+empty pane, so earlier readers can open the library and the view is not
+restored. While the view is shown, `agent_browser::stream` runs a Chrome
+screencast of the agent's tab. It finds the Chrome whose parent is the
+session's daemon, reads the DevTools port from the `DevToolsActivePort` file
+in that Chrome's `--user-data-dir`, and opens a WebSocket to
+`127.0.0.1:<port>/devtools/page/<target>`. A named browser Backbone runs is
+watched from the Access pane through the DevTools endpoint Backbone gives the
+owner while its Chrome runs on this machine: the view takes the port from it,
+and the tab of the holder's agent-browser session, else the first page in
+Chrome's target list. Backbone sizes and shows that browser's window, so its
+view sets no viewport and has no Open in Chrome. It sends six methods only:
+`Page.startScreencast`, `Page.screencastFrameAck` and `Page.stopScreencast`
+for the picture, and `Input.dispatchMouseEvent`, `Input.dispatchKeyEvent`
+and `Input.insertText` for what the person does in the view. No script,
+page or emulation method reaches the page, so the agent's screenshots and
+commands are unchanged by it, and agent-browser's own stream keeps working
+beside it. Chrome keeps a few frames in flight and sends
+more only after they are acknowledged. The client's thread decodes each JPEG
+frame into one slot that a newer frame replaces, and acknowledges frames only
+when the view takes one to paint, together with those it replaced; a frame
+that cannot be decoded is acknowledged at once. Frames
+never queue, and a view that is not painting pauses Chrome after a few frames
+instead of decoding a full-rate stream. Chrome
+sends each frame at the page's own pixel size, 2x on a Retina display or
+with `--force-device-scale-factor=2`, together with the page's size in CSS
+pixels. The view draws the whole frame from its full-resolution image, at
+the largest size that fits the pane below its header, pinned to the pane's
+top left corner: a band left by a different shape falls to the right or
+below, and a 1x frame is scaled up to fill a larger pane. agent-browser's own stream is not
+used: it caps frames at its recorded viewport and reports that, rather than
+the page's real size. Every two seconds the client reads the tab's address
+and title from Chrome's target list (`GET /json/list`). The header names the
+page by its title, else by its address's host; when that read fails, the
+address is the one in `<session>.target`. A hidden or closed
+view stops the screencast. When the page can't be reached, the client tries
+again every two seconds; when discovery no longer finds the daemon, the view
+says the browser ended. A new tab bound in `<session>.target` starts a new
+screencast. After some navigations Chrome sends no frame of the new page
+until it changes again, so whenever the listed address changes, the client
+stops and starts the screencast once, 1.5 seconds later, which sends the
+page as it is. No frame cancels it, since a frame may still be the old
+page's. A page that keeps its address is never restarted, and neither is a
+reload or a quick return to the same address within one two-second listing.
+If Chrome refuses the restart, as during a change of renderer, the client
+connects again at once and the view keeps its picture; only if that
+connection fails does the view say the page can't be reached.
+
+The agent's browser takes the pane's size, as a terminal does, so the agent
+works on the same page the person watches, at one CSS pixel per point. When
+a view first shows a page, is chosen, or has been resized or moved to a
+display of another scale and held still for 300 ms, it runs
+`agent-browser --session <name> set viewport <W> <H> <scale>` off the UI
+thread: W and H are the width and height in points of the area below the
+header, rounded and kept to 320 to 4096 wide and 240 to 4096 high, and the
+scale is the window's, 2 on a Retina display. The scale is always given,
+since agent-browser otherwise sets it to 1. A narrow pane gives the site's
+narrow, responsive layout, which is the page the agent sees. The change goes
+through agent-browser, not DevTools, so its record of the page stays right,
+and the client still sends only its six methods. Only a browser the
+daemon started is resized: one agent-browser attached to may be the
+person's own Chrome. This works on Linux too, where the view also reads the
+daemon's Chrome process, while Open in Chrome stays macOS only.
+
+The command is sent only when the size or scale differs from the last one
+set for that tab, or the page shows another size. A frame never sends it,
+so a viewport the agent sets for itself, as to try a phone layout, is left
+alone until the next resize, change of scale, choice of the pane or new
+page. A size is recorded only once agent-browser has set it, and a command
+that failed leaves it unknown. One command runs at a time for a tab, and the
+newest size waiting is sent after it; a command that has not answered in 5
+seconds is stopped. Of two views on one browser, the one chosen last sizes
+it, as tmux sizes a window for its latest client, so a window resize that
+moves both counts only for that one. Before any choice, or for a browser
+that started anew while no Browser pane was chosen, the first view to ask
+sizes it, and when the view sizing a browser goes, the next view to ask
+takes over.
+agent-browser starts a new browser for a session that has ended, so the
+command runs only while discovery's files still show the same daemon; a
+session ending in the moment between that check and the command can still
+be started again. The program is found on `PATH`, else in
+`/opt/homebrew/bin` or `/usr/local/bin`, since an app started from the
+Finder may not have Homebrew on its `PATH`. Closing a view leaves the
+viewport as it is. A failed command is logged once, or quietly for a session
+that ended, while the view keeps fitting the frame, which then matters only
+before the first size lands or when the size is clamped. In headless mode
+the frames stay at one pixel per CSS pixel even with the scale at 2; the
+scale doubles only the agent's screenshots.
+
+agent-browser records whether a session is headless only in its daemon's
+memory. The view reads it from the daemon's Chrome child process: its command
+line has `--headless` when it has no window. Open in Chrome activates that
+Chrome process with `NSRunningApplication`, which brings only that window
+forward and asks for no permission. For a headless session it opens the
+page's address, HTTP or HTTPS only, in the person's Chrome by running
+`open -n -a "Google Chrome" --args <address>` as an argument vector, and
+`open <address>` when that fails. Each agent's headless Chrome registers as
+a running Google Chrome too, so plain `open -a` could hand the address to
+one of them; `-n` starts Chrome with the default profile, and Chrome's own
+single-instance check passes the address to the person's Chrome. That
+needs the agent's Chrome to have its own `--user-data-dir`. The button is
+disabled, with the reason in its tooltip, on Linux; for a browser the daemon
+did not start; and for a headless session whose Chrome has no
+`--user-data-dir`, uses the person's default Chrome folder, or runs while
+the person's home folder is unknown, or whose page has no web address.
+
+The person uses the page in the view as in a browser. Input goes on the
+view's own page connection, from the client's thread, and never through
+agent-browser, so it does not wait behind the agent's commands; Chrome takes
+both, and the agent's next snapshot shows what the person did. The view maps
+a point in the drawn frame to the page by the frame's own scale, the page's
+CSS width over the width drawn, which is right at any window scale,
+letterboxed or not, and one CSS pixel per point once the viewport follows
+the pane. Presses and releases of the left button with their click count,
+moves with the button held, and the wheel at the pointer go as
+`Input.dispatchMouseEvent`. A right or middle press, a Ctrl-click, which is
+a right click on macOS, or a Cmd-click could open Chrome's own menu or a
+link in a new tab in a browser window the view never shows, so those
+presses are not sent to the page. A right or middle press changes nothing
+else; a Ctrl- or Cmd-click, like any left click on a pane, selects it and
+gives the keyboard back to the app. Presses and releases carry no
+modifiers at all, since a Shift-click opens a link in a new window and an
+Option-click downloads it; moves carry Shift and Option, and the wheel
+Shift, which scrolls across;
+trackpad deltas keep their smoothness, and a wheel's lines are 40 CSS pixels
+each. Nothing beside the frame reaches the page, except that a drag begun
+inside keeps sending its moves and its release at the frame's nearest edge.
+A button released while no frame was drawn, as during a reconnect, is
+released in the page at the next move, and a release while the page can't be
+reached waits for the next connection. A pointer that leaves the frame, or
+the window, with no button held moves once just outside the page, so its
+hover ends.
+
+Hover and the wheel reach the page whenever the pointer is over the frame in
+the active window. A press in the frame gives the view the keyboard and a
+1-point focus ring; a press anywhere else, or a shortcut that moves to
+another pane, takes it back; without a page shown, a press in the view does
+not take it. In an expanded pane, Escape first restores the layout, as for a
+terminal, unless the input method is composing. While the input method
+composes, keys are its own, and no key is sent while the view shows no page,
+as when the page can't be reached; a composition or typed key still pending
+is dropped when the view loses the keyboard or the page. The window's
+shortcuts run before the view and keep working. A key the app or its menu
+acts on is never sent as well: the view skips any key with a key binding, a
+workspace command or a numbered selection, which covers Cmd-Q, Cmd-N, Cmd-O,
+Cmd-comma and the configurable chords, and Cmd-C, Cmd-V and Cmd-X, Ctrl on
+Linux, are not sent either. Named keys and combinations with Ctrl or Cmd go
+as `Input.dispatchKeyEvent` key down and up from the view's key handler. On
+macOS, Chrome runs no editing command for its usual editing keys by itself,
+so the view adds them from its own small table: `selectAll`, `undo` and
+`redo` for Cmd-A, Cmd-Z and Cmd-Shift-Z; moving by word with Option-Left and
+Option-Right, to the line's ends with Cmd-Left and Cmd-Right and to the
+document's with Cmd-Up and Cmd-Down, each extending the selection with
+Shift; and deleting a word with Option-Backspace and Option-Delete, or to
+the line's start with Cmd-Backspace. A Cmd key that types nothing also goes
+on to the system so that Cmd-` still switches windows; Cmd-Enter, Cmd-Space
+and Cmd-Tab carry a character, which a held key would also insert, so they
+stop at the view.
+
+A printable key is left to the platform's input method, which the view
+registers while it has the keyboard: when its text is the key's own
+character it goes as that key, with its text, so the page sees keydown,
+keypress and input; text the input method composed, from a dead key, a CJK
+input method or the emoji picker, goes as `Input.insertText`. The view keeps
+the composing text only to tell the platform that a composition is under
+way; the page shows nothing until it is committed, and the input method's
+own window shows it meanwhile. The page's pointer shape is reported only
+through methods outside the six, so the frame shows a plain pointer. A held
+key repeats in the page, as in a browser, rather than opening macOS's accent
+menu, which needs text the view does not have; accents come from dead keys
+and input methods.
+
+The client keeps the input waiting in order. At most one mouse move and one
+wheel turn wait for Chrome's answer: while one waits, a newer move replaces
+the next one waiting and wheel turns add up, also when moves and turns
+interleave, each turn keeping its own point, so moving while scrolling or a
+fast trackpad never builds a backlog in Chrome, and an answer not heard
+within a second counts as one.
+Presses, keys and text are never joined or reordered, so a move waiting is
+sent before a later press. The platform repeats a drag held still every 16
+ms; the view sends a repeated point once. The client's reads wait 5 ms while
+input came in the last second or waits for Chrome's answer, so input leaves
+within a few milliseconds; 20 ms while the view has the keyboard or the
+pointer is over the page in the active window, so the first key or click
+after a pause leaves within 20 ms without the client waking 200 times a
+second; and 100 ms otherwise, so a first input then leaves within one
+100 ms read. An error answer to an input request is logged once and leaves the
+screencast as it is; an error answer to the screencast's own requests still
+counts as a refusal. Input given while the client reconnects is dropped, not
+replayed on the new connection, except a mouse release, also one whose
+sending failed as the connection broke: the page keeps a button pressed
+across the client's connections until it hears one.
+
+### Bound native Policies
+
+Bound native Policies retain shared catalog IDs with the displayed instruction layers. Shared bodies come from the exact immutable provider revision, and discussions retain that artifact, revision and connection. Base and swarm briefs remain provider-owned read-only previews without artifact discussion authority. Catalog binding refusals invalidate the whole library; missing IDs cannot fall back to preview text or local paths. Reader completion tickets cancel closed openings and reject results after reopening the same path.
+
+### Bound native Team and Tags
+
+`roster::views::content` owns Team and Tags reads, and `desktop::views` owns their native panes. Bound Team and Tags panes use the same captured content connection and generation checks as other observations, with live status from a matching `LiveAgents` origin. Tag membership drill-down stays within the pane. Bound Team rows can open registration-pinned Agent cards; name-only terminal navigation and ambient tag-mutation commands remain unavailable.
+
+### Pro
+
+Agent Backbone holds the Pro licence and enforces every limit; the app has no
+gating logic and keeps no Pro state of its own. It speaks to Agent Backbone
+through the `backbone` command line, as for other machine-level work:
+`backbone pro status --json` for the plan, and `pro signup`, `pro verify` and
+`pro forget` for the account. The roster crate's `pro` module reads the status
+body and the refusal body (`{"detail": {"code", "feature", ...}}`) into types,
+and the screens key what they show off the refusal's code and feature, never its
+message. The command runner in `crates/app/src/profiles.rs` reads stdout to the
+end on a non-zero exit, so a refused command's body reaches the app; every other
+caller still treats any non-zero exit as a failure.
+
+Settings › Pro reads the status each time the page opens. Sign-up passes the
+accepted terms version and time from settings. A profile create refused with
+`pro_required` is recorded with that code, and New Profile then offers sign-up.
+A refusal over the profile's socket with that code, such as a Connections
+request, reads as the feature's sentence and where to sign up, instead of the
+service's own message.
+`backbone profiles list --json` lists a profile kept but not served without Pro
+as `state: inactive` with code `pro_required`; the app shows it as
+`State::Locked`, not as failed or
+unknown. The last-7-days banner reads the status when the app opens and every
+six hours, in the background; an Agent Backbone without the `pro` commands, or
+none, shows no banner and a Pro page that says so.
+
+### Verified profile selection
+
+Profile selection uses an explicit cancellable handoff in the app crate. Each attempt retains its discovery client and requested profile ID, reads one profile entry and authenticates its connection before exposing a selected result. Per-owner tickets reject superseded or cancelled completions, including repeated choices of the same ID. Entry labels and readiness confer no connection authority, and a failed choice supplies no replacement for existing workspace connections. This handoff performs no service or account changes; workspace activation consumes only that authenticated result.
+
+The native `ProfilePicker` component consumes an explicit discovery client and the selection handoff. Catalog tickets invalidate stale refreshes and rows; only currently ready IDs can start verification. Selection emits an authenticated connection or a fixed error, never a binding from discovery alone. Closing cancels pending work, and committed/closed pickers reject further interaction. The workspace menu opens this picker to create a workspace bound to an existing ready profile. Without its name field and New profile row, the picker also chooses the profile of a workspace that has none or cannot reach its own. That change keeps the workspace's tabs and panes and saves through the store's usual rules, once the workspace still has the profile it had when the picker opened. A missing profile's panes are left as they are, so an attachment without a server follows the new profile. A workspace without a profile is bound by `adoption::Binding`, read on a worker, with the window's tmux server as the one its other sessions keep. The status row's notice that its panes were closed adds how many shells it left running and the `tmux -S SERVER ls` command that lists them.
+
+Profile-bound session discovery retains a verified connection and queries only the tmux socket its entry names. It verifies the original provider binding before and after each read-only session listing; refusal clears session names and returns a typed profile error with the full origin. Visibility generations and cancellation discard obsolete reads. This path neither starts servers nor attaches clients. Workspace choosers supply their own verified connection.
+
+Verified connections also carry an opaque, process-local cache key. Clones share
+that key; each fresh authenticated handshake gets a new one even if its full
+provider identity is unchanged. The desktop roster registry deduplicates by both
+origin and this key, so retained panes keep their old worker while a fresh
+connection gets its own. The key is neither serialized nor used as request
+authority; validation still uses the full profile identity.
+
+`roster::profiles::runtime_context` acquires an agent registration from a bound
+inspection and retains that registration, runtime and verified connection for
+refreshes. List-derived navigation supplies its observed registration
+immediately. Retained requests always include `expected_registration_id`;
+replacement or removal invalidates the target. Native Agent cards consume this
+retained context. The service reports no permissions of an agent's runtime, so
+the card's Permissions section says that runtime permission inspection is
+unsupported; no local runtime files or home directories are read.
+
+Native pane and attachment choosers retain an explicit discovery origin. Bound
+constructors use the verified connection for both session and team observations;
+a workspace without a profile keeps the window's own tmux server. Session replies
+must match the retained full identity, and worker visibility generations discard
+hidden reads. Event owners can retrieve the retained connection and must validate
+it against their workspace before accepting a choice. Bound new-pane choosers
+retain registrations for Agent cards. Desktop routing constructs them from the owning workspace connection.
+
+Workspace records may carry an optional stable `profile_id`. Schema-v2 projection
+and ordinary three-way conflict handling preserve it; endpoints, lifecycles and
+credentials are never persisted in the layout. A missing or null ID means a
+workspace without a profile. A native picker can create a workspace for an
+existing ready profile. Restored bindings resolve through read-only discovery and
+an authenticated handshake, with bounded concurrent attempts and explicit retry.
+Unavailable bindings display a connection state and the reason; for a profile the
+service lists as failed, that is the service's own `reason`, wrapped and shown as
+given, with no button to start the service.
+
+Each workspace retains its verified connection and status source. Workspaces on
+one profile share one attempt and one connection while its identity and
+endpoints are unchanged, so they share a status poller. Pane entities,
+attachment choosers, attention markers and new native windows inherit that authority.
+Changing a saved binding or explicitly reconnecting invalidates old pane owners;
+delayed callbacks cannot apply to their replacements. Cross-workspace tab transfers
+require the same connection instance. Bound
+terminal attachments use only the verified tmux socket, recheck the provider before
+and after attachment, and release the owned client if that final check fails.
+Bound panes never create ordinary shells on the window's own server.
+A bound shell comes from the provider: when a pane with no attachment connects,
+`POST /api/profile/shells` ensures a session for the pane on the verified tmux socket,
+and the app then attaches to it. A new pane sends no folder, so the shell starts in the
+profile's home. When a saved Close Pane or Close Tab leaves no pane holding the shell,
+`DELETE /api/profile/shells/{shell_id}` ends it; the app never kills the session
+itself. Before closing, it reads each shell's panes (`list-panes`, then the terminal's
+foreground process group with `ps`) and asks the person first when a command other
+than the shell is in the foreground; a shell it cannot read counts as busy. A shell the
+service did not end is reported in the status bar. These shells are left out of
+session choosers. The app
+sends no environment and never starts a bound tmux server, so the app's launch
+context cannot reach the shell. Signing a CLI account in works the same way:
+`POST /api/profile/accounts/sign-in` returns a session on that socket, and the pane
+attaches to it so the person completes the CLI's own sign-in there. A profile itself
+has no sign-in; a workspace selects it. A profile's management screen
+has a Sign-in section (`profile_management/accounts.rs`) with a row for Claude Code,
+Codex and Antigravity. Every request goes through the profile's bound connection, and
+the app runs no CLI or tmux command for any of it. A row shows whether a login is
+stored (`GET /api/profile/accounts/status?runtime=`), which the service reads from
+metadata without running anything, or the service's message when it can't tell, as for
+Antigravity, whose login every profile on the machine shares. Sign in asks the service
+to start the CLI's own sign-in (`POST /api/profile/accounts/sign-in`) and opens the
+`sign-in-<runtime>` session it returns in a pane, whether it started now or was already
+running; when that pane closes, the row reads its stored login again. Check, for Claude
+Code and Codex, asks the CLI itself (`POST /api/profile/accounts/check`, with no request
+ID), which may make the system ask for keychain access, so its button says so. The
+service ends a check after 30 seconds and the app waits up to 35; while one runs, the
+service refuses another check of the same CLI with 409 `conflict`, shown as "A check is
+already running." A result and its time stay only while the section is open; nothing is
+stored. A refusal shows the service's message; a lost connection or an unreadable answer
+shows a fixed sentence. GitHub needs no sign-in there: its row points to the
+`GITHUB_TOKEN` secret. Below the rows, Open shell opens a profile shell
+(`POST /api/profile/shells`) for anything else, and shows the commands that set Git's
+name and email only when the shell's launch settings put `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
+`GH_CONFIG_DIR` and `GIT_CONFIG_GLOBAL` inside the profile's folder (the tmux socket's
+parent); otherwise it says the profile shares this computer's logins. Each command sets
+its folder itself with `env`, spelled exactly as the launch setting gives it, because
+the shell's startup files can change its own variables; a folder that can't be quoted
+alike in every common shell shows no commands. An Agent card removes its agent
+after a confirmation: the app stops the session, then deletes the registration, because the
+provider refuses to remove a running agent. Both requests carry the registration the
+card shows as `expected_registration_id`, so the service refuses to stop or remove a
+replacement made under the same name. The Skills view and the Documents section
+add a person's own folder or HTML file to the profile through the provider: a skill is
+copied for every agent in the profile and the folder stays in place, and a document is
+published under the reserved `operator` author. On the Rust service, a profile's
+management screen lists its secrets by name (`GET /api/secrets`) and adds, replaces or
+removes one (`PUT` and `DELETE /api/secrets/{name}`, each with a new
+`x-backbone-request-id`). A value is typed into a field that shows only dots and has no
+copy, selection or accessible text, and it is never shown, logged or saved. What was
+typed is overwritten when the field closes, backspace overwrites what it removes, and
+the worker's copy is overwritten after its request; the request body that carries the
+value to the service is freed, not overwritten. A refusal shows the service's own
+message, which never quotes a value, except a refusal because the profile's service
+changed, which shows the app's own sentence for that. A change takes
+effect when the service next starts, so after one the section shows a paragraph for the
+system the app was built for, with each command it names and Copy. On macOS it covers an
+installed login service (`backbone service restart`) and a service started with
+`backbone up --detach` (`backbone down`, then `backbone up --detach`); elsewhere it gives
+only the second pair and says those commands don't apply to an installed login service.
+The app runs none of them. Native create and setup controls use the captured
+operator client and durable recovery controllers; unavailable provider
+operations are shown explicitly. Existing standalone
+workspaces retain their ordinary shell behavior.
+
+Sidebar attention actions, retained view events and Jump results capture their
+workspace, connection epoch and library origin before dispatch. Navigation validates
+that origin and selects the original workspace; a removed, rebound or reconnected
+workspace rejects the old callback. Jump activates the displayed target rather than
+looking up its old list index again. Closed view entities and replaced popovers
+cannot dispatch into their successors. Moving a retained view renews its event
+subscription for the destination workspace; events from the previous subscription
+generation expire while the view and its conversation state remain intact.
+
+New Tab and Split controls capture the displayed workspace, selection and connection
+epoch. They refuse stale callbacks and recheck after consuming a pending library
+update, before creating a save intent. Keyboard commands capture at dispatch;
+rendered buttons, Jump commands and tab options retain their displayed destination.
+Tab-menu listeners also retain the menu generation, so a retired listener cannot
+consume a replacement menu or its creation target. Name editors and inline pane
+choosers accept events only from their active entity. Tab operations, name commits
+and icon changes recheck the selected workspace origin after pending library
+updates, while focus changes within the same workspace remain valid. Attachment
+and terminal openers also capture the pane origin before their own refresh; a
+nested refresh cannot turn an earlier bound action into a lookup on another source.
+Sidebar workspace/tab choices, menu openers, pane focus and tmux window controls
+retain their rendered origin. Tab reorder and resize gestures reject binding or
+connection changes even when saved IDs and tree contents remain unchanged; a
+workspace move checks only that both workspaces still exist;
+retired terminal entities cannot receive window-selection callbacks. Workspace
+menus also retain an opening generation, so an old action cannot consume or
+replace a newer menu. The unavailable-profile retry button retains its displayed
+origin and rechecks pending library updates before resetting connection state;
+delayed retries cannot discard a different or already recovered connection.
+Close Pane and Close Tab capture the selected origin before consuming library
+updates and reject changed bindings or connection epochs even when tab and pane
+IDs are unchanged. Fresh local closes still work for unavailable profiles.
+**New Profile…** in the application menu shows New profile's screens in the
+active workspace window. Settings › Profiles offers Add agent for each profile
+the service serves.
+
+Save reconciliation treats a workspace's profile binding and its tab contents as
+an ownership boundary: a concurrent binding change cannot merge with a pane edit,
+tab addition or transfer in that workspace. The transaction rechecks this against
+the latest stored layout, so a pre-save UI check alone cannot authorize a stale
+edit. Connection-unavailable content also hides retained native web surfaces, and
+background focus resets preserve an open profile picker's keyboard ownership.
+
+Profile-bound Team cards retain a listed agent registration on Alt-click and save
+it as `view_registration_id` in the schema-v2 pane. Bound agent overview reads
+require this registration and the owning workspace connection;
+restoring a saved card cannot reacquire a same-name replacement. A separate native
+card reads the agent's inspection and makes no launch-policy claims. Refusals
+clear the card. Name-only
+saved cards require reopening from Team, and removing a workspace binding does
+not turn a registration-pinned card into a name-only read. The card's other
+sections (Connections, Skills, Policies and Usage) read on the same connection
+after that registration check; their skill and policy rows list without opening
+the reader. Name-only terminal navigation is unavailable.
+
+The new-pane Agent chooser carries the same observed registration as Team
+navigation. Bound choices omit unregistered or malformed targets. Row keys include
+registration identity, so a refreshed same-name replacement disarms selection and
+cannot inherit a previously rendered number key or click target. The chooser
+exposes only the supported bound agent card; it never builds a
+name-only bound Agent view.
+
+Profile first-agent setup uses setup schema 3's request model. Preparation
+captures a served profile's ID and immutable agent choices, each checked as the
+setup contract words it: a UUIDv7 request ID, the name, folder, runtime, model
+and brief, and at most 32,768 bytes, or 32,775 for the cancellation, whose body
+changes only the action and keeps the original request ID. Events carry no
+identity: bounded JSON-lines decoding checks each event's schema version and
+request ID, the result's action, rising sequence numbers and one final result,
+and keeps a status, code or retry it doesn't know as it came. Only `agent_ready`
+naming this agent with its CLI running is readiness, and only
+`request_cancelled` naming this request allows new choices; unsafe cancellation
+preserves the original operation. The service's setup fixtures are copied byte
+for byte into `crates/roster/src/profiles/setup/fixtures/`. These models invoke
+no process.
+
+Profile runtime catalogs come from `backbone runtimes --json` (schema 1), run
+with the captured discovery executable and caller context. It names no profile:
+what it lists is this machine's. Add agent offers a runtime that is installed
+and listed as supporting setup; an orchestrator offers an installed runtime among the
+CLIs first-agent setup starts. Catalogs keep authentication observations
+separate from executable availability and setup support.
+Provider paths and unattended argument examples are discarded; these reads cannot
+launch runtimes or authorize an account operation. Discovery remains bounded and
+cancellable, and retained catalogs carry their full origin for deferred consumers.
+
+Local lifecycle `Operation` owns a prepared create request together with the
+discovery client's captured executable and caller environment. It runs
+`profiles create --starter core-v1 --request-id ID --json -- NAME`; asking again
+resends that request under the same ID, which the service answers with its first
+result and never a second profile. Exit 0 with the new profile's entry is
+success. On a first send, exit 1 is a refusal and 3 a service it could not
+reach, so nothing was made; 2 is a request it could not read, then and on any
+repeat. A refused repeat settles only when no listed profile has the name, since
+the first send may have made it. Any other result leaves the outcome unknown.
+Cleanup terminates only the direct command and never the service's process
+group. Callers must persist original request state before exposing lifecycle
+actions in the UI. No lifecycle control is automatically invoked by discovery or
+selection. The output sink is an anonymous regular file, so inherited service
+writers do not receive SIGPIPE when the consumer finishes or exits; output above
+the limit is refused during invocation.
+
+Profile setup execution owns immutable schema-3 requests and the captured provider
+client. It emits only validated progress steps before exit; terminal readiness or
+cancellation is returned only when the result matches the process exit contract;
+a status the app doesn't know has no exit code to match. Timeouts and loss of observation terminate and reap only the direct
+command, leaving the same request with an unknown outcome for explicit recovery.
+Neither cleanup nor closing confirms provider cancellation or rollback. The
+consumer does not detach a setup command and allow a concurrent retry.
+Private request files and anonymous regular output files preserve inherited service
+writers, while observed output bytes and stream events remain bounded. The provider
+owns long-lived service logging. No setup executor is invoked by discovery or
+selection; native recovery controls persist the exact request before execution.
+
+Create request checkpoints use a private consumer format, version 2, separate
+from the provider protocol. They keep the exact generated request bytes and the
+first result: the new profile's identity, or a refusal code. Restoring validates
+the original request and saved result without discovery, new IDs or command
+execution. Version 1, written by builds from #211 until #293 (earlier ones
+kept a context field the app now refuses), is still read when it is
+byte for byte what such a build wrote, asks for the `core-v1` baseline within
+the response limit, as those builds always did, and holds what version 2 can:
+no result, a success with one machine ID, or a refusal. A create left
+unconfirmed there can be sent again under its original request ID, and the
+next save writes version 2. The comparison relies on `serde_json`'s
+`preserve_order`, which the roster declares, because those builds wrote keys in
+insertion order. Any other record, including a version-1 one with a pending
+observation, which only the service the app no longer uses wrote, reads as
+invalid and can be forgotten. Provider diagnostic prose is discarded. A
+restored record supplies expectations only; durable storage and verification
+of the original operator context are required before a restored request may
+execute.
+
+Setup request checkpoints retain both generated schema-3 bodies byte for byte,
+including cancellation's original ID, profile ID, project and brief. A record
+the app cannot read is invalid: it holds back every new first-agent request until it is forgotten.
+Restoration validates all choices and rejects changed or noncanonical bodies
+without discovery or allocation. The private format records request intent only:
+interrupted output streams and successful readiness/cancellation are not inferred
+from it. Durable storage remains required before recovery can submit either body. No setup UI is activated by restoration.
+
+Profile control-plane clients capture the working directory with their executable
+and environment; all discovery, lifecycle and setup commands use that snapshot.
+Private executor recovery records wrap model checkpoints with an operation kind.
+Environment values are not persisted. A record reopens however the app was launched,
+because launching from another terminal or after a reboot changes the environment
+without changing the operation: its request ID, and for setup its profile, pin
+it. This is not authentication of an
+executable or protection against malicious same-user record replacement. The durable
+controllers and native recovery panes described below build on these records.
+
+Private operation journals use an owned 0700 directory and 0600 records. Directory
+components and record opens reject symbolic links; file descriptors pin the root
+for subsequent access. A stable advisory lock serializes independent windows and
+processes. The lock guard explicitly unlocks before closing its descriptor, so a
+concurrently spawned child cannot prolong a completed operation's lock before exec.
+Compare-and-swap revisions prevent stale observations from replacing
+newer ones. Writes use exclusive temporary files, file sync, atomic rename and
+directory sync; a write error may follow replacement, so callers reread before
+retrying. Bounded binary records retain exact opaque capsules with identity,
+revision and checksum validation. The existing `rustix` and `sha2` dependencies
+provide descriptor-relative filesystem operations/locking and corruption checks.
+The journal grants no operation authority and invokes no provider; controllers
+must validate capsule context and state, persist before submission and reconcile
+uncertain writes before native recovery actions can be enabled.
+On macOS, the journal also refuses extended ACLs through the open descriptors:
+mode bits alone cannot establish privacy there. This deliberately includes
+otherwise restrictive ACLs. Opening an existing journal syncs its parent too,
+so an interrupted directory initialization cannot bypass that durability step.
+
+The MIT `native-fs` workspace crate keeps Darwin ACL FFI, and the
+signal-mask reset for processes the app starts, outside the safe app crate. It
+uses the existing MIT/Apache-2.0 `libc` dependency for system types; no
+additional third-party dependency or service is introduced.
+
+The app's lifecycle controller stores exact request intent before submission and
+syncs a `Submitted` phase before invoking the provider. Recovery asks again
+under the original request ID, which the service answers with its first result.
+Journal keys derive from the original request ID, so duplicate enqueue
+attempts cannot silently replace intent. Each invocation claims a revision and
+may publish its validated result only after the updated capsule is durably
+stored at that revision. Competing observations fail closed; the caller rereads
+the same key after errors. A terminal result disables further controller
+commands and remains lifecycle progress, never authenticated content access.
+Native action controls invoke the controller off the UI thread. First-agent setup
+uses its own controller and journal with the same durable recovery boundary.
+
+Recovered controller state crosses a fresh directory-sync barrier before it is
+returned or treated as terminal. A visible record alone cannot establish durable
+completion after an earlier post-rename sync failure. The journal's ordinary
+read remains a storage inspection; `read_durable` provides this recovery barrier.
+
+Setup terminal observations have a separate private checkpoint from request
+intent. They retain the request, action, sequence and bounded outcome/retry
+fields, including the launch ID, when one was named, for confirmed readiness.
+Normalization keeps setup's message as one line of plain text, at most 300
+characters, with control and direction-changing characters removed, and drops
+other provider prose and unneeded result details; restoration
+revalidates the result through the schema-3 stream rules and requires
+canonical encoding for the original prepared request and explicit action.
+Progress is never reconstructed as terminal authority. The executor must still
+verify the matching process exit before a controller durably saves an outcome;
+these model checkpoints neither prove that exit nor grant content/account access.
+
+The setup controller persists both exact request bodies before execution and
+records cancellation intent before invoking it. An unknown cancellation outcome
+permits only an explicit retry of that same cancellation; it never resumes
+first-agent work. Confirmed unsafe cancellation preserves the original setup
+request, while validated retry policies govern subsequent explicit attempts.
+Readiness and successful cancellation close the request. Every claim and result
+uses journal revision checks, and recovered state crosses the durability barrier.
+Progress carries the record key and revision for deferred UI checks; terminal
+results are returned only after matching process exit and durable storage.
+Native recovery controls retain the original record key and revision while invoking
+this controller off the UI thread.
+
+New workspace is one popover: a name, the profiles to bind it to, and New
+profile. Without Agent Backbone the name is typed in place. Choosing a profile runs
+the authenticated selection before the workspace is saved; the workspace takes the
+typed name, or the profile's when none was typed.
+
+Settings › Profiles opens one profile at a time. Opening it captures the
+selected library location once and opens a private lifecycle journal; it runs
+no lifecycle action, and the app has no start or stop of a profile's service.
+Saved requests enumerates bounded record IDs. The full history validates one
+page of durable snapshots at a time. A profile’s list includes its own records
+and unfinished creates that have no confirmed profile ID. Settings also offers
+the library’s full request history even when the profile list fails to load. Lifecycle
+records are kept, and the journal refuses new requests once it holds 4,096.
+Try the same request again is the one action on a sent request: it resends the
+same request under its original ID. Worker
+generations reject stale results and controls. A successful result remains
+progress metadata: workspace selection still performs the authenticated
+handshake. Fresh first-agent setup choices remain separate from saved-request
+recovery.
+
+New profile runs as two screens across its workspace's content area: name, then
+its orchestrator.
+The name screen takes an explicit profile name and records one immutable create
+request in the same durable lifecycle journal. The service serves a profile from
+the moment it makes it, so the screen then runs the authenticated selection;
+only that verified selection binds the workspace. An unconfirmed create
+is resent under its original request ID, which the service answers with the
+profile it made, rather than as a new request. A profile starts clean: when this
+computer's own Git name and email are kept, the saved request records
+`git_identity: "copy"`, a private mark the service never sees; the service
+copies nothing, so once the profile is running the app sets those two in it, as
+for a name and email typed there. Otherwise the mark is omitted, keeping the
+saved request's bytes unchanged, and recovery restores whichever request was
+saved. The orchestrator screen reads the profile's runtime catalog
+and asks `GET /api/profile/accounts/status` once for each installed CLI, so each
+tool card can say whether it is signed in; signed in means a stored sign-in, not a
+working account. Its Start saves and sends setup's `first_agent` request; Add
+agent uses the service's own start instead. Setup is
+complete once setup says the CLI runs (`agent_ready`), whatever its terminal
+shows: its pane opens then, so a sign-in happens in its terminal and focus lands
+there. A CLI that exits right away is a failed setup, worded by its code under
+the button; recovery of its saved request stays under Earlier setups and in the
+profile's Settings page.
+
+Native profile management exposes saved first-agent setup separately from the
+current runtime catalog. It opens a private setup journal from the already
+resolved library directory and renders validated records in bounded pages.
+Retries and cancellation retain the original profile ID and request bytes. Progress is checked against its journal key, request, profile and
+revision; superseded pane tasks cannot publish results. Stopping observation
+reloads the same record and never reports safe cancellation. Confirmed setup
+readiness does not authorize account access or open an ambient terminal.
+
+Fresh setup admission validates existing durable setup records and inserts the
+new intent under one journal lock. An open request blocks every other first-agent
+request of the same profile, whatever agent it adds, since it may still make the
+profile's first agent; an orchestrator's Start waits while one is open. A request closes
+on confirmed readiness, safe cancellation, a cancellation answered
+`request_expired` (the request never runs now; what came of it before stays
+unknown and listed), or a result whose retry policy says this same request can
+go no further (`new_request` or `none`). One setup says can be
+sent again (`outcome_unknown` or `setup_failed` with `same_request`), or whose
+retry the app doesn't know, stays open. The recovery view shows the result's code
+with the app's own words where it can point to a remedy (`cancellation_unsafe`,
+`agent_conflict`, `runtime_missing`, `invalid_request`, `service_unavailable`),
+else setup's kept message, then a next step taken from the same retry and open
+or closed state that offers its buttons. It never says the agent wasn't added:
+the answer to a request sent again may describe only that send. Forgetting a request removes only the app's saved record; it
+runs no command and keeps any agent the request created. A record the app
+cannot read fails closed: it
+holds back every new first-agent request until it is forgotten, and the form
+says "A saved setup could not be read. Forget it under Earlier setups to
+continue." Unsafe storage always fails closed. A directory durability barrier precedes the
+check, and the bounded scan has a read budget. Catalog-facing pending reads are
+observations only: actual admission repeats the check atomically. This local
+journal rule does not replace the provider's own request serialization.
+
+First run makes the person's first profile with New profile's steps and binds a
+workspace to it through the same handshake as any profile. The Default profile
+that setup keeps or makes remains. tmux-only use, with no Backbone, stays
+unbound.
+
+A profile workspace separates connecting from a failed connection and shows the
+reason. For a profile the service lists as failed, the failed state also shows
+the service's own `reason`, wrapped and shown as given; the app offers no
+button to start a service and names no command of its own. A stopped agent's
+pane offers Resume and Start new (`POST /api/agents/{session}/start`, which takes the name only).
+A failed roster read loses status, not access: tmux keeps the sessions and panes stay
+attached, with a status note, while the read retries.
+
+Native first-agent setup captures one profile entry and the operator
+client before loading choices. An orchestrator checks the independent private setup
+journal for open requests of the profile, which hold back a new one, and then
+reads the Rust service's runtime catalog (`backbone runtimes --json`); setup
+starts Claude Code, Codex and Antigravity only. Add agent opens no journal.
+An explicit project folder, name, brief, runtime and optional catalog model are
+frozen with the greeting choice into one original request. Antigravity CLI can't
+take a brief silently, so Agent Backbone sends it as its first turn; with the
+default brief, which asks the agent to greet, the request asks for no separate
+greeting. The catalog keeps each runtime's availability, setup support and
+authentication; none of them opens a terminal or connects a workspace. Confirmation hands the retained controller and prepared
+request to recovery with its original key established before admission or I/O.
+Admission repeats the pending check atomically. Failed or interrupted submission
+keeps recovery on the original key; queued form callbacks cannot create a second
+request after the form closes.
+
+Provider request files are created inside fresh private directories only after
+checking the temporary path's ancestors, ownership, mode and macOS ACLs. Open
+directory and file descriptors must pass the same privacy checks as the journal
+before any request bytes are written. Output sinks use this preparation too,
+then become anonymous regular files so inherited service writers can survive
+consumer cleanup. Unsafe temporary locations fail before provider invocation.
+The journal capacity includes the worst-case JSON escaping of a complete
+client recovery capsule and its envelope, including terminal observations; an
+accepted large request cannot exhaust that capacity merely by gaining a result.
+
+Consumer-generated lifecycle request IDs are limited to 1 KiB before intent is
+accepted or restored. `profiles create` takes the ID as a command argument; the
+bound keeps accepted IDs well below native argument limits. Large request
+content and terminal metadata retain their separate wire and journal bounds,
+and lost-reply recovery still asks again under the original ID.

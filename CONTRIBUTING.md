@@ -2,7 +2,7 @@
 
 This guide covers setting up a machine, building and testing, the rules for
 tests that use tmux, and how changes are proposed. Read
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) first for how the system fits
+[ARCHITECTURE.md](ARCHITECTURE.md) first for how the system fits
 together.
 
 ## Set up
@@ -81,7 +81,7 @@ The CI workflow defines the same checks with `--locked` for macOS
 software Mesa and Xvfb, with interface zoom, display DPI, keyboard input,
 window teardown and process-isolation checks. The first-run check
 (`scripts/test-linux-onboarding.py`) clicks a fresh install through its first
-profile and guide at 100 % and 150 % against a stand-in Agent Backbone
+profile and orchestrator at 100 % and 150 % against a stand-in Agent Backbone
 (`scripts/tests/fixtures/fake_backbone.py`), in a private home with its own
 tmux server. Record local verification in the
 pull request alongside hosted CI.
@@ -148,7 +148,11 @@ sizing. Tests, benchmarks and scripts must never touch those sessions:
   crate. It gives every server a private `TMUX_TMPDIR` and its own `-L`
   socket name, removes `TMUX` and `TMUX_PANE` from every command (an unset
   `TMUX` alone still falls back to the default server), starts tmux with no
-  user configuration, and stops only its own server when dropped.
+  user configuration, and stops only its own server when dropped. On the first start in a test process,
+  it also checks private fixture sockets left by earlier processes. It
+  stops a stale server only after its creator has exited, and keeps its
+  directory for a later run if shutdown cannot be confirmed within the
+  startup time budget.
 - Never run `kill-server` on, or change options of, a server you did not
   create, and never attach to a session you did not create.
 - A check against a live session is read-only (`-f read-only,ignore-size`)
@@ -164,16 +168,19 @@ sizing. Tests, benchmarks and scripts must never touch those sessions:
   (`feat:`, `fix:`, `docs:`, `chore:`), with a body that says why the change
   is needed.
 - **Review.** Every pull request is reviewed independently of its author. Include
-  the checks you ran and any platform you could not verify. Once hosted CI is
-  enabled, its required checks must pass before merging.
-- **Architecture.** Keep [the architecture guide](docs/ARCHITECTURE.md) accurate
+  the checks you ran and any platform you could not verify. The required CI
+  checks must pass before merging.
+- **Architecture.** Keep [the architecture guide](ARCHITECTURE.md) accurate
   when behavior or crate boundaries change. Explain the technical reason for a
   change in its pull request.
+- **Documentation.** `docs/` holds only documentation for people using the
+  app. Architecture, design and benchmark guides for contributors live at the
+  repository root.
 - **Dependencies.** Record each new dependency's purpose and licence in its pull
   request and keep the architecture guide's dependency summary current. Pin
   fast-moving dependencies, such as the terminal engine and UI framework, to an
   exact version. The project is MIT-licensed; do not copy GPL code into it.
-- **Measurements.** Follow the [benchmark guide](docs/BENCHMARKING.md). Include
+- **Measurements.** Follow the [benchmark guide](BENCHMARKING.md). Include
   the revision, environment, method and raw results with any performance claim.
 
 ## Build installable packages
@@ -201,7 +208,9 @@ cleared for distribution: workflow artifacts in a public repository can be
 downloaded by signed-in readers, even before a release is published. A build is
 not a desktop compatibility test: check launch, keyboard input, terminal output, Settings and
 the library chooser on the intended desktop before publishing that target.
-The packaged `BUILD.json` must identify clean, reviewed source. Audit the
+A package's `BUILD.json` records its version, exact source revision, dirty
+state, target, compiler and native optimization settings; it must identify
+clean, reviewed source. Audit the
 unpacked binary and notices, and retain the archive checksum with the release.
 Publish the exact archives and checksums downloaded from that workflow run,
 once its **attest** job has finished. Do not publish a separately built

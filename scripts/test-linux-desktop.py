@@ -15,6 +15,8 @@ import tempfile
 import time
 import tomllib
 
+from accepted_terms import accepted_terms
+
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--no-compositor", action="store_true", help="Exercise opaque captions without compositing support")
@@ -39,7 +41,7 @@ def wait_for(check, description):
 with tempfile.TemporaryDirectory(prefix="agent-interface-desktop-") as directory:
     root = Path(directory)
     env = {key: value for key, value in os.environ.items()
-           if key != "TMUX" and not key.startswith(("BACKBONE_", "AGENT_INTERFACE_", "TMUX_WORKSPACES_"))}
+           if key != "TMUX" and not key.startswith(("BACKBONE_", "AGENT_INTERFACE_"))}
     env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / "config"),
                XDG_DATA_HOME=str(root / "data"), XDG_STATE_HOME=str(root / "state"),
                TMUX_TMPDIR=str(root / "tmux"), LIBGL_ALWAYS_SOFTWARE="1")
@@ -47,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix="agent-interface-desktop-") as directory
     settings = root / "config/agent-interface"
     settings.mkdir(parents=True)
     theme = "light" if args.light else "dark"
-    (settings / "settings.toml").write_text(f'theme = "{theme}"\n')
+    (settings / "settings.toml").write_text(f'theme = "{theme}"\n' + accepted_terms())
     library = root / "library"
     library.mkdir()
 
@@ -185,3 +187,41 @@ for scale in (() if args.no_compositor or args.light else (100, 150)):
         "dbus-run-session", "--", sys.executable,
         str(ROOT / "scripts/test-linux-onboarding.py"),
     ], env=dict(os.environ, ONBOARDING_TEST_SCALE=str(scale)), check=True)
+if not (args.no_compositor or args.light):
+    subprocess.run([
+        "xvfb-run", "-a", "-s", "-screen 0 1440x900x24",
+        "dbus-run-session", "--", sys.executable,
+        str(ROOT / "scripts/test-linux-connections.py"),
+    ], check=True)
+
+# The Access pane against fixture records, in its own fresh desktop.
+if not (args.no_compositor or args.light):
+    subprocess.run([
+        "xvfb-run", "-a", "-s", "-screen 0 1440x900x24",
+        "dbus-run-session", "--", sys.executable,
+        str(ROOT / "scripts/test-linux-access.py"),
+    ], check=True)
+
+# The panel's agents tree, and a connection opening beside the focused pane.
+if not (args.no_compositor or args.light):
+    subprocess.run([
+        "xvfb-run", "-a", "-s", "-screen 0 1440x900x24",
+        "dbus-run-session", "--", sys.executable,
+        str(ROOT / "scripts/test-linux-agents.py"),
+    ], check=True)
+
+# The Interactions pane following a resize, in its own fresh desktop.
+if not (args.no_compositor or args.light):
+    subprocess.run([
+        "xvfb-run", "-a", "-s", "-screen 0 2560x1800x24",
+        "dbus-run-session", "--", sys.executable,
+        str(ROOT / "scripts/test-linux-interactions.py"),
+    ], check=True)
+
+# The panel's drag reordering, in its own fresh desktop.
+if not (args.no_compositor or args.light):
+    subprocess.run([
+        "xvfb-run", "-a", "-s", "-screen 0 1440x900x24",
+        "dbus-run-session", "--", sys.executable,
+        str(ROOT / "scripts/test-linux-reorder.py"),
+    ], check=True)

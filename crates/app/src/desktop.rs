@@ -16,6 +16,7 @@ use gpui::{
 use crate::library::{Library, Update, WindowLayout};
 mod agent_groups;
 mod agent_status;
+mod browser_view;
 mod chooser;
 mod chooser_source;
 mod creation_origin;
@@ -25,6 +26,7 @@ mod new_pane;
 use chooser::{Choice, SessionChooser};
 use layout_edit::{Create, Selection};
 mod components;
+mod connections;
 mod design;
 mod frame;
 mod icons;
@@ -34,9 +36,14 @@ mod navigation_origin;
 mod onboarding;
 mod pane_cards;
 mod pane_drag;
+mod pane_motion;
+mod peer_inbox;
+mod pro_banner;
 mod profile_management;
 mod profile_picker;
+mod profile_shells;
 mod settings;
+mod settings_pro;
 mod settings_profiles;
 mod settings_window;
 mod shortcuts;
@@ -44,6 +51,7 @@ mod sidebar;
 mod split_resize;
 mod status;
 mod terminal;
+mod terms;
 mod theme_editor;
 mod themes;
 mod views;
@@ -81,7 +89,11 @@ actions!(
         /// Select all text in the focused reader or field.
         SelectAll,
         /// Close the active window; its sessions keep running.
-        CloseWindow
+        CloseWindow,
+        /// Open the Terms of Service on the website.
+        TermsOfService,
+        /// Open the Privacy Policy on the website.
+        PrivacyPolicy
     ]
 );
 
@@ -94,8 +106,23 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
     let preferences = settings::load();
     preferences.apply();
     let mut logging = crate::diagnostics::start(preferences.logging);
+    #[cfg(target_os = "macos")]
+    {
+        use rustix::process::{Resource, getrlimit, setrlimit};
+
+        // Launch Services commonly starts a desktop app with 256 descriptors.
+        // Each retained tmux client keeps two pipes, even when its tab is hidden.
+        let mut files = getrlimit(Resource::Nofile);
+        if files.current == Some(256) {
+            files.current = Some(files.maximum.unwrap_or(1024).min(1024));
+            if let Err(error) = setrlimit(Resource::Nofile, files) {
+                tracing::warn!(%error, "Could not raise the desktop file descriptor limit");
+            }
+        }
+    }
     let failure = Rc::new(RefCell::new(None));
     let opened = Rc::clone(&failure);
+    let failure_message = Rc::clone(&failure);
     gpui::Application::with_platform(zoom::platform())
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
@@ -124,8 +151,19 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             .detach();
             // Defer: a window that is dispatching this action cannot be updated
             // until dispatch returns.
-            cx.on_action(|_: &OpenSettings, cx| cx.defer(settings_window::show));
-            cx.on_action(|_: &NewProfile, cx| cx.defer(new_profile));
+            // While the terms wait for an answer, nothing else opens.
+            cx.on_action(|_: &OpenSettings, cx| {
+                if !waiting_for_terms(cx) {
+                    cx.defer(settings_window::show)
+                }
+            });
+            cx.on_action(|_: &NewProfile, cx| {
+                if !waiting_for_terms(cx) {
+                    cx.defer(new_profile)
+                }
+            });
+            cx.on_action(|_: &TermsOfService, cx| cx.open_url(terms::TERMS_URL));
+            cx.on_action(|_: &PrivacyPolicy, cx| cx.open_url(terms::PRIVACY_URL));
             cx.on_action(|_: &ClosePane, cx| {
                 if let Some(window) = cx.active_window() {
                     cx.defer(move |cx| {
@@ -174,6 +212,9 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             // The source chooses its library at launch; keep the native choice in
             // the application menu rather than in the panel.
             cx.on_action(|_: &OpenLibrary, cx| {
+                if waiting_for_terms(cx) {
+                    return;
+                }
                 if let Some(window) = browser_window(cx) {
                     cx.defer(move |cx| {
                         let _ = window.update(cx, |browser, _, cx| browser.pick_library(cx));
@@ -193,6 +234,9 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                 });
             });
             cx.on_action(|_: &NewWindow, cx| {
+                if waiting_for_terms(cx) {
+                    return;
+                }
                 // Dispatch currently borrows the originating window. Open after it
                 // returns, retaining that window's identity even if focus changes.
                 // With only Settings open, start a window on the default library.
@@ -216,21 +260,34 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             // A fresh install opens with first run over the window; an explicit
             // library never does.
             let first = directory.is_none() && onboarding::first_run(&preferences);
-            let result = open_browser(directory, source, cx);
-            if first
-                && result.is_ok()
-                && let Some(handle) = browser_window(cx)
-            {
-                let _ = handle.update(cx, |browser, window, cx| {
-                    browser.start_onboarding(window, cx)
-                });
-            }
-            if let Err(error) = result {
-                *opened.borrow_mut() = Some(format!("cannot open window: {error}"));
+            let launch = move |cx: &mut App| {
+                let result = open_browser(directory, source, cx);
+                if first
+                    && result.is_ok()
+                    && let Some(handle) = browser_window(cx)
+                {
+                    let _ = handle.update(cx, |browser, window, cx| {
+                        browser.start_onboarding(window, cx)
+                    });
+                }
+                if let Err(error) = result {
+                    *opened.borrow_mut() = Some(format!("cannot open window: {error}"));
+                    cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+                    return;
+                }
+                pro_banner::start(cx);
+                cx.activate(true);
+            };
+            // Nothing opens or starts until the terms in force are accepted:
+            // a fresh install, an upgrade and a changed version all ask once.
+            if terms::accepted(&preferences) {
+                launch(cx);
+            } else if let Err(error) = terms::show(launch, cx) {
+                *failure_message.borrow_mut() = Some(format!("cannot open window: {error}"));
                 cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
-                return;
+            } else {
+                cx.activate(true);
             }
-            cx.activate(true);
         });
     failure.borrow_mut().take().map_or(Ok(()), Err)
 }
@@ -287,6 +344,14 @@ fn configure_menu(cx: &mut App) {
             ],
             disabled: false,
         },
+        Menu {
+            name: "Help".into(),
+            items: vec![
+                MenuItem::action("Terms of Service", TermsOfService),
+                MenuItem::action("Privacy Policy", PrivacyPolicy),
+            ],
+            disabled: false,
+        },
     ]);
 }
 
@@ -302,6 +367,15 @@ fn edit_key(key: &str) -> gpui::KeyDownEvent {
         is_held: false,
         prefer_character_input: false,
     }
+}
+
+/// The terms are waiting for an answer: bring their window forward instead.
+fn waiting_for_terms(cx: &mut App) -> bool {
+    let waiting = terms::pending();
+    if waiting {
+        terms::activate(cx);
+    }
+    waiting
 }
 
 /// The active workspace window, else any open one, for application commands
@@ -359,28 +433,21 @@ fn open_browser(
     source: Result<PathBuf, String>,
     cx: &mut App,
 ) -> Result<(), String> {
-    let backbone = crate::roster::provider_directory(false).ok().flatten();
-    let roster = backbone
-        .as_ref()
-        .and_then(|directory| agent_status::start_legacy(directory.clone(), cx));
     open_browser_with_status(
         directory,
         source,
-        backbone,
-        roster,
         workspace_profiles::Registry::default(),
         None,
         cx,
     )
 }
 
-/// Another native window retains the originating status observation, including
-/// standalone mode, without resolving a different provider during creation.
+/// Open a native window. Another window takes the originating window's verified
+/// profile connections and profile client, without resolving a different
+/// provider during creation.
 fn open_browser_with_status(
     directory: Option<PathBuf>,
     source: Result<PathBuf, String>,
-    backbone: Option<PathBuf>,
-    roster: Option<agent_status::LiveAgents>,
     workspace_profiles: workspace_profiles::Registry,
     profile_client: Option<Result<crate::profiles::Client, ()>>,
     cx: &mut App,
@@ -414,26 +481,25 @@ fn open_browser_with_status(
     cx.open_window(options, |_, cx| {
         cx.new(|cx| {
             let mut browser = Browser {
-                backbone,
-                roster,
                 source: Some(source),
-                shell_environment: Some(
-                    agent_interface_tmux::shells::Environment::capture()
-                        .map_err(|error| error.to_string()),
-                ),
+                shell_environment: Some({
+                    let environment = agent_interface_tmux::shells::Environment::capture();
+                    // Shells open from background workers, which block every
+                    // signal on macOS; the server and its shells would
+                    // inherit that and ignore Ctrl-C.
+                    #[cfg(target_os = "macos")]
+                    let environment = environment.map(|environment| {
+                        environment.prepared(agent_interface_native_fs::clear_signal_mask)
+                    });
+                    environment.map_err(|error| error.to_string())
+                }),
                 navigation: Some(cx.focus_handle()),
                 ..Browser::default()
             };
             browser.open(directory, cx);
+            browser.watch_agent_browsers(cx);
             browser.workspace_profiles = workspace_profiles;
             browser.profile_client = profile_client;
-            if browser.roster.is_some() {
-                browser.roster_updates =
-                    Some(cx.observe_global::<agent_status::Sources>(|browser, cx| {
-                        browser.refresh_source_matches(cx);
-                        browser.close_finished_swarm_tabs(cx);
-                    }));
-            }
             // Stopping the library joins its storage worker, which can wait on
             // a locked database; keep that off the UI thread when the window closes.
             cx.on_release(|browser, cx| {
@@ -449,6 +515,12 @@ fn open_browser_with_status(
     })
     .map(|_| ())
     .map_err(|error| error.to_string())
+}
+
+/// What a pane opened beside another shows.
+enum Beside {
+    View(View),
+    Session(Attachment),
 }
 
 struct EditingName {
@@ -636,13 +708,33 @@ fn saved_view(layout: &Layout, id: &str, view: &View) -> bool {
     })
 }
 
+struct AgentMenu {
+    ticket: Rc<()>,
+    origin: navigation_origin::Origin,
+    connection: agent_interface_roster::profiles::Connection,
+    target: navigation_origin::AgentTarget,
+    name: String,
+    registration_id: Option<String>,
+    state: agent_status::AgentState,
+    stale: bool,
+    stale_reason: Option<String>,
+    machine: Option<String>,
+    in_flight: bool,
+}
+
+#[derive(Clone, Copy)]
+enum AgentAction {
+    OpenTerminal,
+    Start { resume: bool },
+    Stop,
+    Restart { resume: bool },
+}
+
 #[derive(Default)]
 struct Browser {
     library: Option<Library>,
     directory: Option<PathBuf>,
     source: Option<Result<PathBuf, String>>,
-    source_matches: sidebar::SourceMatches,
-    source_match_updates: Option<Task<()>>,
     terminals: HashMap<String, gpui::Entity<LiveTerminal>>,
     window_choices: HashMap<String, (Target, SessionWindow)>,
     layout: Option<WindowLayout>,
@@ -653,7 +745,6 @@ struct Browser {
     icon_picker: bool,
     icon_ticket: Rc<()>,
     menu_at: Option<gpui::Point<gpui::Pixels>>,
-    roster: Option<agent_status::LiveAgents>,
     workspace_profiles: workspace_profiles::Registry,
     workspace_rosters: HashMap<
         String,
@@ -666,6 +757,12 @@ struct Browser {
     profile_client: Option<Result<crate::profiles::Client, ()>>,
     profile_client_loading: bool,
     profile_picker_requested: bool,
+    /// The requested picker chooses this workspace's profile instead of
+    /// making a new workspace.
+    profile_change: Option<String>,
+    /// The workspace just given a profile, and the shells it left running,
+    /// said once its panes close.
+    binding_report: Option<(String, String)>,
     profile_picker: Option<(
         gpui::Entity<profile_picker::ProfilePicker>,
         gpui::Subscription,
@@ -703,7 +800,22 @@ struct Browser {
     roster_updates: Option<gpui::Subscription>,
     jump: Option<jump::Jump>,
     /// A navigation panel drag: where it started and the width then.
-    sidebar_drag: Option<(gpui::Pixels, gpui::Pixels)>,
+    sidebar_drag: Option<(gpui::Pixels, gpui::Pixels, Option<u32>)>,
+    agents_collapsed: bool,
+    connections_collapsed: bool,
+    peer_inboxes: HashMap<
+        String,
+        (
+            agent_interface_roster::profiles::ConnectionKey,
+            gpui::Entity<peer_inbox::Inbox>,
+            gpui::Subscription,
+        ),
+    >,
+    peer_to_open: Option<(
+        String,
+        agent_interface_roster::profiles::ConnectionKey,
+        peer_inbox::Opening,
+    )>,
     reset_focus: bool,
     painted_pane_focus: Option<String>,
     navigation: Option<gpui::FocusHandle>,
@@ -714,37 +826,79 @@ struct Browser {
     save_notice: Option<String>,
     name_click: Option<(String, bool)>,
     tab_menu: Option<TabMenu>,
+    agent_menu: Option<AgentMenu>,
     chooser: Option<Attaching>,
     // A failed proposed edit remains detached until its transaction succeeds.
     pending_save: Option<(Document, Layout)>,
     pending_creation: Option<(Create, String)>,
     creation_from: Option<Selection>,
-    /// Agents whose swarms are listed under them in the navigation panel.
+    /// Agents whose started work is listed under them in the navigation panel.
     expanded_agents: std::collections::HashSet<String>,
+    /// Swarms, by initiator and name, folded under their open initiator.
+    collapsed_swarms: std::collections::HashSet<String>,
+    /// In-flight Start/Stop/Restart actions keyed by connection and agent name.
+    agent_actions_in_flight:
+        std::collections::HashSet<(agent_interface_roster::profiles::ConnectionKey, String)>,
     /// Swarms seen running, by workspace and swarm name, with their server
     /// and every session seen in them; kept until no tab is left to close
     /// for a finished one.
     watched_swarms: HashMap<(String, String), (String, std::collections::HashSet<String>)>,
     tabs_scroll: gpui::ScrollHandle,
     workspaces_scroll: gpui::ScrollHandle,
+    /// The tab or workspace a drag is over, and whether it lands after it.
+    reorder_target: Option<(String, bool)>,
+    /// A drop made while a save ran, applied when that save finishes.
+    queued_reorder: Option<sidebar::Reorder>,
+    /// Whether the current press started a tab or workspace drag. GPUI holds
+    /// back only the click of the element that owns a drag, so the clicks
+    /// inside a tab row check this; it lasts until the next press.
+    dragged_since_press: bool,
     shown_workspace: Option<(String, gpui::Pixels)>,
     shell_environment: Option<Result<agent_interface_tmux::shells::Environment, String>>,
     shell_after_save: Option<Leaf>,
     shell_to_open: Option<Leaf>,
-    profile_starting: bool,
+    /// The profile's shells of panes being closed, ended once the close is
+    /// saved and no pane holds them.
+    shells_after_close: Option<(agent_interface_roster::profiles::Connection, Vec<String>)>,
+    /// A workspace being deleted, whose saved peer list choices are
+    /// forgotten once the deletion is saved.
+    forget_after_delete: Option<String>,
+    /// A close waits for its shells' check, or for the person's answer.
+    close_pending: bool,
     /// The pane Open terminal asked for, focused once its shell is attached.
     terminal_to_focus: Option<String>,
     resize: Option<split_resize::Drag>,
     pane_drag: Option<pane_drag::Drag>,
+    /// Panes easing to their places during and just after a pane drag.
+    pane_motion: Option<pane_motion::Motion>,
     pane_bounds: Rc<RefCell<HashMap<String, Bounds<gpui::Pixels>>>>,
     split_bounds: Rc<RefCell<HashMap<String, Bounds<gpui::Pixels>>>>,
     resize_activation: Option<gpui::Subscription>,
-    /// Agent Backbone's data directory, when it is set up.
-    backbone: Option<PathBuf>,
+    /// Whether the window is hidden, minimised or fully covered; its pane
+    /// sources then stop reading.
+    window_hidden: bool,
+    /// Following the window's visibility, and saying when it closes.
+    window_visibility: Option<(gpui::Subscription, gpui::Subscription)>,
     /// The view in each shown view pane, with its event subscription.
     views: HashMap<String, (gpui::Entity<views::ViewPane>, navigation_origin::ViewEvents)>,
     /// The chooser in each shown empty pane, with its event subscription.
     new_panes: HashMap<String, (gpui::Entity<new_pane::NewPane>, gpui::Subscription)>,
+    /// The agent-browser sessions running on this machine, read every two seconds.
+    agent_browsers: Vec<crate::agent_browser::Session>,
+    _agent_browsers: Option<Task<()>>,
+    /// The agent whose browser each empty pane shows. Kept only in memory:
+    /// the pane is saved as an empty pane.
+    browser_panes: HashMap<String, String>,
+    /// The browsers Agent Backbone runs that Browser panes watch, by the key
+    /// such a pane holds in place of an agent.
+    watched_browsers: HashMap<String, browser_view::Watched>,
+    /// The view in each shown Browser pane.
+    browser_views: HashMap<String, gpui::Entity<browser_view::BrowserView>>,
+    /// The Browser pane last chosen: its view gives its agent's browser the
+    /// pane's size.
+    browser_chosen: Option<String>,
+    /// The viewport last set for each agent's page, shared by the views.
+    browser_shapes: browser_view::Shapes,
     /// The section each pane opening Reports & updates shows once its view
     /// appears, and the pane whose save is still deciding its choice.
     opening_sections: HashMap<String, views::Section>,
@@ -771,7 +925,7 @@ impl Browser {
     }
 
     fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving || self.save_failed {
+        if self.saving || self.save_failed || self.close_pending {
             return;
         }
         let Some(origin) = self.selected_navigation_origin() else {
@@ -784,14 +938,95 @@ impl Browser {
             return;
         };
         let (tab, pane) = (tab.id.clone(), pane.clone());
-        if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
-            self.apply(update);
-        }
-        let Some(proposal) = self.close_pane_for(&origin, &tab, &pane) else {
-            cx.notify();
+        let shells = self.own_shells([&pane]);
+        self.close_checked(shells, window, cx, move |browser, window, cx| {
+            if browser.saving || browser.save_failed {
+                return false;
+            }
+            if let Some(update) = browser.library.as_ref().and_then(Library::take_update) {
+                browser.apply(update);
+            }
+            let Some(proposal) = browser.close_pane_for(&origin, &tab, &pane) else {
+                cx.notify();
+                return false;
+            };
+            browser.save_edit(proposal, window, cx);
+            true
+        });
+    }
+
+    /// The shells the selected workspace's profile may have opened for
+    /// `leaves`, one named for each, with its connection; none in a workspace
+    /// without a reachable profile.
+    fn own_shells<'a>(
+        &self,
+        leaves: impl IntoIterator<Item = &'a Leaf>,
+    ) -> Option<(agent_interface_roster::profiles::Connection, Vec<String>)> {
+        let space = self.layout.as_ref()?.model().workspace()?;
+        let workspace_profiles::Route::Bound(connection) = self.workspace_profiles.route(space)
+        else {
+            return None;
+        };
+        let ids: Vec<String> = leaves.into_iter().map(|leaf| leaf.id.clone()).collect();
+        (!ids.is_empty()).then(|| (connection.clone(), ids))
+    }
+
+    /// Close with `close` at once or, while a command runs in one of
+    /// `shells`, once the person agrees to end it. `close` says whether it
+    /// saved the close; the shells end after that save.
+    fn close_checked(
+        &mut self,
+        shells: Option<(agent_interface_roster::profiles::Connection, Vec<String>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        close: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) -> bool + 'static,
+    ) {
+        let Some((connection, ids)) = shells else {
+            close(self, window, cx);
             return;
         };
-        self.save_edit(proposal, window, cx);
+        self.close_pending = true;
+        let (socket, checked) = (connection.tmux_socket().to_owned(), ids.clone());
+        let running = cx
+            .background_executor()
+            .spawn(async move { profile_shells::running(&socket, &checked) });
+        cx.spawn_in(window, async move |this, cx| {
+            let agreed = if running.await {
+                let Ok(answer) = this.update_in(cx, |_, window, cx| {
+                    window.prompt(
+                        gpui::PromptLevel::Warning,
+                        "Close this terminal?",
+                        Some("A command is still running in it. Closing ends it."),
+                        &[
+                            gpui::PromptButton::ok("Close"),
+                            gpui::PromptButton::cancel("Cancel"),
+                        ],
+                        cx,
+                    )
+                }) else {
+                    return;
+                };
+                answer.await == Ok(0)
+            } else {
+                true
+            };
+            let _ = this.update_in(cx, |browser, window, cx| {
+                browser.close_pending = false;
+                if agreed {
+                    browser.shells_after_close = Some((connection, ids));
+                    if !close(browser, window, cx) {
+                        browser.shells_after_close = None;
+                        // Changed while the person was asked: say why nothing closed.
+                        if browser.save_notice.is_none() {
+                            browser.save_notice =
+                                Some("Nothing was closed. Choose Close again.".into());
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn detach_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -825,7 +1060,7 @@ impl Browser {
     }
 
     fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving || self.save_failed {
+        if self.saving || self.save_failed || self.close_pending {
             return;
         }
         let Some(origin) = self.selected_navigation_origin() else {
@@ -834,17 +1069,40 @@ impl Browser {
         let Some(model) = self.layout.as_ref().map(WindowLayout::model) else {
             return;
         };
-        let Some(tab) = model.tab().map(|tab| tab.id.clone()) else {
+        let Some(tab) = model.tab() else {
             return;
         };
-        if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
-            self.apply(update);
-        }
-        let Some(proposal) = self.close_tab_for(&origin, &tab) else {
-            cx.notify();
-            return;
-        };
-        self.save_edit(proposal, window, cx);
+        let shells = self.own_shells(tab.tree.leaves());
+        let checked = shells.as_ref().map(|(_, ids)| ids.clone());
+        let tab = tab.id.clone();
+        self.close_checked(shells, window, cx, move |browser, window, cx| {
+            if browser.saving || browser.save_failed {
+                return false;
+            }
+            if let Some(update) = browser.library.as_ref().and_then(Library::take_update) {
+                browser.apply(update);
+            }
+            // A pane that arrived during the check was neither checked nor
+            // would its shell end.
+            let now = browser
+                .layout
+                .as_ref()
+                .and_then(|layout| layout.model().tab())
+                .filter(|shown| shown.id == tab)
+                .and_then(|shown| browser.own_shells(shown.tree.leaves()))
+                .map(|(_, ids)| ids);
+            if now != checked {
+                browser.save_notice = Some("The tab changed. Choose Close Tab again.".into());
+                cx.notify();
+                return false;
+            }
+            let Some(proposal) = browser.close_tab_for(&origin, &tab) else {
+                cx.notify();
+                return false;
+            };
+            browser.save_edit(proposal, window, cx);
+            true
+        });
     }
 
     fn detach_pane(&mut self, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
@@ -861,7 +1119,7 @@ impl Browser {
             .connection
             .as_ref()
             .map(|c| workspace_profiles::Owner::Bound(c.connection_key()))
-            .unwrap_or(workspace_profiles::Owner::Legacy);
+            .unwrap_or(workspace_profiles::Owner::Standalone);
         if self.pane_owner(&target.leaf.id).as_ref() != Some(&expected) {
             return;
         }
@@ -926,8 +1184,6 @@ impl Browser {
         if let Err(error) = open_browser_with_status(
             self.directory.clone(),
             source,
-            self.backbone.clone(),
-            self.roster.clone(),
             self.workspace_profiles.inherit(),
             self.profile_client.clone(),
             cx,
@@ -956,6 +1212,8 @@ impl Browser {
         self.pane_owners.clear();
         self.profile_picker = None;
         self.profile_picker_requested = false;
+        self.profile_change = None;
+        self.binding_report = None;
         self.profile_flow = None;
         // First run belongs to the default library: another library ends it,
         // unfinished, so it returns at the next launch.
@@ -973,14 +1231,19 @@ impl Browser {
         self.chooser = None;
         self.shell_after_save = None;
         self.shell_to_open = None;
+        self.shells_after_close = None;
+        self.forget_after_delete = None;
         self.resize = None;
         self.pane_drag = None;
+        self.pane_motion = None;
         self.name_click = None;
         self.tab_menu = None;
+        self.agent_menu = None;
+        self.expanded_agents.clear();
+        self.collapsed_swarms.clear();
+        self.agent_actions_in_flight.clear();
         self.save_notice = None;
         self.stop_reader(cx);
-        self.source_match_updates = None;
-        self.source_matches = sidebar::SourceMatches::default();
         self.terminals.clear();
         self.window_choices.clear();
         self.reset_focus = true;
@@ -991,16 +1254,34 @@ impl Browser {
         self.start_reader(cx);
     }
 
-    /// Show the tab holding this agent's session: the current tab if it does,
-    /// else the first in saved order. Nothing is attached or started.
+    /// Focus the agent's existing pane or open a remote agent in a new tab.
     fn go_to_agent_target(
         &mut self,
         target: &navigation_origin::AgentTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.select_agent_target(target) {
+        let current = target.remote_profile.is_none() || self.remote_target_is_current(target);
+        if current && self.select_agent_target(target) {
             self.save_notice = None;
+        } else if current
+            && target.remote_profile.is_some()
+            && !self.saving
+            && !self.save_failed
+            && self.select_workspace_origin(&target.origin)
+            && let Some(layout) = &self.layout
+        {
+            let (base, mut proposed) = layout.save_snapshot();
+            if proposed.add_tab(Some(target.name.clone()), "/".into(), true)
+                && proposed.attach(Some(Attachment {
+                    session: target.name.clone(),
+                    remote_profile: target.remote_profile.clone(),
+                    source_socket: None,
+                }))
+            {
+                self.creation_from = Some(Selection::capture(layout.model()));
+                self.save_edit((base, proposed), window, cx);
+            }
         } else {
             self.save_notice = Some("The original agent destination is unavailable.".into());
         }
@@ -1031,8 +1312,10 @@ impl Browser {
                             browser.library.as_ref().and_then(Library::take_update)
                         {
                             browser.apply(update);
-                            browser.refresh_source_matches(cx);
-                            cx.notify();
+                            // A hidden window draws it when it shows.
+                            if !browser.window_hidden {
+                                cx.notify();
+                            }
                         }
                     })
                     .is_err()
@@ -1041,7 +1324,9 @@ impl Browser {
                 }
             }
         }));
-        cx.notify();
+        if !self.window_hidden {
+            cx.notify();
+        }
     }
 
     fn apply(&mut self, update: Update) {
@@ -1238,6 +1523,9 @@ impl Browser {
             return;
         };
         self.pending_save = Some(proposal);
+        // Settings are shared by every library, so only this deletion, once
+        // saved, says a saved peer list choice is no longer needed.
+        self.forget_after_delete = Some(expected.to_owned());
         self.workspace_menu = false;
         self.editing = None;
         self.tab_menu = None;
@@ -1378,6 +1666,7 @@ impl Browser {
             return;
         };
         let attachment = |session: &str| Attachment {
+            remote_profile: None,
             session: session.into(),
             source_socket: Some(source.clone()),
         };
@@ -1404,23 +1693,18 @@ impl Browser {
             workspace_profiles::Route::Bound(connection) => {
                 connection.tmux_socket().to_str().map(str::to_owned)
             }
-            workspace_profiles::Route::Legacy => self
-                .source
-                .as_ref()
-                .and_then(|source| source.as_ref().ok())
-                .and_then(|path| path.to_str())
-                .map(str::to_owned),
-            workspace_profiles::Route::Unavailable => None,
+            workspace_profiles::Route::Standalone | workspace_profiles::Route::Unavailable => None,
         }
     }
 
     /// Close the tabs of swarms that finished: once a list read in full no
     /// longer names a swarm seen running, a tab still showing only that swarm
     /// goes. What is running is noted on every update; closing waits until
-    /// nothing else is being saved or edited.
-    fn close_finished_swarm_tabs(&mut self, cx: &mut Context<Self>) {
+    /// nothing else is being saved or edited. Whether it changed what the
+    /// window shows: a library update taken, or a close saved.
+    fn close_finished_swarm_tabs(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(layout) = &self.layout else {
-            return;
+            return false;
         };
         let mut read: HashMap<&str, (String, Vec<agent_interface_roster::Swarm>)> = HashMap::new();
         for space in &layout.model().workspaces {
@@ -1466,13 +1750,17 @@ impl Browser {
             || self.resize.is_some()
             || self.pane_drag.is_some()
         {
-            return;
+            return false;
         }
-        if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
-            self.apply(update);
-        }
+        let applied = match self.library.as_ref().and_then(Library::take_update) {
+            Some(update) => {
+                self.apply(update);
+                true
+            }
+            None => false,
+        };
         let Some(layout) = &self.layout else {
-            return;
+            return applied;
         };
         let (base, mut proposed) = layout.save_snapshot();
         let mut closed = false;
@@ -1491,6 +1779,36 @@ impl Browser {
             self.pending_save = Some((base, proposed));
             self.save(cx);
         }
+        applied || closed
+    }
+
+    /// Pause the pane sources while the window is not visible; nothing is
+    /// drawn then, so they are told directly. Shown again, the next frame
+    /// sets them as the layout shows them, and each reads at once. The
+    /// roster reads slowly only while no navigation window is visible.
+    fn window_shown(
+        &mut self,
+        visibility: gpui::WindowVisibility,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.window_hidden = !visibility.is_visible();
+        let id = window.window_handle().window_id();
+        agent_status::window_shown(id, Some(visibility.is_visible()), cx);
+        if let Some(attaching) = &self.chooser {
+            attaching.view.read(cx).set_active(!self.window_hidden);
+        }
+        if self.window_hidden {
+            for (view, _) in self.views.values() {
+                // Paused, keeping its native page for when it shows again.
+                view.read(cx).set_visible(false, false, cx);
+            }
+            for (chooser, _) in self.new_panes.values() {
+                chooser.update(cx, |chooser, cx| chooser.set_visible(false, cx));
+            }
+        } else {
+            cx.notify();
+        }
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -1500,10 +1818,19 @@ impl Browser {
         let Some(layout) = &self.layout else {
             return;
         };
+        // A profile workspace's shells run on its profile's tmux server.
+        let profile_shells = layout.model().workspace().and_then(|space| {
+            match self.workspace_profiles.route(space) {
+                workspace_profiles::Route::Bound(connection) => {
+                    Some(connection.tmux_socket().to_owned())
+                }
+                _ => None,
+            }
+        });
         let previous = layout
             .model()
             .workspace()
-            .filter(|space| space.profile_id.is_none())
+            .filter(|space| space.profile_id.is_none() || profile_shells.is_some())
             .and_then(|_| layout.model().tab())
             .cloned();
         let creation = self.pending_creation.take();
@@ -1529,6 +1856,7 @@ impl Browser {
                 &mut base,
                 &mut local,
                 previous.as_ref(),
+                profile_shells.as_deref(),
                 creation,
             );
             (base, local, result)
@@ -1543,6 +1871,12 @@ impl Browser {
                             let follow = browser.creation_from.as_ref()
                                 .is_some_and(|original| original.unchanged(layout.model()));
                             browser.reset_focus |= layout.saved(base, &result);
+                            // A pane dropped into another tab keeps the focus it was given there.
+                            if !result.conflict
+                                && let Some(pane) = browser.pane_drag.as_ref().and_then(|drag| drag.landed(layout.model()))
+                            {
+                                browser.reset_focus |= layout.model_mut().choose_pane(pane);
+                            }
                             if follow && !result.conflict {
                                 layout_edit::select_created(layout.model_mut(), &local);
                                 browser.reset_focus = true;
@@ -1552,9 +1886,27 @@ impl Browser {
                             }
                         }
                         browser.creation_from = None;
+                        if let Some(workspace) = browser.forget_after_delete.take()
+                            && !result.conflict
+                            && settings::forget_peer_list_of(&workspace)
+                        {
+                            settings::save_in_background(settings::Settings::current(), |result| {
+                                if let Err(error) = result {
+                                    tracing::warn!(%error, "A deleted workspace's peer list not forgotten");
+                                }
+                            });
+                        }
+                        if let Some((connection, ids)) = browser.shells_after_close.take()
+                            && !result.conflict
+                            && let Some(layout) = &browser.layout
+                        {
+                            browser.end_shells(connection, profile_shells::released(layout.model(), ids), cx);
+                        }
                         browser.shell_to_open = if result.conflict { browser.shell_after_save = None; None } else { browser.shell_after_save.take() };
                         browser.start_reader(cx);
                         if result.conflict {
+                            // A profile's binding that did not land left no shells.
+                            browser.binding_report = None;
                             if let Some(pane) = browser.section_saving.take() {
                                 browser.opening_sections.remove(&pane);
                             }
@@ -1565,11 +1917,19 @@ impl Browser {
                             browser.bind_workspace(item, connection, &name, cx);
                         }
                         browser.first_open_saved(!result.conflict, cx);
+                        if let Some(reorder) = browser.finish_queued_reorder(Some(&result)) {
+                            browser.drop_reorder(reorder, cx);
+                        }
                     }
                     Err(error) => {
+                        // A drop made during the failed save is not applied,
+                        // and a drag under way can no longer land.
+                        browser.finish_queued_reorder(None);
+                        browser.reorder_target = None;
                         browser.save_failed = true;
                         browser.pending_save = Some((base, local));
-                        browser.error = Some(format!("Changes not saved: {error}. Retry saving."));
+                        // The status bar leads with "Changes not saved".
+                        browser.error = Some(format!("{error}. Retry saving."));
                         if browser.first_open_saving {
                             // First run covers the window, so its own Try again
                             // repeats the edit; the failed one is dropped.
@@ -1579,10 +1939,48 @@ impl Browser {
                         }
                     }
                 }
-                cx.notify();
+                // A hidden window draws the save when it shows.
+                if !browser.window_hidden {
+                    cx.notify();
+                }
             });
         }).detach();
-        cx.notify();
+        if !self.window_hidden {
+            cx.notify();
+        }
+    }
+
+    /// Ask the profile to end the shells `ids`, whose panes are closed, and
+    /// say so when one did not end.
+    fn end_shells(
+        &self,
+        connection: agent_interface_roster::profiles::Connection,
+        ids: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if ids.is_empty() {
+            return;
+        }
+        let ended = cx.background_executor().spawn(async move {
+            let mut all = true;
+            for id in ids {
+                if let Err(error) = connection.end_shell(&id) {
+                    tracing::warn!(event = "profile_shell_not_ended", pane_id = %id, ?error, "A closed pane's shell was not ended");
+                    all = false;
+                }
+            }
+            all
+        });
+        cx.spawn(async move |this, cx| {
+            if !ended.await {
+                let _ = this.update(cx, |browser, cx| {
+                    browser.save_notice =
+                        Some("The profile did not end a closed terminal's shell.".into());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn discard_save(&mut self, cx: &mut Context<Self>) {
@@ -1592,6 +1990,7 @@ impl Browser {
         // Discarding the binding's own save drops it; saving it again could
         // fail the same way and leave nothing else to do.
         self.pending_profile = None;
+        self.binding_report = None;
         let bind = self.bind_after_save.take();
         self.pending_save = None;
         if let Some(pane) = self.section_saving.take() {
@@ -1601,8 +2000,14 @@ impl Browser {
         self.creation_from = None;
         self.shell_after_save = None;
         self.shell_to_open = None;
+        self.shells_after_close = None;
+        self.forget_after_delete = None;
         self.resize = None;
         self.pane_drag = None;
+        // A carried pane has no drag left to let it go.
+        if let Some(motion) = &mut self.pane_motion {
+            motion.release();
+        }
         self.save_failed = false;
         self.save_notice = None;
         self.error = None;
@@ -1662,10 +2067,145 @@ impl Browser {
         }
         self.editing = None;
         self.chooser = None;
+        self.agent_menu = None;
         self.workspace_menu = false;
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
         }
+        cx.notify();
+    }
+
+    fn open_agent_menu(
+        &mut self,
+        name: &str,
+        at: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(space) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+        else {
+            return;
+        };
+        let workspace_profiles::Route::Bound(connection) = self.workspace_profiles.route(space)
+        else {
+            return;
+        };
+        let Some(target) = self.agent_target(name) else {
+            return;
+        };
+        let Some(origin) = self.selected_navigation_origin() else {
+            return;
+        };
+        let Some(agents) = self.active_agents() else {
+            return;
+        };
+        let status = agents.get(name);
+        let machine = agents
+            .machine(name)
+            .filter(|machine| machine.is_remote(connection.identity()))
+            .map(|machine| agents.machine_display_name(&machine));
+        let in_flight = self
+            .agent_actions_in_flight
+            .contains(&(connection.connection_key(), name.to_owned()));
+        let registration_id = agents.registration_id(name);
+        let connection = connection.clone();
+        self.close_menus();
+        self.menu_at = Some(at);
+        self.agent_menu = Some(AgentMenu {
+            ticket: Rc::new(()),
+            origin,
+            connection,
+            target,
+            name: name.to_owned(),
+            registration_id,
+            state: status.state,
+            stale: status.stale,
+            stale_reason: status.stale_reason.clone(),
+            machine,
+            in_flight,
+        });
+        if let Some(focus) = &self.navigation {
+            window.focus(focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn take_agent_menu(&mut self, ticket: &Rc<()>) -> Option<AgentMenu> {
+        if !self
+            .agent_menu
+            .as_ref()
+            .is_some_and(|menu| Rc::ptr_eq(&menu.ticket, ticket))
+        {
+            return None;
+        }
+        self.agent_menu.take()
+    }
+
+    fn agent_action(
+        &mut self,
+        ticket: &Rc<()>,
+        action: AgentAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(menu) = self.take_agent_menu(ticket) else {
+            return;
+        };
+        if !self.selected_origin_is_current(Some(&menu.origin)) {
+            self.save_notice = Some("The workspace changed. Open the agent menu again.".into());
+            cx.notify();
+            return;
+        }
+        match action {
+            AgentAction::OpenTerminal => {
+                self.go_to_agent_target(&menu.target, window, cx);
+                return;
+            }
+            AgentAction::Start { .. } | AgentAction::Stop | AgentAction::Restart { .. } => {}
+        }
+        let key = (menu.connection.connection_key(), menu.name.clone());
+        if !self.agent_actions_in_flight.insert(key.clone()) {
+            return;
+        }
+        let origin = menu.origin;
+        let connection = menu.connection;
+        let name = menu.name;
+        let registration = menu.registration_id;
+        self.save_notice = Some(match action {
+            AgentAction::Start { resume: true } => format!("Resuming {name}…"),
+            AgentAction::Start { resume: false } => format!("Starting {name}…"),
+            AgentAction::Stop => format!("Stopping {name}…"),
+            AgentAction::Restart { .. } => format!("Restarting {name}…"),
+            AgentAction::OpenTerminal => unreachable!(),
+        });
+        let work = cx.background_executor().spawn(async move {
+            match action {
+                AgentAction::Start { resume } => {
+                    connection.start_agent(&name, resume).roster_message()
+                }
+                AgentAction::Stop => connection
+                    .stop_agent(&name, registration.as_deref())
+                    .message(),
+                AgentAction::Restart { resume } => {
+                    connection.restart_agent(&name, resume).message()
+                }
+                AgentAction::OpenTerminal => unreachable!(),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let message = work.await;
+            let _ = this.update(cx, |browser, cx| {
+                browser.agent_actions_in_flight.remove(&key);
+                if browser.selected_origin_is_current(Some(&origin)) {
+                    browser.save_notice = Some(message);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1782,6 +2322,9 @@ impl Browser {
                     );
                 } else if layout.model_mut().transfer_tab(&destination) {
                     self.save(cx);
+                } else {
+                    self.save_notice =
+                        Some("The destination changed or already has a Connections pane.".into());
                 }
             }
         }
@@ -1812,7 +2355,9 @@ impl Browser {
         self.reset_focus |= self.profile_picker.is_some();
         self.profile_picker = None;
         self.profile_picker_requested = false;
+        self.profile_change = None;
         self.tab_menu = None;
+        self.agent_menu = None;
         self.workspace_menu = false;
         self.icon_picker = false;
     }
@@ -1828,12 +2373,15 @@ impl Browser {
         self.workspace_menu
             || self.icon_picker
             || self.tab_menu.is_some()
+            || self.agent_menu.is_some()
             || self.editing.is_some()
             || self.chooser.is_some()
             || self.jump.is_some()
             || self.resize.is_some()
             || self.sidebar_drag.is_some()
             || self.pane_drag.as_ref().is_some_and(|drag| drag.dragging)
+            // Native web content covers every pane drawn under it.
+            || self.pane_motion.is_some()
     }
 
     fn icon_event_is_current(
@@ -2032,9 +2580,15 @@ impl Browser {
         true
     }
 
-    /// Split `pane` and show `view` in the new pane to its right, saved like
-    /// any split before it appears.
-    fn open_beside(&mut self, pane: &str, view: View, window: &mut Window, cx: &mut Context<Self>) {
+    /// Split `pane` and show `content` in the new pane to its right, saved
+    /// like any split before it appears.
+    fn open_beside(
+        &mut self,
+        pane: &str,
+        content: Beside,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.saving || self.save_failed {
             return;
         }
@@ -2073,7 +2627,11 @@ impl Browser {
         ) else {
             return;
         };
-        if !proposed.show_view(&tab, &added, view) {
+        let shown = match content {
+            Beside::View(view) => proposed.show_view(&tab, &added, view),
+            Beside::Session(attachment) => proposed.attach(Some(attachment)),
+        };
+        if !shown {
             return;
         }
         // The new pane is not in the displayed tree yet; select it once saved.
@@ -2087,7 +2645,14 @@ impl Browser {
 
     /// Attach a session chosen in an empty pane's chooser, saved like any
     /// attachment before the pane changes.
-    fn attach_into(&mut self, pane: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn attach_into(
+        &mut self,
+        pane: &str,
+        name: &str,
+        remote: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.saving || self.save_failed {
             return;
         }
@@ -2098,20 +2663,30 @@ impl Browser {
         if owner.is_none() || owner != self.pane_owner(pane) {
             return;
         }
-        let source = match self.pane_connection(pane) {
-            Ok(Some(connection)) => connection.tmux_socket().to_str().map(str::to_owned),
-            Ok(None) => self
-                .source
-                .as_ref()
-                .and_then(|source| source.as_ref().ok())
-                .and_then(|path| path.to_str())
-                .map(str::to_owned),
-            Err(()) => None,
-        };
-        let Some(source) = source else {
-            self.save_notice = Some("The workspace session source is unavailable.".into());
-            cx.notify();
-            return;
+        let source = match (remote.as_deref(), self.pane_connection(pane)) {
+            (Some(profile), Ok(Some(connection)))
+                if connection.identity().profile_id == profile =>
+            {
+                None
+            }
+            (None, Ok(connection)) => {
+                let socket = match connection {
+                    Some(c) => c.tmux_socket().to_str().map(str::to_owned),
+                    None => self
+                        .source
+                        .as_ref()
+                        .and_then(|s| s.as_ref().ok())
+                        .and_then(|p| p.to_str())
+                        .map(str::to_owned),
+                };
+                let Some(socket) = socket else {
+                    self.save_notice = Some("The workspace session source is unavailable.".into());
+                    cx.notify();
+                    return;
+                };
+                Some(socket)
+            }
+            _ => return,
         };
         let Some(layout) = &mut self.layout else {
             return;
@@ -2134,8 +2709,9 @@ impl Browser {
             return;
         }
         let attachment = Attachment {
+            remote_profile: remote,
             session: name.into(),
-            source_socket: Some(source),
+            source_socket: source,
         };
         if let Some(proposal) = destination.propose(layout, attachment) {
             self.pending_save = Some(proposal);
@@ -2149,8 +2725,6 @@ impl Browser {
         cx.notify();
     }
 
-    /// The first-agent setup action already started the session. Open a saved
-    /// attachment, preserving every existing pane and applying normal save rules.
     /// Open a session setup points at, such as the agent first-run setup added, in
     /// a workspace bound to that setup's profile. On first run, a fresh window's
     /// untouched workspace takes the binding; reconcile then verifies the connection,
@@ -2336,6 +2910,7 @@ impl Browser {
             return;
         };
         let attachment = Attachment {
+            remote_profile: None,
             session: name.into(),
             source_socket: Some(chooser.source),
         };
@@ -2441,7 +3016,13 @@ impl Browser {
 
     /// Keep a dragged panel width: save it and repaint every window.
     fn finish_sidebar_drag(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_drag = None;
+        let saved_width = self.sidebar_drag.take().and_then(|drag| drag.2);
+        if saved_width == settings::sidebar_width() {
+            // Nothing to save, but a drag back to where it began still
+            // ends: draw what the drag held back.
+            cx.refresh_windows();
+            return;
+        }
         let (done, saved) = futures::channel::oneshot::channel();
         settings::save_in_background(settings::Settings::current(), move |result| {
             let _ = done.send(result);
@@ -2468,7 +3049,7 @@ impl Browser {
             self.pane_drag_motion(event, window, cx);
             return;
         }
-        if let Some((start, width)) = self.sidebar_drag {
+        if let Some((start, width, _)) = self.sidebar_drag {
             if event.dragging() {
                 let width = f32::from(width + event.position.x - start).round();
                 settings::set_sidebar_width(width.max(0.0) as u32);
@@ -2559,8 +3140,85 @@ impl Browser {
     }
 }
 
+impl Browser {
+    /// Tell each terminal of its agent's restart from the roster, as a
+    /// render does: a roster read that changed nothing still says when it
+    /// was read, which a restart under way waits on. A terminal redraws
+    /// only when its restart moves on.
+    pub(super) fn follow_restarts(&mut self, cx: &mut Context<Self>) {
+        let Some(layout) = &self.layout else {
+            return;
+        };
+        // Each workspace's connection and roster once, not once per pane.
+        for space in &layout.model().workspaces {
+            let workspace_profiles::Route::Bound(connection) = self.workspace_profiles.route(space)
+            else {
+                continue;
+            };
+            let Some(agents) = self.workspace_agents(space) else {
+                continue;
+            };
+            let current = connection.connection_key();
+            for leaf in space.tabs.iter().flat_map(|tab| tab.tree.leaves()) {
+                let Some(terminal) = self.terminals.get(&leaf.id) else {
+                    continue;
+                };
+                // Only while it still holds the connection that roster is from.
+                let held = terminal
+                    .read(cx)
+                    .target
+                    .connection
+                    .as_ref()
+                    .map(|connection| connection.connection_key());
+                if held.as_ref() != Some(&current) {
+                    continue;
+                }
+                if let Some(status) = attached_agent(leaf, connection, agents) {
+                    terminal.update(cx, |terminal, cx| terminal.set_restart(Some(status), cx));
+                }
+            }
+        }
+    }
+
+    /// The Backbone agent a pane attaches and the roster it comes from: a
+    /// local agent, or one on another machine of the bound profile. None for
+    /// another profile's agent, a session on another tmux server, whatever
+    /// its name, or a pane whose profile has no roster.
+    fn pane_agent(&self, leaf: &Leaf) -> Option<(String, agent_status::LiveAgents)> {
+        let connection = self.pane_connection(&leaf.id).ok()??;
+        let space = self.layout.as_ref()?.model().workspace_for_pane(&leaf.id)?;
+        attached_agent(leaf, &connection, self.workspace_agents(space)?)
+    }
+}
+
+/// [`Browser::pane_agent`] for a pane of a workspace bound to `connection`,
+/// whose roster is `agents`.
+fn attached_agent(
+    leaf: &Leaf,
+    connection: &agent_interface_roster::profiles::Connection,
+    agents: &agent_status::LiveAgents,
+) -> Option<(String, agent_status::LiveAgents)> {
+    let attachment = leaf.attachment.as_ref()?;
+    if attachment
+        .remote_profile
+        .as_deref()
+        .is_some_and(|profile| profile != connection.identity().profile_id)
+        || attachment.remote_profile.is_none()
+            && attachment
+                .source_socket
+                .as_deref()
+                .is_some_and(|path| std::path::Path::new(path) != connection.tmux_socket())
+    {
+        return None;
+    }
+    Some((attachment.session.clone(), agents.clone()))
+}
+
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The cards laid out below note themselves again; a closed pane's
+        // card must not be found by a web view.
+        views::artifact_web::forget_cards(window);
         self.refresh_profiles(cx);
         self.retire_profile_panes();
         if self.resize_activation.is_none() {
@@ -2575,10 +3233,25 @@ impl Render for Browser {
                             && drag.dragging
                         {
                             drag.cancel();
+                            if let Some(motion) = &mut browser.pane_motion {
+                                motion.release();
+                            }
                             cx.notify();
                         }
                     }
                 }));
+        }
+        if self.window_visibility.is_none() {
+            // As it is now, since a window can first draw while covered.
+            let id = window.window_handle().window_id();
+            self.window_hidden = !window.is_visible();
+            agent_status::window_shown(id, Some(window.is_visible()), cx);
+            self.window_visibility = Some((
+                cx.observe_window_visibility(window, |browser, visibility, window, cx| {
+                    browser.window_shown(visibility, window, cx)
+                }),
+                cx.on_release(move |_, cx| agent_status::window_shown(id, None, cx)),
+            ));
         }
         if self.resize.as_ref().is_some_and(|drag| {
             !self
@@ -2599,6 +3272,9 @@ impl Render for Browser {
                 && drag.dragging
             {
                 drag.cancel();
+                if let Some(motion) = &mut self.pane_motion {
+                    motion.release();
+                }
             } else {
                 self.pane_drag = None;
             }
@@ -2644,19 +3320,12 @@ impl Render for Browser {
         self.show_requested_profile_picker(window, cx);
         // A new entity owns each connection generation. Results from a removed
         // leaf cannot install a view or accept keys in its replacement.
-        let leaves = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().tab())
-            .map(|tab| {
-                tab.tree
-                    .leaves()
-                    .into_iter()
-                    .filter(|leaf| leaf.runs_terminal())
-                    .cloned()
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let drawn = self.drawn_leaves();
+        let leaves = drawn
+            .iter()
+            .filter(|leaf| leaf.runs_terminal())
+            .cloned()
+            .collect::<Vec<_>>();
         // Hidden tabs retain their clients. Record window choices for targets
         // that may need to reconnect after a saved arrangement changes.
         for (id, terminal) in &self.terminals {
@@ -2687,7 +3356,30 @@ impl Render for Browser {
                 .flat_map(|tab| tab.tree.leaves())
             {
                 if let Some(terminal) = self.terminals.get(&leaf.id) {
-                    terminal.update(cx, |terminal, _| terminal.set_cwd(leaf));
+                    // A hidden pane follows its agent's restart too, so it
+                    // does not miss the restart leaving the list, while it
+                    // still holds the connection that roster comes from.
+                    let hidden = !leaves.iter().any(|drawn| drawn.id == leaf.id);
+                    let current = self
+                        .pane_connection(&leaf.id)
+                        .ok()
+                        .flatten()
+                        .map(|connection| connection.connection_key());
+                    let held = terminal
+                        .read(cx)
+                        .target
+                        .connection
+                        .as_ref()
+                        .map(|connection| connection.connection_key());
+                    let status = (hidden && current.is_some() && held == current)
+                        .then(|| self.pane_agent(leaf))
+                        .flatten();
+                    terminal.update(cx, |terminal, cx| {
+                        terminal.set_cwd(leaf);
+                        if let Some(status) = status {
+                            terminal.set_restart(Some(status), cx);
+                        }
+                    });
                 }
             }
         }
@@ -2732,6 +3424,23 @@ impl Render for Browser {
                     })
                     .flatten();
                 let terminal = cx.new(|cx| LiveTerminal::new(target, selected, environment, cx));
+                cx.subscribe(
+                    &terminal,
+                    |browser, terminal, _: &terminal::RefreshProfile, cx| {
+                        let target = &terminal.read(cx).target;
+                        if let Some(connection) = &target.connection {
+                            browser
+                                .workspace_profiles
+                                .expire_connection(&connection.connection_key());
+                            cx.notify();
+                        }
+                    },
+                )
+                .detach();
+                // A terminal made while panes move keeps its session's size too.
+                if self.pane_motion.is_some() {
+                    terminal.update(cx, |terminal, cx| terminal.hold_size(true, cx));
+                }
                 cx.subscribe_in(
                     &terminal,
                     window,
@@ -2798,7 +3507,7 @@ impl Render for Browser {
                             .connection
                             .as_ref()
                             .map(|c| workspace_profiles::Owner::Bound(c.connection_key()))
-                            .unwrap_or(workspace_profiles::Owner::Legacy);
+                            .unwrap_or(workspace_profiles::Owner::Standalone);
                         if browser.pane_owner(&target.leaf.id).as_ref() != Some(&expected) {
                             return;
                         }
@@ -2822,38 +3531,49 @@ impl Render for Browser {
                 self.terminals.insert(leaf.id.clone(), terminal);
             }
             // A stopped Backbone agent's pane offers Resume and Start new.
-            let agent = leaf.attachment.as_ref().and_then(|attachment| {
-                let connection = self.pane_connection(&leaf.id).ok()?;
-                if connection.is_some() {
-                    let space = self.layout.as_ref()?.model().workspace_for_pane(&leaf.id)?;
-                    let status = self.workspace_agents(space)?.get(&attachment.session);
-                    return (status.state == components::AgentState::Offline)
-                        .then(|| (None, attachment.session.clone()));
-                }
-                let status = self.roster.as_ref()?.get(&attachment.session);
-                if status.state != components::AgentState::Offline
-                    || !self.is_window_source(attachment.source_socket.as_deref())
+            // A remote agent of the bound profile offers them too. Either
+            // agent's pane also says when it restarts, whatever its state.
+            let status = self.pane_agent(leaf);
+            let sizing = leaf.attachment.as_ref().and_then(|attachment| {
+                let connection = self.pane_connection(&leaf.id).ok()??;
+                let remote = attachment.remote_profile.as_deref();
+                if let Some(profile) = remote {
+                    if profile != connection.identity().profile_id {
+                        return None;
+                    }
+                // A session on another tmux server is not this profile's
+                // agent, whatever its name.
+                } else if attachment
+                    .source_socket
+                    .as_deref()
+                    .is_some_and(|path| std::path::Path::new(path) != connection.tmux_socket())
                 {
                     return None;
                 }
-                Some((Some(self.backbone.clone()?), attachment.session.clone()))
+                let space = self.layout.as_ref()?.model().workspace_for_pane(&leaf.id)?;
+                let roster = self.workspace_agents(space);
+                // A remote pane's size stays its own, as before.
+                let registered = match remote {
+                    Some(_) => Some(false),
+                    None => roster.and_then(|r| r.registered(&attachment.session)),
+                };
+                let stopped = roster.is_some_and(|r| {
+                    r.get(&attachment.session).state == components::AgentState::Offline
+                });
+                Some((stopped.then(|| attachment.session.clone()), registered))
             });
             if let Some(terminal) = self.terminals.get(&leaf.id) {
-                terminal.update(cx, |terminal, cx| terminal.set_agent(agent, cx));
+                let (stopped, protect_size) = sizing.unwrap_or((None, Some(false)));
+                terminal.update(cx, |terminal, cx| {
+                    terminal.set_agent(stopped, protect_size, cx);
+                    terminal.set_restart(status, cx);
+                });
             }
         }
-        let shown: Vec<(String, View)> = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().tab())
-            .map(|tab| {
-                tab.tree
-                    .leaves()
-                    .into_iter()
-                    .filter_map(|leaf| Some((leaf.id.clone(), leaf.view.clone()?)))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let shown: Vec<(String, View)> = drawn
+            .iter()
+            .filter_map(|leaf| Some((leaf.id.clone(), leaf.view.clone()?)))
+            .collect();
         self.views.retain(|id, (pane, _)| {
             let pane = pane.read(cx);
             shown
@@ -2866,6 +3586,16 @@ impl Render for Browser {
                         .is_some_and(|layout| saved_view(layout.model(), id, &pane.view)))
         });
         for (id, view) in shown.clone() {
+            let connections = view.kind == agent_interface_core::ViewKind::Connections;
+            // Access panes are told their profile's name too.
+            let access = view.kind == agent_interface_core::ViewKind::Access;
+            if connections
+                && self.views.get(&id).is_some_and(|(_, events)| {
+                    !events.belongs_to(self.pane_navigation_origin(&id).as_ref())
+                })
+            {
+                self.views.remove(&id);
+            }
             if !self.views.contains_key(&id) {
                 let Ok(connection) = self.pane_connection(&id) else {
                     continue;
@@ -2877,22 +3607,71 @@ impl Render for Browser {
                     .and_then(|space| self.workspace_agents(space))
                     .cloned()
                     .unwrap_or_default();
-                let backbone = self.backbone.clone();
                 let directory = self.directory.clone();
                 let reports = view.kind == agent_interface_core::ViewKind::Reports;
-                let pane = cx.new(|cx| match connection {
-                    Some(connection) => {
-                        views::ViewPane::new_bound(view, connection, agents, window, cx)
-                    }
-                    None => views::ViewPane::new(view, backbone, directory, agents, window, cx),
+                let browser = cx.entity().downgrade();
+                let folders: views::Folders = Rc::new(move |cx: &gpui::App| {
+                    browser
+                        .upgrade()
+                        .map(|browser| browser.read(cx).workspace_folders())
+                        .unwrap_or_default()
                 });
+                let pane = cx.new(|cx| match connection {
+                    Some(connection) => views::ViewPane::new_bound(
+                        view, connection, directory, agents, folders, window, cx,
+                    ),
+                    None => views::ViewPane::new(view, directory, folders, window, cx),
+                });
+                // Before the section it opens on reads: a hidden window's pane reads nothing.
+                if self.window_hidden {
+                    pane.read(cx).set_visible(false, false, cx);
+                }
                 if let Some(section) = self.opening_sections.remove(&id)
                     && reports
                 {
                     pane.update(cx, |pane, cx| pane.open_section(section, window, cx));
                 }
                 self.views
-                    .insert(id, (pane, navigation_origin::ViewEvents::default()));
+                    .insert(id.clone(), (pane, navigation_origin::ViewEvents::default()));
+            }
+            // Placed on every draw, so a profile name that loads after the
+            // pane exists still reaches it.
+            if (connections || access)
+                && let Some((pane, _)) = self.views.get(&id)
+                && let Some(space) = self
+                    .layout
+                    .as_ref()
+                    .and_then(|layout| layout.model().workspace_for_pane(&id))
+            {
+                let name = self.workspace_profiles.profile_name(space);
+                pane.update(cx, |pane, cx| {
+                    pane.place_connections(space.profile_id.as_deref(), &space.id, name, window, cx)
+                });
+            }
+        }
+        if let Some((workspace, key, opening)) = self.peer_to_open.take()
+            && let Some(layout) = &self.layout
+            && let Some(space) = layout.model().workspace()
+            && space.id == workspace
+            && matches!(self.workspace_profiles.route(space),workspace_profiles::Route::Bound(c) if c.connection_key()==key)
+        {
+            if let Some(pane) = layout.model().pane()
+                && pane
+                    .view
+                    .as_ref()
+                    .is_some_and(|view| view.kind == agent_interface_core::ViewKind::Connections)
+                && let Some((view, _)) = self.views.get(&pane.id)
+            {
+                match opening {
+                    peer_inbox::Opening::Peer(selection) => {
+                        view.update(cx, |v, cx| v.pick_peer(selection, cx))
+                    }
+                    peer_inbox::Opening::Connect => {
+                        view.update(cx, |v, cx| v.open_connect(window, cx))
+                    }
+                }
+            } else if self.saving {
+                self.peer_to_open = Some((workspace, key, opening));
             }
         }
         // A transfer may preserve the view entity and provider, but changes the
@@ -2924,16 +3703,26 @@ impl Render for Browser {
                             return;
                         }
                         match event {
-                            views::ViewEvent::ShowAgent(name) => browser.go_to_agent_target(
-                                &navigation_origin::AgentTarget {
-                                    origin: ticket.as_ref().clone(),
-                                    name: name.clone(),
-                                },
-                                window,
-                                cx,
-                            ),
                             views::ViewEvent::OpenBeside(view) => {
-                                browser.open_beside(&leaf, view.clone(), window, cx)
+                                browser.open_beside(&leaf, Beside::View(view.clone()), window, cx)
+                            }
+                            views::ViewEvent::RunView(session) => {
+                                // Run views are kept on the profile's own server.
+                                let Ok(Some(connection)) = browser.pane_connection(&leaf) else {
+                                    return;
+                                };
+                                let attachment = Attachment {
+                                    remote_profile: None,
+                                    session: session.clone(),
+                                    source_socket: connection
+                                        .tmux_socket()
+                                        .to_str()
+                                        .map(str::to_owned),
+                                };
+                                browser.open_beside(&leaf, Beside::Session(attachment), window, cx)
+                            }
+                            views::ViewEvent::WatchBrowser(watch) => {
+                                browser.watch_browser(watch, window, cx)
                             }
                             views::ViewEvent::Focus => {
                                 // Page IPC is asynchronous: a click notification can
@@ -2956,45 +3745,60 @@ impl Render for Browser {
                 self.views.get_mut(&id).unwrap().1.subscription = Some(events);
             }
         }
-        let expanded = self.layout.as_ref().and_then(|layout| {
+        let focused = self.layout.as_ref().and_then(|layout| {
             let model = layout.model();
             model
                 .focus_mode()
-                .then(|| model.tab().map(|tab| tab.focus.as_str()))
+                .then(|| model.tab().map(|tab| tab.focus.clone()))
                 .flatten()
         });
+        self.sync_browser_views(&drawn, focused.as_deref(), window, cx);
+        let expanded = focused.as_deref();
         for (id, terminal) in &self.terminals {
             if !leaves.iter().any(|leaf| &leaf.id == id)
                 || expanded.is_some_and(|focused| focused != id)
             {
                 terminal.update(cx, |terminal, cx| terminal.hide(cx));
+            } else if !terminal.read(cx).is_shown() {
+                terminal.update(cx, |terminal, cx| terminal.show(cx));
             }
         }
         for (id, (view, _)) in &self.views {
-            view.read(cx).set_visible(
-                !self.profile_content_unavailable()
-                    && shown.iter().any(|(shown, _)| shown == id)
-                    && expanded.is_none_or(|focused| focused == id),
-                cx,
-            );
+            // A pane the layout hides goes with its native page; one hidden
+            // only with the window pauses.
+            let in_layout = !self.profile_content_unavailable()
+                && shown.iter().any(|(shown, _)| shown == id)
+                && expanded.is_none_or(|focused| focused == id);
+            let appeared =
+                view.read(cx)
+                    .set_visible(!self.window_hidden && in_layout, !in_layout, cx);
+            // After this frame: a view told of a change while the window
+            // draws would not be drawn again.
+            if appeared {
+                let view = view.downgrade();
+                window.on_next_frame(move |_, cx| {
+                    let _ = view.update(cx, |view, cx| view.wake(cx));
+                });
+            }
             // Native child views are above GPUI drawing. Hide them while a
             // popover or geometry gesture needs that space or its pointer input.
             view.read(cx).occlude_web(self.web_content_occluded(), cx);
         }
-        let empty: Vec<String> = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().tab())
-            .map(|tab| {
-                tab.tree
-                    .leaves()
-                    .into_iter()
-                    .filter(|leaf| leaf.empty && leaf.attachment.is_none())
-                    .map(|leaf| leaf.id.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        self.new_panes.retain(|id, _| empty.contains(id));
+        let empty: Vec<String> = drawn
+            .iter()
+            .filter(|leaf| leaf.empty && leaf.attachment.is_none())
+            .filter(|leaf| !self.browser_panes.contains_key(&leaf.id))
+            .map(|leaf| leaf.id.clone())
+            .collect();
+        let placement = self.selected_navigation_origin().zip(
+            self.layout
+                .as_ref()
+                .and_then(|layout| layout.model().tab())
+                .map(|tab| tab.id.clone()),
+        );
+        self.new_panes.retain(|id, (chooser, _)| {
+            empty.contains(id) && chooser.read(cx).placement == placement
+        });
         for id in empty {
             if !self.new_panes.contains_key(&id) {
                 let Ok(connection) = self.pane_connection(&id) else {
@@ -3014,14 +3818,17 @@ impl Render for Browser {
                     continue;
                 }
                 let socket = self.source.clone().and_then(Result::ok);
-                let backbone = self.backbone.clone();
                 let pane = id.clone();
-                let chooser = cx.new(|cx| match connection {
-                    Some(connection) => {
-                        new_pane::NewPane::new_bound(pane, connection, agents, window, cx)
-                            .expect("matching workspace roster")
-                    }
-                    None => new_pane::NewPane::new(pane, socket, backbone, agents, window, cx),
+                let chooser = cx.new(|cx| {
+                    let mut chooser = match connection {
+                        Some(connection) => {
+                            new_pane::NewPane::new_bound(pane, connection, agents, window, cx)
+                                .expect("matching workspace roster")
+                        }
+                        None => new_pane::NewPane::new(pane, socket, window, cx),
+                    };
+                    chooser.placement = placement.clone();
+                    chooser
                 });
                 let events =
                     cx.subscribe_in(&chooser, window, |browser, chooser, event, window, cx| {
@@ -3036,18 +3843,77 @@ impl Render for Browser {
                         let pane = chooser.pane().to_owned();
                         let expected = chooser
                             .connection()
-                            .map_or(workspace_profiles::Owner::Legacy, |c| {
+                            .map_or(workspace_profiles::Owner::Standalone, |c| {
                                 workspace_profiles::Owner::Bound(c.connection_key())
                             });
                         if browser.pane_owner(&pane) != Some(expected) {
                             return;
                         }
+                        // What opens outside the pane's own place, such as a
+                        // tab, needs its workspace and tab still shown.
+                        let placed = chooser.placement.as_ref().is_some_and(|(origin, tab)| {
+                            browser.selected_origin_is_current(Some(origin))
+                                && browser
+                                    .layout
+                                    .as_ref()
+                                    .and_then(|layout| layout.model().tab())
+                                    .is_some_and(|selected| &selected.id == tab)
+                        });
                         match event {
                             new_pane::NewPaneEvent::OpenTerminal => {
                                 browser.open_terminal_in_empty(&pane, window, cx)
                             }
+                            new_pane::NewPaneEvent::Remote(name, remote) => {
+                                browser.attach_into(&pane, name, Some(remote.clone()), window, cx)
+                            }
                             new_pane::NewPaneEvent::Attach(name) => {
-                                browser.attach_into(&pane, name, window, cx)
+                                browser.attach_into(&pane, name, None, window, cx)
+                            }
+                            new_pane::NewPaneEvent::Browser(agent) => {
+                                browser.show_agent_browser_in(&pane, agent, cx)
+                            }
+                            new_pane::NewPaneEvent::Swarm {
+                                initiator,
+                                name,
+                                members,
+                            } => {
+                                if !placed {
+                                    return;
+                                }
+                                let target = browser.creation_target();
+                                browser.open_swarm_tab(
+                                    (initiator.as_str(), name.as_str(), members.as_slice()),
+                                    target.as_ref(),
+                                    window,
+                                    cx,
+                                );
+                            }
+                            new_pane::NewPaneEvent::Connections(selection) => {
+                                if !placed {
+                                    return;
+                                }
+                                // Once the pane shows Connections, select the row's peer,
+                                // only if it took the request.
+                                let peer = selection.clone().and_then(|selection| {
+                                    let space = browser.connections_workspace()?;
+                                    let (key, _, _) = browser.peer_inboxes.get(&space.id)?;
+                                    Some((
+                                        space.id.clone(),
+                                        key.clone(),
+                                        peer_inbox::Opening::Peer(selection),
+                                    ))
+                                });
+                                let target = browser.creation_target();
+                                if browser.open_connections(
+                                    target.as_ref(),
+                                    Some(&pane),
+                                    false,
+                                    window,
+                                    cx,
+                                ) && peer.is_some()
+                                {
+                                    browser.peer_to_open = peer;
+                                }
                             }
                             new_pane::NewPaneEvent::OpenView(view) => {
                                 browser.open_view(&pane, view.clone(), window, cx);
@@ -3068,9 +3934,33 @@ impl Render for Browser {
                 self.new_panes.insert(id, (chooser, events));
             }
         }
+        let browsers: Vec<(String, String)> = self
+            .agent_browsers
+            .iter()
+            .map(|session| (session.name.clone(), self.agent_browser_host(session, cx)))
+            .collect();
         for (id, (chooser, _)) in &self.new_panes {
+            // The connections of the pane's own workspace, as its panel lists them.
+            let connections = self
+                .layout
+                .as_ref()
+                .and_then(|layout| layout.model().workspace_for_pane(id))
+                .and_then(|space| self.peer_inboxes.get(&space.id))
+                .and_then(|(_, inbox, _)| {
+                    inbox
+                        .read(cx)
+                        .summary
+                        .as_deref()
+                        .map(views::peer_rows::entries)
+                })
+                .unwrap_or_default();
             chooser.update(cx, |chooser, cx| {
-                chooser.set_visible(expanded.is_none_or(|focused| focused == id), cx);
+                chooser.set_visible(
+                    !self.window_hidden && expanded.is_none_or(|focused| focused == id),
+                    cx,
+                );
+                chooser.set_browsers(browsers.clone(), cx);
+                chooser.set_connections(connections, cx);
             });
         }
         if let Some(request) = self.shell_to_open.take()
@@ -3160,6 +4050,8 @@ impl Render for Browser {
                 browser.reader_edit("a", window, cx)
             }))
             .capture_any_mouse_down(cx.listener(|browser, _, _, cx| {
+                // A new press is a click until it starts a drag.
+                browser.dragged_since_press = false;
                 // A GPUI focus handle alone does not change AppKit's first
                 // responder. Native clicks must leave an embedded HTML field.
                 for (view, _) in browser.views.values() {
@@ -3183,6 +4075,9 @@ impl Render for Browser {
                         && drag.dragging
                     {
                         drag.cancel();
+                        if let Some(motion) = &mut browser.pane_motion {
+                            motion.release();
+                        }
                         cx.notify();
                         if event.keystroke.key == "escape" {
                             cx.stop_propagation();
@@ -3196,6 +4091,13 @@ impl Render for Browser {
                             cx.stop_propagation();
                             return;
                         }
+                    }
+                    // Escape lets go of a dragged tab or workspace where it began.
+                    if event.keystroke.key == "escape" && cx.has_active_drag() {
+                        browser.reorder_target = None;
+                        cx.stop_active_drag(window);
+                        cx.stop_propagation();
+                        return;
                     }
                     if browser.editing.is_some() {
                         return;
@@ -3246,7 +4148,10 @@ impl Render for Browser {
                             return;
                         }
                     }
-                    if (browser.tab_menu.is_some() || browser.workspace_menu || browser.icon_picker)
+                    if (browser.tab_menu.is_some()
+                        || browser.agent_menu.is_some()
+                        || browser.workspace_menu
+                        || browser.icon_picker)
                         && key.key == "escape"
                     {
                         browser.close_menus();
@@ -3265,7 +4170,11 @@ impl Render for Browser {
                             || browser
                                 .terminals
                                 .values()
-                                .any(|terminal| terminal.read(cx).has_focus(window, cx)))
+                                .any(|terminal| terminal.read(cx).has_focus(window, cx))
+                            || browser.browser_views.values().any(|view| {
+                                let view = view.read(cx);
+                                view.has_focus(window) && !view.composing()
+                            }))
                         && let Some(layout) = &mut browser.layout
                         && layout.model().focus_mode()
                     {
@@ -3347,6 +4256,7 @@ impl Render for Browser {
                     if command.is_none()
                         && browser.chooser.is_none()
                         && browser.tab_menu.is_none()
+                        && browser.agent_menu.is_none()
                         && !browser.workspace_menu
                         && !browser.icon_picker
                         && browser
@@ -3415,6 +4325,7 @@ impl Render for Browser {
                     }
                 }),
             )
+            .children(pro_banner::band(cx))
             .child(
                 div()
                     .flex()
@@ -3452,8 +4363,6 @@ impl Render for Browser {
     }
 }
 
-/// The workspace, tab and pane showing an agent's session from this window's
-/// source: the current tab if it shows one, else the first in saved order.
 /// The saved change that shows `name` in `profile_id`'s workspace, or `None` when
 /// that workspace already shows it. Only first run takes over an untouched window.
 fn setup_agent_layout(
@@ -3515,36 +4424,11 @@ fn setup_agent_layout(
     }
     let added = proposed.add_tab(Some(name.into()), "/".into(), true)
         && proposed.attach(Some(Attachment {
+            remote_profile: None,
             session: name.into(),
             source_socket: None,
         }));
     added.then_some((base, proposed))
-}
-
-fn agent_destination(
-    model: &agent_interface_core::Layout,
-    name: &str,
-    same_source: impl Fn(Option<&str>) -> bool,
-) -> Option<(String, String, String)> {
-    let current = model.tab().map(|tab| tab.id.clone());
-    let mut found = Vec::new();
-    for space in model
-        .workspaces
-        .iter()
-        .filter(|space| space.profile_id.is_none())
-    {
-        for tab in &space.tabs {
-            for leaf in tab.tree.leaves() {
-                if leaf.attachment.as_ref().is_some_and(|attachment| {
-                    attachment.session == name && same_source(attachment.source_socket.as_deref())
-                }) {
-                    found.push((space.id.clone(), tab.id.clone(), leaf.id.clone()));
-                }
-            }
-        }
-    }
-    found.sort_by_key(|(_, tab, _)| Some(tab) != current.as_ref());
-    found.into_iter().next()
 }
 
 // Navigation changes this window's selection only. An unavailable terminal keeps
@@ -3812,6 +4696,7 @@ mod tests {
         let mut model = base.model().clone();
         model.add_tab(None, "/work".into(), true);
         model.attach(Some(Attachment {
+            remote_profile: None,
             session: "worker".into(),
             source_socket: Some("/fixture/source".into()),
         }));
@@ -3847,6 +4732,7 @@ mod tests {
         let pane = model.pane().unwrap().id.clone();
         let edit = AttachmentEdit::capture(&model).unwrap();
         let attachment = Attachment {
+            remote_profile: None,
             session: "existing worker".into(),
             source_socket: Some("/fixture/source".into()),
         };
@@ -3901,6 +4787,7 @@ mod tests {
         let ordinary = AttachmentEdit::capture(window.model()).unwrap();
         assert!(ordinary.propose_shell(&mut window).is_some());
         window.model_mut().attach(Some(Attachment {
+            remote_profile: None,
             session: "external".into(),
             source_socket: Some("/fixture/source".into()),
         }));
@@ -3932,6 +4819,7 @@ mod tests {
             .propose(
                 &mut window,
                 Attachment {
+                    remote_profile: None,
                     session: "worker".into(),
                     source_socket: Some("/fixture/source".into()),
                 },
@@ -4009,6 +4897,7 @@ mod tests {
         destination.apply(
             &mut proposed,
             Attachment {
+                remote_profile: None,
                 session: "local".into(),
                 source_socket: Some("/fixture/source".into()),
             },
@@ -4016,6 +4905,7 @@ mod tests {
         let mut peer = store.load().unwrap();
         let mut peer_model = peer.model().clone();
         peer_model.attach(Some(Attachment {
+            remote_profile: None,
             session: "peer".into(),
             source_socket: Some("/fixture/source".into()),
         }));
@@ -4129,35 +5019,6 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_goes_to_the_current_tab_showing_it_else_the_first() {
-        let mut model = agent_interface_core::Layout::initial("/tmp".into());
-        let session = |name: &str, socket: Option<&str>| {
-            Some(Attachment {
-                session: name.into(),
-                source_socket: socket.map(Into::into),
-            })
-        };
-        assert!(model.attach(session("reviewer", None)));
-        let first = model.tab().unwrap().id.clone();
-        assert!(model.add_tab(None, "/tmp".into(), false));
-        assert!(model.attach(session("reviewer", Some("/elsewhere"))));
-        let other_source = model.tab().unwrap().id.clone();
-        assert!(model.add_tab(None, "/tmp".into(), false));
-        assert!(model.attach(session("reviewer", None)));
-        let current = model.tab().unwrap().clone();
-        let local = |socket: Option<&str>| socket.is_none();
-        let found = agent_destination(&model, "reviewer", local).unwrap();
-        assert_eq!(found.1, current.id);
-        assert_eq!(found.2, current.focus);
-        assert!(model.choose_tab(&other_source));
-        assert_eq!(
-            agent_destination(&model, "reviewer", local).unwrap().1,
-            first
-        );
-        assert!(agent_destination(&model, "absent", local).is_none());
-    }
-
-    #[test]
     fn settings_binding_matches_the_platform_event() {
         // Linux XKB reports an unshifted comma with Control unchanged. Avoid
         // Shift-comma: punctuation loses its Shift flag and arrives as `<`.
@@ -4235,16 +5096,28 @@ mod tests {
 
     #[test]
     fn agent_state_lookup_omits_offline_and_unavailable_states() {
-        let mut browser = Browser::default();
+        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
+        server.join().unwrap();
+        let mut model = Layout::initial("/".into());
+        model.workspaces[0].profile_id = Some(connection.identity().profile_id.clone());
         let raw = r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[],"selected":""}],"selected":"000000000001","focus":false}"#;
-        browser.layout = Some(WindowLayout::new(
-            Document::parse(raw.into(), std::path::Path::new("layouts.db")).unwrap(),
-        ));
+        let path = std::path::Path::new("layouts.db");
+        let base = Document::parse(raw.into(), path).unwrap();
+        let mut browser = Browser {
+            layout: Some(WindowLayout::new(base.with_model(&model, path).unwrap())),
+            ..Browser::default()
+        };
+        browser
+            .workspace_profiles
+            .bind(&model.workspaces[0], connection.clone());
         let mut snapshot = agent_interface_roster::Snapshot::default();
         snapshot.update(br#"{"items":[{"name":"worker","state":"busy"},{"name":"idle","state":""},{"name":"gone","state":"offline"}]}"#);
         let roster = agent_status::LiveAgents::default();
         roster.update(snapshot.clone());
-        browser.roster = Some(roster.clone());
+        browser.workspace_rosters.insert(
+            model.workspaces[0].id.clone(),
+            (connection.connection_key(), roster.clone()),
+        );
         let states = browser.agent_states().unwrap();
         assert_eq!(states.len(), 2);
         assert_eq!(states["worker"], components::AgentState::Working);
@@ -4253,6 +5126,7 @@ mod tests {
             components::AgentState::from_runtime("unknown")
         );
         snapshot.update(b"invalid");
+        snapshot.observed_at = std::time::Instant::now().checked_sub(agent_status::TOLERANCE);
         roster.update(snapshot);
         assert!(browser.agent_states().is_none());
     }

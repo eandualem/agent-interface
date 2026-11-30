@@ -14,7 +14,7 @@ const CAPTURE_LIMIT: usize = 1024 * 1024;
 
 /// List attachable session names without starting a server or attaching a client.
 /// `socket` must be an absolute path selected by the caller. Helper sessions
-/// marked `@agent_interface_attachment=1` (or the legacy marker) are excluded. Names retain their exact
+/// marked `@agent_interface_attachment=1` are excluded. Names retain their exact
 /// spelling, including spaces and a leading `=`; they are not command targets.
 ///
 /// An absent server is a successful empty list. Other failures return the fixed
@@ -23,14 +23,38 @@ const CAPTURE_LIMIT: usize = 1024 * 1024;
 /// previous availability; cached names are not evidence that sessions are online.
 pub fn read_sessions(socket: &Path) -> io::Result<Vec<String>> {
     let _span = tracing::trace_span!("tmux_query", operation = "list_sessions").entered();
+    Ok(names(&list(
+        socket,
+        &[
+            "list-sessions",
+            "-f",
+            "#{!=:#{@agent_interface_attachment},1}",
+            "-F",
+            "#{session_name}",
+        ],
+    )?))
+}
+
+/// Whether a private shell server still has a running pane process. Exited
+/// panes retained by tmux for their output do not count. Starts no server.
+pub fn has_live_panes(socket: &Path) -> io::Result<bool> {
+    Ok(!list(
+        socket,
+        &[
+            "list-panes",
+            "-a",
+            "-f",
+            "#{==:#{pane_dead},0}",
+            "-F",
+            "#{pane_id}",
+        ],
+    )?
+    .is_empty())
+}
+
+fn list(socket: &Path, args: &[&str]) -> io::Result<String> {
     let mut command = command(socket).ok_or_else(unavailable)?;
-    command.args([
-        "list-sessions",
-        "-f",
-        "#{&&:#{!=:#{@agent_interface_attachment},1},#{!=:#{@tmux_workspaces_attachment},1}}",
-        "-F",
-        "#{session_name}",
-    ]);
+    command.args(args);
     let output = capture(command, TIMEOUT).map_err(|_| unavailable())?;
     let stdout = std::str::from_utf8(&output.stdout).map_err(|_| unavailable())?;
     let stderr = std::str::from_utf8(&output.stderr).map_err(|_| unavailable())?;
@@ -38,12 +62,12 @@ pub fn read_sessions(socket: &Path) -> io::Result<Vec<String>> {
         return if !socket.try_exists().map_err(|_| unavailable())?
             || stderr.contains("no server running")
         {
-            Ok(Vec::new())
+            Ok(String::new())
         } else {
             Err(unavailable())
         };
     }
-    Ok(names(stdout))
+    Ok(stdout.to_owned())
 }
 
 /// Read the current directory of an exact session's active pane.
@@ -56,10 +80,19 @@ pub fn read_sessions(socket: &Path) -> io::Result<Vec<String>> {
 pub fn read_session_directory(socket: &Path, session: &str) -> io::Result<String> {
     let _span = tracing::trace_span!("tmux_query", operation = "read_directory").entered();
     let unavailable = || io::Error::other("Working directory unavailable");
-    if names(session).as_slice() != [session] {
+    let directory = current_path(socket, session).ok_or_else(unavailable)?;
+    if !Path::new(&directory).is_absolute() || directory.contains('\0') {
         return Err(unavailable());
     }
-    let mut command = command(socket).ok_or_else(unavailable)?;
+    Ok(directory)
+}
+
+/// The current path of a session's active pane, without its closing newline.
+fn current_path(socket: &Path, session: &str) -> Option<String> {
+    if names(session).as_slice() != [session] {
+        return None;
+    }
+    let mut command = command(socket)?;
     command.args([
         "display-message",
         "-p",
@@ -67,16 +100,12 @@ pub fn read_session_directory(socket: &Path, session: &str) -> io::Result<String
         &format!("={session}:"),
         "#{pane_current_path}",
     ]);
-    let output = capture(command, TIMEOUT).map_err(|_| unavailable())?;
+    let output = capture(command, TIMEOUT).ok()?;
     if !output.status.success() {
-        return Err(unavailable());
+        return None;
     }
-    let output = std::str::from_utf8(&output.stdout).map_err(|_| unavailable())?;
-    let directory = output.strip_suffix('\n').ok_or_else(unavailable)?;
-    if !Path::new(directory).is_absolute() || directory.contains('\0') {
-        return Err(unavailable());
-    }
-    Ok(directory.to_owned())
+    let output = std::str::from_utf8(&output.stdout).ok()?;
+    Some(output.strip_suffix('\n')?.to_owned())
 }
 
 /// A session's identity on the queried server. IDs belong to that server
@@ -347,14 +376,7 @@ mod tests {
     #[test]
     fn discovery_preserves_names_excludes_helpers_and_never_attaches_or_creates() {
         let server = TmuxServer::start().unwrap();
-        for name in [
-            " a ",
-            "=leading",
-            "café",
-            "tw-ordinary",
-            "helper",
-            "old-helper",
-        ] {
+        for name in [" a ", "=leading", "café", "ai-ordinary", "helper"] {
             server
                 .run(&["new-session", "-d", "-s", name, "sleep 60"])
                 .unwrap();
@@ -368,15 +390,6 @@ mod tests {
                 "1",
             ])
             .unwrap();
-        server
-            .run(&[
-                "set-option",
-                "-t",
-                "=old-helper:",
-                "@tmux_workspaces_attachment",
-                "1",
-            ])
-            .unwrap();
         let socket = server
             .run(&["display-message", "-p", "#{socket_path}"])
             .unwrap();
@@ -386,7 +399,7 @@ mod tests {
             " a ",
             "=leading",
             "café",
-            "tw-ordinary",
+            "ai-ordinary",
             TmuxServer::SESSION,
         ];
         expected.sort();

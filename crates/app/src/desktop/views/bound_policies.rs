@@ -59,7 +59,7 @@ pub(super) fn read(
 pub(super) fn key(snapshot: &Snapshot) -> String {
     format!(
         "{}\npolicy\n{}\n{}",
-        super::seen::origin_key(Some(snapshot.artifact.identity()), ""),
+        super::seen::origin_key(snapshot.artifact.identity()),
         snapshot.artifact.id(),
         snapshot.revision_id
     )
@@ -99,8 +99,7 @@ mod tests {
     fn catalog(connection: &Connection) -> Result<views::PolicyLibrary, &'static str> {
         let (wake, updates) = mpsc::channel();
         let source = super::super::source::Source::start(
-            None,
-            Some(connection),
+            connection,
             views::Request::Policies,
             Duration::from_secs(3600),
             move || {
@@ -115,6 +114,43 @@ mod tests {
             panic!("wrong data")
         };
         Ok(*library)
+    }
+
+    // The Rust service keeps policies without files: an instruction source
+    // has a null path and a listed policy has none.
+    #[test]
+    fn policies_without_files_are_told_apart_by_name() {
+        let (_dir, connection, server) = provider(
+            "a",
+            vec![
+                Reply::ok(
+                    "/api/agents",
+                    json!({"items":[{"name":"worker","configured":true}]}),
+                ),
+                Reply::ok(
+                    "/api/agents/worker/instructions",
+                    json!({"sources":[
+                        {"name":"base","path":null,"scope":"base","applied":true,"text":"base text"},
+                        {"name":"first","path":null,"scope":"global","applied":true,"text":"one"},
+                        {"name":"second","path":null,"scope":"global, tag:web","applied":true,"text":"two"}
+                    ]}),
+                ),
+                Reply::ok(
+                    "/api/policies",
+                    json!({"items":[
+                        {"name":"first","built_in":false,"artifact_id":"artifact-1","status":"active","latest_revision_id":"3"},
+                        {"name":"second","built_in":true,"artifact_id":"artifact-2","status":"active","latest_revision_id":"7"}
+                    ],"total":2}),
+                ),
+            ],
+        );
+        let library = catalog(&connection).unwrap();
+        let names: Vec<_> = library.all().iter().map(|source| &*source.name).collect();
+        assert_eq!(names, ["base", "first", "second"]);
+        assert_eq!(library.global[0].artifact_id.as_deref(), Some("artifact-1"));
+        assert_eq!(library.global[1].artifact_id.as_deref(), Some("artifact-2"));
+        assert_eq!(&*library.global[1].scope, "global, tag:web");
+        server.join().unwrap();
     }
 
     #[test]
@@ -161,7 +197,6 @@ mod tests {
         let artifact = open.artifact.clone();
         let job = thread::spawn(move || read(artifact, &ticket).unwrap());
         wait.recv_timeout(Duration::from_secs(5)).unwrap();
-        std::fs::write(a.credential_reference(), "BACKBONE_API_KEY=rotated\n").unwrap();
         let other = catalog(&b).unwrap();
         let other = Open::capture(&b, other.global[0].clone(), other.members.into());
         let other = read(other.artifact.clone(), &other.ticket()).unwrap();

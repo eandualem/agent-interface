@@ -80,7 +80,15 @@ pub struct Loadout {
 impl Loadout {
     pub(super) fn decode(body: &[u8]) -> Result<Self, &'static str> {
         document(body)?;
-        serde_json::from_slice(body).map_err(|_| super::UNREADABLE)
+        let mut loadout: Self = serde_json::from_slice(body).map_err(|_| super::UNREADABLE)?;
+        // The Rust service keeps store skills without folders: such a skill
+        // carries its name where the path was, so skills stay told apart.
+        for skill in &mut loadout.skills {
+            if skill.path.is_empty() {
+                skill.path = skill.name.clone();
+            }
+        }
+        Ok(loadout)
     }
 }
 
@@ -363,8 +371,9 @@ impl PolicyLibrary {
                     }
                     briefs.push(brief);
                 }
-                Err(error @ (super::NOT_SERVED | super::POLICY_LIMIT)) => return Err(error),
-                // One agent's brief failing leaves the rest of the library.
+                Err(error @ super::POLICY_LIMIT) => return Err(error),
+                // One agent's brief failing, or an agent removed since the
+                // roster was read, leaves the rest of the library.
                 Err(error) => failure = Some(error),
             }
         }
@@ -640,9 +649,8 @@ mod tests {
         };
 
         for counts in [[2049, 2049, 1], [1, 4097, 1]] {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let (_directory, connection, listener) = crate::transport::tests::served_connection();
             listener.set_nonblocking(true).unwrap();
-            let url = format!("http://{}", listener.local_addr().unwrap());
             let stop = Arc::new(AtomicBool::new(false));
             let finished = stop.clone();
             let server = std::thread::spawn(move || {
@@ -684,7 +692,7 @@ mod tests {
                 }
                 requests
             });
-            let api = Api::new(url, String::new(), &|| true);
+            let api = Api::new(&connection, &|| true);
             let result = PolicyLibrary::read(
                 &api,
                 &[agent("one", &[]), agent("two", &[]), agent("three", &[])],
@@ -694,6 +702,37 @@ mod tests {
             assert_eq!(result.unwrap_err(), super::super::POLICY_LIMIT);
             assert_eq!(requests, 2);
         }
+    }
+
+    #[test]
+    fn an_agent_removed_since_the_roster_read_leaves_the_rest_of_the_policies() {
+        use crate::transport::tests::{ok, serve_on, served_connection};
+        let (_directory, connection, listener) = served_connection();
+        let gone = r#"{"detail":{"code":"not_found","message":"No agent named gone."}}"#;
+        let server = std::thread::spawn(move || {
+            let first = serve_on(
+                listener.try_clone().unwrap(),
+                None,
+                format!(
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{gone}",
+                    gone.len()
+                ),
+                Duration::ZERO,
+            )
+            .join()
+            .unwrap();
+            let second = serve_on(listener, None, ok(r#"{"sources":[]}"#), Duration::ZERO)
+                .join()
+                .unwrap();
+            (first, second)
+        });
+        let api = Api::new(&connection, &|| true);
+        let library = PolicyLibrary::read(&api, &[agent("gone", &[]), agent("kept", &[])])
+            .expect("one removed agent leaves the library");
+        let (first, second) = server.join().unwrap();
+        assert!(first.starts_with("GET /api/agents/gone/instructions "));
+        assert!(second.starts_with("GET /api/agents/kept/instructions "));
+        assert_eq!((library.read, library.agents), (1, 2));
     }
 
     fn source(name: &str, scope: &str) -> Source {
@@ -852,11 +891,12 @@ mod tests {
             Err(super::super::UNREADABLE)
         );
         let agents = [agent("worker", &[]), agent("helper", &[])];
+        let (_directory, connection, _listener) = crate::transport::tests::served_connection();
         let gone = || false;
-        let api = Api::new(String::new(), String::new(), &gone);
+        let api = Api::new(&connection, &gone);
         assert_eq!(sampled(&api, &agents).count(), 0);
         let wanted = || true;
-        let api = Api::new(String::new(), String::new(), &wanted);
+        let api = Api::new(&connection, &wanted);
         assert_eq!(sampled(&api, &agents).count(), 2);
     }
 

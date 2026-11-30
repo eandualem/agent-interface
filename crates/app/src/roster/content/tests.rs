@@ -50,7 +50,7 @@ impl Reply {
     }
 }
 
-// Scripted disposable providers assert every path, credential and identity header.
+// Scripted disposable providers assert every path and the profile header.
 pub(crate) fn provider(
     label: &str,
     replies: Vec<Reply>,
@@ -68,22 +68,15 @@ pub(crate) fn provider_with_tmux(
     let socket = directory.path().join("api.sock");
     let mut listener = UnixListener::bind(&socket).unwrap();
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
-    let credential = directory.path().join("profile.env");
-    fs::write(&credential, format!("BACKBONE_API_KEY=fixture-{label}\n")).unwrap();
-    fs::set_permissions(&credential, fs::Permissions::from_mode(0o600)).unwrap();
     let identity = json!({
-        "schema_version":1, "profile_id":format!("profile-{label}"),
-        "installation_id":format!("installation-{label}"), "lifecycle_id":format!("lifecycle-{label}"),
-        "baseline_version":"fixture", "tmux":{"socket_path":tmux.unwrap_or_else(|| directory.path().join("tmux.sock"))}
+        "protocol_version":2, "profile_id":format!("profile-{label}"),
+        "instance_id":format!("instance-{label}"), "machine":{"id":format!("machine-{label}")}
     });
     let profile = profiles::Profile::parse(&serde_json::to_vec(&json!({
-        "schema_version":1,"profile_id":identity["profile_id"],"display_name":label,
-        "kind":"isolated","state":"ready","binding":{
-            "installation_id":identity["installation_id"],"lifecycle_id":identity["lifecycle_id"],
-            "endpoint":{"kind":"unix","path":socket},
-            "credential_reference":{"kind":"dotenv","path":credential,"key":"BACKBONE_API_KEY"},
-            "tmux":identity["tmux"]
-        }
+        "state":"serving","protocol_version":2,"profile_id":identity["profile_id"],
+        "display_name":label,"instance_id":identity["instance_id"],"machine":identity["machine"],
+        "socket":socket,"tmux_socket":tmux.unwrap_or_else(|| directory.path().join("tmux.sock")),
+        "credential_reference":{"type":"socket"}
     })).unwrap()).unwrap();
     let label = label.to_owned();
     let server = thread::spawn(move || {
@@ -93,31 +86,56 @@ pub(crate) fn provider_with_tmux(
         while let Some(reply) = replies.next() {
             listener.set_nonblocking(true).unwrap();
             let deadline = Instant::now() + Duration::from_secs(10);
-            let mut stream = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break stream,
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        assert!(Instant::now() < deadline, "no request for {}", reply.path);
-                        thread::sleep(Duration::from_millis(5));
+            // The roster's push stream, which these providers don't have, is
+            // refused, and the version check answered, without taking a
+            // scripted reply.
+            let (mut stream, request) = loop {
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            assert!(Instant::now() < deadline, "no request for {}", reply.path);
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(error) => panic!("{error}"),
                     }
-                    Err(error) => panic!("{error}"),
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut bytes = Vec::new();
+                while !bytes.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).unwrap();
+                    bytes.push(byte[0]);
+                    assert!(bytes.len() < 8192);
                 }
+                let request = String::from_utf8(bytes).unwrap().to_ascii_lowercase();
+                if request.starts_with("get /api/stream") {
+                    write!(
+                        stream,
+                        "HTTP/1.1 404 Fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                    continue;
+                }
+                if request.starts_with("get /health ") {
+                    let body = json!({"version": profiles::MINIMUM_BACKBONE.to_string()});
+                    let body = body.to_string();
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                    continue;
+                }
+                break (stream, request);
             };
-            stream.set_nonblocking(false).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            stream
-                .set_write_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut bytes = Vec::new();
-            while !bytes.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                stream.read_exact(&mut byte).unwrap();
-                bytes.push(byte[0]);
-                assert!(bytes.len() < 8192);
-            }
-            let request = String::from_utf8(bytes).unwrap().to_ascii_lowercase();
             if let Some(length) = request
                 .lines()
                 .find_map(|line| line.strip_prefix("content-length: "))
@@ -138,20 +156,10 @@ pub(crate) fn provider_with_tmux(
                     "{request}"
                 );
             }
-            for (header, value) in [
-                ("authorization", format!("bearer fixture-{label}")),
-                ("x-backbone-profile-id", format!("profile-{label}")),
-                (
-                    "x-backbone-installation-id",
-                    format!("installation-{label}"),
-                ),
-                ("x-backbone-lifecycle-id", format!("lifecycle-{label}")),
-            ] {
-                assert!(
-                    request.contains(&format!("{header}: {value}\r\n")),
-                    "{request}"
-                );
-            }
+            assert!(
+                request.contains(&format!("x-backbone-profile-id: profile-{label}\r\n")),
+                "{request}"
+            );
             if let Some((arrived, release)) = reply.delay {
                 arrived.send(()).unwrap();
                 release.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -203,7 +211,7 @@ fn roster(label: &str) -> Reply {
 }
 
 #[test]
-fn same_ids_keep_content_pagination_details_and_credentials_on_each_origin() {
+fn same_ids_keep_content_pagination_and_details_on_each_origin() {
     let feeds = [
         (
             ReportQuery::Latest(None),
@@ -254,7 +262,6 @@ fn same_ids_keep_content_pagination_details_and_credentials_on_each_origin() {
     };
     let (_dir_a, a, server_a) = provider("a", replies("a"));
     let (_dir_b, b, server_b) = provider("b", replies("b"));
-    fs::write(a.credential_reference(), "BACKBONE_API_KEY=rotated\n").unwrap();
     for (query, _, _) in feeds {
         for (connection, label) in [(&a, "a"), (&b, "b")] {
             let request = content::Request::Reports(query.clone(), Some("worker".into()));
@@ -264,7 +271,6 @@ fn same_ids_keep_content_pagination_details_and_credentials_on_each_origin() {
             let content::Data::Reports(page) = first.result.unwrap() else {
                 panic!()
             };
-            assert!(page.items[0].provider_url.is_empty());
             assert_eq!(
                 page.runtimes.get("worker").map(String::as_str),
                 (!matches!(query, ReportQuery::Documents(..)))
@@ -370,18 +376,24 @@ fn delayed_workers_cancel_old_generations_and_clear_pending_results() {
     let identity_b = b.identity().clone();
     let (wake_a, woken_a) = mpsc::channel();
     let (resume, resumed) = mpsc::channel();
-    let source_a =
-        BoundContentSource::start(a, request.clone(), Duration::from_millis(10), move || {
+    let source_a = BoundContentSource::start(
+        a,
+        request.clone(),
+        Duration::from_millis(10),
+        true,
+        move || {
             wake_a.send(()).unwrap();
             resumed.recv_timeout(Duration::from_secs(5)).unwrap();
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     reading.recv_timeout(Duration::from_secs(5)).unwrap();
     let (wake_b, woken_b) = mpsc::channel();
     let source_b = BoundContentSource::start(
         b,
         content::Request::Response(7),
         Duration::from_secs(60),
+        true,
         move || {
             wake_b.send(()).unwrap();
         },
@@ -418,8 +430,126 @@ fn delayed_workers_cancel_old_generations_and_clear_pending_results() {
     // A Document ignores its short polling interval; B retains its own wait.
     assert!(woken_a.recv_timeout(Duration::from_millis(60)).is_err());
     assert!(woken_b.recv_timeout(Duration::from_millis(60)).is_err());
+    // Drop alone stops each worker, and its wake callback goes with it.
     drop(source_a);
     drop(source_b);
+    for woken in [&woken_a, &woken_b] {
+        while woken.try_recv() == Ok(()) {}
+        assert_eq!(woken.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    }
     server_a.join().unwrap();
     server_b.join().unwrap();
+}
+
+#[test]
+fn a_failed_document_read_waits_for_an_explicit_refresh() {
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply {
+                status: 404,
+                ..Reply::ok("/api/documents/7", json!({}))
+            },
+            Reply::ok("/api/documents/7", document("a")),
+        ],
+    );
+    let (wake, woken) = mpsc::channel();
+    let source = BoundContentSource::start(
+        connection,
+        content::Request::Document(7),
+        Duration::from_millis(30),
+        true,
+        move || {
+            let _ = wake.send(());
+        },
+    )
+    .unwrap();
+    woken.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(source.take_update().unwrap().read.result.is_err());
+    // A Document is not polled, even after a failed read and a short interval.
+    assert!(woken.recv_timeout(Duration::from_millis(200)).is_err());
+    // Refreshing the same revision reads it again.
+    source.set_request(content::Request::Document(7));
+    woken.recv_timeout(Duration::from_secs(5)).unwrap();
+    let update = source.take_update().unwrap();
+    assert!(format!("{:?}", update.read.result).contains("sentinel-a"));
+    drop(source);
+    server.join().unwrap();
+}
+
+#[test]
+fn the_documents_list_is_read_again_and_shows_a_new_document() {
+    let mut added = document("b");
+    added["id"] = json!(8);
+    added["document_id"] = json!("c".repeat(32));
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply::ok(
+                "/api/documents?limit=20",
+                json!({"items":[document("a")],"has_more":false}),
+            ),
+            roster("a"),
+            Reply::ok(
+                "/api/documents?limit=20",
+                json!({"items":[added, document("a")],"has_more":false}),
+            ),
+            roster("a"),
+        ],
+    );
+    let (wake, woken) = mpsc::channel();
+    let source = BoundContentSource::start(
+        connection,
+        content::Request::Reports(ReportQuery::Documents(None, None), None),
+        Duration::from_millis(30),
+        true,
+        move || {
+            let _ = wake.send(());
+        },
+    )
+    .unwrap();
+    let mut listed = Vec::new();
+    for _ in 0..2 {
+        woken.recv_timeout(Duration::from_secs(5)).unwrap();
+        let update = source.take_update().unwrap();
+        let Ok(content::Data::Reports(page)) = update.read.result else {
+            panic!("a documents page");
+        };
+        listed.push(page.items.iter().map(|item| item.id).collect::<Vec<_>>());
+    }
+    assert_eq!(listed, [vec![7], vec![8, 7]]);
+    drop(source);
+    server.join().unwrap();
+}
+
+#[test]
+fn a_documents_newest_revision_is_read_without_its_html() {
+    let document_id = "a".repeat(32);
+    let history = format!("/api/documents/{document_id}/revisions?limit=1");
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply::ok(
+                &history,
+                json!({"items":[{"revision_id":"9","label":"rev 2",
+                    "created_at":"2026-11-28T10:00:00Z","author_id":"b".repeat(32),
+                    "author_name":"worker","agent_name":"worker"}],
+                    "has_more":true,"next_before_id":9}),
+            ),
+            Reply {
+                status: 404,
+                ..Reply::ok(&history, json!({}))
+            },
+        ],
+    );
+    assert_eq!(
+        content::newest_document_revision(&connection, &document_id),
+        Ok(Some(9))
+    );
+    // A document Backbone no longer has.
+    assert_eq!(
+        content::newest_document_revision(&connection, &document_id),
+        Ok(None)
+    );
+    server.join().unwrap();
 }

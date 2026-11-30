@@ -144,8 +144,11 @@ pub(in crate::desktop) struct Onboarding {
     resume: Option<String>,
     /// The request making it, when the app closed before it was made.
     resume_request: Option<(String, Option<(String, String)>)>,
-    /// The service was restarted or set up once; only Try again repeats it.
+    /// The service was set up once; only Try again repeats it.
     repaired: bool,
+    /// This run's setup request, while setup says the same request may
+    /// follow: Try again sends it again. It is kept in memory only.
+    setup_request: Option<String>,
     /// The guide's pane asked for, and why it didn't open if it didn't.
     opening: Option<(Open, Option<&'static str>)>,
     directory: Option<PathBuf>,
@@ -189,6 +192,7 @@ impl Onboarding {
             resume,
             resume_request,
             repaired: false,
+            setup_request: None,
             opening: None,
             directory,
         };
@@ -280,17 +284,22 @@ impl Onboarding {
         cx.notify();
     }
 
-    /// Start the agent service without asking: restarted once if it doesn't
-    /// answer, or set up as the installer does if it never was.
+    /// Start the agent service without asking, with Agent Backbone's own
+    /// setup, which keeps what this computer has or sets it up.
     fn start_service(&mut self, cx: &mut Context<Self>) {
         let Some(probe) = self.probe.clone() else {
             return;
         };
-        if matches!(probe.backbone, Backbone::Running { .. }) && probe.client().is_some() {
+        if matches!(probe.backbone, Backbone::Running) {
             self.service = Service::Ready;
             if self.flow.is_none() {
                 self.pending_flow = probe.client();
             }
+            return;
+        }
+        // Starting an older service again would not change its version.
+        if let Backbone::Outdated(reason) = &probe.backbone {
+            self.service = Service::Failed(reason.clone());
             return;
         }
         // Repair runs once; if the service still doesn't answer, say so.
@@ -305,17 +314,24 @@ impl Onboarding {
         }
         self.repaired = true;
         self.service = Service::Starting;
-        let work = cx.background_executor().spawn(async move { start(&probe) });
+        let mut request = self.setup_request.take();
+        let saved = self.resume.clone();
+        let work = cx.background_executor().spawn(async move {
+            let result = start(&probe, &mut request, saved.as_deref());
+            (result, request)
+        });
         cx.spawn(async move |view, cx| {
-            let result = work.await;
+            let (result, request) = work.await;
             let _ = view.update(cx, |view, cx| {
+                view.setup_request = request;
                 match result {
                     Ok(()) => {
                         view.service = Service::Ready;
                         view.check(cx);
                     }
                     Err(reason) => {
-                        tracing::warn!(event = "setup_service_failed", %reason, "Agent service not started");
+                        // The reason may be the service's own words, which stay out of the log.
+                        tracing::warn!(event = "setup_service_failed", "Agent service not started");
                         view.service = Service::Failed(reason);
                     }
                 }
@@ -370,6 +386,8 @@ impl Onboarding {
                     settings.setup_identity = typed;
                 });
             }
+            // Nothing brings the forgotten request back after a restart.
+            flow::Event::Forgotten => remember(forget_request),
             flow::Event::Close => {}
         });
         if let Some(id) = self.resume.take() {
@@ -498,7 +516,7 @@ impl Onboarding {
                 ))
                 .into_any_element();
             return Some((
-                "Your guide couldn\u{2019}t open".into(),
+                "Your orchestrator couldn\u{2019}t open".into(),
                 (*reason).into(),
                 body,
             ));
@@ -579,6 +597,36 @@ impl Onboarding {
             return None;
         };
         let reason = reason.clone();
+        // Nothing failed without Agent Backbone: terminals are the way on,
+        // and checking again finds it once it is installed.
+        if probe.path("backbone").is_none() {
+            let body = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(
+                    ui::setup_button("terminals-only", "Continue with terminals", true, false)
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            cx.emit(Event::Terminal);
+                            view.leave(cx);
+                        })),
+                )
+                .child(div().pt(px(t.space.s12)).flex().justify_center().child(
+                    ui::text_action("service-again", "Check again").on_click(cx.listener(
+                        |view, _, _, cx| {
+                            view.service = Service::Checking;
+                            view.repaired = false;
+                            view.check(cx);
+                        },
+                    )),
+                ))
+                .into_any_element();
+            return Some((
+                "Agent Backbone isn\u{2019}t installed".into(),
+                "Agent Backbone runs your agents. Your terminals work without it. Once it is installed, choose Check again, or add a profile later in Settings \u{2192} Profiles.".into(),
+                body,
+            ));
+        }
         let body = div()
             .w_full()
             .flex()
@@ -644,11 +692,12 @@ impl Onboarding {
                 )
             })
             .into_any_element();
-        Some((
-            "Agents can\u{2019}t start yet".into(),
-            "Agent Interface couldn\u{2019}t start the service that runs your agents. Your terminals still work.".into(),
-            body,
-        ))
+        // An older Backbone is not a failure to start: say what to do.
+        let line = match &probe.backbone {
+            Backbone::Outdated(reason) => reason.clone().into(),
+            _ => "Agent Interface couldn\u{2019}t start the service that runs your agents. Your terminals still work.".into(),
+        };
+        Some(("Agents can\u{2019}t start yet".into(), line, body))
     }
 
     /// Skip, during the scene, and the interface size, throughout.
@@ -885,55 +934,50 @@ impl Render for Onboarding {
     }
 }
 
-/// Start the agent service, or set it up, and wait for it to answer.
-/// Blocks; runs off the UI thread.
-fn start(probe: &Probe) -> Result<(), String> {
-    let logs = if cfg!(target_os = "macos") {
-        "Its log is backbone.log in its data folder."
-    } else {
-        "Its log: journalctl --user -u agent-backbone.service -n 80"
-    };
-    match &probe.backbone {
-        Backbone::Running { .. } => Err(format!(
-            "Agent Backbone answered, but its backbone command was not found on this computer's PATH ({}).",
-            probe.path_env
-        )),
-        Backbone::Unreachable(reason) => {
-            if let install::Outcome::Failed(why) = install::restart_backbone(&probe.path_env) {
-                return Err(format!(
-                    "Agent Backbone did not answer ({reason}), and restarting its service failed: {why}"
-                ));
-            }
-            answered().ok_or_else(|| {
-                format!(
-                    "Agent Backbone did not answer after one restart (waited {} s). {logs}",
-                    SERVICE_WAIT.as_secs()
-                )
-            })
-        }
-        Backbone::NotSetUp => {
-            let Some(backbone) = probe.path("backbone") else {
-                return Err(
-                    "Agent Backbone isn't installed. Run the Agent Interface installer again."
-                        .into(),
-                );
-            };
-            install::initialize_backbone(backbone, &probe.path_env)?;
-            answered().ok_or_else(|| {
-                format!(
-                    "Agent Backbone was set up but did not answer (waited {} s). {logs}",
-                    SERVICE_WAIT.as_secs()
-                )
-            })
-        }
-    }
+/// Clear the first profile's saved request and the Git name and email typed
+/// for it.
+fn forget_request(settings: &mut Settings) {
+    settings.setup_request = None;
+    settings.setup_identity = None;
 }
 
-/// Wait for the agent service to answer, for up to [`SERVICE_WAIT`].
+/// Start the agent service, or set it up, and wait for it to answer.
+/// Setup decides what this computer is: it keeps a profile it has, or makes
+/// the first one and starts this installation's service. `request` is this
+/// run's setup request, kept for Try again while setup says it may follow.
+/// When nothing answers, the service's own failure of `saved`, the first
+/// profile made before, is shown, or with nothing saved the first failed
+/// profile's. Blocks; runs off the UI thread.
+fn start(probe: &Probe, request: &mut Option<String>, saved: Option<&str>) -> Result<(), String> {
+    let Some(backbone) = probe.path("backbone") else {
+        return Err("Agent Backbone isn't installed on this computer.".into());
+    };
+    // A failed profile's own reason goes before setup's or the wait's.
+    let failure =
+        |otherwise: String| probe::saved_failure(probe.client(), saved).unwrap_or(otherwise);
+    install::initialize_backbone(backbone, &probe.path_env, request).map_err(failure)?;
+    answered().ok_or_else(|| {
+        failure(format!(
+            "Agent Backbone was set up but did not answer (waited {} s). Its log is service.log in Agent Backbone's directory.",
+            SERVICE_WAIT.as_secs()
+        ))
+    })
+}
+
+/// Wait for the agent service to answer, for up to [`SERVICE_WAIT`]. An
+/// older service answers too; the check that follows says so.
 fn answered() -> Option<()> {
     let deadline = Instant::now() + SERVICE_WAIT;
+    // Ask the login shell where Backbone is once, not on every attempt.
+    let mut client = None;
     while Instant::now() < deadline {
-        if matches!(probe::backbone(), Backbone::Running { .. }) {
+        if client.is_none() {
+            client = probe::profile_client();
+        }
+        if matches!(
+            probe::answers(client.clone()),
+            Backbone::Running | Backbone::Outdated(_)
+        ) {
             return Some(());
         }
         std::thread::sleep(SERVICE_POLL);
@@ -956,6 +1000,50 @@ fn missing(probe: &Probe) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_setup_shows_the_failed_profiles_reason() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let failed = serde_json::json!({"state": "failed", "profile_id": "0a1b2c3d4e5f",
+            "code": "start_failed", "reason": "Its folder is not readable."});
+        // Executing a file that any process holds open for writing fails on Linux
+        // with ETXTBSY, and a child another test thread forks while this one writes
+        // inherits the descriptor. So `cp` writes the executed file, in its own
+        // process, and this process never opens it for writing.
+        let source = root.join("backbone.sh");
+        std::fs::write(
+            &source,
+            format!("#!/bin/sh\ncase \"$1 $2\" in\n  'profiles show') printf '%s' '{failed}';;\n  *) exit 1;;\nesac\n"),
+        )
+        .unwrap();
+        let backbone = root.join("backbone");
+        let copied = std::process::Command::new("/bin/cp")
+            .arg(&source)
+            .arg(&backbone)
+            .status()
+            .unwrap();
+        assert!(copied.success());
+        std::fs::set_permissions(&backbone, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let probe = Probe::with_backbone(backbone, "/usr/bin:/bin".into());
+        assert_eq!(
+            start(&probe, &mut None, Some("0a1b2c3d4e5f")),
+            Err("Its folder is not readable.".into())
+        );
+    }
+
+    #[test]
+    fn forgetting_a_request_clears_it_and_its_git_identity() {
+        let mut settings = Settings {
+            setup_request: Some("not-a-journal-key".into()),
+            setup_identity: Some(("Sam".into(), "sam@example.com".into())),
+            ..Settings::default()
+        };
+        forget_request(&mut settings);
+        assert_eq!(settings.setup_request, None);
+        assert_eq!(settings.setup_identity, None);
+    }
 
     #[test]
     fn only_completed_setup_skips_onboarding() {

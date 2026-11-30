@@ -74,29 +74,19 @@ impl Selection {
 
 /// A pane has one immutable source; refreshing never consults another profile.
 #[derive(Clone)]
-pub(super) enum Source {
-    Legacy(PathBuf),
-    Bound(Connection),
-}
+pub(super) struct Source(pub Connection);
 
 impl Source {
     pub fn belongs_to(&self, agents: &crate::desktop::agent_status::LiveAgents) -> bool {
-        self.identity()
-            .is_none_or(|identity| agents.belongs_to(identity))
+        agents.belongs_to(self.identity())
     }
 
-    fn connect(&self) -> Result<Client, api::Error> {
-        match self {
-            Self::Legacy(directory) => Client::connect(directory),
-            Self::Bound(connection) => Ok(Client::bound(connection.clone())),
-        }
+    fn connect(&self) -> Client {
+        Client::bound(self.0.clone())
     }
 
-    fn identity(&self) -> Option<&Identity> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Bound(connection) => Some(connection.identity()),
-        }
+    fn identity(&self) -> &Identity {
+        self.0.identity()
     }
 }
 
@@ -112,6 +102,10 @@ pub(super) struct Sheets {
     history_cursors: Vec<Option<String>>,
     history_cursor: Option<String>,
     selection: Option<Selection>,
+    /// A left-button press on a cell is extending the selection.
+    dragging: bool,
+    /// Which copy the "Copied" indicator belongs to, and whether it shows.
+    copied: (usize, bool),
     /// The open workbook's conversation.
     conversation: Entity<Conversation>,
     /// Each workbook's conversation, by workbook identity, so a thread never
@@ -123,17 +117,72 @@ pub(super) struct Sheets {
     pending: Option<Prepared>,
     pending_uncertain: bool,
     feedback_receipt: Option<FeedbackReceipt>,
+    /// Whether the pane holding it can be seen.
+    visible: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Redraws the shelf when an age it shows changes.
+    clock: super::Clock,
+    /// Whether its section is selected in its pane.
+    shown: bool,
     busy: bool,
+    /// The shelf's own check for new workbooks is reading.
+    polling: bool,
+    /// Counts explicit shelf reads, so a check that began before one is dropped.
+    shelf_reads: u64,
+    /// Whether `error` says the last shelf read failed, which a check that
+    /// reads the shelf clears.
+    shelf_failed: bool,
     error: Option<String>,
     notice: Option<String>,
     _input: Subscription,
     _inputs: Vec<Subscription>,
+    _poll: gpui::Task<()>,
+}
+
+/// How often the shown shelf checks for new and changed workbooks.
+const SHELF_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether the first shelf page Backbone lists, most recently changed
+/// first, shows the workbooks and revisions already on the shelf.
+fn same_shelf(shelf: &[Record], first: &Page) -> bool {
+    first.items.len() <= shelf.len()
+        && (first.next_cursor.is_some() || first.items.len() == shelf.len())
+        && first.items.iter().zip(shelf).all(|(listed, shown)| {
+            listed.sheet_id == shown.sheet_id
+                && listed.revision_id == shown.revision_id
+                && listed.agent_name == shown.agent_name
+        })
 }
 impl Sheets {
-    pub fn new(source: Source, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let conversation =
-            cx.new(|cx| Conversation::delivered_by_owner("about this sheet", window, cx));
+    pub fn new(
+        source: Source,
+        visible: std::rc::Rc<std::cell::Cell<bool>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let conversation = cx.new(|cx| {
+            Conversation::delivered_by_owner("about this sheet", visible.clone(), window, cx)
+        });
         let input = Self::watch(&conversation, cx);
+        // Its shelf marks which workbooks were opened; an open one does not,
+        // nor one in a section or pane not shown.
+        let opened = cx.observe_global::<super::seen::Opened>(|sheets: &mut Self, cx| {
+            if sheets.shown && sheets.visible.get() && sheets.open.is_none() {
+                cx.notify();
+            }
+        });
+        let pinned = cx.observe_global::<super::pins::Pinned>(|sheets: &mut Self, cx| {
+            if sheets.shown && sheets.visible.get() && sheets.open.is_none() {
+                cx.notify();
+            }
+        });
+        let poll = cx.spawn(async move |sheets, cx| {
+            loop {
+                cx.background_executor().timer(SHELF_EVERY).await;
+                if sheets.update(cx, |sheets, cx| sheets.poll(cx)).is_err() {
+                    return;
+                }
+            }
+        });
         let mut state = Self {
             focus: cx.focus_handle(),
             rows_scroll: UniformListScrollHandle::new(),
@@ -146,6 +195,8 @@ impl Sheets {
             history_cursors: Vec::new(),
             history_cursor: None,
             selection: None,
+            dragging: false,
+            copied: (0, false),
             conversation,
             conversations: std::collections::HashMap::new(),
             message: None,
@@ -153,14 +204,42 @@ impl Sheets {
             pending: None,
             pending_uncertain: false,
             feedback_receipt: None,
+            visible,
+            clock: super::Clock::default(),
+            shown: true,
             busy: false,
+            polling: false,
+            shelf_reads: 0,
+            shelf_failed: false,
             error: None,
             notice: None,
             _input: input,
-            _inputs: Vec::new(),
+            _inputs: vec![opened, pinned],
+            _poll: poll,
         };
-        state.catalog(cx);
+        // Made in a hidden window, it reads the shelf once it shows.
+        if state.visible.get() {
+            state.catalog(cx);
+        }
         state
+    }
+
+    /// Its pane shows again: read the shelf if it never was, then draw.
+    pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
+        if self.shelf_reads == 0 {
+            self.catalog(cx);
+        }
+        cx.notify();
+    }
+    /// Whether its section is selected; another section's drop its clock,
+    /// and selecting it again draws it afresh.
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.shown = shown;
+        if !shown {
+            self.clock = super::Clock::default();
+            self.conversation
+                .update(cx, |conversation, _| conversation.rest());
+        }
     }
     fn key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
@@ -216,24 +295,33 @@ impl Sheets {
     }
     fn fail(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         self.error = Some(message.into());
-        cx.notify();
+        // Kept while not shown; showing it draws it.
+        if self.shown && self.visible.get() {
+            cx.notify();
+        }
     }
     fn begin(&mut self, cx: &mut Context<Self>) {
         // Block native input before yielding; waiting for render leaves an input gap.
-        self.conversation.update(cx, |c, cx| c.hold(true, cx));
+        let shown = self.shown && self.visible.get();
+        self.conversation
+            .update(cx, |c, cx| c.hold(true, shown, cx));
         self.busy = true;
         self.error = None;
+        self.shelf_failed = false;
         self.notice = None;
-        cx.notify();
+        if self.shown && self.visible.get() {
+            cx.notify();
+        }
     }
     fn catalog(&mut self, cx: &mut Context<Self>) {
         if !self.clean(cx) {
             return;
         }
         self.begin(cx);
+        self.shelf_reads += 1;
         let source = self.source.clone();
         let work = cx.background_executor().spawn(async move {
-            let client = source.connect()?;
+            let client = source.connect();
             let records = client.list_all()?;
             Ok::<_, api::Error>((client, records))
         });
@@ -244,18 +332,94 @@ impl Sheets {
                 match result {
                     Ok((client, records)) => {
                         s.client = Some(client);
+                        s.shelf_failed = false;
                         s.catalog = records;
                         s.open = None;
                         s.history = None;
                         s.history_cursors.clear();
                         s.history_cursor = None;
                     }
-                    Err(e) => s.error = Some(e.message().into()),
+                    Err(e) => {
+                        s.error = Some(e.message().into());
+                        s.shelf_failed = true;
+                    }
                 }
-                cx.notify();
+                if s.shown && s.visible.get() {
+                    cx.notify();
+                }
             });
         })
         .detach();
+    }
+    /// While the shelf is shown and can be seen, read its first page and,
+    /// when that differs from the shelf, the whole shelf again, leaving the
+    /// rest of the pane as it is.
+    fn poll(&mut self, cx: &mut Context<Self>) {
+        if self.polling || !self.shelf_shown() {
+            return;
+        }
+        self.polling = true;
+        // Without a client the shelf's first read failed: this one retries it.
+        let (client, source) = (self.client.clone(), self.source.clone());
+        let shelf = self.catalog.clone();
+        let reads = self.shelf_reads;
+        let first = cx.background_executor().spawn(async move {
+            let client = client.unwrap_or_else(|| source.connect());
+            let first = client.list(None, None)?;
+            Ok::<_, api::Error>((same_shelf(&shelf, &first), client))
+        });
+        cx.spawn(async move |this, cx| {
+            let first = first.await;
+            // Only a shelf still shown, and not read meanwhile, reads on.
+            let current = |s: &Self| s.shelf_shown() && s.shelf_reads == reads;
+            let Ok(Some((same, client))) =
+                this.update(cx, |s, _| first.ok().filter(|_| current(s)))
+            else {
+                let _ = this.update(cx, |s, _| s.polling = false);
+                return;
+            };
+            let records = if same {
+                None
+            } else {
+                let reader = client.clone();
+                match cx
+                    .background_executor()
+                    .spawn(async move { reader.list_all() })
+                    .await
+                {
+                    Ok(records) => Some(records),
+                    Err(_) => {
+                        let _ = this.update(cx, |s, _| s.polling = false);
+                        return;
+                    }
+                }
+            };
+            let _ = this.update(cx, |s, cx| {
+                s.polling = false;
+                if !current(s) {
+                    return;
+                }
+                s.client.get_or_insert(client);
+                // A failed shelf read says so until a read of it succeeds.
+                let mut changed = std::mem::take(&mut s.shelf_failed) && s.error.take().is_some();
+                if let Some(records) = records {
+                    s.catalog = records;
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    /// Whether the shelf is drawn and nothing else is reading.
+    fn shelf_shown(&self) -> bool {
+        self.shown
+            && self.visible.get()
+            && self.open.is_none()
+            && self.history.is_none()
+            && !self.busy
     }
     fn open_record(
         &mut self,
@@ -268,7 +432,7 @@ impl Sheets {
         if !self.clean(cx) {
             return;
         }
-        super::seen::mark_keys(&seen_keys(&record, self.source.identity()));
+        super::seen::mark_keys(&seen_keys(&record, self.source.identity()), cx);
         self.read_grid(record, tab, row, column, cx);
     }
     fn read_grid(
@@ -347,7 +511,9 @@ impl Sheets {
                     }
                     Err(e) => s.error = Some(e.message().into()),
                 }
-                cx.notify();
+                if s.shown && s.visible.get() {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -386,15 +552,16 @@ impl Sheets {
         })
         .detach();
     }
-    fn select(&mut self, row: usize, column: usize, extend: bool, cx: &mut Context<Self>) {
+    /// Whether the cell was selected; it is refused while busy or pending.
+    fn select(&mut self, row: usize, column: usize, extend: bool, cx: &mut Context<Self>) -> bool {
         if self.busy || self.pending.is_some() {
-            return;
+            return false;
         }
         let Some(open) = &self.open else {
-            return;
+            return false;
         };
         if row >= open.grid.rows.len() || column >= open.grid.columns.len() {
-            return;
+            return false;
         }
         self.selection = Some(Selection {
             anchor: if extend {
@@ -405,6 +572,44 @@ impl Sheets {
             end: (row, column),
         });
         cx.notify();
+        true
+    }
+    /// Select whole columns (or rows) of the displayed cells from their
+    /// headers, extending from the selection's anchor with Shift.
+    fn select_line(&mut self, column: bool, index: usize, extend: bool, cx: &mut Context<Self>) {
+        if self.busy || self.pending.is_some() {
+            return;
+        }
+        let Some(open) = &self.open else {
+            return;
+        };
+        let (rows, columns) = (open.grid.rows.len(), open.grid.columns.len());
+        if let Some(selection) =
+            line_selection(self.selection, column, index, extend, rows, columns)
+        {
+            self.selection = Some(selection);
+            cx.notify();
+        }
+    }
+    /// Show "Copied" briefly; a later copy keeps it up for its own while.
+    fn flash_copied(&mut self, cx: &mut Context<Self>) {
+        let copy = self.copied.0 + 1;
+        self.copied = (copy, true);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1500))
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                if s.copied.0 == copy {
+                    s.copied.1 = false;
+                    if s.shown && s.visible.get() {
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
     /// Route a conversation's sends and retries to this view's delivery.
     fn watch(conversation: &Entity<Conversation>, cx: &mut Context<Self>) -> Subscription {
@@ -472,7 +677,10 @@ impl Sheets {
                         conversation.update(cx, |c, cx| c.complete(index, outcome, cx));
                     }
                 }
-                cx.notify();
+                // Kept while not shown; showing it draws it.
+                if s.shown && s.visible.get() {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -527,10 +735,8 @@ fn selection_label(tab: &str, rows: &[usize], columns: &[usize]) -> Option<Strin
 }
 
 /// Keys for a workbook revision, then for the workbook across revisions.
-fn seen_keys(record: &Record, origin: Option<&Identity>) -> [String; 2] {
-    let prefix = origin
-        .map(|origin| format!("{}|", super::seen::origin_key(Some(origin), "")))
-        .unwrap_or_default();
+fn seen_keys(record: &Record, origin: &Identity) -> [String; 2] {
+    let prefix = format!("{}|", super::seen::origin_key(origin));
     [
         format!("{prefix}sheet|{}", record.revision_id),
         format!("{prefix}sheet-thing|{}", record.sheet_id),
@@ -552,7 +758,7 @@ fn commit_cursor(trail: &mut Vec<Option<String>>, current: &Option<String>, next
     }
 }
 fn new_id() -> Id {
-    Id::parse(uuid::Uuid::new_v4().simple().to_string()).expect("UUID format")
+    Id::parse(uuid::Uuid::now_v7().simple().to_string()).expect("UUID format")
 }
 fn column_name(mut n: usize) -> String {
     let mut s = String::new();
@@ -566,15 +772,44 @@ fn column_name(mut n: usize) -> String {
 
 impl Render for Sheets {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        super::Clock::begin();
+        let drawn = self.draw(window, cx).into_any_element();
+        self.clock.end(self.visible.clone(), cx);
+        drawn
+    }
+}
+
+impl Sheets {
+    fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(open) = &self.open {
             let sheet = seen_keys(&open.record, self.source.identity())[1].clone();
             if !self.conversations.contains_key(&sheet) {
-                let conversation =
-                    cx.new(|cx| Conversation::delivered_by_owner("about this sheet", window, cx));
+                let conversation = cx.new(|cx| {
+                    Conversation::delivered_by_owner(
+                        "about this sheet",
+                        self.visible.clone(),
+                        window,
+                        cx,
+                    )
+                });
                 self._inputs.push(Self::watch(&conversation, cx));
                 self.conversations.insert(sheet.clone(), conversation);
             }
-            self.conversation = self.conversations[&sheet].clone();
+            let shown = self.conversations[&sheet].clone();
+            if shown != self.conversation {
+                // The workbook left keeps its thread, but not its clock.
+                std::mem::replace(&mut self.conversation, shown)
+                    .update(cx, |conversation, _| conversation.rest());
+            }
+            // Its revision history covers the thread.
+            if self.history.is_some() {
+                self.conversation
+                    .update(cx, |conversation, _| conversation.rest());
+            }
+        } else {
+            // The shelf shows no thread.
+            self.conversation
+                .update(cx, |conversation, _| conversation.rest());
         }
         let frozen = self.busy || self.pending.is_some();
         let (agent, anchor) = self
@@ -635,6 +870,35 @@ impl Render for Sheets {
     }
 }
 
+fn line_selection(
+    current: Option<Selection>,
+    column: bool,
+    index: usize,
+    extend: bool,
+    rows: usize,
+    columns: usize,
+) -> Option<Selection> {
+    if rows == 0 || columns == 0 {
+        return None;
+    }
+    let anchor = |axis: fn((usize, usize)) -> usize| {
+        current
+            .filter(|_| extend)
+            .map_or(index, |selection| axis(selection.anchor))
+    };
+    if column {
+        (index < columns).then(|| Selection {
+            anchor: (0, anchor(|cell| cell.1)),
+            end: (rows - 1, index),
+        })
+    } else {
+        (index < rows).then(|| Selection {
+            anchor: (anchor(|cell| cell.0), 0),
+            end: (index, columns - 1),
+        })
+    }
+}
+
 // Grid columns are fixed-width; reveal the keyboard endpoint without moving
 // an already visible cell. A narrow viewport aligns its leading edge.
 fn reveal_column(offset: gpui::Pixels, viewport: gpui::Pixels, column: usize) -> gpui::Pixels {
@@ -667,6 +931,29 @@ mod tests {
     }
 
     #[test]
+    fn a_new_or_changed_workbook_on_the_first_page_reads_the_shelf_again() {
+        let page = |value| -> Page { serde_json::from_value(value).unwrap() };
+        let first = page(fixture_page("a"));
+        assert!(same_shelf(&first.items, &first));
+        // A workbook the shelf does not have yet.
+        assert!(!same_shelf(&[], &first));
+        // A newer revision of one it has.
+        let mut changed = fixture_page("a");
+        let revision = changed["items"][0]["revision_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let last = if revision.ends_with('0') { "1" } else { "0" };
+        changed["items"][0]["revision_id"] =
+            format!("{}{last}", &revision[..revision.len() - 1]).into();
+        assert!(!same_shelf(&first.items, &page(changed)));
+        // A whole shelf on one page that no longer lists a workbook.
+        let mut shelf = first.items.clone();
+        shelf.push(first.items[0].clone());
+        assert!(!same_shelf(&shelf, &first));
+    }
+
+    #[test]
     fn shelf_refresh_retains_original_connection_and_profile_scoped_keys() {
         use crate::roster::content::tests::{Reply, provider};
         use std::{sync::mpsc, time::Duration};
@@ -687,38 +974,29 @@ mod tests {
             vec![Reply::ok("/api/sheets?limit=50", fixture_page("b"))],
         );
         let origin_a = a.identity().clone();
-        let source_a = Source::Bound(a.clone());
-        let source_b = Source::Bound(b);
+        let source_a = Source(a.clone());
+        let source_b = Source(b);
         assert!(!source_a.belongs_to(&crate::desktop::agent_status::LiveAgents::default()));
         let worker = std::thread::spawn({
             let source_a = source_a.clone();
-            move || source_a.connect().unwrap().list_all().unwrap()
+            move || source_a.connect().list_all().unwrap()
         });
         reading.recv_timeout(Duration::from_secs(5)).unwrap();
-        let records_b = source_b.connect().unwrap().list_all().unwrap();
-        std::fs::write(a.credential_reference(), "BACKBONE_API_KEY=rotated\n").unwrap();
+        let records_b = source_b.connect().list_all().unwrap();
         release.send(()).unwrap();
         let records_a = worker.join().unwrap();
         assert_eq!(records_a[0].title, "a");
         assert_eq!(records_b[0].title, "b");
         assert_eq!(records_a[0].sheet_id, records_b[0].sheet_id);
-        assert_eq!(source_a.connect().unwrap().identity(), Some(&origin_a));
-        assert_eq!(
-            source_a.connect().unwrap().list_all().unwrap()[0].title,
-            "a-refresh"
-        );
+        assert_eq!(source_a.connect().identity(), &origin_a);
+        assert_eq!(source_a.connect().list_all().unwrap()[0].title, "a-refresh");
         let keys_a = seen_keys(&records_a[0], source_a.identity());
         assert_ne!(keys_a, seen_keys(&records_b[0], source_b.identity()));
-        assert_ne!(keys_a, seen_keys(&records_a[0], None));
         let restored = Identity {
             lifecycle_id: "replacement".into(),
             ..origin_a
         };
-        assert_ne!(keys_a, seen_keys(&records_a[0], Some(&restored)));
-        assert_eq!(
-            seen_keys(&records_a[0], None)[0],
-            format!("sheet|{}", records_a[0].revision_id)
-        );
+        assert_ne!(keys_a, seen_keys(&records_a[0], &restored));
         server_a.join().unwrap();
         server_b.join().unwrap();
     }
@@ -794,6 +1072,19 @@ mod tests {
             selection_label("Runs", &[2], &[3, 1]).as_deref(),
             Some("Runs: 2 selected cells")
         );
+    }
+    #[test]
+    fn headers_select_whole_columns_and_rows_and_shift_extends_them() {
+        let column = line_selection(None, true, 2, false, 5, 4).unwrap();
+        assert_eq!(column.bounds(), (0..=4, 2..=2));
+        let columns = line_selection(Some(column), true, 0, true, 5, 4).unwrap();
+        assert_eq!(columns.bounds(), (0..=4, 0..=2));
+        let row = line_selection(Some(columns), false, 3, false, 5, 4).unwrap();
+        assert_eq!(row.bounds(), (3..=3, 0..=3));
+        let rows = line_selection(Some(row), false, 1, true, 5, 4).unwrap();
+        assert_eq!(rows.bounds(), (1..=3, 0..=3));
+        assert!(line_selection(None, true, 4, false, 5, 4).is_none());
+        assert!(line_selection(None, false, 0, false, 0, 4).is_none());
     }
     #[test]
     fn keyboard_columns_remain_visible_in_both_directions() {

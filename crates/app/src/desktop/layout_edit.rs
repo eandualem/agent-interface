@@ -68,21 +68,43 @@ pub(super) fn save(
     base: &mut Document,
     local: &mut Layout,
     previous: Option<&Tab>,
+    profile_shells: Option<&Path>,
     creation: Option<(Create, String)>,
 ) -> Result<Reconciliation, Error> {
     let started = Instant::now();
     let directory = library::library_directory(directory);
-    if let Ok(directory) = &directory
-        && let Some(previous) = previous
-        && local.workspaces.iter().any(|space| {
-            space.profile_id.is_none() && space.tabs.iter().any(|tab| tab.id == previous.id)
+    let bound = |local: &Layout, previous: &Tab, bound: bool| {
+        local.workspaces.iter().any(|space| {
+            space.profile_id.is_some() == bound
+                && space.tabs.iter().any(|tab| tab.id == previous.id)
         })
+    };
+    if let Some(socket) = profile_shells
+        && let Some(previous) = previous
+        && bound(local, previous, true)
     {
+        // A profile's own shell is the session named after its pane, on the
+        // profile's tmux server.
         remember_directories(local, previous, |leaf| {
-            let socket = library::existing_shell_socket(directory, &leaf.id)?
-                .ok_or_else(|| std::io::Error::other("Ordinary shell is not running"))?;
-            library::remember_shell_directory(leaf, &socket)
+            if leaf.attachment.is_some() {
+                return Err(std::io::Error::other("Not the profile's own shell"));
+            }
+            let session = format!("shell-{}", leaf.id);
+            leaf.cwd = Some(agent_interface_tmux::discovery::read_session_directory(
+                socket, &session,
+            )?);
+            Ok(())
         });
+    } else if let Ok(directory) = &directory
+        && let Some(previous) = previous
+        && bound(local, previous, false)
+    {
+        remember_ordinary_directories(
+            local,
+            previous,
+            || library::existing_shell_sessions(directory),
+            library::remember_shell_directory,
+        );
     }
     if let Some((action, cwd)) = creation {
         action.apply(local, &cwd);
@@ -147,14 +169,65 @@ pub(super) fn select_created(model: &mut Layout, created: &Layout) {
     }
 }
 
+/// Refresh the previous tab's leaves from the library's ordinary shells. The
+/// socket and session list are read once for the whole tab. When that read
+/// fails or no server is registered, nothing is refreshed: a failed query is
+/// not evidence that a session is absent.
+fn remember_ordinary_directories(
+    model: &mut Layout,
+    previous: &Tab,
+    shells: impl FnOnce() -> std::io::Result<Option<(std::path::PathBuf, Vec<String>)>>,
+    mut read: impl FnMut(&mut agent_interface_core::Leaf, &Path) -> std::io::Result<()>,
+) {
+    // The listing counts against the same deadline as the reads.
+    let deadline = Instant::now() + DIRECTORY_DEADLINE;
+    if !previous
+        .tree
+        .leaves()
+        .iter()
+        .any(|leaf| leaf.runs_terminal())
+    {
+        return;
+    }
+    let (socket, sessions) = match shells() {
+        Ok(Some(shells)) => shells,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::debug!(%error, event = "shell_sessions_unavailable", "Could not list ordinary shells");
+            return;
+        }
+    };
+    remember_directories_until(model, previous, deadline, |leaf| {
+        if !library::ordinary_session(&leaf.id).is_some_and(|session| sessions.contains(&session)) {
+            return Err(std::io::Error::other("Ordinary shell is not running"));
+        }
+        read(leaf, &socket)
+    });
+}
+
 /// Refresh only previously nonempty leaves from their own ordinary shells.
 /// Reads run before creation on the save worker. Failures retain saved paths.
 pub(super) fn remember_directories(
     model: &mut Layout,
     previous: &Tab,
+    refresh: impl FnMut(&mut agent_interface_core::Leaf) -> std::io::Result<()>,
+) {
+    remember_directories_until(
+        model,
+        previous,
+        Instant::now() + DIRECTORY_DEADLINE,
+        refresh,
+    );
+}
+
+const DIRECTORY_DEADLINE: Duration = Duration::from_secs(3);
+
+fn remember_directories_until(
+    model: &mut Layout,
+    previous: &Tab,
+    deadline: Instant,
     mut refresh: impl FnMut(&mut agent_interface_core::Leaf) -> std::io::Result<()>,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(3);
     let mut directories = HashMap::new();
     for leaf in previous
         .tree
@@ -214,7 +287,7 @@ mod tests {
         let path = directory.path().to_owned();
         let write = std::thread::spawn(move || {
             let _pending = pending;
-            let result = save(Some(&path), &mut base, &mut local, None, None).unwrap();
+            let result = save(Some(&path), &mut base, &mut local, None, None, None).unwrap();
             assert!(!result.conflict);
         });
         let release = std::thread::spawn(move || {
@@ -260,6 +333,7 @@ mod tests {
                 &mut base,
                 &mut local,
                 previous.as_ref(),
+                None,
                 Some((Create::Tab, "/launch".into()))
             )
             .is_err()
@@ -284,6 +358,7 @@ mod tests {
             &mut local,
             previous.as_ref(),
             None,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -307,6 +382,7 @@ mod tests {
             &mut base,
             &mut local,
             previous.as_ref(),
+            None,
             Some((Create::Split(Direction::Right), "/launch".into())),
         )
         .unwrap();
@@ -334,6 +410,7 @@ mod tests {
         let directory = directory.canonicalize().unwrap();
         let mut model = Layout::initial("/saved".into());
         model.attach(Some(Attachment {
+            remote_profile: None,
             session: "external".into(),
             source_socket: Some("/external/socket".into()),
         }));
@@ -363,5 +440,139 @@ mod tests {
         assert_eq!(leaves[2].cwd.as_deref(), Some("/saved"));
         assert_eq!(leaves[0].attachment, previous.tree.leaves()[0].attachment);
         assert!(server.run(&["list-clients"]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_multi_leaf_tab_lists_the_ordinary_shells_once() {
+        let mut model = Layout::initial("/saved".into());
+        model.split(Direction::Right, "/saved".into(), false);
+        model.split(Direction::Below, "/saved".into(), false);
+        let previous = model.tab().unwrap().clone();
+        let ids: Vec<String> = previous
+            .tree
+            .leaves()
+            .iter()
+            .map(|leaf| leaf.id.clone())
+            .collect();
+        // The last leaf's shell is not running.
+        let running: Vec<String> = ids[..2]
+            .iter()
+            .map(|id| library::ordinary_session(id).unwrap())
+            .collect();
+        let lists = std::cell::Cell::new(0);
+        let mut reads = Vec::new();
+        remember_ordinary_directories(
+            &mut model,
+            &previous,
+            || {
+                lists.set(lists.get() + 1);
+                Ok(Some(("/shells.sock".into(), running)))
+            },
+            |leaf, socket| {
+                assert_eq!(socket, Path::new("/shells.sock"));
+                reads.push(leaf.id.clone());
+                leaf.cwd = Some("/current".into());
+                Ok(())
+            },
+        );
+        assert_eq!(lists.get(), 1);
+        assert_eq!(reads, ids[..2]);
+        let cwds: Vec<_> = model
+            .tab()
+            .unwrap()
+            .tree
+            .leaves()
+            .iter()
+            .map(|leaf| leaf.cwd.clone().unwrap())
+            .collect();
+        assert_eq!(cwds, ["/current", "/current", "/saved"]);
+        // A failed listing is not an absent session: nothing is refreshed.
+        let mut model = Layout::initial("/saved".into());
+        let before = model.clone();
+        let tab = model.tab().unwrap().clone();
+        remember_ordinary_directories(
+            &mut model,
+            &tab,
+            || Err(std::io::Error::other("timed out")),
+            |_, _| panic!("no session is read"),
+        );
+        assert_eq!(model, before);
+        // A tab with no terminal leaf runs no tmux at all.
+        let mut model = Layout::initial("/saved".into());
+        model.add_tab(None, "/saved".into(), true);
+        let tab = model.tab().unwrap().clone();
+        assert!(!tab.tree.leaves()[0].runs_terminal());
+        remember_ordinary_directories(
+            &mut model,
+            &tab,
+            || panic!("no shells are listed"),
+            |_, _| panic!("no session is read"),
+        );
+    }
+
+    #[test]
+    fn a_split_in_a_profile_workspace_starts_in_its_shells_folder() {
+        use agent_interface_test_support::TmuxServer;
+        let server = TmuxServer::start().unwrap();
+        let socket = server
+            .run(&["display-message", "-p", "#{socket_path}"])
+            .unwrap();
+        let directory = server.address().0.join("current directory");
+        std::fs::create_dir(&directory).unwrap();
+        let directory = directory.canonicalize().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        let mut base = Store::open_or_create(store.path()).unwrap().load().unwrap();
+        let mut local = base.model().clone();
+        local.workspaces[0].profile_id = Some("0a1b2c3d4e5f".into());
+        local.add_tab(None, "/".into(), false);
+        let previous = local.tab().unwrap().clone();
+        let session = format!("shell-{}", previous.tree.leaves()[0].id);
+        let folder = directory.to_str().unwrap();
+        server
+            .run(&[
+                "new-session",
+                "-d",
+                "-s",
+                &session,
+                "-c",
+                folder,
+                "sleep 60",
+            ])
+            .unwrap();
+        // tmux reports no folder until the pane's process has started, which
+        // can come after new-session returns on a busy machine.
+        let target = format!("={session}:");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while server
+            .run(&[
+                "display-message",
+                "-p",
+                "-t",
+                &target,
+                "#{pane_current_path}",
+            ])
+            .unwrap()
+            .trim_end()
+            != folder
+        {
+            assert!(Instant::now() < deadline, "the shell did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = save(
+            Some(store.path()),
+            &mut base,
+            &mut local,
+            Some(&previous),
+            Some(Path::new(socket.trim_end())),
+            Some((Create::Split(Direction::Right), "/launch".into())),
+        )
+        .unwrap();
+        let leaves = local.tab().unwrap().tree.leaves();
+        assert_eq!(leaves.len(), 2);
+        assert!(
+            leaves
+                .iter()
+                .all(|leaf| leaf.cwd.as_deref() == Some(folder))
+        );
     }
 }

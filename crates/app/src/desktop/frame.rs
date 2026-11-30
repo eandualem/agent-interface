@@ -55,30 +55,20 @@ impl Browser {
         let model = layout.model();
         if self.profile_content_unavailable() {
             let origin = self.selected_navigation_origin();
-            let start_origin = origin.clone();
-            let failure = self.profile_failure().filter(|_| !self.profile_starting);
-            let (title, note) = match failure {
+            let change_origin = origin.clone();
+            let failure = self.profile_failure();
+            let reason = failure.as_ref().and(self.profile_reason());
+            let (title, note) = match failure.clone() {
                 Some(failure) => ("Workspace profile unavailable", failure),
-                None if self.profile_starting => (
-                    "Starting this profile’s service…",
-                    "This can take a moment.",
-                ),
                 None => (
                     "Connecting to this workspace’s profile…",
-                    "This can take a moment.",
+                    "This can take a moment.".into(),
                 ),
             };
             return area
                 .child(
                     ui::empty_state(ui::empty_tile("unplug", c.selected, c.text_2), title, note)
-                        .when(failure.is_some() && self.profile_can_start(), |state| {
-                            state.child(
-                                ui::button("start-profile", "Start service", ui::Button::Primary)
-                                    .on_click(cx.listener(move |browser, _, _, cx| {
-                                        browser.start_profile_service(start_origin.as_ref(), cx)
-                                    })),
-                            )
-                        })
+                        .when_some(reason, |state, reason| state.child(ui::group_note(reason)))
                         .when(failure.is_some(), |state| {
                             state.child(
                                 ui::button(
@@ -92,7 +82,25 @@ impl Browser {
                                     },
                                 )),
                             )
-                        }),
+                        })
+                        .when(
+                            failure.is_some() && !matches!(self.profile_client, Some(Err(_))),
+                            |state| {
+                                state.child(
+                                    ui::button(
+                                        "change-profile",
+                                        "Change profile…",
+                                        ui::Button::Secondary,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |browser, _, _, cx| {
+                                            browser
+                                                .request_profile_change(change_origin.as_ref(), cx)
+                                        },
+                                    )),
+                                )
+                            },
+                        ),
                 )
                 .into_any_element();
         }
@@ -153,14 +161,10 @@ impl Browser {
             terminals: &self.terminals,
             views: &self.views,
             new_panes: &self.new_panes,
+            browser_views: &self.browser_views,
             chooser: self.chooser.as_ref(),
             split_bounds: &self.split_bounds,
             pane_bounds: &self.pane_bounds,
-            drop_target: self
-                .pane_drag
-                .as_ref()
-                .filter(|drag| drag.dragging)
-                .and_then(|drag| drag.destination.as_ref()),
             leaf_states,
         };
         let node = tree
@@ -172,16 +176,25 @@ impl Browser {
             })
             .or_else(|| self.resize.as_ref().map(split_resize::Drag::tree))
             .unwrap_or(&tab.tree);
-        let element = Self::tree(node, &cards, cx);
-        if self.profile_status_unavailable() {
-            return area
-                .flex()
-                .flex_col()
-                .child(ui::group_note(
-                    "Agent status is unavailable right now. Terminals stay connected.",
-                ))
-                .child(div().flex_1().min_h_0().child(element))
-                .into_any_element();
+        // While a pane is carried, and until the layout settles after it is
+        // dropped, the panes are placed by hand; then the tree lays them out.
+        let motion = self.pane_motion.take();
+        let was_moving = motion.is_some();
+        let mut motion = motion.filter(|_| tree.is_none());
+        let moving = motion
+            .as_mut()
+            .and_then(|motion| Self::panes_in_motion(motion, node, &cards, window, cx));
+        let settled = was_moving && moving.is_none();
+        let element = moving.unwrap_or_else(|| Self::tree(node, &cards, cx));
+        self.pane_motion = motion.filter(|_| !settled);
+        if settled {
+            // One more frame: this one decided what native web content
+            // shows before the motion ended.
+            window.request_animation_frame();
+            // Landed: the sessions take the sizes of their new places.
+            for terminal in self.terminals.values() {
+                terminal.update(cx, |terminal, cx| terminal.hold_size(false, cx));
+            }
         }
         area.child(element).into_any_element()
     }
@@ -237,6 +250,8 @@ impl Browser {
             self.icon_picker(cx)
         } else if self.tab_menu.is_some() {
             self.tab_options(cx)
+        } else if self.agent_menu.is_some() {
+            self.agent_options(cx)
         } else if self.workspace_menu {
             self.workspace_options(cx)
         } else {

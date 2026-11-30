@@ -1,10 +1,10 @@
-//! Ordinary-shell creation using the Python-compatible library lock and environment.
+//! Ordinary-shell creation using the library's shell lock and environment.
 //! Call on a worker, and only for explicitly eligible ordinary leaves.
 
 use std::{
     collections::{BTreeMap, HashSet},
     ffi::{OsStr, OsString},
-    fs::{OpenOptions, TryLockError},
+    fs::{File, OpenOptions, TryLockError},
     io,
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
@@ -48,13 +48,23 @@ pub struct Environment {
     cwd: PathBuf,
     home: PathBuf,
     shell: PathBuf,
+    prepare: Option<fn(&mut Command)>,
 }
 
 impl Environment {
     /// Capture the creating window's context without changing the process environment.
-    /// This follows the reference SHELL and working-directory policy, not PATH discovery.
+    /// SHELL and the working directory fall back as below; PATH is not searched.
     pub fn capture() -> io::Result<Self> {
-        let variables: BTreeMap<_, _> = std::env::vars_os()
+        Self::from_variables(std::env::vars_os(), std::env::current_dir()?)
+    }
+
+    /// As [`Self::capture`], from these variables and working directory.
+    fn from_variables(
+        all: impl IntoIterator<Item = (OsString, OsString)>,
+        current: PathBuf,
+    ) -> io::Result<Self> {
+        let variables: BTreeMap<_, _> = all
+            .into_iter()
             .filter(|(name, _)| {
                 COMMAND_ENV
                     .iter()
@@ -70,23 +80,31 @@ impl Environment {
                 .map(|user| user.home_dir().to_owned())
                 .ok_or_else(|| io::Error::other("Home directory unavailable"))?,
         };
-        let shell = variables
-            .get(OsStr::new("SHELL"))
-            .map(PathBuf::from)
-            .filter(|shell| shell.is_file())
-            .unwrap_or_else(|| "/bin/sh".into());
+        let shell = login_shell(&variables);
         Ok(Self {
             variables,
             // An app opened from the Dock or Finder runs in "/"; use home instead.
-            cwd: Some(std::env::current_dir()?)
+            cwd: Some(current)
                 .filter(|cwd| cwd.as_os_str() != "/")
                 .unwrap_or_else(|| home.clone()),
             home,
             shell,
+            prepare: None,
         })
     }
 
-    fn shell_command(&self) -> OsString {
+    /// Apply `prepare` to every tmux command before it starts. A command may
+    /// start the server, whose shells inherit the state it was started with,
+    /// such as the signal mask of the thread that started it.
+    pub fn prepared(mut self, prepare: fn(&mut Command)) -> Self {
+        self.prepare = Some(prepare);
+        self
+    }
+
+    /// The command a new shell runs. With `guard`, the folder [`install_guard`]
+    /// filled, zsh, bash and fish also define the Backbone guard.
+    fn shell_command(&self, guard: Option<&Path>) -> OsString {
+        let kind = guard.and_then(|guard| Some((guard, guarded(&self.shell)?)));
         let mut words: Vec<OsString> =
             ["env", "-u", "TMUX", "-u", "TMUX_PANE", "-u", "TMUX_TMPDIR"]
                 .map(Into::into)
@@ -102,7 +120,36 @@ impl Environment {
                 words.push(assignment);
             }
         }
-        words.extend([self.shell.as_os_str().to_owned(), "-l".into(), "-i".into()]);
+        let mut start: Vec<OsString> = vec!["-l".into(), "-i".into()];
+        match kind {
+            Some((guard, Guarded::Zsh)) => {
+                let mut assignment = OsString::from("ZDOTDIR=");
+                assignment.push(guard.join("zsh"));
+                words.push(assignment);
+            }
+            Some((guard, Guarded::Bash)) => {
+                // A login shell reads no rcfile; this one reads the login files.
+                start = vec![
+                    "--rcfile".into(),
+                    guard.join("bash/start.bash").into(),
+                    "-i".into(),
+                ];
+            }
+            Some((guard, Guarded::Fish)) => {
+                let mut source = b"source '".to_vec();
+                for &byte in guard.join("fish/guard.fish").as_os_str().as_bytes() {
+                    if matches!(byte, b'\\' | b'\'') {
+                        source.push(b'\\');
+                    }
+                    source.push(byte);
+                }
+                source.push(b'\'');
+                start.extend(["-C".into(), OsString::from_vec(source)]);
+            }
+            None => {}
+        }
+        words.push(self.shell.as_os_str().to_owned());
+        words.extend(start);
         let mut command = b"exec".to_vec();
         for word in words {
             if !command.is_empty() {
@@ -153,9 +200,16 @@ impl Environment {
                 command.arg(arg);
             }
         }
+        if let Some(prepare) = self.prepare {
+            prepare(&mut command);
+        }
         crate::discovery::capture(command, Duration::from_secs(5))
     }
 }
+
+/// Lock files a creator found held, so a test can see a creator waiting.
+#[cfg(test)]
+static LOCKS_FOUND_HELD: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 /// One eligible ordinary leaf; attachments and empty choosers are excluded by the caller.
 pub struct Request {
@@ -221,6 +275,11 @@ pub fn ensure(socket: &Path, requests: &[Request], environment: &Environment) ->
         match lock.try_lock() {
             Ok(()) => break,
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                #[cfg(test)]
+                LOCKS_FOUND_HELD
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(PathBuf::from(&lock_path));
                 thread::sleep(Duration::from_millis(10))
             }
             Err(TryLockError::WouldBlock) => {
@@ -232,6 +291,7 @@ pub fn ensure(socket: &Path, requests: &[Request], environment: &Environment) ->
             Err(TryLockError::Error(error)) => return Err(error),
         }
     }
+    let _held = Held(lock);
     let current = Path::new(&lock_path).symlink_metadata()?;
     if !current.is_file() || current.dev() != opened.dev() || current.ino() != opened.ino() {
         return Err(io::Error::other(
@@ -246,6 +306,7 @@ pub fn ensure(socket: &Path, requests: &[Request], environment: &Environment) ->
             "#{session_name}".into(),
         ],
     )?;
+    let mut guard = None;
     let mut existing: HashSet<_> = String::from_utf8_lossy(&listed.stdout)
         .lines()
         .map(str::to_owned)
@@ -266,6 +327,12 @@ pub fn ensure(socket: &Path, requests: &[Request], environment: &Environment) ->
         } else {
             &environment.home
         };
+        if guard.is_none() && guarded(&environment.shell).is_some() {
+            // A shell without the guard is still a working terminal.
+            guard = Some(install_guard(parent).map_err(|error| {
+                tracing::warn!(event = "shell_guard_unavailable", %error, "Shell starts without the Agent Backbone guard");
+            }));
+        }
         // tmux expands formats in -c even though this is a separate argv value.
         // Quote its marker while retaining non-UTF-8 Unix path bytes.
         let mut literal_cwd = Vec::new();
@@ -286,7 +353,7 @@ pub fn ensure(socket: &Path, requests: &[Request], environment: &Environment) ->
                 name.clone().into(),
                 "-c".into(),
                 OsString::from_vec(literal_cwd),
-                environment.shell_command(),
+                environment.shell_command(guard.as_ref().and_then(|g| g.as_deref().ok())),
             ],
         )?;
         require_success(created)?;
@@ -310,8 +377,91 @@ pub fn ensure(socket: &Path, requests: &[Request], environment: &Environment) ->
         }
         existing.insert(name);
     }
-    // File drop releases flock; the append-open lock file remains for other windows.
+    // Dropping `_held` releases the flock; the append-open lock file remains for other windows.
     Ok(())
+}
+
+/// The shell lock, released when this is dropped on every return. Closing
+/// the file alone leaves the lock held while a process another thread is
+/// starting still has a copy of it.
+struct Held(File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// A shell that defines the Backbone guard for `claude`, `codex` and `agy`.
+#[derive(Clone, Copy)]
+enum Guarded {
+    Zsh,
+    Bash,
+    Fish,
+}
+
+fn guarded(shell: &Path) -> Option<Guarded> {
+    match shell.file_name()?.as_bytes() {
+        b"zsh" => Some(Guarded::Zsh),
+        b"bash" => Some(Guarded::Bash),
+        b"fish" => Some(Guarded::Fish),
+        _ => None,
+    }
+}
+
+/// The guard's start-up files, by their path in the folder.
+const GUARD_FILES: &[(&str, &str)] = &[
+    ("guard.sh", include_str!("shells/integration/guard.sh")),
+    (
+        "zsh/.zshenv",
+        include_str!("shells/integration/zsh/.zshenv"),
+    ),
+    (
+        "bash/start.bash",
+        include_str!("shells/integration/bash/start.bash"),
+    ),
+    (
+        "fish/guard.fish",
+        include_str!("shells/integration/fish/guard.fish"),
+    ),
+];
+
+/// Write the guard's start-up files into `parent`, the private socket folder
+/// that every library of this user shares, and return their folder.
+fn install_guard(parent: &Path) -> io::Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let root = parent.join("shell-guard");
+    for (relative, contents) in GUARD_FILES {
+        let path = root.join(relative);
+        let folder = path.parent().expect("guard files are in a folder");
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(folder)?;
+        if std::fs::read(&path).is_ok_and(|current| current == contents.as_bytes()) {
+            continue;
+        }
+        // A shell starting now reads the old file or the new one, never half.
+        // Each writer stages its own copy: another library's lock may be free.
+        static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let partial = folder.join(format!(
+            ".partial-{}-{}",
+            std::process::id(),
+            STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::write(&partial, contents)?;
+        std::fs::rename(&partial, &path)?;
+    }
+    Ok(root)
+}
+
+/// The shell a new ordinary terminal runs: SHELL when it names a file, else `/bin/sh`.
+fn login_shell(variables: &BTreeMap<OsString, OsString>) -> PathBuf {
+    variables
+        .get(OsStr::new("SHELL"))
+        .map(PathBuf::from)
+        .filter(|shell| shell.is_file())
+        .unwrap_or_else(|| "/bin/sh".into())
 }
 
 fn require_success(output: std::process::Output) -> io::Result<()> {

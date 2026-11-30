@@ -8,11 +8,7 @@ use crate::desktop::{
 };
 use gpui::{AnyElement, SharedString, div, px};
 
-pub(super) fn body(
-    view: &Interactions,
-    _window: &mut Window,
-    cx: &mut Context<Interactions>,
-) -> AnyElement {
+pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyElement {
     let Some(item) = view.selected.clone() else {
         return div().into_any_element();
     };
@@ -73,6 +69,7 @@ pub(super) fn body(
         color: c.text,
         line_height: 1.55,
         gap: t.space.s8,
+        compact: false,
     };
     let message = ui::message_frame(markdown::render_in(
         &markdown::authored(retained),
@@ -301,8 +298,7 @@ pub(super) fn body(
             item.status.evidence,
             item.attempt_count
         );
-        column =
-            column.child(selection::text(view, &details, &[], cx).font_family(t.font.mono.clone()));
+        column = column.child(selection::text(view, &details, cx).font_family(t.font.mono.clone()));
         for attempt in &item.attempts.items {
             column = column.child(
                 selection::text(
@@ -311,7 +307,6 @@ pub(super) fn body(
                         "{} · {} · {} · {}",
                         attempt.id, attempt.source, attempt.outcome, attempt.recorded_at
                     ),
-                    &[],
                     cx,
                 )
                 .font_family(t.font.mono.clone()),
@@ -416,6 +411,28 @@ fn header(view: &Interactions, item: &Interaction, cx: &mut Context<Interactions
             })),
         );
     }
+    // The discussion's closed pill sits beside the navigation it would cover.
+    let pill = match &view.conversation {
+        Some(conversation) => conversation.update(cx, |c, cx| c.collapsed(cx)),
+        None if item.conversation.supported => Some(
+            ui::conversation_pill(
+                div()
+                    .id("interaction-discussion-open")
+                    .role(gpui::accesskit::Role::Button)
+                    .aria_label("Discuss this message")
+                    .focusable()
+                    .focus_visible(|el| el.border(px(t.size.focus_ring)).border_color(c.focus))
+                    .on_click(cx.listener(|view, _, window, cx| view.ask(window, cx))),
+                "",
+                "Discuss",
+                0,
+                ui::AgentState::Unknown,
+            )
+            .into_any_element(),
+        ),
+        None => None,
+    };
+    navigation = navigation.children(pill);
     let when = Local::at(epoch(&item.accepted_at))
         .map(|date| format!("{}, {} · {}", date.date(), date.seconds(), date.offset()))
         .unwrap_or_default();

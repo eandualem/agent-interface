@@ -1,7 +1,7 @@
 //! Read authored updates and answers in the same native pane as other views.
 
 use agent_interface_roster::views::{
-    ReportContent, ReportItem, ReportPage, ReportQuery, epoch_seconds,
+    DocumentMetadata, ReportContent, ReportItem, ReportPage, ReportQuery, epoch_seconds,
 };
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 
@@ -9,7 +9,7 @@ use super::{
     Shown, ViewPane,
     additions::{self, Kind},
     clock::Local,
-    line, markdown, seen, since,
+    line, markdown, pins, seen, since,
 };
 use crate::desktop::{
     components as ui,
@@ -21,7 +21,7 @@ pub(super) struct State {
     pub query: ReportQuery,
     pub agent: Option<String>,
     choosing_agent: bool,
-    agents: Vec<String>,
+    pub(super) agents: Vec<String>,
     /// The CLI each configured agent runs in, for the reader's badge.
     runtimes: std::collections::BTreeMap<String, String>,
     pub(super) previous: Vec<ReportQuery>,
@@ -33,6 +33,11 @@ pub(super) struct State {
     /// A correction asked for from the open answer: that answer's number
     /// and the correction's. It lapses once another record is open.
     pub(super) opening: Option<(u64, u64)>,
+    /// Pinned documents not on the Documents list's first page, as last read.
+    pub(super) pinned: Vec<agent_interface_roster::views::DocumentMetadata>,
+    /// The check reading those, by number; a new list read drops it.
+    pub(super) pin_check: Option<u64>,
+    pub(super) pin_checks: u64,
 }
 
 impl State {
@@ -58,29 +63,42 @@ impl State {
         self.choosing_agent = false;
     }
 
-    /// Authored text is immutable; correction metadata can change after opening.
-    pub fn observe(&mut self, page: &ReportPage) {
-        if !page.agents.is_empty() {
+    /// Authored text is immutable; correction metadata can change after
+    /// opening. Whether `page` changed anything the reader shows; each part
+    /// is compared before it is copied, so an identical page copies nothing.
+    pub fn observe(&mut self, page: &ReportPage) -> bool {
+        let mut changed = false;
+        if !page.agents.is_empty() && self.agents != page.agents {
             self.agents = page.agents.clone();
+            changed = true;
         }
-        self.opening = self.pending_correction().map(|to| (self.open_id(), to));
+        let opening = self.pending_correction().map(|to| (self.open_id(), to));
+        changed |= std::mem::replace(&mut self.opening, opening) != opening;
         if let Some(to) = self.pending_correction()
             && let Some(item) = page.items.iter().find(|item| item.id == to)
         {
             self.opening = None;
             self.open = Some(item.clone());
-            return;
+            return true;
         }
         // The open record's registration and the runtimes come from the same
         // read, so a name re-registered meanwhile cannot lend its runtime; a
         // read without the roster clears them rather than keep older ones.
         if self.open.is_none() {
-            self.runtimes = page.runtimes.clone();
-            self.feed = Some(page.clone());
+            if self.runtimes != page.runtimes {
+                self.runtimes = page.runtimes.clone();
+                changed = true;
+            }
+            if self.feed.as_ref() != Some(page) {
+                self.feed = Some(page.clone());
+                changed = true;
+            }
         }
-        let Some(open) = &mut self.open else { return };
+        let Some(open) = &mut self.open else {
+            return changed;
+        };
         let Some(fresh) = page.items.iter().find(|item| item.id == open.id) else {
-            return;
+            return changed;
         };
         if let (
             ReportContent::Response { superseded_by, .. },
@@ -90,8 +108,9 @@ impl State {
             },
         ) = (&mut open.content, &fresh.content)
         {
-            *superseded_by = *updated;
+            changed |= std::mem::replace(superseded_by, *updated) != *updated;
         }
+        changed
     }
 }
 
@@ -261,13 +280,17 @@ fn plural(count: usize, one: &'static str, many: &'static str) -> &'static str {
     if count == 1 { one } else { many }
 }
 
+fn document(item: &ReportItem) -> Option<&DocumentMetadata> {
+    match &item.content {
+        ReportContent::Document(metadata) => Some(metadata),
+        _ => None,
+    }
+}
+
 fn open_record(pane: &mut ViewPane, item: ReportItem, cx: &mut Context<ViewPane>) {
-    seen::mark(
-        &item,
-        pane.connection
-            .as_ref()
-            .map(|connection| connection.identity()),
-    );
+    if let Some(connection) = &pane.connection {
+        seen::mark(&item, connection.identity(), cx);
+    }
     pane.documents.clear();
     pane.reports.open = Some(item);
     pane.refetch(false, cx);
@@ -299,12 +322,19 @@ pub(super) fn step(pane: &mut ViewPane, page: &ReportPage, by: isize, cx: &mut C
 }
 
 /// A reader's frame: the header and toolbar across the top, then the record
-/// with its footer, and its conversation on the right.
+/// with its footer, and its conversation on the right. A closed
+/// conversation is a pill at the toolbar's end, where it covers nothing.
 pub(super) fn reader_frame(
     pane: &ViewPane,
     toolbar: gpui::Div,
     content: impl IntoElement,
+    cx: &mut Context<ViewPane>,
 ) -> AnyElement {
+    let pill = pane
+        .conversation
+        .clone()
+        .and_then(|conversation| conversation.update(cx, |c, cx| c.collapsed(cx)));
+    let toolbar = toolbar.children(pill);
     div()
         .size_full()
         .flex()
@@ -409,6 +439,7 @@ fn reader(
         color: c.text,
         line_height,
         gap: t.space.s8,
+        compact: false,
     };
     let body = look(&t.text.doc_body, 1.55);
     let authored = |text: &str, look: &markdown::Look, cx: &mut Context<ViewPane>| {
@@ -577,7 +608,7 @@ fn reader(
                 .child(column),
         )
         .child(ui::view_footer(&hints, note));
-    reader_frame(pane, reader_toolbar(pane, page, item, cx), content)
+    reader_frame(pane, reader_toolbar(pane, page, item, cx), content, cx)
 }
 
 pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane>) -> AnyElement {
@@ -606,12 +637,10 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
                     ui::record_row(
                         id,
                         index == 0,
-                        !seen::is_seen(
-                            item,
-                            pane.connection
-                                .as_ref()
-                                .map(|connection| connection.identity()),
-                        ),
+                        !pane
+                            .connection
+                            .as_ref()
+                            .is_some_and(|connection| seen::is_seen(item, connection.identity())),
                         mark(item, &pane.agents).unwrap_or_else(|| div()),
                         item.author.clone(),
                         line(summary),
@@ -627,12 +656,10 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
                 } => ui::question_row(
                     id,
                     index == 0,
-                    !seen::is_seen(
-                        item,
-                        pane.connection
-                            .as_ref()
-                            .map(|connection| connection.identity()),
-                    ),
+                    !pane
+                        .connection
+                        .as_ref()
+                        .is_some_and(|connection| seen::is_seen(item, connection.identity())),
                     item.author.clone(),
                     line(question),
                     line(answer),
@@ -663,13 +690,51 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
                 column = column.child(rows(&listed, cx));
             }
         }
-        ReportQuery::Documents(..) => {
+        ReportQuery::Documents(ref before, ref author) => {
+            let origin = pane
+                .connection
+                .as_ref()
+                .map(|connection| connection.identity());
+            let pinned = |metadata: &DocumentMetadata| {
+                origin.is_some_and(|origin| pins::document(origin, &metadata.document_id))
+            };
+            // Pinned documents lead the first page, wherever they are in
+            // date order, and are left out of its date groups. Older pages
+            // show them in place.
+            let unlisted: Vec<ReportItem> = if before.is_none() {
+                pane.reports
+                    .pinned
+                    .iter()
+                    .filter(|metadata| pinned(metadata))
+                    .filter(|metadata| author.as_ref().is_none_or(|a| *a == metadata.author_id))
+                    .filter(|metadata| {
+                        pane.reports
+                            .agent
+                            .as_ref()
+                            .is_none_or(|agent| metadata.agent_name.as_ref() == Some(agent))
+                    })
+                    .filter(|metadata| {
+                        !listed.iter().any(|item| {
+                            document(item).is_some_and(|m| m.document_id == metadata.document_id)
+                        })
+                    })
+                    .map(|metadata| super::documents::item(metadata.clone()))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let (mut top, dated): (Vec<&ReportItem>, Vec<&ReportItem>) = listed
+                .iter()
+                .partition(|item| before.is_none() && document(item).is_some_and(pinned));
+            top.extend(unlisted.iter());
+            top.sort_by_key(|item| std::cmp::Reverse(item.id));
             let now = agent_interface_roster::views::now() as f64;
             let (recent, earlier): (Vec<&ReportItem>, Vec<&ReportItem>) =
-                listed.iter().partition(|item| {
+                dated.iter().partition(|item| {
                     epoch_seconds(&item.created_at).is_some_and(|at| now - at < 7.0 * 86_400.0)
                 });
             for (name, note, items) in [
+                ("Pinned", "kept at the top until you unpin them", top),
                 ("This week", "latest revision of each document", recent),
                 ("Earlier", "", earlier),
             ] {
@@ -694,26 +759,37 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
                     let ReportContent::Document(metadata) = &item.content else {
                         continue;
                     };
-                    let open = (*item).clone();
+                    let open = item.clone();
                     let mut tags = Vec::new();
-                    if !seen::is_seen(
-                        item,
-                        pane.connection
-                            .as_ref()
-                            .map(|connection| connection.identity()),
-                    ) {
-                        let label = if seen::is_update(
-                            item,
-                            pane.connection
-                                .as_ref()
-                                .map(|connection| connection.identity()),
-                        ) {
-                            "updated"
-                        } else {
-                            "new"
-                        };
-                        tags.push(ui::tag(label, ui::Tone::Tag));
+                    if !pane
+                        .connection
+                        .as_ref()
+                        .is_some_and(|connection| seen::is_seen(item, connection.identity()))
+                    {
+                        let label =
+                            if pane.connection.as_ref().is_some_and(|connection| {
+                                seen::is_update(item, connection.identity())
+                            }) {
+                                "updated"
+                            } else {
+                                "new"
+                            };
+                        tags.push(ui::tag(label, ui::Tone::Tag).into_any_element());
                     }
+                    let pin = metadata.clone();
+                    tags.push(
+                        ui::pin_button(
+                            SharedString::from(format!("document-pin-{}", item.id)),
+                            pinned(metadata),
+                        )
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(connection) = &pane.connection {
+                                pins::toggle_document(connection.identity(), &pin, cx);
+                            }
+                        }))
+                        .into_any_element(),
+                    );
                     shelf = shelf.child(
                         ui::shelf_card(
                             SharedString::from(format!("document-{}", item.id)),
@@ -731,7 +807,7 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
                 }
                 column = column.child(shelf);
             }
-            if listed.is_empty() {
+            if listed.is_empty() && unlisted.is_empty() {
                 column = column.child(ui::group_note("No documents on this page."));
             }
         }
@@ -803,37 +879,26 @@ fn controls(pane: &ViewPane, agents: &[String], cx: &mut Context<ViewPane>) -> g
     let (t, c) = (tokens(), colors());
     let mut sections = ui::segments();
     for (index, (name, make)) in SECTIONS.into_iter().enumerate() {
-        if index == 1
-            && (pane.backbone.is_some()
-                || pane
-                    .connection
-                    .as_ref()
-                    .is_some_and(|connection| pane.agents.belongs_to(connection.identity())))
-        {
-            sections = sections.child(
-                ui::segment(
-                    "reports-Current plans",
-                    "Current plans",
-                    pane.shown == Shown::Plans,
+        if index == 1 {
+            sections = sections
+                .child(
+                    ui::segment(
+                        "reports-Current plans",
+                        "Current plans",
+                        pane.shown == Shown::Plans,
+                    )
+                    .on_click(cx.listener(|pane, _, _, cx| pane.show_plans(cx))),
                 )
-                .on_click(cx.listener(|pane, _, _, cx| pane.show_plans(cx))),
-            );
-        }
-        if index == 1
-            && (pane.backbone.is_some()
-                || pane
-                    .connection
-                    .as_ref()
-                    .is_some_and(|connection| pane.agents.belongs_to(connection.identity())))
-        {
-            sections = sections.child(
-                ui::segment(
-                    "reports-Interactions",
-                    "Interactions",
-                    pane.shown == Shown::Interactions,
-                )
-                .on_click(cx.listener(|pane, _, window, cx| pane.show_interactions(window, cx))),
-            );
+                .child(
+                    ui::segment(
+                        "reports-Interactions",
+                        "Interactions",
+                        pane.shown == Shown::Interactions,
+                    )
+                    .on_click(
+                        cx.listener(|pane, _, window, cx| pane.show_interactions(window, cx)),
+                    ),
+                );
         }
         let query = make();
         sections = sections.child(
@@ -847,17 +912,10 @@ fn controls(pane: &ViewPane, agents: &[String], cx: &mut Context<ViewPane>) -> g
             .on_click(cx.listener(move |pane, _, _, cx| pane.show_records(make(), cx))),
         );
     }
-    if pane.backbone.is_some()
-        || pane
-            .connection
-            .as_ref()
-            .is_some_and(|connection| pane.agents.belongs_to(connection.identity()))
-    {
-        sections = sections.child(
-            ui::segment("reports-Sheets", "Sheets", pane.shown == Shown::Sheets)
-                .on_click(cx.listener(|pane, _, window, cx| pane.show_sheets(window, cx))),
-        );
-    }
+    sections = sections.child(
+        ui::segment("reports-Sheets", "Sheets", pane.shown == Shown::Sheets)
+            .on_click(cx.listener(|pane, _, window, cx| pane.show_sheets(window, cx))),
+    );
     let agent = pane.reports.agent.as_deref().unwrap_or(
         if matches!(pane.reports.query, ReportQuery::Documents(_, Some(_))) {
             "Selected author"
@@ -977,7 +1035,6 @@ mod tests {
             author: "worker".into(),
             author_id: None,
             registered: true,
-            provider_url: String::new(),
             created_at: String::new(),
             conversation_id: None,
             content: ReportContent::Progress {
@@ -997,6 +1054,8 @@ mod tests {
             matches!(&item.content, ReportContent::Progress { status, .. } if status == "active")
         );
         snapshot.unavailable();
+        snapshot.observed_at =
+            std::time::Instant::now().checked_sub(crate::desktop::agent_status::TOLERANCE);
         agents.update(snapshot);
         assert_eq!(current_state(&item, &agents), ui::AgentState::Unavailable);
         item.registered = false;
@@ -1010,7 +1069,6 @@ mod tests {
             author: "worker".into(),
             author_id: None,
             registered: false,
-            provider_url: String::new(),
             created_at: "2026-10-24T10:00:00Z".into(),
             conversation_id: None,
             content: ReportContent::Response {
@@ -1050,7 +1108,6 @@ mod tests {
             author: "worker".into(),
             author_id: None,
             registered: false,
-            provider_url: String::new(),
             created_at: "2026-10-24T10:00:00Z".into(),
             conversation_id: None,
             content: ReportContent::Response {
@@ -1088,7 +1145,6 @@ mod tests {
             author: "worker".into(),
             author_id: None,
             registered: true,
-            provider_url: String::new(),
             created_at: String::new(),
             conversation_id: None,
             content: ReportContent::Response {
@@ -1117,7 +1173,6 @@ mod tests {
             author: "worker".into(),
             author_id: None,
             registered: true,
-            provider_url: String::new(),
             created_at: String::new(),
             conversation_id: None,
             content: ReportContent::Response {
@@ -1154,7 +1209,7 @@ mod tests {
     #[test]
     fn a_link_names_its_site_and_where_on_it() {
         assert_eq!(
-            place("https://github.com/eandualem/agent-backbone/issues/516"),
+            place("https://github.com/example/project/issues/516"),
             "github.com · issues/516"
         );
         assert_eq!(place("https://www.example.com/"), "example.com");

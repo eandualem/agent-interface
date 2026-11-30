@@ -16,7 +16,7 @@ use crate::desktop::{
 pub(super) enum Text<'a> {
     Loading,
     Failed(&'static str),
-    Ready { text: &'a str, cut: bool },
+    Ready(&'a std::sync::Arc<str>),
 }
 
 /// One open document.
@@ -24,7 +24,7 @@ pub(super) struct Page<'a> {
     /// Where the back button returns to, such as "Skills".
     pub back: String,
     /// The document's name, beside the back button.
-    pub name: Option<String>,
+    pub name: String,
     /// Its place in the list that opened it, and that list's length.
     pub at: Option<usize>,
     pub count: usize,
@@ -41,20 +41,16 @@ pub(super) fn render(
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
     let (t, c) = (tokens(), colors());
-    // Copy exactly what was read, clearly labelling a bounded preview.
+    // Copy exactly what was read.
     let source = match page.text {
-        Text::Ready { text, cut } => Some((text.to_owned(), cut)),
+        Text::Ready(text) => Some(text.clone()),
         _ => None,
     };
-    let copy = source.map(|(source, cut)| {
+    let copy = source.map(|source| {
         ui::button(
             "reader-copy",
-            if pane.copied && cut {
-                "Preview copied"
-            } else if pane.copied {
+            if pane.copied {
                 "Copied"
-            } else if cut {
-                "Copy Markdown preview"
             } else {
                 "Copy Markdown"
             },
@@ -66,7 +62,7 @@ pub(super) fn render(
             c.muted,
         ))
         .on_click(cx.listener(move |pane, _, _, cx| {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(source.clone()));
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(source.to_string()));
             pane.copied = true;
             cx.notify();
             cx.spawn(async |pane, cx| {
@@ -75,7 +71,9 @@ pub(super) fn render(
                     .await;
                 let _ = pane.update(cx, |pane, cx| {
                     pane.copied = false;
-                    cx.notify();
+                    if pane.visible.get() {
+                        cx.notify();
+                    }
                 });
             })
             .detach();
@@ -98,10 +96,7 @@ pub(super) fn render(
                 pane.close(cx);
             })),
         )
-        .children(
-            page.name
-                .map(|name| mono(name).min_w_0().text_color(c.text)),
-        )
+        .child(mono(page.name).min_w_0().text_color(c.text))
         .child(div().flex_1())
         .child(step("reader-previous", "chevron-up", -1, cx))
         .child(
@@ -113,7 +108,12 @@ pub(super) fn render(
             ),
         )
         .child(step("reader-next", "chevron-down", 1, cx))
-        .children(copy);
+        .children(copy)
+        .children(
+            pane.conversation
+                .clone()
+                .and_then(|conversation| conversation.update(cx, |c, cx| c.collapsed(cx))),
+        );
     let content: AnyElement = match page.text {
         Text::Loading => ui::text(div().text_color(c.muted), &t.text.body)
             .child("Reading…")
@@ -121,17 +121,11 @@ pub(super) fn render(
         Text::Failed(error) => ui::text(div().text_color(c.attention_text), &t.text.body)
             .child(error)
             .into_any_element(),
-        Text::Ready { text, cut } => div()
+        Text::Ready(text) => div()
             .flex()
             .flex_col()
             .gap(px(t.space.s12))
             .child(markdown::render(&markdown::document(text), pane, cx))
-            .when(cut, |el| {
-                el.child(
-                    ui::text(div().text_color(c.muted), &t.text.meta)
-                        .child("The rest of this file is longer than this view reads."),
-                )
-            })
             .into_any_element(),
     };
     let body = div()

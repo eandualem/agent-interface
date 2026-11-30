@@ -3,14 +3,17 @@
 # Every colour, size, radius, type style and timing the native chrome uses
 # is defined here and read through `crates/app/src/desktop/design.rs`.
 # Views never write a colour or a pixel value of their own: change the look
-# by editing this file. `docs/DESIGN.md` explains each token and where it is
-# used. A test checks that every token is present and well formed.
+# by editing this file. `docs/THEMES.md` describes the tokens, and each
+# comment here says where its token is used. A test checks that every token
+# is present and well formed.
 #
 # Colours are "#rrggbb" or "#rrggbbaa" (alpha last). Sizes are pixels.
 
 # ---------------------------------------------------------------- colours
 
 [color.dark]
+outgoing_surface = "#1d1f24"
+outgoing_border = "#2a2d34"
 ground = "#0f1012"          # window, behind and between the panes
 panel = "#141518"           # navigation panel, status row, Settings navigation
 surface = "#18191d"         # panes and Settings pages
@@ -23,7 +26,7 @@ edge = "#232529"            # unfocused pane border
 text = "#e7e8eb"            # body and selected text
 text_2 = "#c4c7cd"          # unselected rows, pane titles
 muted = "#8c9099"           # labels, meta, inactive icons
-faint = "#5c6069"           # shapes only (idle ring, minimaps), never text
+faint = "#5c6069"           # quiet shapes, Team's tree guides; disabled items, placeholder text, Interactions gap labels; HTML document colour mapping
 accent = "#e8a85f"          # selection, working, focus
 accent_text = "#e8a85f"     # accent used as text
 on_accent = "#1d1206"       # text on an accent fill
@@ -49,6 +52,8 @@ mark_glow = "#e8a85f8c"     # the glow around the mark's cursor eye (55 %)
 pane_dim = 0.72             # opacity of unfocused panes' content
 
 [color.light]
+outgoing_surface = "#efede8"
+outgoing_border = "#dcd9d2"
 ground = "#deddd9"          # recessed gaps separate the lighter reading surfaces
 panel = "#f3f2ef"
 surface = "#f8f7f4"         # shared off-white for panes, readers and Settings pages
@@ -87,7 +92,7 @@ mark_glow = "#e8a85f8c"
 pane_dim = 0.8
 
 # Terminal defaults per theme: text, background, cursor, selection and the 16 ANSI colours.
-# Dark keeps Ghostty's defaults; light is Tomorrow, darkened to pass 4.5:1.
+# Dark's 16 ANSI colours are Ghostty's defaults; light is Tomorrow, darkened so the default text and the six chromatic colours pass 4.5:1.
 [terminal.dark]
 text = "#ffffff"
 background = "#18191d"
@@ -172,7 +177,7 @@ weight = 500
 size = 14.0
 weight = 600
 
-[text.step_key]             # DONE, NOW, WAITS atop a step in an opened plan
+[text.step_key]             # the status label above each step in an opened plan
 size = 10.5
 weight = 600
 
@@ -214,11 +219,42 @@ slot = 8.0                  # workspace slots, tiles
 pane = 9.0
 popover = 10.0              # popovers, cards
 pill = 11.0                 # filter chips
-bubble = 10.0               # a conversation message; its tail corner uses `key`
+bubble = 16.0               # the person's message; its tail corner uses `icon_button`
+card = 12.0                 # an open conversation
+composer = 14.0             # the message box in a conversation
 
 # ---------------------------------------------------------------- sizes
 
 [size]
+connections_split = 720.0   # under it, the Connections peer list starts minimised
+connections_narrow = 560.0  # under it, cards widen and the peer list folds into the header
+peer_row = 44.0             # a row of the Connections peer list
+peer_strip = 48.0           # the minimised peer list
+peer_list = 248.0           # the open peer list
+peer_header = 48.0          # a Connections thread's header
+message_avatar = 18.0       # the avatar in a peer message's header
+review_strip = 30.0         # "Waiting for your review" atop a card
+connect_popover = 348.0     # the Connect a profile popover
+request_card = 480.0        # the incoming-request card
+access_list = 296.0         # the Access pane's agent list
+access_row = 44.0           # an agent's row in that list
+access_header = 56.0        # the chosen agent atop its detail
+access_label = 132.0        # the label column of an agent's detail rows
+access_filter = 264.0       # the Access toolbar's filter field
+access_mark = 24.0          # an agent's mark on its row
+access_mark_large = 28.0    # the chosen agent's mark atop its detail
+access_menu = 320.0         # the most an Access menu takes before it scrolls
+browser_list = 308.0        # the Access pane's browser list
+browser_heading = 30.0      # a machine's heading in that list
+browser_row = 52.0          # a browser's row in that list
+browser_mark = 28.0         # a browser's mark on its row
+browser_header = 48.0       # the chosen browser atop its detail
+browser_band = 44.0         # its holder's band and its policy rows
+browser_line = 40.0         # an agent's line on a browser's cards
+browser_when = 92.0         # the time column of its recent use
+browser_sheet = 500.0       # the new browser sheet
+browser_name = 112.0        # the least its name field takes
+glance_icon = 12.0          # icons in an agent's glance counts
 titlebar = 44.0             # top of the panel, beside the window controls
 window_controls_x = 16.0    # where macOS draws the window controls
 window_controls_y = 16.0
@@ -295,12 +331,12 @@ shelf_card = 132.0          # the least height of a document card on a shelf
 reader_width = 680.0        # the widest a record reader's column grows
 reader_label = 96.0         # the label column of a report's sections
 reference_row = 34.0        # an authored link in a report
-conversation_rail = 44.0    # a closed conversation, on a reader's right edge
-rail_button = 32.0          # the button atop that rail
+conversation_avatar = 24.0  # the agent's mark atop an open conversation
+conversation_chip = 26.0    # a reference in the message box; a published revision in a thread
 conversation_width = 320.0  # an open conversation beside a reader
-conversation_header = 40.0  # the agent and subject atop it
+conversation_header = 44.0  # the agent atop it
 composer_field = 56.0       # the message field in a conversation
-send_button = 26.0
+send_button = 30.0
 anchor = 18.0               # what a message refers to: a revision or cells
 chooser_height = 84.0       # the most the recipient chooser takes before it scrolls
 plan_step = 24.0            # a step on a plan card's track

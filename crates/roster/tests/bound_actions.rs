@@ -23,6 +23,8 @@ struct Step {
     reply: Option<(u16, Value)>,
     delay: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     replace: bool,
+    /// The `X-Backbone-Request-ID` the request must carry.
+    request_id: Option<&'static str>,
 }
 
 impl Step {
@@ -34,6 +36,7 @@ impl Step {
             reply: Some((200, reply)),
             delay: None,
             replace: false,
+            request_id: None,
         }
     }
     fn post(path: &'static str, request: Value, reply: Value) -> Self {
@@ -45,28 +48,43 @@ impl Step {
 }
 
 fn provider(label: &str, steps: Vec<Step>) -> (tempfile::TempDir, Connection, JoinHandle<()>) {
+    let (directory, connection, server, _probe) = provider_with_probe(label, steps);
+    (directory, connection, server)
+}
+
+/// Also returns a handle on the provider's socket, to check after the steps
+/// that nothing else connected.
+fn provider_with_probe(
+    label: &str,
+    steps: Vec<Step>,
+) -> (tempfile::TempDir, Connection, JoinHandle<()>, UnixListener) {
     let directory = tempfile::tempdir().unwrap();
     fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let path = directory.path().join("api.sock");
     let mut listener = UnixListener::bind(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    let credential = directory.path().join("profile.env");
-    fs::write(&credential, format!("BACKBONE_API_KEY=fixture-{label}\n")).unwrap();
-    fs::set_permissions(&credential, fs::Permissions::from_mode(0o600)).unwrap();
-    let identity = json!({"schema_version":1,"profile_id":format!("profile-{label}"),
-        "installation_id":format!("installation-{label}"),"lifecycle_id":format!("lifecycle-{label}"),
-        "baseline_version":"fixture","tmux":{"socket_path":directory.path().join("tmux.sock")}});
-    let profile = Profile::parse(&serde_json::to_vec(&json!({"schema_version":1,
-        "profile_id":identity["profile_id"],"display_name":label,"kind":"isolated","state":"ready",
-        "binding":{"installation_id":identity["installation_id"],"lifecycle_id":identity["lifecycle_id"],
-            "endpoint":{"kind":"unix","path":path},
-            "credential_reference":{"kind":"dotenv","path":credential,"key":"BACKBONE_API_KEY"},
-            "tmux":identity["tmux"]}})).unwrap()).unwrap();
+    let probe = listener.try_clone().unwrap();
+    let identity = json!({"protocol_version":2,"profile_id":format!("profile-{label}"),
+        "instance_id":format!("instance-{label}"),"machine":{"id":format!("machine-{label}")}});
+    let profile = Profile::parse(
+        &serde_json::to_vec(&json!({"state":"serving",
+        "protocol_version":2,"profile_id":identity["profile_id"],"display_name":label,
+        "instance_id":identity["instance_id"],"machine":identity["machine"],"socket":path,
+        "tmux_socket":directory.path().join("tmux.sock"),
+        "credential_reference":{"type":"socket"}}))
+        .unwrap(),
+    )
+    .unwrap();
     let label = label.to_owned();
     let server = thread::spawn(move || {
-        let mut steps = std::iter::once(Step::get("/api/profile", identity))
-            .chain(steps)
-            .peekable();
+        let version = agent_interface_roster::profiles::MINIMUM_BACKBONE.to_string();
+        let mut steps = [
+            Step::get("/health", json!({"version": version})),
+            Step::get("/api/profile", identity),
+        ]
+        .into_iter()
+        .chain(steps)
+        .peekable();
         while let Some(step) = steps.next() {
             listener.set_nonblocking(true).unwrap();
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -112,17 +130,15 @@ fn provider(label: &str, steps: Vec<Step>) -> (tempfile::TempDir, Connection, Jo
                     "{headers}"
                 );
             }
-            for (header, value) in [
-                ("authorization", format!("bearer fixture-{label}")),
-                ("x-backbone-profile-id", format!("profile-{label}")),
-                (
-                    "x-backbone-installation-id",
-                    format!("installation-{label}"),
-                ),
-                ("x-backbone-lifecycle-id", format!("lifecycle-{label}")),
-            ] {
+            // `/health` names no profile.
+            assert_eq!(
+                headers.contains(&format!("x-backbone-profile-id: profile-{label}\r\n")),
+                step.path != "/health",
+                "{headers}"
+            );
+            if let Some(id) = step.request_id {
                 assert!(
-                    headers.contains(&format!("{header}: {value}\r\n")),
+                    headers.contains(&format!("\r\nx-backbone-request-id: {id}\r\n")),
                     "{headers}"
                 );
             }
@@ -157,7 +173,7 @@ fn provider(label: &str, steps: Vec<Step>) -> (tempfile::TempDir, Connection, Jo
         }
     });
     let connection = profile.connect().unwrap();
-    (directory, connection, server)
+    (directory, connection, server, probe)
 }
 
 fn entry(label: &str) -> Value {
@@ -174,12 +190,18 @@ fn accepted(label: &str) -> Value {
 #[test]
 fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_binding() {
     let message = Message {
-        request_id: "same-request".into(),
+        request_id: "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71".into(),
         text: "Draft".into(),
         recipient: Some("worker-id".into()),
         anchor: None,
     };
     let body = serde_json::to_value(&message).unwrap();
+    // The request ID travels in its header, never in the body.
+    assert_eq!(body.get("request_id"), None);
+    let sent = |reply: Value| Step {
+        request_id: Some("019a8f3e7c2b7d4e9a1f2b3c4d5e6f71"),
+        ..Step::post("/api/conversations/report/7/messages", body.clone(), reply)
+    };
     let (arrived, reading) = mpsc::channel();
     let (release, delayed) = mpsc::channel();
     let (_dir_a, a, server_a) = provider(
@@ -189,27 +211,29 @@ fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_b
             Step {
                 reply: None,
                 delay: Some((arrived, delayed)),
-                ..Step::post(
-                    "/api/conversations/report/7/messages",
-                    body.clone(),
-                    json!({}),
-                )
+                ..sent(json!({}))
             },
-            Step::post(
-                "/api/conversations/report/7/messages",
-                body.clone(),
-                accepted("a"),
-            ),
+            sent(accepted("a")),
             Step::post(
                 "/api/conversations/report/7/read",
                 json!({"read_through":7}),
                 json!({"read_through":7,"total":1,"unread":0}),
             ),
-            Step::post(
-                "/api/conversations/report/7/messages/7/redeliver",
-                json!({"request_id":"retry-delivery"}),
-                json!({"result":"already_pending"}),
-            ),
+            Step {
+                request_id: Some("019a8f3e7c2b7d4e9a1f2b3c4d5e6f72"),
+                ..Step::post(
+                    "/api/conversations/report/7/messages/7/redeliver",
+                    json!({}),
+                    json!({"result":"already_pending"}),
+                )
+            },
+            Step {
+                reply: Some((
+                    409,
+                    json!({"detail":{"code":"request_conflict","message":"Used for another request."}}),
+                )),
+                ..sent(json!({}))
+            },
             Step::get(
                 "/api/conversations/report/7?limit=50&before=older",
                 page("a"),
@@ -217,11 +241,7 @@ fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_b
             Step {
                 reply: Some((409, json!({"detail":{"code":"binding_mismatch"}}))),
                 replace: true,
-                ..Step::post(
-                    "/api/conversations/report/7/messages",
-                    body.clone(),
-                    json!({}),
-                )
+                ..sent(json!({}))
             },
         ],
     );
@@ -229,7 +249,7 @@ fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_b
         "b",
         vec![
             Step::get("/api/conversations/report/7?limit=50", page("b")),
-            Step::post("/api/conversations/report/7/messages", body, accepted("b")),
+            sent(accepted("b")),
             Step::get(
                 "/api/conversations/report/7?limit=50&before=older",
                 page("b"),
@@ -248,7 +268,6 @@ fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_b
     let draft = message.clone();
     let sender = thread::spawn(move || pending.send(&draft));
     reading.recv_timeout(Duration::from_secs(5)).unwrap();
-    fs::write(a.credential_reference(), "BACKBONE_API_KEY=rotated\n").unwrap();
     let second = client_b.show(&Page::Newest).unwrap();
     assert!(format!("{:?}", second.entries).contains("sentinel-b"));
     assert!(matches!(
@@ -263,9 +282,10 @@ fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_b
     ));
     assert_eq!(client_a.read(7).unwrap().read_through, 7);
     assert_eq!(
-        client_a.redeliver(7, "retry-delivery"),
+        client_a.redeliver(7, "019a8f3e7c2b7d4e9a1f2b3c4d5e6f72"),
         conversations::Outcome::AlreadyPending
     );
+    assert_eq!(client_a.send(&message), conversations::Outcome::Conflict);
     assert!(
         format!(
             "{:?}",
@@ -295,13 +315,61 @@ fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_b
     server_b.join().unwrap();
 }
 
+#[test]
+fn feedback_reads_an_author_record_up_to_the_limit_and_refuses_one_past_it() {
+    // The author lookup's limit for an answer.
+    let limit = 4 * 1024 * 1024;
+    // A valid author record padded to exactly `size` bytes.
+    let author = |size: usize| {
+        let record = |padding: String| json!({"id":7,"author_id":"b".repeat(32),"agent_name":"current-worker","padding":padding});
+        let padded = record("a".repeat(size - record(String::new()).to_string().len()));
+        assert_eq!(padded.to_string().len(), size);
+        padded
+    };
+    let body = json!({"target_session":"current-worker","from_entity":"agent-interface-app",
+        "message":"Feedback on response #7 (source=/api/responses/7).\n\nFeedback","priority":false});
+    // At the limit the record is read and the feedback is sent.
+    let (_dir_a, a, server_a) = provider(
+        "a",
+        vec![
+            Step::get("/api/responses/7", author(limit)),
+            Step::post(
+                "/api/messages",
+                body,
+                json!({"ok":true,"queued":false,"outcome":"delivered","detail":"sentinel-a"}),
+            ),
+        ],
+    );
+    let client_a = feedback::Client::new(a.clone(), a.identity(), item()).unwrap();
+    assert_eq!(
+        client_a.send("Feedback"),
+        feedback::Outcome::Accepted("sentinel-a".into())
+    );
+    server_a.join().unwrap();
+    // One byte over, it is refused, and no request follows the author read.
+    let (_dir_b, b, server_b, probe) =
+        provider_with_probe("b", vec![Step::get("/api/responses/7", author(limit + 1))]);
+    let client_b = feedback::Client::new(b.clone(), b.identity(), item()).unwrap();
+    assert_eq!(
+        client_b.send("Feedback"),
+        feedback::Outcome::Refused(
+            "Could not verify the author. Your feedback has not been sent.".into()
+        )
+    );
+    server_b.join().unwrap();
+    probe.set_nonblocking(true).unwrap();
+    assert_eq!(
+        probe.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
 fn item() -> ReportItem {
     ReportItem {
         id: 7,
         author: "worker".into(),
         author_id: Some("b".repeat(32)),
         registered: true,
-        provider_url: String::new(),
         created_at: "2026-11-02T10:00:00Z".into(),
         conversation_id: Some("7".into()),
         content: ReportContent::Response {
@@ -315,8 +383,10 @@ fn item() -> ReportItem {
 
 #[test]
 fn feedback_pins_author_verification_and_submission_and_preserves_unknown_delivery() {
-    let author = json!({"id":7,"author_id":"b".repeat(32),"agent_name":"worker"});
-    let body = json!({"target_session":"worker","from_entity":"agent-interface-app",
+    // The record shows "worker"; the author is registered as "current-worker"
+    // now, and feedback goes to the current name.
+    let author = json!({"id":7,"author_id":"b".repeat(32),"agent_name":"current-worker"});
+    let body = json!({"target_session":"current-worker","from_entity":"agent-interface-app",
         "message":"Feedback on response #7 (source=/api/responses/7).\n\nFeedback","priority":false});
     let (_dir_a, a, server_a) = provider(
         "a",
@@ -355,7 +425,6 @@ fn feedback_pins_author_verification_and_submission_and_preserves_unknown_delive
     ));
     let client_a = feedback::Client::new(a.clone(), a.identity(), item()).unwrap();
     let client_b = feedback::Client::new(b.clone(), b.identity(), item()).unwrap();
-    fs::write(a.credential_reference(), "BACKBONE_API_KEY=rotated\n").unwrap();
     assert!(matches!(
         client_a.send("Feedback"),
         feedback::Outcome::Unknown(_)
@@ -381,7 +450,7 @@ fn plan_page(label: &str, next: Option<&str>) -> Value {
 }
 
 #[test]
-fn plans_keep_delayed_pages_and_rotated_credentials_on_the_original_binding() {
+fn plans_keep_delayed_pages_on_the_original_binding() {
     use agent_interface_roster::plans;
     let (arrived, reading) = mpsc::channel();
     let (release, delayed) = mpsc::channel();
@@ -429,11 +498,6 @@ fn plans_keep_delayed_pages_and_rotated_credentials_on_the_original_binding() {
     });
     reading.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(b.list_all().unwrap().items[0].agent_name, "b");
-    fs::write(
-        _dir_a.path().join("profile.env"),
-        "BACKBONE_API_KEY=rotated\n",
-    )
-    .unwrap();
     release.send(()).unwrap();
     let pages = worker.join().unwrap().unwrap();
     assert_eq!(pages.items.len(), 2);
@@ -459,7 +523,7 @@ fn interaction_fixture(name: &str) -> Value {
 }
 
 #[test]
-fn interactions_retain_snapshot_credentials_for_delayed_history_and_detail_pages() {
+fn interactions_retain_snapshots_for_delayed_history_and_detail_pages() {
     use agent_interface_roster::interactions;
     let summary_path = "/api/interactions/summary?since=start&until=end";
     let history_path = "/api/interactions?since=start&until=end&agent_id=worker&direction=both&limit=200&snapshot=fixture-not-a-live-cursor";
@@ -514,7 +578,7 @@ fn interactions_retain_snapshot_credentials_for_delayed_history_and_detail_pages
     let worker = thread::spawn(move || a.read("start", "end", Some("worker")));
     reading.recv_timeout(Duration::from_secs(5)).unwrap();
     let b = b.read("start", "end", Some("worker")).unwrap();
-    assert_ne!(b.identity(), Some(&origin));
+    assert_ne!(b.identity(), &origin);
     assert_ne!(
         b.detail("11111111111111111111111111111111")
             .unwrap()
@@ -523,15 +587,9 @@ fn interactions_retain_snapshot_credentials_for_delayed_history_and_detail_pages
             .as_deref(),
         Some("sentinel-a")
     );
-    fs::write(
-        _dir_a.path().join("profile.env"),
-        "BACKBONE_API_KEY=rotated\n",
-    )
-    .unwrap();
     release.send(()).unwrap();
     let a = worker.join().unwrap().unwrap();
-    assert_eq!(a.identity(), Some(&origin));
-    assert!(a.provider.is_empty());
+    assert_eq!(a.identity(), &origin);
     assert_eq!(
         a.history.as_ref().unwrap().items[0].body.text.as_deref(),
         Some("sentinel-a")
@@ -577,11 +635,32 @@ fn interaction_state_binding_refusal_invalidates_the_whole_snapshot() {
     let client = interactions::Client::new(connection);
     assert_eq!(
         client.read("start", "end", None).unwrap().state_error,
-        Some(interactions::Error::Unsupported)
+        Some(interactions::Error::Unavailable)
     );
     assert_eq!(
         client.read("start", "end", None).unwrap_err(),
         interactions::Error::Connection(Error::BindingRequired)
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn a_detail_read_of_a_record_no_longer_retained_is_missing() {
+    use agent_interface_roster::interactions;
+    let id = "11111111111111111111111111111111";
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![Step {
+            reply: Some((404, json!({}))),
+            ..Step::get(
+                "/api/interactions/11111111111111111111111111111111",
+                json!({}),
+            )
+        }],
+    );
+    assert_eq!(
+        interactions::Client::new(connection).detail(id),
+        Err(interactions::Error::Missing)
     );
     server.join().unwrap();
 }

@@ -16,8 +16,24 @@ import tempfile
 import threading
 import unittest
 
-INSTALL = Path(__file__).resolve().parents[2] / "install.sh"
+ROOT = Path(__file__).resolve().parents[2]
+INSTALL = ROOT / "install.sh"
 APP_ID = "io.github.eandualem.agent-interface"
+BACKBONE_FIXTURE = []
+
+
+def backbone_fixture():
+    """The app's Backbone commands with a test release key, built once."""
+    if not BACKBONE_FIXTURE:
+        build = subprocess.run(
+            ["cargo", "build", "--locked", "-p", "agent-interface-install", "--example", "backbone-fixture",
+             "--message-format=json-render-diagnostics"],
+            cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True)
+        for line in build.stdout.splitlines():
+            message = json.loads(line)
+            if message.get("reason") == "compiler-artifact" and message["target"]["name"] == "backbone-fixture":
+                BACKBONE_FIXTURE.append(message["executable"])
+    return BACKBONE_FIXTURE[0]
 
 
 class InstallTests(unittest.TestCase):
@@ -32,10 +48,8 @@ class InstallTests(unittest.TestCase):
         self.command("uname", 'case "$1" in -s) echo Linux;; -m) echo x86_64;; esac')
         self.command("getconf", "echo glibc 2.39")
         self.env = dict(os.environ, HOME=str(self.home), PATH=str(self.tools) + os.pathsep + os.environ["PATH"])
-        for name in list(self.env):
-            if name.startswith("BACKBONE_"):
-                self.env.pop(name)
         self.env.pop("XDG_DATA_HOME", None)
+        self.env.pop("XDG_CONFIG_HOME", None)
         self.env.pop("WSL_DISTRO_NAME", None)
         # Ordinary fixtures must never inspect or configure the host's sandbox
         # policy. Sandbox cases opt into their own redirected paths below.
@@ -55,17 +69,21 @@ class InstallTests(unittest.TestCase):
         path.write_text("#!/bin/sh\n" + body + "\n")
         path.chmod(0o755)
 
-    def package(self, version="0.0.0", target="x86_64-unknown-linux-gnu", extra=None, legacy_mac=False, legacy=False):
+    def package(self, version="0.0.0", target="x86_64-unknown-linux-gnu", extra=None):
         archive = self.root / "app.tar.gz"
         mac = target.endswith("apple-darwin")
-        name = "tmux-workspaces" if legacy else "agent-interface"
-        bundle = "tmux-workspaces.app" if legacy_mac else "Agent Interface.app"
-        root = bundle + "/Contents" if mac else name
+        name = "agent-interface"
+        root = "Agent Interface.app/Contents" if mac else name
         resources = root + "/Resources" if mac else root
         executable = root + ("/MacOS" if mac else "/bin") + "/" + name
-        files = {resources + "/INSTALLER": "io.github.eandualem." + name + "\n",
+        files = {resources + "/INSTALLER": APP_ID + "\n",
                  resources + "/TARGET": target + "\n",
-                 executable: f"#!/bin/sh\necho '{name} {version}'\n"}
+                 # Without a fixture, the Backbone commands answer as a
+                 # build with no release key does.
+                 executable: "#!/bin/sh\n[ \"$1\" != backbone-install ] || {\n"
+                             '    [ -z "${TEST_BACKBONE_FIXTURE:-}" ] || exec "$TEST_BACKBONE_FIXTURE" "$@"\n'
+                             "    echo 'Agent Backbone is not published yet.' >&2; exit 3\n}\n"
+                             f"echo '{name} {version}'\n"}
         if not mac:
             files[root + "/agent-interface.png"] = "fixture icon"
         if extra:
@@ -102,7 +120,17 @@ class InstallTests(unittest.TestCase):
 printf '%s\\n' "$*" >> "$TEST_SYSTEM_ACTIONS"
 case "$1" in
     -v) exit 0;;
-    apt-get) exit 0;;
+    apt-get)
+        # With TEST_TICKS, the refresh ends once run_step has printed an update.
+        if [ "$2" = update ] && [ -n "${TEST_TICKS:-}" ]; then
+            i=0
+            until [ -e "$TEST_TICKS.second" ]; do
+                i=$((i + 1)); [ "$i" -le 400 ] || exit 98
+                /bin/sleep 0.05
+            done
+        fi
+        [ "$2" != update ] || exit "${TEST_APT_STATUS:-0}"
+        exit 0;;
     install)
         if [ "${TEST_FAIL_SHORTCUT:-}" = yes ]; then exit 1; fi
         shift; exec /usr/bin/install "$@";;
@@ -192,6 +220,40 @@ exec "$@"
         self.install(self.package("0.0.1"))
         self.assertNotIn("apt-get", (self.root / "system-actions").read_text())
 
+    def heartbeat_ticks(self):
+        # run_step's first five-second tick passes at once. Its second tick
+        # marks that the first update was printed; the package refresh ends
+        # only then, so no wall-clock wait decides the outcome.
+        self.env["TEST_TICKS"] = str(self.root / "tick")
+        self.command("sleep", '''
+if [ "$1" = 5 ] && [ -n "${TEST_TICKS:-}" ]; then
+    if [ ! -e "$TEST_TICKS.first" ]; then : > "$TEST_TICKS.first"; exit 0; fi
+    : > "$TEST_TICKS.second"
+fi
+exec /bin/sleep "$@"''')
+
+    def test_slow_package_step_reports_elapsed_time_and_cleans_up_progress(self):
+        self.wsl()
+        self.heartbeat_ticks()
+        result = self.install(self.package())
+        step = "Refreshing Ubuntu package information"
+        self.assertIn(f"{step}: still running (5s elapsed)", result.stderr)
+        self.assertIn(f"{step}: done.", result.stderr)
+        # install() has a bounded timeout: an orphan heartbeat would otherwise
+        # retain its capture pipe indefinitely. It must emit no later updates.
+        self.assertNotIn(f"{step}: still running", result.stderr.split(f"{step}: done.", 1)[1])
+
+    def test_failed_package_step_reports_failure_and_cleans_up_progress(self):
+        self.wsl()
+        self.heartbeat_ticks()
+        self.env["TEST_APT_STATUS"] = "1"
+        result = self.install(self.package(), success=False)
+        step = "Refreshing Ubuntu package information"
+        self.assertIn(f"{step}: still running (5s elapsed)", result.stderr)
+        self.assertIn(f"{step}: failed.", result.stderr)
+        self.assertIn("Could not refresh Ubuntu package information.", result.stderr)
+        self.assertNotIn(f"{step}: still running", result.stderr.split(f"{step}: failed.", 1)[1])
+
     def test_wsl_shortcut_failure_rolls_back_app(self):
         self.install(self.package("0.0.0"))
         before = self.launcher.read_bytes()
@@ -210,9 +272,9 @@ exec "$@"
         self.assertEqual(shortcut.read_text(), "[Desktop Entry]\nName=Another installation\n")
         self.assertFalse((self.root / "system-actions").exists())
 
-    def mock_download(self, archive, prefix="tmux-workspaces", missing_status="404"):
+    def mock_download(self, archive, prefix="agent-interface"):
         self.env.update(TEST_ARCHIVE=str(archive), TEST_PREFIX=prefix,
-                        TEST_DOWNLOADS=str(self.root / "downloads"), TEST_MISSING_STATUS=missing_status)
+                        TEST_DOWNLOADS=str(self.root / "downloads"))
         self.command("curl", '''
 printf '%s\\n' "$*" >> "$TEST_DOWNLOADS.args"
 url= output= write_status=false
@@ -230,52 +292,36 @@ printf '%s\\n' "$name" >> "$TEST_DOWNLOADS"
 case "$name" in
     "$TEST_PREFIX"-*.tar.gz) cp "$TEST_ARCHIVE" "$output";;
     "$TEST_PREFIX"-*.tar.gz.sha256) cp "$TEST_ARCHIVE.sha256" "$output";;
-    *) if [ "$write_status" = true ]; then printf '%s' "$TEST_MISSING_STATUS"; fi; exit 22;;
+    *) exit 22;;
 esac
 if [ "$write_status" = true ]; then printf 200; fi
 ''')
 
-    def test_download_legacy_linux_then_update_to_renamed_release(self):
-        archive = self.package("0.1.0", legacy=True)
-        self.mock_download(archive)
-        self.install(None)
-        self.assertEqual(subprocess.check_output([self.link, "--version"], text=True).strip(), "tmux-workspaces 0.1.0")
-        self.assertIn(f"Icon={self.destination}/agent-interface.png\n", self.launcher.read_text())
-        self.assertTrue((self.destination / "agent-interface.png").is_file())
-        self.assertIn("StartupWMClass=io.github.eandualem.tmux-workspaces\n", self.launcher.read_text())
-        self.assertEqual((self.root / "downloads").read_text().splitlines(), [
-            "agent-interface-x86_64-unknown-linux-gnu.tar.gz.sha256",
-            "tmux-workspaces-x86_64-unknown-linux-gnu.tar.gz.sha256",
-            "tmux-workspaces-x86_64-unknown-linux-gnu.tar.gz"])
-        requests = (self.root / "downloads.args").read_text().splitlines()
-        self.assertIn("--progress-bar", requests[3])
-        archive = self.package("0.1.1")
-        self.mock_download(archive, prefix="agent-interface")
+    def test_download_installs_the_latest_release(self):
+        self.mock_download(self.package("0.1.1"))
         self.install(None)
         self.assertEqual(subprocess.check_output([self.link, "--version"], text=True).strip(), "agent-interface 0.1.1")
+        self.assertIn(f"Icon={self.destination}/agent-interface.png\n", self.launcher.read_text())
+        self.assertTrue((self.destination / "agent-interface.png").is_file())
         self.assertIn("StartupWMClass=io.github.eandualem.agent-interface\n", self.launcher.read_text())
+        self.assertEqual((self.root / "downloads").read_text().splitlines(), [
+            "agent-interface-x86_64-unknown-linux-gnu.tar.gz.sha256",
+            "agent-interface-x86_64-unknown-linux-gnu.tar.gz"])
+        requests = (self.root / "downloads.args").read_text().splitlines()
+        self.assertIn("--progress-bar", requests[2])
 
-    def test_download_legacy_mac_then_update_to_renamed_release(self):
-        self.command("uname", 'case "$1" in -s) echo Darwin;; -m) echo arm64;; esac')
-        self.command("codesign", "exit 0")
-        archive = self.package("0.1.0", target="aarch64-apple-darwin", legacy=True)
-        self.mock_download(archive)
-        self.install(None)
-        destination = self.home / "Applications/Agent Interface.app/Contents/MacOS"
-        self.assertEqual(subprocess.check_output([destination / "tmux-workspaces", "--version"], text=True).strip(), "tmux-workspaces 0.1.0")
-        self.install(self.package("0.1.1", target="aarch64-apple-darwin"))
-        self.assertEqual(subprocess.check_output([destination / "agent-interface", "--version"], text=True).strip(), "agent-interface 0.1.1")
-
-    def test_download_failure_does_not_fall_back_or_change_installation(self):
+    def test_checksum_failure_does_not_change_installation(self):
         self.install(self.package("0.1.1"))
-        self.mock_download(self.package("0.1.0", legacy=True), missing_status="500")
+        # The release has no checksum: curl fails the fetch, so the archive is
+        # never downloaded and the installed app stays.
+        self.mock_download(self.package("0.1.0"), prefix="missing")
         self.install(None, success=False)
         self.assertEqual(subprocess.check_output([self.link, "--version"], text=True).strip(), "agent-interface 0.1.1")
         self.assertEqual((self.root / "downloads").read_text().splitlines(), ["agent-interface-x86_64-unknown-linux-gnu.tar.gz.sha256"])
 
-    def test_legacy_download_checksum_failure_preserves_installation(self):
+    def test_download_checksum_mismatch_preserves_installation(self):
         self.install(self.package("0.1.1"))
-        archive = self.package("0.1.0", legacy=True)
+        archive = self.package("0.1.0")
         with archive.open("ab") as stream:
             stream.write(b"corrupt")
         self.mock_download(archive)
@@ -300,7 +346,6 @@ if url.endswith('/releases/latest'):
 assert '/releases/download/vfixture/' in url
 if url.endswith('.sha256'):
     output.write_bytes(Path(str(archive) + '.sha256').read_bytes())
-    print('200', end='')
     sys.exit(0)
 assert '--continue-at' in args and args[args.index('--continue-at') + 1] == '-'
 assert '--max-time' not in args
@@ -488,16 +533,6 @@ sys.exit(0 if outcome in ('ok', 'corrupt') else int(outcome))
         self.assertEqual(outside.read_text(), 'preserve')
         self.assertFalse((self.root / 'transfers').exists())
 
-    def test_transitional_link_is_restored_after_update_failure(self):
-        self.install(self.package("0.1.0", legacy=True))
-        before = self.launcher.read_bytes()
-        self.command("mv", 'for last do :; done\ncase "$last" in *.desktop)\n'
-                     'case "$*" in *launcher.*) echo partial > "$last"; exit 1;; esac;; esac\n'
-                     'exec /bin/mv "$@"')
-        self.install(self.package("0.1.1"), success=False)
-        self.assertEqual(subprocess.check_output([self.link, "--version"], text=True).strip(), "tmux-workspaces 0.1.0")
-        self.assertEqual(self.launcher.read_bytes(), before)
-
     def test_install_update_and_preserve_data(self):
         library = self.home / ".local/share/agent-interface/layouts.db"
         library.parent.mkdir(parents=True)
@@ -514,45 +549,6 @@ sys.exit(0 if outcome in ('ok', 'corrupt') else int(outcome))
         import shlex
         path = shlex.split(entry)[0].replace("\\$", "$").replace("%%", "%")
         self.assertEqual(Path(path).resolve(), self.link.resolve())
-
-    def legacy_linux_install(self):
-        old = self.home / ".local/lib/tmux-workspaces"
-        binary = old / "bin/tmux-workspaces"
-        binary.parent.mkdir(parents=True)
-        binary.write_text("#!/bin/sh\necho 'tmux-workspaces 0.1.0'\n")
-        binary.chmod(0o755)
-        (old / "INSTALLER").write_text("io.github.eandualem.tmux-workspaces\n")
-        link = self.home / ".local/bin/tmux-workspaces"
-        link.parent.mkdir(parents=True)
-        link.symlink_to(binary)
-        launcher = self.launcher.with_name("io.github.eandualem.tmux-workspaces.desktop")
-        launcher.parent.mkdir(parents=True)
-        launcher.write_text("[Desktop Entry]\nX-TmuxWorkspaces-Installer=1\n")
-        library = self.home / ".local/share/tmux-workspaces/layouts.db"
-        library.parent.mkdir(parents=True)
-        library.write_bytes(b"existing workspace")
-        return old, link, launcher, library
-
-    def test_linux_rename_retires_owned_launchers_and_preserves_library(self):
-        old, link, launcher, library = self.legacy_linux_install()
-        self.install(self.package())
-        for retired in (old, link, launcher):
-            self.assertFalse(retired.exists())
-            self.assertFalse(retired.is_symlink())
-        self.assertEqual(subprocess.check_output([self.link, "--version"], text=True).strip(), "agent-interface 0.0.0")
-        self.assertEqual(library.read_bytes(), b"existing workspace")
-
-    def test_linux_rename_failure_restores_old_install_and_launchers(self):
-        old, link, launcher, library = self.legacy_linux_install()
-        self.command("rm", 'for last do :; done\ncase "$last" in *tmux-workspaces.desktop) exit 1;; esac\nexec /bin/rm "$@"')
-        self.install(self.package(), success=False)
-        self.assertTrue(old.exists())
-        self.assertTrue(launcher.exists())
-        self.assertEqual(subprocess.check_output([link, "--version"], text=True).strip(), "tmux-workspaces 0.1.0")
-        self.assertEqual(library.read_bytes(), b"existing workspace")
-        self.assertFalse(self.destination.exists())
-        self.assertFalse(self.link.is_symlink())
-        self.assertFalse(self.launcher.exists())
 
     def test_reject_corrupt_wrong_target_and_unsafe_archive(self):
         archive = self.package()
@@ -572,34 +568,33 @@ sys.exit(0 if outcome in ('ok', 'corrupt') else int(outcome))
         self.install(self.package(), success=False)
         self.assertEqual((self.destination / "mine").read_text(), "preserve")
 
-    def test_mac_rename_update_and_rollback(self):
+    def test_mac_update_and_rollback(self):
         self.command("uname", 'case "$1" in -s) echo Darwin;; -m) echo arm64;; esac')
         self.command("codesign", "exit 0")
         destination = self.home / "Applications/Agent Interface.app"
-        legacy = self.home / "Applications/tmux-workspaces.app"
-        self.install(self.package(target="aarch64-apple-darwin", legacy_mac=True))
-        destination.rename(legacy)
-        # Failed replacement restores the old bundle under its original name.
-        self.command("mv", 'case "$1" in */"Agent Interface.app") exit 1;; esac\nexec /bin/mv "$@"')
+        binary = destination / "Contents/MacOS/agent-interface"
+        self.install(self.package(target="aarch64-apple-darwin"))
+        # A failed replacement restores the previous bundle.
+        self.command("mv", 'case "$1" in */.agent-interface-stage.*/"Agent Interface.app") exit 1;; esac\n'
+                     'exec /bin/mv "$@"')
         self.install(self.package("0.0.1", target="aarch64-apple-darwin"), success=False)
-        self.assertTrue(legacy.exists())
-        self.assertFalse(destination.exists())
+        self.assertEqual(subprocess.check_output([binary, "--version"], text=True).strip(), "agent-interface 0.0.0")
         (self.tools / "mv").unlink()
         self.install(self.package("0.0.1", target="aarch64-apple-darwin"))
-        self.assertFalse(legacy.exists())
-        binary = destination / "Contents/MacOS/agent-interface"
         self.assertEqual(subprocess.check_output([binary, "--version"], text=True).strip(), "agent-interface 0.0.1")
         self.install(self.package("0.0.2", target="aarch64-apple-darwin"))
         self.assertEqual(subprocess.check_output([binary, "--version"], text=True).strip(), "agent-interface 0.0.2")
 
-    def test_mac_preserves_unmanaged_legacy_app(self):
+    def test_mac_download_installs_the_latest_release(self):
         self.command("uname", 'case "$1" in -s) echo Darwin;; -m) echo arm64;; esac')
-        legacy = self.home / "Applications/tmux-workspaces.app"
-        legacy.mkdir(parents=True)
-        (legacy / "mine").write_text("preserve")
-        self.install(self.package(target="aarch64-apple-darwin"), success=False)
-        self.assertEqual((legacy / "mine").read_text(), "preserve")
-        self.assertFalse((self.home / "Applications/Agent Interface.app").exists())
+        self.command("codesign", "exit 0")
+        self.mock_download(self.package("0.1.1", target="aarch64-apple-darwin"))
+        self.install(None)
+        binary = self.home / "Applications/Agent Interface.app/Contents/MacOS/agent-interface"
+        self.assertEqual(subprocess.check_output([binary, "--version"], text=True).strip(), "agent-interface 0.1.1")
+        self.assertEqual((self.root / "downloads").read_text().splitlines(), [
+            "agent-interface-aarch64-apple-darwin.tar.gz.sha256",
+            "agent-interface-aarch64-apple-darwin.tar.gz"])
 
     def test_rollback_after_launcher_failure(self):
         self.install(self.package())
@@ -624,274 +619,280 @@ sys.exit(0 if outcome in ('ok', 'corrupt') else int(outcome))
         self.assertEqual(backups[0].read_bytes(), before)
 
 
-    def backbone_tools(self):
-        self.env.update(FIXTURE_TOOLS=str(self.root / "uv tools"),
-                        FIXTURE_BIN=str(self.home / ".local/bin"),
-                        FIXTURE_LOG=str(self.root / "provider.log"),
-                        FIXTURE_PYTHON=str(self.tools / "provider-python"))
-        self.command("provider-python", '''
-printf '%s\\n' "$*" >> "$FIXTURE_LOG"
-case "$*" in *'--phase before'*) exit "${FIXTURE_PREFLIGHT:-0}";; *'--phase after'*) exit "${FIXTURE_RELEASE:-0}";; *'--phase verify'*) exit "${FIXTURE_VERIFY:-0}";; esac
-case "$*" in *--resume-pending*) exit "${FIXTURE_RESUME:-0}";; esac
-case "$*" in *'importlib.metadata import version'*) exit "${FIXTURE_VERSION_FAIL:-0}";; esac
-case "$*" in *'default_profiles'*) exit "${FIXTURE_UPGRADE_CHECK:-0}";; esac
-case "$*" in *--check-stopped*) exit "${FIXTURE_STILL_RUNNING:-0}";; esac
-case "$*" in *--init-profiles*) exit "${FIXTURE_INIT_FAIL:-0}";; esac
-case ":$PATH:" in *":$FIXTURE_BIN:"*) :;; *) exit 89;; esac
-if [ "${FIXTURE_SETUP_DELAY:-0}" != 0 ]; then sleep "$FIXTURE_SETUP_DELAY"; fi
-exit "${FIXTURE_SETUP_FAIL:-0}"
+    def backbone_releases(self):
+        """Serve the app and fixture Backbone releases, signed with a test key."""
+        self.releases = self.root / "releases"
+        self.releases.mkdir()
+        self.keys = self.root / "keys"
+        self.keys.mkdir()
+        fixture = backbone_fixture()
+        subprocess.run([fixture, "keygen", str(self.keys)], check=True)
+        self.env.update(TEST_BACKBONE_FIXTURE=fixture, BACKBONE_FIXTURE_KEY=(self.keys / "public").read_text(),
+                        TEST_ARCHIVE=str(self.package()), TEST_RELEASES=str(self.releases),
+                        TEST_DOWNLOADS=str(self.root / "downloads"), TEST_SLEEPS=str(self.root / "sleeps"))
+        self.backbone = self.home / ".local/bin/backbone"
+        self.command("sleep", 'printf "%s\\n" "$1" >> "$TEST_SLEEPS"')
+        stub = self.root / "download.py"
+        # Files are served from releases/TAG/NAME. NAME.once, when present,
+        # is served in its place once, and NAME.gone makes it missing once,
+        # as while the latest release changes. TEST_INTERRUPT interrupts the
+        # installer at its first Backbone download.
+        stub.write_text('''import os, shutil, signal, sys
+from pathlib import Path
+args = sys.argv[1:]
+url = next(arg for arg in args if arg.startswith('https://'))
+if url.endswith('/releases/latest'):
+    print('https://github.com/eandualem/agent-interface/releases/tag/vfixture', end='')
+    sys.exit(0)
+output = Path(args[args.index('-o') + 1])
+tag, name = url.split('/releases/download/', 1)[1].split('/')
+archive = os.environ['TEST_ARCHIVE']
+if tag == 'vfixture':
+    shutil.copyfile(archive + '.sha256' if name.endswith('.sha256') else archive, output)
+else:
+    with open(os.environ['TEST_DOWNLOADS'], 'a') as log:
+        log.write(f'{tag}/{name}\\n')
+    if os.environ.get('TEST_INTERRUPT'):
+        os.kill(os.getppid(), signal.SIGINT)
+        sys.exit(22)
+    served = Path(os.environ['TEST_RELEASES'], tag, name)
+    once = served.with_name(name + '.once')
+    gone = served.with_name(name + '.gone')
+    if gone.exists():
+        gone.unlink()
+        print('curl: (22) The requested URL returned error: 404', file=sys.stderr)
+        sys.exit(22)
+    elif once.exists():
+        once.rename(output)
+    elif served.exists():
+        shutil.copyfile(served, output)
+    else:
+        print('curl: (22) The requested URL returned error: 404', file=sys.stderr)
+        sys.exit(22)
+if '--write-out' in args:
+    print('200', end='')
 ''')
-        self.command("uv", '''
-printf '%s\\n' "$*" >> "$FIXTURE_LOG"
-case "$1 $2" in
-    "tool dir")
-        if [ "${3:-}" = --bin ]; then printf '%s\\n' "$FIXTURE_BIN";
-        else printf '%s\\n' "$FIXTURE_TOOLS"; fi;;
-    "tool install")
-        [ "${FIXTURE_INSTALL_FAIL:-0}" = 0 ] || exit 1
-        mkdir -p "$FIXTURE_TOOLS/agent-backbone/bin"
-        cp "$FIXTURE_PYTHON" "$FIXTURE_TOOLS/agent-backbone/bin/python"
-        chmod 755 "$FIXTURE_TOOLS/agent-backbone/bin/python";;
-    "tool update-shell")
-        if [ "${FIXTURE_SHELL_FAIL:-0}" != 0 ]; then
-            echo 'error: PATH is stale but the Bash configuration files are already up-to-date' >&2
-            exit 1
-        fi
-        echo 'Restart your shell to apply changes' >&2;;
-    *) exit 1;;
-esac
-''')
+        self.command("curl", f"exec {shlex.quote(sys.executable)} {shlex.quote(str(stub))} \"$@\"")
 
-    def test_latest_provider_install_and_pending_resume_order(self):
-        self.backbone_tools()
-        archive = self.package("0.2.0", extra={"agent-interface/setup_backbone.py": "fixture helper", "agent-interface/upgrade_backbone.py": "fixture guard"})
-        first = self.install(archive)
-        self.assertIn('Backbone command: "' + self.env["FIXTURE_BIN"] + '/backbone"', first.stdout)
-        self.assertIn("Restart your shell to apply changes", first.stderr)
-        log = Path(self.env["FIXTURE_LOG"])
-        lines = log.read_text().splitlines()
-        self.assertIn("tool install --upgrade --prerelease disallow --python >=3.11,<3.14 agent-backbone>=0.5.1,<2", lines)
-        self.assertTrue(any(line.startswith("-I -B -c") for line in lines))
-        self.env["FIXTURE_RESUME"] = "3"
-        log.write_text("")
-        result = self.install(archive)
-        lines = log.read_text().splitlines()
-        self.assertTrue(any("--resume-pending" in line for line in lines))
-        self.assertFalse(any(line.startswith("tool install") for line in lines))
-        self.assertNotIn(": failed.", result.stderr)
+    def sign(self, path):
+        subprocess.run([backbone_fixture(), "sign", str(self.keys), str(path)], check=True)
 
-    def test_installation_from_before_profiles_is_recorded_as_default_after_the_upgrade(self):
-        self.install(self.package("0.1.1"))
-        self.backbone_tools()
-        tool = Path(self.env["FIXTURE_TOOLS"]) / "agent-backbone/bin/python"
-        tool.parent.mkdir(parents=True)
-        shutil.copy(self.env["FIXTURE_PYTHON"], tool)
-        data = self.home / ".local/share/agent-backbone"
-        data.mkdir(parents=True)
-        (data / "backbone.db").write_bytes(b"fixture database")
-        for manager in ("launchctl", "systemctl"):
-            self.command(manager, 'printf "%s %s\\n" "$(basename "$0")" "$*" >> "$FIXTURE_LOG"\n'
-                         'case "$*" in *bootstrap*|*" start "*) exit "${FIXTURE_START_FAIL:-0}";; esac')
-        plist = self.home / "Library/LaunchAgents/dev.agent-backbone.plist"
-        unit = self.home / ".config/systemd/user/agent-backbone.service"
-        for path in (plist, unit):
-            path.parent.mkdir(parents=True)
-            path.write_text("fixture service")
-        helper = "agent-interface/setup_backbone.py"
-        archive = self.package(extra={helper: "fixture helper --check-stopped --init-profiles", "agent-interface/upgrade_backbone.py": "fixture guard"})
-        log = Path(self.env["FIXTURE_LOG"])
+    def publish_backbone(self, version, targets=("x86_64-unknown-linux-gnu",), digest=None):
+        """Publish Backbone VERSION and point the latest release at it."""
+        release = self.releases / f"backbone-v{version}"
+        release.mkdir()
+        lines = ["backbone-release-manifest 1", f"version {version}"]
+        for target in targets:
+            name = f"backbone-{version}-{target}.tar.gz"
+            # On macOS, Backbone is an app bundle.
+            program = ("Agent Backbone.app/Contents/MacOS/backbone" if target.endswith("-apple-darwin")
+                       else "backbone")
+            with tarfile.open(release / name, "w:gz") as tar:
+                for member, text, mode in ((program, f"#!/bin/sh\necho 'backbone {version}'\n", 0o755),
+                                           ("LICENSE", "MIT\n", 0o644),
+                                           ("THIRD-PARTY-NOTICES", "Notices\n", 0o644)):
+                    info = tarfile.TarInfo(member)
+                    data = text.encode()
+                    info.size, info.mode = len(data), mode
+                    tar.addfile(info, io.BytesIO(data))
+            sha256 = digest or hashlib.sha256((release / name).read_bytes()).hexdigest()
+            lines.append(f"artifact {target} {name} {sha256}")
+        manifest = release / "backbone-release-manifest"
+        manifest.write_text("\n".join(lines) + "\n")
+        self.sign(manifest)
+        latest = self.releases / "backbone-latest"
+        latest.mkdir(exist_ok=True)
+        for name in (manifest.name, manifest.name + ".minisig"):
+            shutil.copyfile(release / name, latest / name)
+        return latest / (manifest.name + ".minisig")
 
-        def steps():
-            lines = log.read_text().splitlines()
-            order = []
-            for line in lines:
-                for name, mark in (("stop", ("bootout", "stop agent-backbone")), ("check", ("--check-stopped",)),
-                                   ("install", ("tool install",)), ("init", ("--init-profiles",)),
-                                   ("start", ("bootstrap", "start agent-backbone"))):
-                    if any(m in line for m in mark):
-                        order.append(name)
-            return order
+    def bad_signature(self):
+        """A signature by the test key of other bytes than the manifest."""
+        other = self.root / "other"
+        other.write_text("another manifest\n")
+        self.sign(other)
+        return Path(str(other) + ".minisig").read_bytes()
 
-        self.env["FIXTURE_UPGRADE_CHECK"] = "2"
-        log.write_text("")
-        result = self.install(archive, success=False)
-        self.assertIn("registry could not be checked", result.stderr)
-        self.assertEqual(steps(), [])
+    def backbone_version(self):
+        return subprocess.check_output([self.backbone], text=True).strip()
 
-        self.env.update(FIXTURE_UPGRADE_CHECK="1", FIXTURE_STILL_RUNNING="1")
-        log.write_text("")
-        result = self.install(archive, success=False)
-        self.assertIn("did not stop, so it was not upgraded", result.stderr)
-        self.assertNotIn("could not be started again", result.stderr)
-        self.assertEqual(steps(), ["stop", "check", "start"])
+    def backbone_downloads(self):
+        path = self.root / "downloads"
+        return path.read_text().splitlines() if path.exists() else []
 
-        self.env.update(FIXTURE_STILL_RUNNING="0", FIXTURE_INSTALL_FAIL="1")
-        log.write_text("")
-        result = self.install(archive, success=False)
-        self.assertIn("Could not install a compatible published Agent Backbone release", result.stderr)
-        self.assertEqual(steps(), ["stop", "check", "install", "start"])
-        self.env["FIXTURE_START_FAIL"] = "1"
-        result = self.install(archive, success=False)
-        self.assertIn("could not be started again and is stopped", result.stderr)
-        self.env["FIXTURE_START_FAIL"] = "0"
+    def assert_app_installed(self, result):
+        self.assertEqual(subprocess.check_output([self.link, "--version"], text=True).strip(), "agent-interface 0.0.0")
+        self.assertIn(f"Installed {self.destination}", result.stdout)
 
-        self.env.update(FIXTURE_INSTALL_FAIL="0", FIXTURE_INIT_FAIL="1")
-        log.write_text("")
-        result = self.install(archive, success=False)
-        self.assertIn("was not started again", result.stderr)
-        self.assertEqual(steps(), ["stop", "check", "install", "init"])
-        self.assertFalse(any("--resume-pending" in line for line in log.read_text().splitlines()))
-        self.assertIn("0.1.1", subprocess.check_output([self.link, "--version"], text=True))
+    LATEST = ["backbone-latest/backbone-release-manifest", "backbone-latest/backbone-release-manifest.minisig"]
 
-        self.env["FIXTURE_INIT_FAIL"] = "0"
-        log.write_text("")
-        result = self.install(archive)
-        self.assertIn("will stop while", result.stdout)
-        self.assertEqual(steps(), ["stop", "check", "install", "init", "start"])
+    def test_backbone_clean_install(self):
+        self.backbone_releases()
+        self.publish_backbone("0.2.0")
+        result = self.install(None)
+        self.assert_app_installed(result)
+        self.assertEqual(self.backbone_version(), "backbone 0.2.0")
+        self.assertEqual(self.backbone.stat().st_mode & 0o777, 0o755)
+        self.assertIn(f"Installed Agent Backbone 0.2.0 in {self.backbone}", result.stdout)
+        self.assertEqual(self.backbone_downloads(), self.LATEST + [
+            "backbone-v0.2.0/backbone-0.2.0-x86_64-unknown-linux-gnu.tar.gz"])
+        self.assertEqual(sorted(path.name for path in self.backbone.parent.iterdir()),
+                         [".agent-interface-backbone", "agent-interface", "backbone"])
+        share = self.home / ".local/share/agent-backbone"
+        self.assertEqual((share / "LICENSE").read_text(), "MIT\n")
+        self.assertEqual((share / "THIRD-PARTY-NOTICES").read_text(), "Notices\n")
 
-        old = self.package(extra={helper: "fixture helper --init-profiles", "agent-interface/upgrade_backbone.py": "fixture guard"})
-        log.write_text("")
-        result = self.install(old, success=False)
-        self.assertIn("this app release cannot upgrade it. Nothing was changed", result.stderr)
-        self.assertEqual(steps(), [])
+    def test_backbone_bad_signature_is_downloaded_again_once(self):
+        self.backbone_releases()
+        signature = self.publish_backbone("0.2.0")
+        signature.with_name(signature.name + ".once").write_bytes(self.bad_signature())
+        result = self.install(None)
+        self.assertEqual(self.backbone_version(), "backbone 0.2.0")
+        self.assertIn("again in 5 seconds", result.stderr)
+        self.assertEqual((self.root / "sleeps").read_text(), "5\n")
+        self.assertEqual(self.backbone_downloads()[:4], self.LATEST * 2)
 
-    def test_recovered_old_provider_keeps_previous_app_until_upgrade(self):
-        self.install(self.package("0.1.1"))
-        self.backbone_tools()
-        archive = self.package(extra={"agent-interface/setup_backbone.py": "fixture helper", "agent-interface/upgrade_backbone.py": "fixture guard"})
-        self.env["FIXTURE_SETUP_FAIL"] = "1"
-        self.install(archive, success=False)
-        self.env.update(FIXTURE_SETUP_FAIL="0", FIXTURE_RESUME="3", FIXTURE_VERSION_FAIL="1")
-        log = Path(self.env["FIXTURE_LOG"])
-        log.write_text("")
-        result = self.install(archive, success=False)
-        self.assertIn("requires Backbone 0.5.1 or newer", result.stderr)
-        self.assertNotIn("tool install", log.read_text())
-        self.assertIn("0.1.1", subprocess.check_output([self.link, "--version"], text=True))
-        self.env.update(FIXTURE_RESUME="0", FIXTURE_VERSION_FAIL="0")
-        self.install(archive)
-        self.assertIn("tool install", log.read_text())
+    def test_backbone_missing_file_is_downloaded_again_once(self):
+        self.backbone_releases()
+        signature = self.publish_backbone("0.2.0")
+        signature.with_name(signature.name + ".gone").write_text("")
+        result = self.install(None)
+        self.assertEqual(self.backbone_version(), "backbone 0.2.0")
+        self.assertIn("again in 5 seconds", result.stderr)
+        self.assertEqual(self.backbone_downloads()[:4], self.LATEST * 2)
 
-    def test_stale_shell_path_does_not_block_app_or_provider_setup(self):
-        self.backbone_tools()
-        self.env["FIXTURE_SHELL_FAIL"] = "1"
-        result = self.install(self.package(extra={"agent-interface/setup_backbone.py": "fixture helper", "agent-interface/upgrade_backbone.py": "fixture guard"}))
-        self.assertTrue(self.link.is_symlink())
-        self.assertIn('Backbone command: "' + self.env["FIXTURE_BIN"] + '/backbone"', result.stdout)
-        self.assertIn("Shell setup notice (app installation will continue)", result.stderr)
-        self.assertIn("Bash configuration files are already up-to-date", result.stderr)
-        self.assertIn("Starting and checking Agent Backbone: done.", result.stderr)
+    def test_backbone_before_its_first_release_keeps_the_app(self):
+        # The built-in release key is trusted, but no Backbone release has
+        # been published yet.
+        self.backbone_releases()
+        del self.env["BACKBONE_FIXTURE_KEY"]
+        result = self.install(None)
+        self.assert_app_installed(result)
+        self.assertEqual((self.root / "sleeps").read_text(), "5\n")
+        self.assertEqual(self.backbone_downloads(), self.LATEST * 2)
+        self.assertIn("Agent Backbone was not installed. Rerun the installer to try again.", result.stderr)
+        self.assertFalse(self.backbone.exists())
 
-    def test_provider_install_path_with_equals_is_executed(self):
-        self.backbone_tools()
-        self.env["FIXTURE_TOOLS"] = str(self.root / "uv=tools")
-        self.install(self.package(extra={"agent-interface/setup_backbone.py": "fixture helper", "agent-interface/upgrade_backbone.py": "fixture guard"}))
-        self.assertTrue(self.link.is_symlink())
+    def test_backbone_interrupt_keeps_the_app(self):
+        self.backbone_releases()
+        self.publish_backbone("0.2.0")
+        self.env["TEST_INTERRUPT"] = "1"
+        self.install(None, success=False)
+        self.assertEqual(subprocess.check_output([self.link, "--version"], text=True).strip(), "agent-interface 0.0.0")
+        self.assertEqual(sorted(path.name for path in self.destination.parent.iterdir()),
+                         [".agent-interface-download", "agent-interface"])
+        self.assertFalse(self.backbone.exists())
 
-    def test_quiet_setup_reports_elapsed_time_and_cleans_up_progress(self):
-        self.backbone_tools()
-        self.env["FIXTURE_SETUP_DELAY"] = "6"
-        result = self.install(self.package(extra={"agent-interface/setup_backbone.py": "fixture helper", "agent-interface/upgrade_backbone.py": "fixture guard"}))
-        self.assertIn("Starting and checking Agent Backbone: still running (5s elapsed)", result.stderr)
-        self.assertIn("Starting and checking Agent Backbone: done.", result.stderr)
-        # install() has a bounded timeout: an orphan heartbeat would otherwise
-        # retain its capture pipe indefinitely. It must emit no later updates.
-        self.assertTrue(result.stderr.rstrip().endswith("Starting and checking Agent Backbone: done."))
+    def test_backbone_second_bad_signature_is_refused(self):
+        self.backbone_releases()
+        self.publish_backbone("0.2.0").write_bytes(self.bad_signature())
+        result = self.install(None)
+        self.assert_app_installed(result)
+        self.assertFalse(self.backbone.exists())
+        self.assertIn("signature does not hold", result.stderr)
+        self.assertIn("Agent Backbone was not installed. Rerun the installer to try again.", result.stderr)
+        self.assertEqual(self.backbone_downloads(), self.LATEST * 2)
 
-    def test_setup_failure_reports_failed_step_and_preserves_old_app(self):
-        self.install(self.package("0.1.1"))
-        self.backbone_tools()
-        self.env.update(FIXTURE_SHELL_FAIL="1", FIXTURE_SETUP_FAIL="1")
-        result = self.install(self.package(extra={"agent-interface/setup_backbone.py": "fixture helper", "agent-interface/upgrade_backbone.py": "fixture guard"}), success=False)
-        self.assertIn("Starting and checking Agent Backbone: failed.", result.stderr)
-        self.assertIn("0.1.1", subprocess.check_output([self.link, "--version"], text=True))
+    def test_backbone_older_release_is_refused(self):
+        self.backbone_releases()
+        self.publish_backbone("0.3.0")
+        self.install(None)
+        self.publish_backbone("0.2.0")
+        result = self.install(None)
+        self.assertIn("older than 0.3.0", result.stderr)
+        self.assertIn("Agent Backbone was not updated. Rerun the installer to try again.", result.stderr)
+        self.assertEqual(self.backbone_version(), "backbone 0.3.0")
 
-    def test_provider_failure_keeps_previous_app(self):
-        self.install(self.package("0.1.1"))
-        self.backbone_tools()
-        archive = self.package("0.2.0", extra={"agent-interface/setup_backbone.py": "fixture helper", "agent-interface/upgrade_backbone.py": "fixture guard"})
-        self.env["FIXTURE_INSTALL_FAIL"] = "1"
-        self.install(archive, success=False)
-        self.assertIn("0.1.1", subprocess.check_output([self.link, "--version"], text=True))
-        self.env["FIXTURE_INSTALL_FAIL"] = "0"
-        self.env["FIXTURE_SETUP_FAIL"] = "1"
-        self.install(archive, success=False)
-        self.assertIn("0.1.1", subprocess.check_output([self.link, "--version"], text=True))
-        self.env["FIXTURE_RESUME"] = "1"
-        Path(self.env["FIXTURE_LOG"]).write_text("")
-        self.install(archive, success=False)
-        self.assertNotIn("tool install", Path(self.env["FIXTURE_LOG"]).read_text())
+    def test_backbone_missing_target_and_wrong_digest_are_refused(self):
+        self.backbone_releases()
+        self.publish_backbone("0.2.0", targets=("aarch64-apple-darwin",))
+        result = self.install(None)
+        self.assertIn("has nothing for x86_64-unknown-linux-gnu", result.stderr)
+        self.assertEqual(self.backbone_downloads(), self.LATEST)
+        self.publish_backbone("0.3.0", digest="0" * 64)
+        result = self.install(None)
+        self.assertIn("digest differs", result.stderr)
+        self.assertIn("Rerun the installer", result.stderr)
+        self.assertFalse(self.backbone.exists())
+        self.assertEqual(sorted(path.name for path in self.backbone.parent.iterdir()), ["agent-interface"])
 
-    def test_unsafe_linux_upgrade_stops_before_resume_or_uv_mutation(self):
-        self.backbone_tools()
-        archive = self.package("0.2.2", extra={"agent-interface/setup_backbone.py": "fixture helper", "agent-interface/upgrade_backbone.py": "fixture guard"})
-        self.install(archive)
-        log = Path(self.env["FIXTURE_LOG"])
-        log.write_text("")
-        self.env["FIXTURE_PREFLIGHT"] = "1"
-        result = self.install(archive, success=False)
-        calls = log.read_text()
-        self.assertIn("--phase before", calls)
-        self.assertNotIn("--resume-pending", calls)
-        self.assertNotIn("tool install", calls)
-        self.assertNotIn("--phase after", calls)
-        self.assertIn("package and service were preserved", result.stderr)
-        self.assertIn("0.2.2", subprocess.check_output([self.link, "--version"], text=True))
+    def test_backbone_earlier_installation_is_left_in_place(self):
+        self.backbone_releases()
+        self.publish_backbone("0.2.0")
+        self.backbone.parent.mkdir(parents=True)
+        self.backbone.write_text("#!/bin/sh\necho earlier\n")
+        self.backbone.chmod(0o755)
+        service = self.home / ".config/systemd/user/agent-backbone.service"
+        for case in ("program", "service"):
+            with self.subTest(case=case):
+                result = self.install(None)
+                self.assert_app_installed(result)
+                self.assertIn("earlier Agent Backbone was found and left in place", result.stderr)
+                self.assertNotIn("Rerun the installer", result.stderr)
+                self.assertEqual(self.backbone_downloads(), [])
+            if case == "program":
+                self.assertEqual(self.backbone_version(), "earlier")
+                # Next, only the earlier service's login service is in the way.
+                self.backbone.unlink()
+                service.parent.mkdir(parents=True)
+                service.write_text("[Unit]\n")
+        self.assertEqual(service.read_text(), "[Unit]\n")
+        self.assertFalse(self.backbone.exists())
 
-    def test_fixed_upgrade_holds_before_uv_and_releases_before_readiness(self):
-        self.backbone_tools()
-        archive = self.package(extra={"agent-interface/setup_backbone.py": "fixture helper", "agent-interface/upgrade_backbone.py": "fixture guard"})
-        self.install(archive)
-        log = Path(self.env["FIXTURE_LOG"])
-        log.write_text("")
-        self.install(archive)
-        calls = log.read_text()
-        self.assertLess(calls.index("--phase before"), calls.index("tool install"))
-        self.assertLess(calls.index("tool install"), calls.index("--phase after"))
-        self.assertLess(calls.index("--phase after"), calls.index("tool update-shell"))
-        log.write_text("")
-        self.env["FIXTURE_INSTALL_FAIL"] = "1"
-        self.install(archive, success=False)
-        self.assertIn("--phase before", log.read_text())
-        self.assertNotIn("--phase after", log.read_text())
+    def test_backbone_rerun_updates(self):
+        self.backbone_releases()
+        self.publish_backbone("0.2.0")
+        self.install(None)
+        self.publish_backbone("0.3.0")
+        result = self.install(None)
+        self.assertIn("Installed Agent Backbone 0.3.0", result.stdout)
+        self.assertEqual(self.backbone_version(), "backbone 0.3.0")
 
-    def test_fixed_first_setup_continues_without_package_mutation(self):
-        self.backbone_tools()
-        archive = self.package(extra={"agent-interface/setup_backbone.py": "fixture helper", "agent-interface/upgrade_backbone.py": "fixture guard"})
-        self.install(archive)
-        self.env["FIXTURE_PREFLIGHT"] = "3"
-        log = Path(self.env["FIXTURE_LOG"])
-        for resumed in ("0", "3"):
-            with self.subTest(resumed=resumed):
-                self.env["FIXTURE_RESUME"] = resumed
-                log.write_text("")
-                result = self.install(archive)
-                calls = log.read_text()
-                self.assertIn("--resume-pending", calls)
-                self.assertNotIn("tool install", calls)
-                self.assertNotIn("--phase after", calls)
-                self.assertNotIn("--phase verify", calls)
-                self.assertNotIn(": failed.", result.stderr)
-                if resumed == "0":
-                    self.assertIn("Starting and checking Agent Backbone: done.", result.stderr)
-                else:
-                    self.assertNotIn("Starting and checking Agent Backbone", result.stderr)
+    def test_backbone_rerun_after_backbone_upgrade(self):
+        self.backbone_releases()
+        self.publish_backbone("0.2.0")
+        self.install(None)
+        # `backbone upgrade` replaces the program in place; it stays this
+        # installer's, at the version it reports.
+        self.backbone.write_text("#!/bin/sh\necho 'backbone 0.4.0'\n")
+        self.publish_backbone("0.3.0")
+        result = self.install(None)
+        self.assertIn("older than 0.4.0", result.stderr)
+        self.assertEqual(self.backbone_version(), "backbone 0.4.0")
+        self.publish_backbone("0.5.0")
+        self.install(None)
+        self.assertEqual(self.backbone_version(), "backbone 0.5.0")
 
-    def test_existing_linux_install_rejects_archive_without_guard(self):
-        self.backbone_tools()
-        self.install(self.package(extra={"agent-interface/setup_backbone.py": "fixture helper"}))
-        log = Path(self.env["FIXTURE_LOG"])
-        log.write_text("")
-        result = self.install(self.package(extra={"agent-interface/setup_backbone.py": "fixture helper"}), success=False)
-        self.assertIn("cannot safely upgrade", result.stderr)
-        self.assertNotIn("tool install", log.read_text())
+    def test_backbone_mac_installs_the_bundle(self):
+        self.command("uname", 'case "$1" in -s) echo Darwin;; -m) echo arm64;; esac')
+        self.command("codesign", "exit 0")
+        self.backbone_releases()
+        self.env["TEST_ARCHIVE"] = str(self.package(target="aarch64-apple-darwin"))
+        targets = ("aarch64-apple-darwin",)
+        self.publish_backbone("0.2.0", targets=targets)
+        bundle = self.home / "Applications/Agent Backbone.app"
+        result = self.install(None)
+        self.assertIn(f"Installed Agent Backbone 0.2.0 in {bundle}", result.stdout)
+        self.assertEqual(os.readlink(self.backbone), str(bundle / "Contents/MacOS/backbone"))
+        self.assertEqual(self.backbone_version(), "backbone 0.2.0")
+        # With only the bundle left in place, a refused release leaves
+        # Backbone not updated.
+        self.backbone.unlink()
+        self.publish_backbone("0.3.0", targets=targets, digest="0" * 64)
+        result = self.install(None)
+        self.assertIn("digest differs", result.stderr)
+        self.assertIn("Agent Backbone was not updated. Rerun the installer to try again.", result.stderr)
 
-    def test_unknown_existing_linux_data_defers_before_provider_install(self):
-        self.backbone_tools()
-        (self.home / ".local/share/agent-backbone").mkdir(parents=True)
-        result = self.install(self.package(extra={"agent-interface/setup_backbone.py": "fixture helper"}), success=False)
-        self.assertIn("could not be verified", result.stderr)
-        self.assertNotIn("tool install", Path(self.env["FIXTURE_LOG"]).read_text())
+    def test_backbone_build_without_a_key(self):
+        self.backbone_releases()
+        self.publish_backbone("0.2.0")
+        self.env["BACKBONE_FIXTURE_KEY"] = ""
+        result = self.install(None)
+        self.assert_app_installed(result)
+        self.assertIn("Agent Backbone is not published yet, so it was not installed.", result.stderr)
+        self.assertNotIn("Rerun the installer", result.stderr)
+        self.assertFalse(self.backbone.exists())
+        self.assertEqual(self.backbone_downloads(), [])
 
 
 if __name__ == "__main__":

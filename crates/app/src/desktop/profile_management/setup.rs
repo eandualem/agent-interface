@@ -7,7 +7,13 @@ use crate::{
         setup_controller::{Controller, Error, Phase, Progress, Snapshot},
     },
 };
-use agent_interface_roster::profiles::setup::{Event, Prepared};
+use agent_interface_roster::profiles::{
+    AddError, Connection, Profile,
+    setup::{
+        Action, Event, Prepared,
+        start::{Start, Started},
+    },
+};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{Context, EventEmitter, FocusHandle, SharedString, Window, div, prelude::*, px};
 use std::{
@@ -48,10 +54,9 @@ impl Command {
                 s.phase != Phase::Prepared
                     && retry(s.first_result.as_ref())
                     && (s.phase != Phase::CancelPending
-                        || s.cancellation_result.as_ref().is_some_and(|e| {
-                            e.status == "action_required"
-                                && e.code.as_deref() == Some("cancellation_unsafe")
-                        }))
+                        || s.cancellation_result
+                            .as_ref()
+                            .is_some_and(crate::profiles::setup_controller::left_open))
             }
             Self::RetryCancel => {
                 s.phase != Phase::Prepared
@@ -64,12 +69,8 @@ impl Command {
 fn status(s: &Snapshot) -> &'static str {
     if s.cancellation_result.as_ref().is_some_and(|e| e.cancelled) {
         "Safely cancelled"
-    } else if s
-        .first_result
-        .as_ref()
-        .is_some_and(|e| e.ready_agent.is_some())
-    {
-        "Agent readiness confirmed"
+    } else if started(s) {
+        "Agent started"
     } else if s.phase == Phase::Prepared {
         "Saved, not submitted"
     } else if s.phase == Phase::CancelPending && s.cancellation_result.is_none() {
@@ -77,69 +78,162 @@ fn status(s: &Snapshot) -> &'static str {
     } else if s.first_result.is_none() && s.cancellation_result.is_none() {
         "Setup outcome not confirmed"
     } else if s.closed() {
-        "Agent not added"
+        // Setup's answers to a request sent again may describe only that
+        // send, so none says the agent wasn't added.
+        "Not known whether it was added"
     } else {
         "Needs attention"
     }
 }
-/// The agent exists but needs the person, so its terminal is the next step.
-fn agent_waiting(s: &Snapshot) -> bool {
-    !s.closed()
-        && s.phase == Phase::Submitted
-        && s.first_result.as_ref().is_some_and(|event| {
-            matches!(
-                event.code.as_deref(),
-                Some("launch_timeout" | "runtime_permission")
-            )
-        })
+/// The agent's CLI runs. Its terminal may still ask for a sign-in, trust or
+/// terms first, so that terminal is the next step.
+fn started(s: &Snapshot) -> bool {
+    s.first_result
+        .as_ref()
+        .is_some_and(|event| event.ready_agent.is_some())
 }
-/// What the latest result means for the person, for each code the provider sends.
-fn outcome(s: &Snapshot) -> Option<String> {
-    let event = if s.phase == Phase::CancelPending {
+/// What the latest result means for the person, with its code: what came
+/// of it, then what to do next.
+fn outcome(s: &Snapshot) -> Option<(String, String)> {
+    let cancel_view = s.phase == Phase::CancelPending;
+    let event = if cancel_view {
         s.cancellation_result.as_ref()
     } else {
         s.first_result.as_ref()
     }?;
+    let code = event.code.clone()?;
+    Some((format!("{} {}", said(event)?, next(s, cancel_view)), code))
+}
+/// What came of a result: the app's own words where it can point to a
+/// remedy, else setup's message; none for the agent started or the
+/// cancellation confirmed.
+fn said(event: &Event) -> Option<String> {
+    let cancel = event.action == Action::CancelFirstAgent;
     Some(match event.code.as_deref()? {
-        "agent_ready" | "request_cancelled" => return None,
-        "agent_conflict" => format!(
-            "An agent or terminal in this profile already uses the name {} or its folder. Go back and choose another.",
-            s.agent_name
-        ),
-        "invalid_request" => "The agent name, folder or model was refused. Go back and change it.".into(),
-        "launch_timeout" => format!(
-            "{} was added but has not reported ready. Open it, or sign in if it asks, then retry.",
-            s.agent_name
-        ),
-        "runtime_permission" => format!(
-            "{} is waiting for you, often for a sign-in or a permission. Open it to continue, then retry.",
-            s.agent_name
-        ),
-        "runtime_missing" => "This CLI is not installed where the profile can use it. Install it, then retry.".into(),
-        "starter_conflict" => "The profile's starter files or this brief need attention. Fix them, then retry.".into(),
-        "launch_failed" => "The CLI exited right after starting, so the agent is not running. Run the CLI in a terminal in the agent's folder to see why, then start the agent again.".into(),
-        "outcome_unknown" => format!(
-            "The result is not known. Check whether {} is in the workspace before adding it again.",
-            s.agent_name
-        ),
-        "cancellation_unsafe" => "Setup may already have made changes, so it could not be cancelled. The request and any agent were kept.".into(),
-        code => format!("The profile answered: {code}."),
+        "agent_ready" if event.ready_agent.is_some() => return None,
+        "request_cancelled" if event.cancelled => return None,
+        "cancellation_unsafe" => "Setup had already begun to change things, so it wasn't cancelled: a cancellation is not a rollback. Look at the agent first.".into(),
+        "agent_conflict" => "The name, its folder or its terminal isn't free, or the folder is missing or could not be made: change the name or folder.".into(),
+        "runtime_missing" => "This tool isn't installed where the profile can use it, or setup doesn't start it: install it or choose another.".into(),
+        "invalid_request" if cancel => "Setup refused the cancellation as it was sent.".into(),
+        // A Backbone from before the choice refuses the field it doesn't know.
+        // This can go once the lowest supported Backbone (#349) includes agent-backbone-rs #747.
+        "invalid_request" if event.message.as_deref().is_some_and(|m| m.contains("unknown field `orchestrator`")) => "This Agent Backbone is too old to make an agent the orchestrator during setup: run backbone upgrade, or turn Orchestrator off under More options and start again.".into(),
+        "invalid_request" => "Setup refused the request as it was sent: change the agent's name, folder, model or instructions.".into(),
+        "service_unavailable" => "The profile's service, or the computer the agent runs on, did not answer. If the service isn't running, start it with backbone up --detach.".into(),
+        _ => event
+            .message
+            .clone()
+            .unwrap_or_else(|| "Setup said nothing more.".into()),
     })
 }
+/// What the person can do next, from the decisions that offer the
+/// buttons and close the request, by what may follow the result.
+fn next(s: &Snapshot, cancel_view: bool) -> &'static str {
+    let event = if cancel_view {
+        s.cancellation_result.as_ref()
+    } else {
+        s.first_result.as_ref()
+    };
+    if cancel_view && Command::RetryCancel.allowed(Some(s)) {
+        "Try again: it sends the same cancellation."
+    } else if cancel_view
+        && Command::Retry.allowed(Some(s))
+        && event.and_then(|e| e.code.as_deref()) == Some("cancellation_unsafe")
+    {
+        "Then send it again to learn what came of it, or forget it."
+    } else if cancel_view && Command::Retry.allowed(Some(s)) {
+        // Refused, or answered for another request: an earlier send of it
+        // may have cancelled it.
+        "The cancellation isn't confirmed: the request may still run, or may have been cancelled. Look at the agent first, then send it again to learn what came of it, or forget it."
+    } else if Command::Retry.allowed(Some(s)) {
+        "Try again: it sends the same request."
+    } else if !s.closed() {
+        "What may follow isn't one this app knows, so it is kept open and not sent again. Look at the workspace, or forget it."
+    } else if event.and_then(|e| e.retry.as_deref()) == Some("new_request") {
+        "Only a new request can follow: change what you need and start again."
+    } else {
+        "Not known what came of it: look at the workspace first."
+    }
+}
+/// What the guide's main button does once a start has stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Then {
+    /// Send the same request again.
+    Replay,
+    /// It is closed: start a new request.
+    Fresh,
+    /// It is open with nothing it may send: neither.
+    Wait,
+}
+impl Then {
+    fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Replay => Some("Try again"),
+            Self::Fresh => Some("Start a new request"),
+            Self::Wait => None,
+        }
+    }
+}
+/// What may follow a guide's stopped start: the same request while it may
+/// be sent again, a new one only once it is closed.
+fn then(snapshot: Option<&Snapshot>) -> Then {
+    match saved_open(snapshot) {
+        Some(true) => Then::Replay,
+        Some(false) => Then::Wait,
+        None => Then::Fresh,
+    }
+}
+/// The main button a stopped start shows, if any, and what pressing it
+/// does. Add agent's is as it always was: Try again, the same start while
+/// what came of it isn't known, else a new one.
+fn main_button(
+    served: Option<&Option<Answer>>,
+    snapshot: Option<&Snapshot>,
+) -> Option<(&'static str, Then)> {
+    match served {
+        Some(Some(Answer::Unknown(_))) => Some(("Try again", Then::Replay)),
+        Some(_) => Some(("Try again", Then::Fresh)),
+        None => {
+            let after = then(snapshot);
+            after.label().map(|label| (label, after))
+        }
+    }
+}
+/// Whether a saved request that is still open can be sent again; `None`
+/// when it is closed, or none was saved.
+fn saved_open(snapshot: Option<&Snapshot>) -> Option<bool> {
+    snapshot
+        .filter(|s| !s.closed())
+        .map(|s| Command::Submit.allowed(Some(s)) || Command::Retry.allowed(Some(s)))
+}
+/// Whether a saved setup record can't be read, so it can only be forgotten.
+fn unreadable(error: Error) -> bool {
+    matches!(
+        error,
+        Error::Invalid | Error::Storage(journal::Error::Invalid | journal::Error::TooLarge)
+    )
+}
+
 fn message(error: Error) -> &'static str {
     match error {
         Error::Missing => "The original saved request is missing. No replacement was created.",
-        Error::Invalid => "This saved setup request could not be validated.",
+        Error::Invalid | Error::Storage(journal::Error::Invalid) => {
+            "This saved setup request could not be read. Forget it to add another agent."
+        }
         Error::WrongPhase | Error::Completed => {
             "The saved request changed. Reload its original state."
         }
         Error::Pending => {
-            "A saved request for this agent name is still open. Open Saved setup requests to finish or forget it, or use another name."
+            "An earlier first-agent request in this profile is still open. Open Saved setup requests to finish, cancel or forget it first."
         }
-        Error::RetryRefused => "The retained provider result does not allow this retry.",
+        Error::RetryRefused => "Setup's last answer does not allow sending this again.",
         Error::Storage(journal::Error::Unsafe) => "Setup storage is not private or safe to use.",
         Error::Storage(journal::Error::Busy | journal::Error::Conflict) => {
             "Another update won. Reload the original request."
+        }
+        Error::Storage(journal::Error::TooLarge) => {
+            "This saved setup request is too large, or setup storage is full. Forget it, or other requests, to continue."
         }
         Error::Storage(_) => "Saved setup state could not be confirmed. Reload before retrying.",
         Error::Client(_) => {
@@ -163,6 +257,115 @@ enum Page {
 }
 /// Go back to the choices: this request can't be tried again as it was.
 pub(super) struct Again;
+/// A first agent for the Rust service to start. Nothing is saved for it:
+/// its request ID makes a repeat after a lost reply get the first result.
+#[derive(Clone)]
+pub(super) struct Request {
+    pub profile: Profile,
+    /// The profile's verified connection, when the caller has one; else it is
+    /// made off the UI thread.
+    pub connection: Option<Connection>,
+    pub start: Start,
+    /// A folder made for the agent, made first: the service starts only in
+    /// one that exists.
+    pub create: Option<PathBuf>,
+    /// 32 lowercase hexadecimal digits, a UUIDv7.
+    pub request_id: String,
+    /// Another machine it starts on, by name. Its terminal is there, so no
+    /// pane opens here once it runs.
+    pub elsewhere: Option<String>,
+}
+struct Served {
+    request: Request,
+    /// What the last attempt came to, once it answered.
+    answer: Option<Answer>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Answer {
+    /// Running, by the name its pane opens.
+    Started(String),
+    /// The service answered that it didn't start, and why: another try is
+    /// a new request.
+    Stopped(String),
+    /// No answer came, or the service doesn't know what came of it: the
+    /// same request is asked again. A later try that couldn't be sent keeps
+    /// it unknown, with why.
+    Unknown(Option<String>),
+}
+/// One attempt of `request`, off the UI thread: connect when needed, make
+/// its folder, then start it under its own request ID. `unresolved`: an
+/// earlier send of it has no known result yet.
+fn attempt(request: &Request, unresolved: bool) -> Answer {
+    // Nothing is sent this time. A first try ends; an earlier send stays
+    // unresolved, for the same request to ask about later.
+    let unsent = |stopped: &str, why: &str| {
+        if unresolved {
+            Answer::Unknown(Some(why.into()))
+        } else {
+            Answer::Stopped(stopped.into())
+        }
+    };
+    let connection = match request
+        .connection
+        .clone()
+        .map_or_else(|| request.profile.connect(), Ok)
+    {
+        Ok(connection) => connection,
+        Err(
+            error @ (agent_interface_roster::profiles::Error::Outdated(_)
+            | agent_interface_roster::profiles::Error::VersionUnknown),
+        ) => {
+            let error = crate::profiles::Error::Profile(error);
+            let text = crate::desktop::profile_picker::message(&error);
+            return unsent(&text, &text);
+        }
+        Err(_) => {
+            return unsent(
+                "The profile could not be reached. Try again.",
+                "The profile could not be reached.",
+            );
+        }
+    };
+    if let Some(folder) = &request.create
+        && std::fs::create_dir_all(folder).is_err()
+    {
+        return unsent(
+            "The agent's folder could not be made. Choose another folder.",
+            "The agent's folder could not be made.",
+        );
+    }
+    answer(connection.start_first_agent(&request.start, &request.request_id))
+}
+/// The heading once a start is over without running: a result that isn't
+/// known is not called a failure.
+fn heading(name: &str, answer: Option<&Answer>) -> String {
+    match answer {
+        Some(Answer::Unknown(_)) => format!("Not known whether {name} started"),
+        _ => format!("{name} didn't start"),
+    }
+}
+/// What a served start came to, for the person.
+fn answer(result: Result<Started, AddError>) -> Answer {
+    use agent_interface_roster::profiles::Error;
+    match result {
+        Ok(started) if started.ok => Answer::Started(started.name),
+        Ok(started) => Answer::Stopped(
+            agent_interface_roster::lifecycle::start_reason(started.reason.as_deref()).unwrap_or_else(
+                || "The CLI exited right after starting, so the agent is not running. Run the CLI in a terminal in the agent's folder to see why, then start it again.".to_owned(),
+            ),
+        ),
+        Err(AddError::Refused(reason)) => Answer::Stopped(reason),
+        Err(AddError::Connection(Error::Refused(status))) => {
+            Answer::Stopped(format!("The profile refused the start ({status})."))
+        }
+        Err(AddError::Connection(
+            Error::BindingRequired | Error::BindingMismatch,
+        )) => Answer::Stopped(
+            "This profile's service changed. Go back and open the profile again.".into(),
+        ),
+        Err(AddError::Connection(_)) => Answer::Unknown(None),
+    }
+}
 enum Update {
     Saved(Box<Snapshot>),
     Progress(Box<Progress>),
@@ -180,6 +383,7 @@ pub(super) struct Pane {
     error: Option<Error>,
     /// The one profile whose setups this lists, when shown for one profile.
     profile: Option<String>,
+    served: Option<Served>,
     pub focus: FocusHandle,
 }
 impl EventEmitter<Back> for Pane {}
@@ -201,6 +405,7 @@ impl Pane {
             finished: false,
             fresh: None,
             error: None,
+            served: None,
             focus: cx.focus_handle(),
         };
         let ticket = pane.ticket.begin();
@@ -247,6 +452,7 @@ impl Pane {
             finished: false,
             fresh: None,
             error: None,
+            served: None,
             focus: cx.focus_handle(),
         };
         let ticket = pane.ticket.begin();
@@ -275,10 +481,68 @@ impl Pane {
             finished: false,
             fresh: Some(leave),
             error: None,
+            served: None,
             focus: cx.focus_handle(),
         };
         pane.run(Command::Submit, Some(prepared), cx);
         pane
+    }
+    /// Start `request` with the Rust service. `leave` names the way out when
+    /// it doesn't start.
+    pub fn served(request: Request, leave: &'static str, cx: &mut Context<Self>) -> Self {
+        let mut pane = Self {
+            controller: None,
+            profile: None,
+            page: Page::Loading,
+            ticket: Ticket::default(),
+            busy: false,
+            finished: false,
+            fresh: Some(leave),
+            error: None,
+            served: Some(Served {
+                request,
+                answer: None,
+            }),
+            focus: cx.focus_handle(),
+        };
+        pane.run_served(cx);
+        pane
+    }
+    fn run_served(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.finished {
+            return;
+        }
+        let Some(served) = &mut self.served else {
+            return;
+        };
+        let unresolved = matches!(served.answer, Some(Answer::Unknown(_)));
+        served.answer = None;
+        // A retry sends this same request, under its same ID.
+        let request = served.request.clone();
+        self.busy = true;
+        let ticket = self.ticket.begin();
+        // Leaving doesn't stop the start; only its answer is no longer shown.
+        let work = cx
+            .background_executor()
+            .spawn(async move { attempt(&request, unresolved) });
+        cx.spawn(async move |this, cx| {
+            let answer = work.await;
+            let _ = this.update(cx, |pane, cx| {
+                if !pane.accepts(&ticket) {
+                    return;
+                }
+                pane.busy = false;
+                if let Some(served) = &mut pane.served {
+                    served.answer = Some(answer);
+                }
+                if pane.running() && pane.elsewhere().is_none() {
+                    pane.get_started(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
     fn accepts(&self, ticket: &Arc<AtomicBool>) -> bool {
         !self.finished && self.ticket.accepts(ticket)
@@ -519,7 +783,7 @@ fn progress_matches(
         return false;
     };
     next.key == key
-        && next.event.identity == snapshot.identity
+        && next.event.profile_id == snapshot.profile_id
         && next.event.request_id == snapshot.request_id
         && next.revision > snapshot.revision
         && previous.is_none_or(|old| {
@@ -543,7 +807,7 @@ fn history(
                 // A record that can't be read may be any profile's, and only
                 // forgetting it unblocks setup, so every profile lists it.
                 profile.is_none_or(|id| match controller.read(key) {
-                    Ok(s) => s.identity.profile_id == id,
+                    Ok(s) => s.profile_id == id,
                     Err(_) => true,
                 })
             })
@@ -564,31 +828,47 @@ fn history(
 impl Pane {
     /// Leave for the running agent.
     fn get_started(&mut self, cx: &mut Context<Self>) {
-        if let Page::Operation {
+        if let Some(Served {
+            request,
+            answer: Some(Answer::Started(name)),
+        }) = &self.served
+        {
+            let profile_id = request.profile.item().profile_id.clone();
+            cx.emit(Open::Agent {
+                profile_id,
+                name: name.clone(),
+            });
+        } else if let Page::Operation {
             snapshot: Some(s), ..
         } = &self.page
         {
-            let (profile_id, name) = (s.identity.profile_id.clone(), s.agent_name.clone());
+            let (profile_id, name) = (s.profile_id.clone(), s.agent_name.clone());
             cx.emit(Open::Agent { profile_id, name });
         }
         self.back(cx);
     }
 
+    /// Another machine the start went to, by name.
+    fn elsewhere(&self) -> Option<&str> {
+        self.served.as_ref()?.request.elsewhere.as_deref()
+    }
+
     /// The agent is up, whatever it's showing.
     pub fn running(&self) -> bool {
+        if let Some(served) = &self.served {
+            return matches!(served.answer, Some(Answer::Started(_)));
+        }
         let Page::Operation { snapshot, .. } = &self.page else {
             return false;
         };
-        snapshot.as_deref().is_some_and(|s| {
-            agent_waiting(s)
-                || s.first_result
-                    .as_ref()
-                    .is_some_and(|e| e.ready_agent.is_some())
-        })
+        snapshot.as_deref().is_some_and(started)
     }
 
     /// A fresh start is still under way.
     pub fn starting(&self) -> bool {
+        if let Some(served) = &self.served {
+            return !self.finished && !self.running() && (self.busy || served.answer.is_none());
+        }
         let Page::Operation { snapshot, .. } = &self.page else {
             return false;
         };
@@ -610,27 +890,81 @@ impl Pane {
         if self.starting() || self.running() || self.finished {
             return None;
         }
+        if let Some(served) = &self.served {
+            return Some(match &served.answer {
+                Some(Answer::Stopped(why)) => why.clone(),
+                Some(Answer::Unknown(why)) => format!(
+                    "{}What came of the start isn't known yet. Try again: it asks about the same start, so {} isn't added twice.",
+                    why.as_ref()
+                        .map_or_else(String::new, |why| format!("{why} ")),
+                    served.request.start.name()
+                ),
+                _ => "It stopped before it was ready. Try again.".to_owned(),
+            });
+        }
         let Page::Operation { snapshot, .. } = &self.page else {
             return None;
         };
         snapshot
             .as_deref()
             .and_then(outcome)
+            .map(|(text, code)| format!("{text} ({code})"))
             .or(self.error.map(|error| message(error).to_owned()))
             .or_else(|| Some("It stopped before it was ready. Try again.".to_owned()))
+    }
+
+    /// The saved request this start made, while it is open: whether it can
+    /// be sent again. `None` when none is open, so new choices may make a
+    /// new request.
+    pub fn saved_open(&self) -> Option<bool> {
+        let Page::Operation { snapshot, .. } = &self.page else {
+            return None;
+        };
+        saved_open(snapshot.as_deref())
+    }
+
+    /// What the guide's main button says once a start has stopped: none
+    /// while its request is open with nothing it may send.
+    pub fn again_label(&self) -> Option<&'static str> {
+        let snapshot = match &self.page {
+            Page::Operation { snapshot, .. } => snapshot.as_deref(),
+            _ => None,
+        };
+        main_button(self.served.as_ref().map(|s| &s.answer), snapshot).map(|(label, _)| label)
+    }
+
+    /// Once a fresh start has stopped without its agent running, the revision
+    /// of its saved request, 0 when none was saved: each result changes it.
+    pub fn settled(&self) -> Option<u64> {
+        self.failure()?;
+        let Page::Operation { snapshot, .. } = &self.page else {
+            return None;
+        };
+        Some(snapshot.as_ref().map_or(0, |s| s.revision))
     }
 
     /// Try the same request again, when the provider allows it. Returns false
     /// when only a new request can go on.
     pub fn retry(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(served) = &self.served {
+            if !matches!(served.answer, Some(Answer::Unknown(_))) {
+                return false;
+            }
+            self.run_served(cx);
+            return true;
+        }
         let Page::Operation { snapshot, .. } = &self.page else {
             return false;
         };
-        if !Command::Retry.allowed(snapshot.as_deref()) {
+        // Saved but never sent: send it now.
+        let command = [Command::Submit, Command::Retry]
+            .into_iter()
+            .find(|command| command.allowed(snapshot.as_deref()));
+        let Some(command) = command else {
             return false;
-        }
+        };
         let ticket = self.ticket.0.clone();
-        self.invoke(Command::Retry, &ticket, cx);
+        self.invoke(command, &ticket, cx);
         true
     }
 
@@ -644,42 +978,87 @@ impl Pane {
     ) -> gpui::AnyElement {
         let (t, c) = (tokens(), colors());
         let meta = |text: String| ui::text(div().text_color(c.muted), &t.text.meta).child(text);
-        let name = snapshot.map_or("Your agent", |s| s.agent_name.as_str());
+        let name = match &self.served {
+            Some(served) => served.request.start.name(),
+            None => snapshot.map_or("Your agent", |s| s.agent_name.as_str()),
+        };
+        // Started on another machine: it appears in the panel with that
+        // machine's tag, and nothing here attaches to it.
+        if let Some(there) = self.elsewhere().filter(|_| self.running()) {
+            let (title, note) = started_elsewhere(name, there);
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s10))
+                .track_focus(&self.focus)
+                .capture_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key.as_str() == "escape" {
+                        pane.back(cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .child(ui::step_dot(ui::Step::Done))
+                        .child(div().text_color(c.text).child(title)),
+                )
+                .child(meta(note))
+                .child(
+                    div().flex().items_center().gap(px(t.space.s8)).child(
+                        ui::button("setup-done", "Done", ui::Button::Primary)
+                            .on_click(cx.listener(|pane, _, _, cx| pane.back(cx))),
+                    ),
+                )
+                .into_any_element();
+        }
         let starting = self.starting() || self.running();
         let (step, title, note) = if starting {
             (
                 ui::Step::Now,
                 format!("Starting {name}…"),
-                Some(stage(self.step(), name)),
+                // The service reports no steps: it is opening the agent.
+                Some(stage(
+                    self.served.as_ref().map_or(self.step(), |_| Some("launch")),
+                    name,
+                )),
             )
         } else {
             (
                 ui::Step::Waits,
-                format!("{name} didn't start"),
+                heading(name, self.served.as_ref().and_then(|s| s.answer.as_ref())),
                 self.failure(),
             )
         };
-        let ticket = self.ticket.0.clone();
         let mut actions = div().flex().items_center().gap(px(t.space.s8));
         if !starting {
-            let again = snapshot.is_some_and(|s| Command::Retry.allowed(Some(s)));
-            actions = actions
-                .child(
-                    ui::button("setup-try-again", "Try again", ui::Button::Primary).on_click(
+            // The same request while it may be sent again; a new one only
+            // once it is closed, under the text that says to look first.
+            if let Some((label, after)) =
+                main_button(self.served.as_ref().map(|s| &s.answer), snapshot)
+            {
+                actions = actions.child(
+                    ui::button("setup-try-again", label, ui::Button::Primary).on_click(
                         cx.listener(move |pane, _, _, cx| {
-                            if again {
-                                pane.invoke(Command::Retry, &ticket, cx);
-                            } else {
+                            if after == Then::Fresh {
                                 pane.finished = true;
                                 cx.emit(Again);
+                            } else if pane.served.is_some() {
+                                pane.run_served(cx);
+                            } else {
+                                pane.retry(cx);
                             }
                         }),
                     ),
-                )
-                .child(
-                    ui::button("setup-leave", leave, ui::Button::Secondary)
-                        .on_click(cx.listener(|pane, _, _, cx| pane.back(cx))),
                 );
+            }
+            actions = actions.child(
+                ui::button("setup-leave", leave, ui::Button::Secondary)
+                    .on_click(cx.listener(|pane, _, _, cx| pane.back(cx))),
+            );
         }
         div()
             .size_full()
@@ -707,10 +1086,18 @@ impl Pane {
     }
 }
 
+/// What a start on another machine says once it runs: its terminal is
+/// there, so it is found in the panel.
+fn started_elsewhere(name: &str, there: &str) -> (String, String) {
+    (
+        format!("{name} started"),
+        format!("Started on {there}; it appears in the panel."),
+    )
+}
+
 /// What a start is doing, from the step the provider last reported.
 pub(super) fn stage(step: Option<&str>, name: &str) -> String {
     match step {
-        Some("hooks") => "Adding its hooks…".to_owned(),
         Some("agent") => format!("Creating {name}…"),
         Some("launch" | "ready") => "Opening its terminal…".to_owned(),
         _ => "Checking the tool…".to_owned(),
@@ -718,6 +1105,9 @@ pub(super) fn stage(step: Option<&str>, name: &str) -> String {
 }
 impl Render for Pane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let (Some(leave), Some(_)) = (self.fresh, &self.served) {
+            return self.progress(leave, None, cx);
+        }
         if let (Some(leave), Page::Operation { snapshot, .. }) = (self.fresh, &self.page) {
             let snapshot = snapshot.as_deref().cloned();
             return self.progress(leave, snapshot.as_ref(), cx);
@@ -795,42 +1185,40 @@ impl Render for Pane {
                 }
             }
             Page::Operation {
-                key,
-                snapshot,
-                progress,
+                snapshot, progress, ..
             } => {
-                let _ = key;
                 if let Some(s) = snapshot {
                     body = body.child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(t.space.s8))
-                            .child(if s.closed() || agent_waiting(s) || outcome(s).is_some() {
-                                ui::step_dot(ui::Step::Waits)
-                            } else if s
-                                .first_result
-                                .as_ref()
-                                .is_some_and(|e| e.ready_agent.is_some())
-                            {
+                            .child(if started(s) {
                                 ui::step_dot(ui::Step::Done)
+                            } else if s.closed() || outcome(s).is_some() {
+                                ui::step_dot(ui::Step::Waits)
                             } else {
                                 ui::step_dot(ui::Step::Now)
                             })
                             .child(div().text_color(c.text).child(s.agent_name.clone()))
                             .child(div().text_color(c.muted).child(status(s))),
                     );
-                    if let Some(text) = outcome(s) {
-                        body = body.child(ui::group_note(text));
+                    if let Some((text, code)) = outcome(s) {
+                        body = body
+                            .child(ui::group_note(text))
+                            .child(ui::text(div().text_color(c.muted), &t.text.meta).child(code));
                     }
-                    if !self.busy && agent_waiting(s) {
+                    if !self.busy && started(s) {
+                        body = body.child(ui::group_note(
+                            "Its terminal may ask you to sign in, trust the folder or accept terms first.",
+                        ));
                         let (agent, sign_in) = (
                             Open::Agent {
-                                profile_id: s.identity.profile_id.clone(),
+                                profile_id: s.profile_id.clone(),
                                 name: s.agent_name.clone(),
                             },
                             s.runtime.clone().map(|runtime| Open::SignIn {
-                                profile_id: s.identity.profile_id.clone(),
+                                profile_id: s.profile_id.clone(),
                                 runtime,
                             }),
                         );
@@ -891,7 +1279,7 @@ impl Render for Pane {
                             );
                         }
                     }
-                    if snapshot.is_some() || self.error == Some(Error::Invalid) {
+                    if snapshot.is_some() || self.error.is_some_and(unreadable) {
                         let ticket = ticket.clone();
                         body = body
                             .child(ui::group_note("Forgetting removes this saved request from the app. It does not stop or remove an agent."))
@@ -945,4 +1333,4 @@ impl Render for Pane {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

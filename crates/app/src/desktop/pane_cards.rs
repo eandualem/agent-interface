@@ -29,10 +29,10 @@ pub(super) struct Cards<'a> {
     pub terminals: &'a HashMap<String, Entity<LiveTerminal>>,
     pub views: &'a HashMap<String, (Entity<ViewPane>, super::navigation_origin::ViewEvents)>,
     pub new_panes: &'a HashMap<String, (Entity<NewPane>, gpui::Subscription)>,
+    pub browser_views: &'a HashMap<String, Entity<super::browser_view::BrowserView>>,
     pub chooser: Option<&'a Attaching>,
     pub split_bounds: &'a Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     pub pane_bounds: &'a Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
-    pub drop_target: Option<&'a (String, super::pane_drag::Edge)>,
     /// The agent state shown in each pane, by leaf.
     pub leaf_states: HashMap<String, AgentState>,
 }
@@ -121,14 +121,20 @@ impl Browser {
         }
     }
 
-    fn card(leaf: &Leaf, cards: &Cards<'_>, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn card(leaf: &Leaf, cards: &Cards<'_>, cx: &mut Context<Self>) -> AnyElement {
         let (t, c) = (tokens(), colors());
         let id = leaf.id.clone();
         let focused = leaf.id == cards.focus;
-        let is_view = leaf.view.is_some();
+        let is_view = leaf.view.is_some() || cards.browser_views.contains_key(&leaf.id);
         let state = cards.leaf_states.get(&leaf.id).copied();
         let group: SharedString = format!("pane-group-{id}").into();
-        let border = if state.is_some_and(AgentState::needs_you) {
+        let border = if state.is_some_and(AgentState::needs_you)
+            || (focused
+                && cards
+                    .views
+                    .get(&id)
+                    .is_some_and(|(v, _)| v.read(cx).connection_attention(cx)))
+        {
             c.attention
         } else if focused {
             c.focus
@@ -172,6 +178,8 @@ impl Browser {
                     .cached(gpui::StyleRefinement::default().size_full())
                     .into_any_element()
             }
+        } else if let Some(view) = cards.browser_views.get(&leaf.id) {
+            view.clone().into_any_element()
         } else {
             match cards.new_panes.get(&leaf.id) {
                 Some((chooser, _)) => chooser.clone().into_any_element(),
@@ -309,46 +317,40 @@ impl Browser {
                     .child(header)
             }))
             .child(
-                gpui::canvas(|_, _, _| (), {
-                    let bounds = Rc::clone(cards.pane_bounds);
-                    let edge = cards
-                        .drop_target
-                        .filter(|(target, _)| target == &id)
-                        .map(|(_, edge)| *edge);
-                    move |area, (), window, _| {
-                        bounds.borrow_mut().insert(id.clone(), area);
-                        // GPUI clips children to a rectangle. Cover the portions
-                        // outside the card's rounded outline after its children
-                        // paint; the card border is drawn over this afterwards.
-                        // An expanded border leaves a rounded, transparent hole.
-                        let outer = area.dilate(px(t.size.hairline));
-                        let radius = px(t.radius.pane)
-                            .min(outer.size.width / 2.0)
-                            .min(outer.size.height / 2.0);
-                        let mut transparent_ground = c.ground;
-                        transparent_ground.a = 0.0;
-                        window.paint_quad(gpui::quad(
-                            outer.dilate(radius),
-                            radius * 2.0,
-                            transparent_ground,
-                            radius,
-                            c.ground,
-                            gpui::BorderStyle::Solid,
-                        ));
-                        if let Some(edge) = edge {
-                            let mut tint: gpui::Hsla = colors().focus.into();
-                            tint.a = 0.18;
+                gpui::canvas(
+                    {
+                        // Before anything paints, so a web view in this card
+                        // finds the card's corners when it paints.
+                        let id = id.clone();
+                        move |area, window, _| {
+                            super::views::artifact_web::note_card(window, &id, area)
+                        }
+                    },
+                    {
+                        let bounds = Rc::clone(cards.pane_bounds);
+                        move |area, (), window, _| {
+                            bounds.borrow_mut().insert(id.clone(), area);
+                            // GPUI clips children to a rectangle. Cover the portions
+                            // outside the card's rounded outline after its children
+                            // paint; the card border is drawn over this afterwards.
+                            // An expanded border leaves a rounded, transparent hole.
+                            let outer = area.dilate(px(t.size.hairline));
+                            let radius = px(t.radius.pane)
+                                .min(outer.size.width / 2.0)
+                                .min(outer.size.height / 2.0);
+                            let mut transparent_ground = c.ground;
+                            transparent_ground.a = 0.0;
                             window.paint_quad(gpui::quad(
-                                edge.preview(area).inset(px(3.)),
-                                px(6.),
-                                tint,
-                                px(2.),
-                                colors().focus,
+                                outer.dilate(radius),
+                                radius * 2.0,
+                                transparent_ground,
+                                radius,
+                                c.ground,
                                 gpui::BorderStyle::Solid,
                             ));
                         }
-                    }
-                })
+                    },
+                )
                 .absolute()
                 .size_full(),
             )
@@ -544,7 +546,7 @@ impl Browser {
 }
 
 /// `path` with the home directory shown as `~`.
-fn home_relative(path: &str, home: Option<&str>) -> String {
+pub(super) fn home_relative(path: &str, home: Option<&str>) -> String {
     let Some(home) = home.filter(|home| !home.is_empty()) else {
         return path.to_owned();
     };

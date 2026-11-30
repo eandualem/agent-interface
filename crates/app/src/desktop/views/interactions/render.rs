@@ -10,20 +10,27 @@ use gpui::{AnyElement, SharedString, div, point, px, relative};
 use ledger::Row;
 
 pub(super) fn ordered(view: &Interactions) -> Vec<&api::AgentSummary> {
-    let mut agents: Vec<_> = view
+    // Each time is parsed once, not on every comparison.
+    let mut agents: Vec<(Option<f64>, &api::AgentSummary)> = view
         .snapshot
         .as_ref()
-        .map(|s| s.summary.items.iter().collect())
+        .map(|s| {
+            s.summary
+                .items
+                .iter()
+                .map(|a| (a.latest.as_ref().map(|l| epoch(&l.time)), a))
+                .collect()
+        })
         .unwrap_or_default();
-    agents.sort_by(|a, b| {
-        b.latest
-            .as_ref()
-            .map(|l| epoch(&l.time))
-            .unwrap_or(0.)
-            .total_cmp(&a.latest.as_ref().map(|l| epoch(&l.time)).unwrap_or(0.))
-            .then(a.agent.name.cmp(&b.agent.name))
+    agents.sort_by(|(at, a), (bt, b)| {
+        let newest = match (at, bt) {
+            (Some(at), Some(bt)) => bt.total_cmp(at),
+            // An agent without a latest interaction goes last.
+            _ => bt.is_some().cmp(&at.is_some()),
+        };
+        newest.then(a.agent.name.cmp(&b.agent.name))
     });
-    agents
+    agents.into_iter().map(|(_, agent)| agent).collect()
 }
 pub(super) fn time(at: f64) -> String {
     Local::at(at)
@@ -861,13 +868,12 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
             &t.text.key,
         ));
     }
-    for (i, item) in view
+    for (_, item) in view
         .items()
         .iter()
         .enumerate()
         .filter(|(i, _)| !visible_ids.contains(i))
     {
-        let _ = i;
         rail_layer = rail_layer.child(
             div()
                 .absolute()
@@ -977,7 +983,7 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                         .id(SharedString::from(format!("interaction-quiet-{n}")))
                         .role(gpui::accesskit::Role::ListItem)
                         .aria_label(format!(
-                            "{} to {}: {} without captured Backbone messages; observed {}",
+                            "{} to {}: {} without captured Agent Backbone messages; observed {}",
                             time(*start),
                             time(*end),
                             duration(end - start),
@@ -997,7 +1003,7 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
                             ),
                         ))
                         .child(format!(
-                            "{}–{} · {} without captured Backbone messages · {}",
+                            "{}–{} · {} without captured Agent Backbone messages · {}",
                             time(*start),
                             time(*end),
                             duration(end - start),
@@ -1255,13 +1261,17 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
     // Layout can clamp a wheel offset after this render (especially near the
     // bottom or after collapsing rows). Reconcile virtualization against the
     // final offset so clamped scrolling never leaves visible rows unpainted.
+    // A notify while the window draws brings no frame of its own, so the
+    // redraw is scheduled for the next frame.
     let scroll = view.scroll.clone();
     let entity = cx.entity().downgrade();
     rows = rows.child(rail_layer).child(
         gpui::canvas(
-            move |_, _, cx| {
+            move |_, window, _| {
                 if (-f32::from(scroll.offset().y) - top).abs() > 1. {
-                    let _ = entity.update(cx, |_, cx| cx.notify());
+                    window.on_next_frame(move |_, cx| {
+                        let _ = entity.update(cx, |_, cx| cx.notify());
+                    });
                 }
             },
             |_, (), _, _| (),
@@ -1284,6 +1294,16 @@ fn ledger(view: &mut Interactions, cx: &mut Context<Interactions>) -> AnyElement
 
 impl Render for Interactions {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Drawn after its pane, so it keeps its own time and day labels.
+        crate::desktop::views::Clock::begin();
+        let drawn = self.draw(window, cx).into_any_element();
+        self.clock.end(self.visible.clone(), cx);
+        drawn
+    }
+}
+
+impl Interactions {
+    fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
         if self
             .ask_after_read
@@ -1296,13 +1316,17 @@ impl Render for Interactions {
         let width = self.width.clone();
         let origin = self.origin.clone();
         let entity = cx.entity().downgrade();
+        // A new width is drawn on the next frame: a notify while the window
+        // draws brings no frame of its own.
         let tracker = gpui::canvas(
-            move |bounds, _, cx| {
+            move |bounds, window, _| {
                 origin.set(bounds.origin);
                 let next = f32::from(bounds.size.width);
                 if (width.get() - next).abs() > 1. {
                     width.set(next);
-                    let _ = entity.update(cx, |_, cx| cx.notify());
+                    window.on_next_frame(move |_, cx| {
+                        let _ = entity.update(cx, |_, cx| cx.notify());
+                    });
                 }
             },
             |_, (), _, _| (),
@@ -1317,23 +1341,13 @@ impl Render for Interactions {
             .flex_col()
             .bg(c.surface)
             .child(toolbar(self, cx));
-        if self.error == Some(Error::Unsupported) && self.source.connection().is_none() {
-            frame = frame.child(
-                ui::interaction_chip("interactions-open-activity", "Open Activity", false)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Activity))),
-            );
-        }
         let main = if self.snapshot.is_none() && self.selected.is_none() {
             match self.error {
                 Some(error) => div()
                     .flex_1()
                     .child(ui::empty_state(
                         ui::empty_tile("arrow-left-right", c.selected, c.muted),
-                        if error == Error::Unsupported {
-                            "Interaction history isn’t available"
-                        } else {
-                            "Interaction history unavailable"
-                        },
+                        "Interaction history unavailable",
                         error.message(),
                     ))
                     .into_any_element(),
@@ -1369,7 +1383,7 @@ impl Render for Interactions {
             }
             if self.selected.is_some() {
                 self.selection.borrow_mut().begin();
-                let reader = reader::body(self, window, cx);
+                let reader = reader::body(self, cx);
                 self.selection.borrow_mut().finish();
                 content = content.child(
                     div()
@@ -1389,26 +1403,6 @@ impl Render for Interactions {
                 if let Some(conversation) = self.conversation.clone() {
                     content =
                         content.child(conversation.update(cx, |c, cx| c.panel(None, window, cx)));
-                } else if self
-                    .selected
-                    .as_ref()
-                    .is_some_and(|item| item.conversation.supported)
-                {
-                    // The discussion entry point exists on first selection,
-                    // before a thread has ever been opened or instantiated.
-                    content = content.child(ui::conversation_rail(
-                        div()
-                            .id("interaction-discussion-open")
-                            .role(gpui::accesskit::Role::Button)
-                            .aria_label("Discuss this message")
-                            .focusable()
-                            .focus_visible(|el| {
-                                el.border(px(t.size.focus_ring)).border_color(c.focus)
-                            })
-                            .on_click(cx.listener(|view, _, window, cx| view.ask(window, cx))),
-                        None,
-                        false,
-                    ));
                 }
             }
             content.into_any_element()

@@ -27,6 +27,8 @@ pub struct Connection {
     pub client: Child,
     /// Selected window and visible pane rectangles.
     pub layout: layout::Change,
+    /// Session geometry tmux uses when a window has no sizing client.
+    pub default_size: (u16, u16),
     /// Initially active pane, before the user chooses another.
     pub input: PaneId,
     /// Existing windows available for local navigation.
@@ -66,6 +68,9 @@ pub fn connect_reopened(
     connect_selected(socket, session, Some(window), true)
 }
 
+const WINDOW_FORMAT: &str =
+    "#{pid}/#{session_created}/#{session_id} #{window_id} #{window_index} #{q:window_name}";
+
 /// List the current windows of the session that listed `window`, rejecting a
 /// replaced server or session. Call on a worker: the query is bounded to three
 /// seconds.
@@ -77,13 +82,7 @@ pub fn session_windows(socket: &Path, window: &SessionWindow) -> io::Result<Vec<
         .filter(|id| id.starts_with('$'))
         .ok_or_else(|| io::Error::other("invalid session identity"))?;
     let mut query = command(socket)?;
-    query.args([
-        "list-windows",
-        "-t",
-        identity,
-        "-F",
-        "#{pid}/#{session_created}/#{session_id} #{window_id} #{window_index} #{q:window_name}",
-    ]);
+    query.args(["list-windows", "-t", identity, "-F", WINDOW_FORMAT]);
     let result = crate::discovery::capture(query, Duration::from_secs(3))?;
     if !result.status.success() {
         return Err(io::Error::other("Window list unavailable"));
@@ -108,15 +107,26 @@ fn connect_selected(
     // Resolve the literal name by listing first, then target its numeric ID.
     let resolved = crate::discovery::read_attachment_policy(socket, session)
         .map_err(|_| io::Error::other("Session unavailable"))?;
-    let target = format!("${}:", resolved.session_id);
+    let identity = format!("${}", resolved.session_id);
+    let target = format!("{identity}:");
     let mut query = command(socket)?;
+    // tmux accepts control characters in the size option. Keep invalid sizes
+    // in one field so the parser can apply its usual 80x24 fallback.
     query.args(["display-message", "-p", "-t", &target,
-        "#{pid}/#{session_created}/#{session_id} #{session_id} #{pane_id} #{window_id} #{window_layout} #{window_visible_layout} #{window_raw_flags}"]);
+        "#{pid}/#{session_created}/#{session_id} #{session_id} #{s/[^0-9+x]/_/:default-size} #{pane_id} #{window_id} #{window_layout} #{window_visible_layout} #{window_raw_flags}"]);
     let result = crate::discovery::capture(query, Duration::from_secs(3))?;
     if !result.status.success() {
         return Err(io::Error::other("Session unavailable"));
     }
-    let text = std::str::from_utf8(&result.stdout)
+    // Only the first line is layout metadata. A user's after-display-message
+    // hook can print more lines after it, so the window list is read by its
+    // own query rather than batched behind this one.
+    let metadata = result
+        .stdout
+        .split(|&byte| byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    let text = std::str::from_utf8(metadata)
         .map_err(io::Error::other)?
         .trim();
     let (source, text) = text
@@ -135,14 +145,16 @@ fn connect_selected(
             ));
         }
     }
-    let mut fields = text.splitn(3, ' ');
-    let identity = fields
+    let mut fields = text.splitn(4, ' ');
+    if fields.next() != Some(identity.as_str()) {
+        return Err(io::Error::other("invalid session identity"));
+    }
+    let default_size = fields
         .next()
-        .filter(|id| {
-            id.strip_prefix('$')
-                .is_some_and(|n| n.parse::<u32>().is_ok())
-        })
-        .ok_or_else(|| io::Error::other("invalid session identity"))?;
+        .and_then(|s| s.split_once('x'))
+        .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
+        .map(|(w, h)| (w.clamp(1, 10000) as u16, h.clamp(1, 10000) as u16))
+        .unwrap_or((80, 24));
     let mut input = fields
         .next()
         .and_then(|id| id.strip_prefix('%'))
@@ -153,13 +165,7 @@ fn connect_selected(
         layout::parse(format!("%layout-change {}", fields.next().unwrap_or("")).as_bytes())
             .map_err(io::Error::other)?;
     let mut query = command(socket)?;
-    query.args([
-        "list-windows",
-        "-t",
-        identity,
-        "-F",
-        "#{pid}/#{session_created}/#{session_id} #{window_id} #{window_index} #{q:window_name}",
-    ]);
+    query.args(["list-windows", "-t", &identity, "-F", WINDOW_FORMAT]);
     let result = crate::discovery::capture(query, Duration::from_secs(3))?;
     if !result.status.success() {
         return Err(io::Error::other("Window list unavailable"));
@@ -205,7 +211,7 @@ fn connect_selected(
             "-f",
             "no-output,ignore-size,new-layouts",
             "-t",
-            identity,
+            &identity,
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -226,11 +232,12 @@ fn connect_selected(
         "Control client attached"
     );
     Ok(Connection {
+        default_size,
         client,
         layout,
         input,
         windows,
-        session: identity[1..].parse().map_err(io::Error::other)?,
+        session: resolved.session_id,
     })
 }
 
@@ -477,7 +484,32 @@ mod tests {
             .run(&["display-message", "-p", "#{socket_path}"])
             .unwrap();
         let socket = Path::new(socket.trim());
+        // Neither a malformed size option nor a user's hook output after the
+        // layout read may break the attachment or its window list.
+        server
+            .run(&["set-option", "-t", "=listed:", "default-size", "98x29\n"])
+            .unwrap();
+        server
+            .run(&[
+                "set-hook",
+                "-g",
+                "after-display-message",
+                "display-message -p hook-output",
+            ])
+            .unwrap();
         let mut connection = connect(socket, "listed").unwrap();
+        // The hook really prints to the querying client.
+        assert!(
+            server
+                .run(&["display-message", "-p", "layout"])
+                .unwrap()
+                .contains("hook-output")
+        );
+        server
+            .run(&["set-hook", "-gu", "after-display-message"])
+            .unwrap();
+        assert_eq!(connection.default_size, (80, 24));
+        assert_eq!(connection.windows.len(), 1);
         let listed = connection.windows[0].clone();
         server
             .run(&["new-window", "-d", "-t", "=listed:", "-n", "added", "cat"])

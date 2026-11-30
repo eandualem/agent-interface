@@ -2,182 +2,24 @@ use super::*;
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
     os::unix::{fs::PermissionsExt, net::UnixListener},
     thread,
     time::Instant,
 };
 
-fn fixture() -> Value {
-    serde_json::from_str(include_str!("../../tests/fixtures/profiles-v1.json")).unwrap()
-}
+const REG: &str = "1234567890abcdef1234567890abcdef";
 
 fn inspected(registration: Value) -> Value {
     json!({"name":"worker","known":true,"runtime":"codex","registration_id":registration,"recent_deliveries":[{"kind":"direct_message","outcome":"queued","preview":"fixture","created_at":"2026-11-02T07:00:00Z"}]})
 }
 
 #[test]
-fn retained_runtime_context_uses_canonical_permissions_and_original_registration() {
-    use super::runtime_context::{self as context, Status};
-    let fixtures = fixture();
-    let context_fixtures = &fixtures["runtime_context"];
-    let registration = context_fixtures["available"]["registration_id"].clone();
-    let (directory, listener, url) = crate::transport::tests::local_listener();
-    let (profile, identity) = profile_at(directory.path(), url.strip_prefix("unix:").unwrap());
-    let mut replies = vec![(200, identity), (200, inspected(registration.clone()))];
-    for name in ["available", "missing", "invalid", "unreadable"] {
-        replies.push((200, context_fixtures[name].clone()));
-    }
-    // Unsupported metadata must still match the captured runtime.
-    let mut unsupported = context_fixtures["unsupported"].clone();
-    unsupported["runtime"] = json!("codex");
-    replies.push((200, unsupported));
-    replies.push((200, inspected(registration.clone())));
-    replies.push((
-        409,
-        context_fixtures["registration_changed"]["body"].clone(),
-    ));
-    replies.push((
-        409,
-        fixtures["http_errors"]["binding_mismatch"]["body"].clone(),
-    ));
-    replies.push((404, json!({})));
-    let server = serve(listener, replies);
-    let connection = profile.connect().unwrap();
-    let card = context::inspect(connection.clone(), "worker", None).unwrap();
-    assert_eq!(
-        card.target.registration_id(),
-        registration.as_str().unwrap()
-    );
-    assert!(card.agent.permissions.files.is_empty());
-    assert_eq!(card.agent.received.len(), 1);
-    assert_eq!(card.agent.received[0].preview, "fixture");
-    fs::write(
-        connection.credential_reference(),
-        "BACKBONE_API_KEY=rotated\n",
-    )
-    .unwrap();
-    for expected in [
-        Status::Available,
-        Status::Unavailable,
-        Status::Unavailable,
-        Status::Unavailable,
-        Status::Unsupported,
-    ] {
-        let permissions = card.target.permissions().unwrap();
-        assert_eq!(permissions.status, expected);
-        assert_eq!(
-            permissions.message().is_none(),
-            expected == Status::Available
-        );
-    }
-    assert_eq!(card.target.refresh().unwrap().name, "worker");
-    assert_eq!(
-        card.target.refresh().err(),
-        Some(context::Error::RegistrationChanged)
-    );
-    assert_eq!(
-        card.target.permissions().err(),
-        Some(context::Error::Connection(Error::BindingMismatch))
-    );
-    assert_eq!(
-        card.target.permissions().err(),
-        Some(context::Error::Unsupported)
-    );
-    let requests = server.join().unwrap();
-    assert!(requests[1].starts_with("get /api/agents/worker/inspect http/1.1"));
-    for request in &requests[2..] {
-        assert!(request.lines().next().unwrap().contains(&format!(
-            "?expected_registration_id={} ",
-            registration.as_str().unwrap()
-        )));
-        assert!(request.contains("authorization: bearer fixture-original\r\n"));
-        assert!(request.contains("x-backbone-profile-id: profile-a\r\n"));
-        assert!(request.contains("x-backbone-installation-id: installation-a\r\n"));
-        assert!(request.contains("x-backbone-lifecycle-id: lifecycle-a1\r\n"));
-    }
-}
-
-#[test]
-fn runtime_context_rejects_foreign_targets_and_malformed_permission_metadata() {
-    use super::runtime_context as context;
-    let fixtures = fixture();
-    let available = &fixtures["runtime_context"]["available"];
-    let registration = available["registration_id"].as_str().unwrap();
-    let (directory, listener, url) = crate::transport::tests::local_listener();
-    let (profile, identity) = profile_at(directory.path(), url.strip_prefix("unix:").unwrap());
-    let mut replies = vec![(200, identity), (200, inspected(json!(registration)))];
-    let mut expected = Vec::new();
-    for field in [
-        "profile_id",
-        "installation_id",
-        "lifecycle_id",
-        "agent_name",
-        "runtime",
-        "registration_id",
-    ] {
-        let mut wrong = available.clone();
-        wrong[field] = json!("other");
-        replies.push((200, wrong));
-        expected.push(if field == "registration_id" {
-            context::Error::RegistrationChanged
-        } else {
-            context::Error::Invalid
-        });
-    }
-    for path in [
-        "/private/config.toml",
-        "../config.toml",
-        "project/../../config.toml",
-        "C:\\config.toml",
-    ] {
-        let mut wrong = available.clone();
-        wrong["permissions"]["files"][0]["display_path"] = json!(path);
-        replies.push((200, wrong));
-        expected.push(context::Error::Invalid);
-    }
-    for field in ["allow", "deny", "ask", "modes", "files"] {
-        let mut wrong = available.clone();
-        wrong["permissions"][field] = json!("malformed");
-        replies.push((200, wrong));
-        expected.push(context::Error::Invalid);
-    }
-    for field in ["scope", "state"] {
-        let mut wrong = available.clone();
-        wrong["permissions"]["files"][0][field] = json!("unknown");
-        replies.push((200, wrong));
-        expected.push(context::Error::Invalid);
-    }
-    let mut invalid_available = available.clone();
-    invalid_available["permissions"]["files"][0]["state"] = json!("unreadable");
-    replies.push((200, invalid_available));
-    expected.push(context::Error::Invalid);
-    let mut raw_error = fixtures["runtime_context"]["missing"].clone();
-    raw_error["permissions"]["error"]["message"] = json!("private provider diagnostic");
-    replies.push((200, raw_error));
-    expected.push(context::Error::Invalid);
-    replies.push((200, json!({"schema_version":2,"replacement":true})));
-    expected.push(context::Error::Unsupported);
-    let server = serve(listener, replies);
-    let card = context::inspect(profile.connect().unwrap(), "worker", Some(registration)).unwrap();
-    for error in expected {
-        assert_eq!(card.target.permissions().err(), Some(error));
-    }
-    let requests = server.join().unwrap();
-    assert!(requests[1].starts_with(&format!(
-        "get /api/agents/worker/inspect?expected_registration_id={registration} "
-    )));
-}
-
-#[test]
 fn retained_inspection_cannot_replace_or_drop_registration() {
     use super::runtime_context as context;
-    let fixtures = fixture();
-    let registration = fixtures["runtime_context"]["available"]["registration_id"]
-        .as_str()
-        .unwrap();
-    let (directory, listener, url) = crate::transport::tests::local_listener();
-    let (profile, identity) = profile_at(directory.path(), url.strip_prefix("unix:").unwrap());
+    let registration = REG;
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
     let mut missing = inspected(json!(registration));
     missing.as_object_mut().unwrap().remove("registration_id");
     let server = serve(
@@ -228,30 +70,23 @@ fn same_named_agent_contexts_remain_with_their_profile() {
     use super::runtime_context as context;
     let mut profiles = Vec::new();
     for label in ["a", "b"] {
-        let (directory, listener, url) = crate::transport::tests::local_listener();
-        let (mut profile, mut identity) =
-            profile_at(directory.path(), url.strip_prefix("unix:").unwrap());
+        let (directory, listener, socket) = crate::transport::tests::local_listener();
+        let (mut profile, mut identity) = profile_at(directory.path(), &socket);
         profile.item.profile_id = format!("profile-{label}");
         identity["profile_id"] = json!(profile.item.profile_id);
-        let mut permissions = fixture()["runtime_context"]["available"].clone();
-        permissions["profile_id"] = json!(profile.item.profile_id);
-        permissions["permissions"]["allow"] = json!([format!("rule-{label}")]);
-        let registration = permissions["registration_id"].clone();
+        let mut agent = inspected(json!(REG));
+        agent["recent_deliveries"][0]["preview"] = json!(format!("from-{label}"));
         let server = serve(
             listener,
-            vec![
-                (200, identity),
-                (200, inspected(registration)),
-                (200, permissions),
-            ],
+            vec![(200, identity), (200, agent.clone()), (200, agent)],
         );
         let card = context::inspect(profile.connect().unwrap(), "worker", None).unwrap();
         profiles.push((directory, server, card));
     }
     let (_b_dir, b_server, b) = profiles.pop().unwrap();
     let (_a_dir, a_server, a) = profiles.pop().unwrap();
-    assert_eq!(b.target.permissions().unwrap().allow, ["rule-b"]);
-    assert_eq!(a.target.permissions().unwrap().allow, ["rule-a"]);
+    assert_eq!(b.target.refresh().unwrap().received[0].preview, "from-b");
+    assert_eq!(a.target.refresh().unwrap().received[0].preview, "from-a");
     for (server, label) in [(a_server, "a"), (b_server, "b")] {
         for request in server.join().unwrap() {
             assert!(request.contains(&format!("x-backbone-profile-id: profile-{label}\r\n")));
@@ -259,52 +94,19 @@ fn same_named_agent_contexts_remain_with_their_profile() {
     }
 }
 
-#[test]
-fn canonical_discovery_decodes_and_invalid_bindings_are_not_selectable() {
-    let fixture = fixture();
-    let bytes = |value: &Value| serde_json::to_vec(value).unwrap();
-    let future = br#"{"schema_version":2,"new_shape":true}"#;
-    assert_eq!(list(future).err(), Some(Error::Unsupported));
-    assert_eq!(Profile::parse(future).err(), Some(Error::Unsupported));
-    let items = list(&bytes(&fixture["discovery"]["list"])).unwrap();
-    assert_eq!(items.len(), 1);
-    let ready = Profile::parse(&bytes(&fixture["discovery"]["show_ready"])).unwrap();
-    assert_eq!(ready.item().profile_id, items[0].profile_id);
-    let creating = Profile::parse(&bytes(&fixture["discovery"]["show_creating"])).unwrap();
-    assert_eq!(creating.connect().err(), Some(Error::NotReady));
-
-    let mut invalid = fixture["discovery"]["show_ready"].clone();
-    invalid["schema_version"] = json!(2);
-    assert_eq!(
-        Profile::parse(&bytes(&invalid)).err(),
-        Some(Error::Unsupported)
-    );
-    invalid["schema_version"] = json!(1);
-    invalid["binding"] = Value::Null;
-    assert_eq!(Profile::parse(&bytes(&invalid)).err(), Some(Error::Invalid));
-    invalid.as_object_mut().unwrap().remove("binding");
-    assert_eq!(Profile::parse(&bytes(&invalid)).err(), Some(Error::Invalid));
-    invalid = fixture["discovery"]["show_ready"].clone();
-    invalid["binding"]["endpoint"]["kind"] = json!("tcp");
-    assert_eq!(Profile::parse(&bytes(&invalid)).err(), Some(Error::Invalid));
-    invalid = fixture["discovery"]["show_ready"].clone();
-    invalid["binding"]["credential_reference"]["path"] = json!("relative/.env");
-    assert_eq!(Profile::parse(&bytes(&invalid)).err(), Some(Error::Invalid));
+fn profile_at(directory: &Path, socket: &str) -> (Profile, Value) {
+    let mut entry = served_entry(socket);
+    entry["tmux_socket"] = json!(directory.join("tmux.sock"));
+    let profile = Profile::parse(&serde_json::to_vec(&entry).unwrap()).unwrap();
+    (profile, handshake(entry))
 }
 
-fn profile_at(directory: &Path, socket: &str) -> (Profile, Value) {
-    let mut fixture = fixture();
-    let credential = directory.join("profile.env");
-    fs::write(&credential, "BACKBONE_API_KEY=fixture-original\n").unwrap();
-    fs::set_permissions(&credential, fs::Permissions::from_mode(0o600)).unwrap();
-    let tmux = directory.join("tmux.sock");
-    let record = &mut fixture["discovery"]["show_ready"];
-    record["binding"]["endpoint"]["path"] = json!(socket);
-    record["binding"]["credential_reference"]["path"] = json!(credential);
-    record["binding"]["tmux"]["socket_path"] = json!(tmux);
-    let profile = Profile::parse(&serde_json::to_vec(record).unwrap()).unwrap();
-    fixture["identity"]["tmux"]["socket_path"] = json!(tmux);
-    (profile, fixture["identity"].clone())
+/// The service's `/api/profile` reply for a listed `entry`.
+fn handshake(mut entry: Value) -> Value {
+    for field in ["state", "socket", "tmux_socket", "credential_reference"] {
+        entry.as_object_mut().unwrap().remove(field);
+    }
+    entry
 }
 
 fn serve(listener: UnixListener, replies: Vec<(u16, Value)>) -> thread::JoinHandle<Vec<String>> {
@@ -314,45 +116,42 @@ fn serve(listener: UnixListener, replies: Vec<(u16, Value)>) -> thread::JoinHand
 fn serve_with_hook(
     listener: UnixListener,
     replies: Vec<(u16, Value)>,
+    hook: impl FnMut(usize) + Send + 'static,
+) -> thread::JoinHandle<Vec<String>> {
+    serve_replies(listener, replies, true, hook)
+}
+
+/// The service's `GET /health` reply for `version`.
+fn health(version: &str) -> Value {
+    json!({"status": "ok", "version": version})
+}
+
+/// Answer each request with the next of `replies`, in order. With `healthy`,
+/// a `GET /health` gets [`MINIMUM_BACKBONE`] without taking a reply or being
+/// recorded.
+fn serve_replies(
+    listener: UnixListener,
+    replies: Vec<(u16, Value)>,
+    healthy: bool,
     mut hook: impl FnMut(usize) + Send + 'static,
 ) -> thread::JoinHandle<Vec<String>> {
     thread::spawn(move || {
         listener.set_nonblocking(true).unwrap();
         let mut requests = Vec::new();
         for (at, (status, body)) in replies.into_iter().enumerate() {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut stream = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break stream,
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::WouldBlock
-                            && Instant::now() < deadline =>
-                    {
-                        thread::sleep(Duration::from_millis(5))
-                    }
-                    Err(error) => panic!("fixture accept: {error}"),
+            let (mut stream, request) = loop {
+                let (mut stream, request) = next_request(&listener);
+                if !(healthy && request.starts_with("get /health ")) {
+                    break (stream, request);
                 }
-            };
-            stream.set_nonblocking(false).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
+                let body = health(&MINIMUM_BACKBONE.to_string()).to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
                 .unwrap();
-            let mut header = Vec::new();
-            while !header.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                stream.read_exact(&mut byte).unwrap();
-                header.push(byte[0]);
-                assert!(header.len() < 8192);
-            }
-            let mut request = String::from_utf8(header).unwrap().to_ascii_lowercase();
-            if let Some(length) = request
-                .lines()
-                .find_map(|line| line.strip_prefix("content-length: "))
-            {
-                let mut body = vec![0; length.trim().parse().unwrap()];
-                stream.read_exact(&mut body).unwrap();
-                request.push_str(&String::from_utf8(body).unwrap().to_ascii_lowercase());
-            }
+            };
             requests.push(request);
             hook(at);
             let body = body.to_string();
@@ -362,28 +161,111 @@ fn serve_with_hook(
     })
 }
 
+/// Accept the next request and read it, lowercased.
+fn next_request(listener: &UnixListener) -> (std::os::unix::net::UnixStream, String) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(5))
+            }
+            Err(error) => panic!("fixture accept: {error}"),
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut header = Vec::new();
+    while !header.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).unwrap();
+        header.push(byte[0]);
+        assert!(header.len() < 8192);
+    }
+    let mut request = String::from_utf8(header).unwrap().to_ascii_lowercase();
+    if let Some(length) = request
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+    {
+        let mut body = vec![0; length.trim().parse().unwrap()];
+        stream.read_exact(&mut body).unwrap();
+        request.push_str(&String::from_utf8(body).unwrap().to_ascii_lowercase());
+    }
+    (stream, request)
+}
+
 #[test]
-fn connection_pins_credentials_and_identity_through_followup_and_replacement() {
-    let (directory, listener, url) = crate::transport::tests::local_listener();
-    let (profile, identity) = profile_at(directory.path(), url.strip_prefix("unix:").unwrap());
-    let mismatch = fixture()["http_errors"]["binding_mismatch"]["body"].clone();
+fn connect_goes_on_for_the_minimum_or_a_newer_backbone() {
+    for version in ["0.2.0", "0.2.1", "1.0.0"] {
+        let (directory, listener, socket) = crate::transport::tests::local_listener();
+        let (profile, identity) = profile_at(directory.path(), &socket);
+        let server = serve_replies(
+            listener,
+            vec![(200, health(version)), (200, identity)],
+            false,
+            |_| {},
+        );
+        profile.connect().unwrap();
+        let requests = server.join().unwrap();
+        // `/health` names no profile; the handshake follows it.
+        assert!(requests[0].starts_with("get /health "));
+        assert!(!requests[0].contains("x-backbone-profile-id"));
+        assert!(requests[1].starts_with("get /api/profile "));
+    }
+}
+
+#[test]
+fn connect_refuses_an_older_or_unreadable_backbone_before_its_handshake() {
+    let long = format!("0.0.9-{}", "a".repeat(60));
+    let cases = [
+        (200, health("0.0.9"), Some("0.0.9")),
+        // Protocol 1 builds report 0.1.0.
+        (200, health("0.1.0"), Some("0.1.0")),
+        // A pre-release of the minimum is older than it.
+        (200, health("0.2.0-rc.1"), Some("0.2.0-rc.1")),
+        (200, json!({"status": "ok"}), None),
+        (200, json!({"version": 1}), None),
+        (200, json!(["0.1.0"]), None),
+        (200, health("latest"), None),
+        (200, health(&long), None),
+        (404, json!({}), None),
+    ];
+    for (status, reply, outdated) in cases {
+        let (directory, listener, socket) = crate::transport::tests::local_listener();
+        let (profile, _) = profile_at(directory.path(), &socket);
+        let server = serve_replies(listener, vec![(status, reply)], false, |_| {});
+        match (profile.connect().err(), outdated) {
+            (Some(Error::Outdated(running)), Some(version)) => {
+                assert_eq!(running.as_str(), version)
+            }
+            (Some(Error::VersionUnknown), None) => {}
+            (error, _) => panic!("{status} {outdated:?}: {error:?}"),
+        }
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn connection_pins_identity_through_followup_and_replacement() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
+    let mismatch = json!({"detail": {"code": "binding_mismatch", "message": "Profile binding does not match."}});
     let server = serve(
         listener,
         vec![(200, identity), (200, json!({})), (409, mismatch)],
     );
     let connection = profile.connect().unwrap();
-    assert_eq!(connection.identity().lifecycle_id, "lifecycle-a1");
+    assert_eq!(connection.identity().lifecycle_id, "5f2c9e0d1b7a4e38");
     assert_eq!(connection.tmux_socket(), directory.path().join("tmux.sock"));
-    fs::write(
-        connection.credential_reference(),
-        "BACKBONE_API_KEY=fixture-rotated\n",
-    )
-    .unwrap();
     let response = connection
         .response("/api/example", Some(vec![]), 1024)
         .unwrap();
     assert_eq!(response.status, 200);
-    // The same path now refuses the old instance. No unbound retry follows.
+    // The same path now refuses the connection. No unbound retry follows.
     assert_eq!(
         connection
             .response("/api/example", Some(vec![]), 1024)
@@ -394,30 +276,28 @@ fn connection_pins_credentials_and_identity_through_followup_and_replacement() {
     assert_eq!(requests.len(), 3);
     assert!(requests[1].starts_with("post /api/example "));
     for request in requests {
-        assert!(request.contains("authorization: bearer fixture-original\r\n"));
-        assert!(request.contains("x-backbone-profile-id: profile-a\r\n"));
-        assert!(request.contains("x-backbone-installation-id: installation-a\r\n"));
-        assert!(request.contains("x-backbone-lifecycle-id: lifecycle-a1\r\n"));
+        assert!(request.contains("x-backbone-profile-id: 0a1b2c3d4e5f\r\n"));
+        assert!(!request.contains("authorization"));
     }
 }
 
 #[test]
 fn bound_shell_request_carries_no_environment_and_checks_its_reply() {
-    let (directory, listener, url) = crate::transport::tests::local_listener();
-    let (profile, identity) = profile_at(directory.path(), url.strip_prefix("unix:").unwrap());
-    let reply = |shell_id: &str, lifecycle: &str| {
-        json!({"schema_version": 1, "profile_id": identity["profile_id"],
-            "installation_id": identity["installation_id"], "lifecycle_id": lifecycle,
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
+    let reply = |shell_id: &str, profile: &Value| {
+        json!({"schema_version": 1, "profile_id": profile,
+            "instance_id": identity["instance_id"],
             "shell_id": shell_id, "session": "opaque-session", "created": true})
     };
-    let lifecycle = identity["lifecycle_id"].as_str().unwrap();
+    let own = &identity["profile_id"];
     let server = serve(
         listener,
         vec![
             (200, identity.clone()),
-            (200, reply("123456abcdef", lifecycle)),
-            (200, reply("123456abcdef", "lifecycle-other")),
-            (200, reply("foreign000000", lifecycle)),
+            (200, reply("123456abcdef", own)),
+            (200, reply("123456abcdef", &json!("1a2b3c4d5e6f"))),
+            (200, reply("foreign000000", own)),
             (503, json!({"detail": {"code": "shell_unavailable"}})),
             (404, json!({})),
         ],
@@ -428,10 +308,9 @@ fn bound_shell_request_carries_no_environment_and_checks_its_reply() {
     assert_eq!(ensure(None).err(), Some(Error::BindingMismatch));
     assert_eq!(ensure(None).err(), Some(Error::Invalid));
     assert_eq!(ensure(None).err(), Some(Error::Refused(503)));
-    assert_eq!(ensure(None).err(), Some(Error::Unsupported));
+    assert_eq!(ensure(None).err(), Some(Error::Refused(404)));
     let requests = server.join().unwrap();
     assert!(requests[1].starts_with("post /api/profile/shells "));
-    assert!(requests[1].contains("x-backbone-lifecycle-id: "));
     let body = requests[1].rsplit("\r\n\r\n").next().unwrap();
     let keys: Value = serde_json::from_str(body).unwrap();
     assert_eq!(
@@ -441,107 +320,53 @@ fn bound_shell_request_carries_no_environment_and_checks_its_reply() {
 }
 
 #[test]
-fn shared_session_cases_decode_and_refusals_keep_their_status() {
-    let (directory, listener, url) = crate::transport::tests::local_listener();
-    let (profile, identity) = profile_at(directory.path(), url.strip_prefix("unix:").unwrap());
-    let sessions = fixture()["sessions"].clone();
-    let tuple = |mut reply: Value| {
-        for key in ["profile_id", "installation_id", "lifecycle_id"] {
-            reply[key] = identity[key].clone();
-        }
-        reply
-    };
-    let refusal = |case: &Value| {
-        (
-            case["status"].as_u64().unwrap() as u16,
-            case["body"].clone(),
-        )
-    };
-    let mut foreign = tuple(sessions["sign_in_response"].clone());
-    foreign["lifecycle_id"] = json!("lifecycle-other");
+fn ending_a_shell_deletes_it_by_its_id_and_never_sends_another_name() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
     let server = serve(
         listener,
         vec![
-            (200, identity.clone()),
-            (200, tuple(sessions["shell_response"].clone())),
-            (200, tuple(sessions["shell_reused"].clone())),
-            refusal(&sessions["shell_refusals"]["invalid_cwd"]),
-            refusal(&sessions["shell_refusals"]["shell_unavailable"]),
-            (200, tuple(sessions["sign_in_response"].clone())),
-            (200, tuple(sessions["sign_in_reused"].clone())),
-            refusal(&sessions["sign_in_refusals"]["runtime_unavailable"]),
-            refusal(&sessions["sign_in_refusals"]["shell_unavailable"]),
-            (200, foreign),
-            (404, json!({})),
+            (200, identity),
+            (204, json!(null)),
+            (503, json!({"detail": {"code": "shell_unavailable"}})),
         ],
     );
     let connection = profile.connect().unwrap();
-    assert_eq!(connection.kind(), &Kind::Isolated);
-    let shell_id = sessions["shell_request"]["shell_id"].as_str().unwrap();
-    let shell = |cwd| connection.ensure_shell(shell_id, cwd);
-    let session = sessions["shell_response"]["session"].as_str().unwrap();
-    assert_eq!(shell(Some("/work")).as_deref(), Ok(session));
-    assert_eq!(shell(None).as_deref(), Ok(session));
-    assert_eq!(shell(None).err(), Some(Error::Refused(422)));
-    assert_eq!(shell(None).err(), Some(Error::Refused(503)));
-
-    let runtime = sessions["sign_in_request"]["runtime"].as_str().unwrap();
-    let session = sessions["sign_in_response"]["session"].as_str().unwrap();
-    let sign_in = || connection.sign_in_session(runtime);
-    assert_eq!(sign_in().as_deref(), Ok(session));
-    assert_eq!(sign_in().as_deref(), Ok(session));
-    assert_eq!(sign_in().err(), Some(Error::Refused(422)));
-    assert_eq!(sign_in().err(), Some(Error::Refused(503)));
-    assert_eq!(sign_in().err(), Some(Error::BindingMismatch));
-    assert_eq!(sign_in().err(), Some(Error::Unsupported));
-
+    assert_eq!(connection.end_shell("123456abcdef"), Ok(()));
+    assert_eq!(
+        connection.end_shell("0123456789ab"),
+        Err(Error::Refused(503))
+    );
+    // A name the service would refuse is never sent.
+    for id in ["123456ABCDEF", "123456abcde", "../agents/x", ""] {
+        assert_eq!(connection.end_shell(id), Err(Error::Invalid));
+    }
     let requests = server.join().unwrap();
-    assert!(requests[5].starts_with("post /api/profile/accounts/sign-in "));
-    let body = requests[5].rsplit("\r\n\r\n").next().unwrap();
-    let sent: Value = serde_json::from_str(body).unwrap();
-    assert_eq!(sent, sessions["sign_in_request"]);
+    assert!(requests[1].starts_with("delete /api/profile/shells/123456abcdef "));
+    assert!(requests[2].starts_with("delete /api/profile/shells/0123456789ab "));
 }
 
 #[test]
-fn account_status_reads_one_cli_and_refuses_another_answer() {
-    use runtime_catalog::Authentication;
-    let (directory, listener, url) = crate::transport::tests::local_listener();
-    let (profile, identity) = profile_at(directory.path(), url.strip_prefix("unix:").unwrap());
-    let sessions = fixture()["sessions"].clone();
-    let reply = sessions["account_status_response"].clone();
-    let mut other = reply.clone();
-    other["runtime"] = json!("claude");
-    let server = serve(
-        listener,
-        vec![
-            (200, identity.clone()),
-            (200, reply),
-            (200, other),
-            (
-                422,
-                sessions["sign_in_refusals"]["runtime_unavailable"]["body"].clone(),
-            ),
-        ],
-    );
-    let connection = profile.connect().unwrap();
-    assert_eq!(
-        connection.account_status("codex"),
-        Ok(Authentication::Authenticated)
-    );
-    assert_eq!(connection.account_status("codex"), Err(Error::Invalid));
-    assert_eq!(connection.account_status("a&b#c"), Err(Error::Refused(422)));
-    let requests = server.join().unwrap();
-    let query = sessions["account_status_query"].as_str().unwrap();
-    assert!(requests[1].starts_with(&format!("get {query} ")));
-    assert!(requests[3].starts_with("get /api/profile/accounts/status?runtime=a%26b%23c "));
+fn a_pane_s_shell_is_named_shell_and_twelve_hex_digits() {
+    assert!(super::is_shell("shell-0123456789ab"));
+    for other in [
+        "shell-0123456789AB",
+        "shell-0123",
+        "shell-0123456789abc",
+        "worker",
+        "run-0123456789ab",
+    ] {
+        assert!(!super::is_shell(other), "{other}");
+    }
 }
 
 #[test]
 fn starting_a_stopped_agent_uses_the_bound_route_and_reports_the_outcome() {
     use crate::lifecycle::Outcome;
-    let (directory, listener, url) = crate::transport::tests::local_listener();
-    let (profile, identity) = profile_at(directory.path(), url.strip_prefix("unix:").unwrap());
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
     let started = |ok: bool, existed: bool, ready: &str| json!({"ok": ok, "session": "worker", "already_existed": existed, "ready": ready});
+    let probe = listener.try_clone().unwrap();
     let server = serve(
         listener,
         vec![
@@ -549,83 +374,121 @@ fn starting_a_stopped_agent_uses_the_bound_route_and_reports_the_outcome() {
             (200, started(true, false, "not_waited")),
             (200, started(true, true, "ready")),
             (200, started(false, false, "exited")),
-            (400, json!({"detail": "no saved conversation"})),
+            (
+                400,
+                json!({"detail": {"code": "invalid_request", "message": "No saved conversation."}}),
+            ),
         ],
     );
     let connection = profile.connect().unwrap();
     assert!(matches!(
-        connection.start_agent("worker", false, None),
+        connection.start_agent("worker", false),
         Outcome::Accepted(_)
     ));
     assert_eq!(
-        connection.start_agent("worker", true, None),
+        connection.start_agent("worker", true),
         Outcome::AlreadyRunning
     );
+    assert_eq!(
+        connection.start_agent("worker", false),
+        Outcome::Refused(
+            "The agent could not start. Check its saved configuration in Agent Backbone.".into()
+        )
+    );
     assert!(matches!(
-        connection.start_agent("worker", false, None),
+        connection.start_agent("worker", true),
         Outcome::Refused(_)
     ));
     assert!(matches!(
-        connection.start_agent("worker", true, None),
-        Outcome::Refused(_)
-    ));
-    assert!(matches!(
-        connection.start_agent("../other", false, None),
+        connection.start_agent("../other", false),
         Outcome::Refused(_)
     ));
     let requests = server.join().unwrap();
+    // The handshake, then one request for each start; the invalid name sends
+    // none, and nothing connects again.
+    assert_eq!(requests.len(), 5);
+    assert_eq!(
+        probe.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
     assert!(requests[1].starts_with("post /api/agents/worker/start "));
-    assert!(requests[1].contains("x-backbone-lifecycle-id: "));
-    let body = requests[2].rsplit("\r\n\r\n").next().unwrap();
-    let sent: Value = serde_json::from_str(body).unwrap();
-    assert_eq!(sent, json!({"resume": true, "wait": false}));
+    let body = |request: &str| -> Value {
+        serde_json::from_str(request.rsplit("\r\n\r\n").next().unwrap()).unwrap()
+    };
+    assert_eq!(body(&requests[1]), json!({"resume": false, "wait": false}));
+    assert_eq!(body(&requests[2]), json!({"resume": true, "wait": false}));
 }
 
 #[test]
-fn a_bound_start_sends_terminal_colours_when_the_runtime_supports_them() {
-    use crate::lifecycle::{Outcome, TerminalDefaults};
-    let (directory, listener, url) = crate::transport::tests::local_listener();
-    let (profile, identity) = profile_at(directory.path(), url.strip_prefix("unix:").unwrap());
+fn a_reply_of_exactly_the_limit_is_read_and_one_byte_more_is_refused() {
+    use crate::transport::tests::{ok, serve_on, served_connection};
+    let (_directory, connection, listener) = served_connection();
+    let chunk = |data: &str| format!("{:x}\r\n{data}\r\n", data.len());
+    let half = "x".repeat(RESPONSE_LIMIT / 2);
+    let replies = [
+        ok(&"x".repeat(RESPONSE_LIMIT)),
+        ok(&"x".repeat(RESPONSE_LIMIT + 1)),
+        // The same excess in several chunks, with no length declared up front.
+        format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{}{}0\r\n\r\n",
+            chunk(&half),
+            chunk(&format!("{half}x")),
+        ),
+    ];
+    let mut read = Vec::new();
+    for reply in replies {
+        let server = serve_on(listener.try_clone().unwrap(), None, reply, Duration::ZERO);
+        read.push(
+            connection
+                .response("/api/example", None, RESPONSE_LIMIT)
+                .map(|response| response.body.len()),
+        );
+        server.join().unwrap();
+    }
+    assert_eq!(
+        read,
+        [Ok(RESPONSE_LIMIT), Err(Error::Invalid), Err(Error::Invalid)]
+    );
+}
+
+#[test]
+fn an_unreadable_or_lost_start_reply_is_unknown_after_one_request() {
+    use crate::lifecycle::Outcome;
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
+    let probe = listener.try_clone().unwrap();
     let server = serve(
-        listener,
-        vec![
-            (200, identity.clone()),
-            (
-                200,
-                json!([{"id": "codex", "terminal_defaults_supported": true}]),
-            ),
-            (200, json!({"runtime": "codex"})),
-            (
-                200,
-                json!({"ok": true, "session": "worker", "already_existed": false, "ready": "not_waited"}),
-            ),
-        ],
+        listener.try_clone().unwrap(),
+        vec![(200, identity), (200, json!("not json"))],
     );
     let connection = profile.connect().unwrap();
-    let defaults = TerminalDefaults::new([255; 3], [24, 25, 29]);
-    assert!(matches!(
-        connection.start_agent("worker", false, Some(defaults.clone())),
-        Outcome::Accepted(_)
-    ));
+    assert_eq!(connection.start_agent("worker", false), Outcome::Unknown);
     let requests = server.join().unwrap();
-    assert!(requests[1].starts_with("get /api/runtimes "));
-    assert!(requests[2].starts_with("get /api/agents/worker/inspect "));
-    let body = requests[3].rsplit("\r\n\r\n").next().unwrap();
-    let sent: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].starts_with("post /api/agents/worker/start "));
+    // The connection closes before any answer.
+    let lost = crate::transport::tests::serve_on(listener, None, String::new(), Duration::ZERO);
+    assert_eq!(connection.start_agent("worker", false), Outcome::Unknown);
+    assert!(
+        lost.join()
+            .unwrap()
+            .starts_with("POST /api/agents/worker/start ")
+    );
+    // Neither start was sent again.
     assert_eq!(
-        sent["terminal_defaults"],
-        serde_json::to_value(defaults).unwrap()
+        probe.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
     );
 }
 
 #[test]
 fn removing_an_agent_stops_it_first_and_treats_a_missing_one_as_removed() {
     const REG: &str = "1234567890abcdef1234567890abcdef";
-    let (directory, listener, url) = crate::transport::tests::local_listener();
-    let (profile, identity) = profile_at(directory.path(), url.strip_prefix("unix:").unwrap());
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
     let stopped = json!({"ok": true, "session": "worker"});
     let changed = json!({"detail": {"code": "registration_changed"}});
-    let server = serve(
+    let server = serve_with_hook(
         listener,
         vec![
             (200, identity.clone()),
@@ -635,11 +498,20 @@ fn removing_an_agent_stops_it_first_and_treats_a_missing_one_as_removed() {
             (200, stopped.clone()),
             (404, json!({})),
             (200, stopped.clone()),
-            (409, json!({"detail": "'worker' is running"})),
+            (
+                409,
+                json!({"detail": {"code": "conflict", "message": "worker is running."}}),
+            ),
             (409, changed.clone()),
             (200, stopped),
             (409, changed),
         ],
+        |index| {
+            if index == 1 {
+                // A busy stop outlasts the ordinary 15-second write timeout.
+                thread::sleep(Duration::from_secs(16));
+            }
+        },
     );
     let connection = profile.connect().unwrap();
     // Removed; a 404 on stop ends there; a 404 on delete counts as removed.
@@ -672,7 +544,6 @@ fn removing_an_agent_stops_it_first_and_treats_a_missing_one_as_removed() {
     let query = format!("?expected_registration_id={REG} ");
     assert!(requests[1].starts_with(&format!("post /api/agents/worker/stop{query}")));
     assert!(requests[2].starts_with(&format!("delete /api/agents/worker{query}")));
-    assert!(requests[2].contains("x-backbone-lifecycle-id: "));
     assert!(requests[3].starts_with("post /api/agents/worker/stop"));
     assert!(requests[5].starts_with("delete /api/agents/worker"));
     assert!(requests[7].starts_with("delete /api/agents/worker"));
@@ -681,8 +552,8 @@ fn removing_an_agent_stops_it_first_and_treats_a_missing_one_as_removed() {
 
 #[test]
 fn agent_list_reads_again_while_registrations_settle_but_not_forever() {
-    let (directory, listener, url) = crate::transport::tests::local_listener();
-    let (profile, identity) = profile_at(directory.path(), url.strip_prefix("unix:").unwrap());
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
     let settling = (
         409,
         json!({"detail": {"code": "registration_changed", "message": "Changed."}}),
@@ -692,21 +563,24 @@ fn agent_list_reads_again_while_registrations_settle_but_not_forever() {
         settling.clone(),
         (200, json!({"items": [], "total": 0})),
         (200, json!({"items": []})),
+        (200, json!({"machines": []})),
     ];
     replies.extend(std::iter::repeat_n(settling, 41));
     let server = serve(listener, replies);
     let connection = profile.connect().unwrap();
     assert!(connection.roster().is_ok());
     assert_eq!(connection.roster().err(), Some(Error::Refused(409)));
-    assert_eq!(server.join().unwrap().len(), 45);
+    assert_eq!(server.join().unwrap().len(), 46);
 }
 
 #[test]
 fn bound_roster_preserves_typed_failures_and_decodes_success() {
-    let (directory, listener, url) = crate::transport::tests::local_listener();
-    let (profile, identity) = profile_at(directory.path(), url.strip_prefix("unix:").unwrap());
-    let required = fixture()["http_errors"]["binding_required"]["body"].clone();
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
+    let required =
+        json!({"detail": {"code": "binding_required", "message": "Profile binding is required."}});
     let required_again = required.clone();
+    let required_services = required.clone();
     let server = serve(
         listener,
         vec![
@@ -719,12 +593,21 @@ fn bound_roster_preserves_typed_failures_and_decodes_success() {
                 200,
                 json!({"items": [{"name": "fix", "status": "active", "initiator": "worker", "members": ["fix-coder"]}]}),
             ),
+            (
+                200,
+                json!({"machines": [{"id": "5f2c9e0d1b7a4e38", "name": "laptop", "home": true, "state": "online"}]}),
+            ),
             (200, json!({"items": []})),
-            // An unreadable swarm list leaves the roster itself usable.
+            // An unreadable swarm list and missing services leave the roster usable.
             (500, json!({})),
+            (404, json!({})),
             // A binding refused on the swarm read is still a refused binding.
             (200, json!({"items": []})),
             (409, required_again),
+            // A binding refused on the services read is also a refused binding.
+            (200, json!({"items": []})),
+            (200, json!({"items": []})),
+            (409, required_services),
         ],
     );
     let connection = profile.connect().unwrap();
@@ -735,127 +618,918 @@ fn bound_roster_preserves_typed_failures_and_decodes_success() {
     assert_eq!(roster.states["worker"], "busy");
     assert!(roster.error.is_none() && roster.observed_at.is_some());
     assert_eq!(roster.swarms[0].members, ["fix-coder"]);
+    assert!(roster.machines_read);
+    assert_eq!(roster.machines.len(), 1);
+    assert_eq!(roster.machines[0].name, "laptop");
     let empty = connection.roster().unwrap();
-    assert!(empty.states.is_empty() && empty.swarms.is_empty());
+    assert!(empty.states.is_empty() && empty.swarms.is_empty() && !empty.machines_read);
+    assert_eq!(connection.roster().err(), Some(Error::BindingRequired));
     assert_eq!(connection.roster().err(), Some(Error::BindingRequired));
     let requests = server.join().unwrap();
-    assert_eq!(requests.len(), 10);
+    assert_eq!(requests.len(), 15);
     for (index, request) in requests.iter().enumerate().skip(1) {
-        let path = if [5, 7, 9].contains(&index) {
+        let path = if [5, 8, 11, 13].contains(&index) {
             "/api/swarms"
+        } else if [6, 9, 14].contains(&index) {
+            "/api/status/services"
         } else {
             "/api/agents"
         };
-        assert!(request.starts_with(&format!("get {path} ")));
-        assert!(request.contains("x-backbone-lifecycle-id: lifecycle-a1\r\n"));
+        assert!(
+            request.starts_with(&format!("get {path} ")),
+            "{index}: {request}"
+        );
+        assert!(request.contains("x-backbone-profile-id: 0a1b2c3d4e5f\r\n"));
     }
 }
 
 #[test]
-fn handshake_rejects_wrong_identity_tmux_and_unsupported_provider() {
-    let (directory, listener, url) = crate::transport::tests::local_listener();
-    let (profile, mut identity) = profile_at(directory.path(), url.strip_prefix("unix:").unwrap());
-    let mut wrong_instance = identity.clone();
-    wrong_instance["lifecycle_id"] = json!("lifecycle-a2");
-    identity["tmux"]["socket_path"] = json!(directory.path().join("other.sock"));
-    let required = fixture()["http_errors"]["binding_required"]["body"].clone();
+fn start_stop_and_restart_route_through_the_service_and_report_unreachable_reasons() {
+    use crate::lifecycle::{ActionOutcome, Outcome};
+    const REG: &str = "1234567890abcdef1234567890abcdef";
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
+    let unreachable = json!({
+        "detail": {"code": "machine_unreachable", "message": "build-linux cannot be reached."}
+    });
+    let binding_mismatch = json!({
+        "detail": {"code": "binding_mismatch", "message": "Wrong profile."}
+    });
     let server = serve(
         listener,
         vec![
-            (200, wrong_instance),
             (200, identity),
+            (503, unreachable.clone()),
+            (200, json!({"ok": true, "session": "remote-worker"})),
+            (503, unreachable.clone()),
+            (
+                200,
+                json!({"id": 9, "session": "remote-worker", "status": "pending"}),
+            ),
+            (503, unreachable),
+            (409, binding_mismatch.clone()),
+            (409, binding_mismatch.clone()),
+            (409, binding_mismatch),
+        ],
+    );
+    let connection = profile.connect().unwrap();
+    assert_eq!(
+        connection.start_agent("remote-worker", false),
+        Outcome::Refused("build-linux cannot be reached.".into())
+    );
+    assert_eq!(
+        connection.stop_agent("remote-worker", Some(REG)),
+        ActionOutcome::Done("Stopped remote-worker.".into())
+    );
+    assert_eq!(
+        connection.stop_agent("remote-worker", None),
+        ActionOutcome::Refused("build-linux cannot be reached.".into())
+    );
+    assert_eq!(
+        connection.restart_agent("remote-worker", true),
+        ActionOutcome::Done("Restarting remote-worker…".into())
+    );
+    assert_eq!(
+        connection.restart_agent("remote-worker", false),
+        ActionOutcome::Refused("build-linux cannot be reached.".into())
+    );
+    assert_eq!(
+        connection.start_agent("remote-worker", false),
+        Outcome::Refused(
+            "The original profile binding was refused. Reconnect to that profile.".into()
+        )
+    );
+    assert_eq!(
+        connection.stop_agent("remote-worker", None),
+        ActionOutcome::Refused(
+            "The original profile binding was refused. Reconnect to that profile.".into()
+        )
+    );
+    assert_eq!(
+        connection.restart_agent("remote-worker", false),
+        ActionOutcome::Refused(
+            "The original profile binding was refused. Reconnect to that profile.".into()
+        )
+    );
+    assert!(matches!(
+        connection.stop_agent("../bad", None),
+        ActionOutcome::Refused(_)
+    ));
+    assert!(matches!(
+        connection.stop_agent("remote-worker", Some("bad-reg")),
+        ActionOutcome::Refused(_)
+    ));
+    assert!(matches!(
+        connection.restart_agent("../bad", false),
+        ActionOutcome::Refused(_)
+    ));
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 9);
+    assert!(requests[1].starts_with("post /api/agents/remote-worker/start "));
+    assert!(requests[2].starts_with(&format!(
+        "post /api/agents/remote-worker/stop?expected_registration_id={REG} "
+    )));
+    assert!(requests[3].starts_with("post /api/agents/remote-worker/stop "));
+    assert!(requests[4].starts_with("post /api/agents/remote-worker/restart "));
+    assert!(requests[5].starts_with("post /api/agents/remote-worker/restart "));
+}
+
+#[test]
+fn handshake_rejects_another_profile_machine_or_run_and_an_unsupported_service() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
+    let wrong = |field: &str, value: Value| {
+        let mut reply = identity.clone();
+        reply[field] = value;
+        (200, reply)
+    };
+    let required =
+        json!({"detail": {"code": "binding_required", "message": "Profile binding is required."}});
+    let server = serve(
+        listener,
+        vec![
+            wrong("profile_id", json!("1a2b3c4d5e6f")),
+            wrong("machine", json!({"id": "other-machine"})),
+            wrong("instance_id", json!("0190c3a2c1107a3b8c9d0e1f2a3b4c5e")),
             (404, json!({})),
             (409, required),
-            (200, json!({"schema_version":2,"new_shape":true})),
+            wrong("protocol_version", json!(3)),
+            // A service from before protocol 2 would refuse its requests.
+            wrong("protocol_version", json!(1)),
         ],
     );
     assert_eq!(profile.connect().err(), Some(Error::BindingMismatch));
     assert_eq!(profile.connect().err(), Some(Error::BindingMismatch));
-    assert_eq!(profile.connect().err(), Some(Error::Unsupported));
+    assert_eq!(profile.connect().err(), Some(Error::BindingMismatch));
+    assert_eq!(profile.connect().err(), Some(Error::Refused(404)));
     assert_eq!(profile.connect().err(), Some(Error::BindingRequired));
     assert_eq!(profile.connect().err(), Some(Error::Unsupported));
-    assert_eq!(server.join().unwrap().len(), 5);
-}
-
-#[test]
-fn credential_source_must_be_the_exact_private_regular_file() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("profile.env");
-    fs::write(&path, "BACKBONE_API_KEY=fixture-key\n").unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    assert_eq!(credential(&path).unwrap(), "fixture-key");
-    let alias = directory.path().join("alias.env");
-    std::os::unix::fs::symlink(&path, &alias).unwrap();
-    assert_eq!(credential(&alias), Err(Error::Unavailable));
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(credential(&path), Err(Error::Unavailable));
-    assert_eq!(credential(directory.path()), Err(Error::Unavailable));
+    assert_eq!(profile.connect().err(), Some(Error::Unsupported));
+    assert_eq!(server.join().unwrap().len(), 7);
 }
 
 mod library_snapshots;
 
 #[test]
-fn adding_a_skill_and_a_document_keeps_the_providers_reason() {
-    let (directory, listener, url) = crate::transport::tests::local_listener();
-    let (profile, identity) = profile_at(directory.path(), url.strip_prefix("unix:").unwrap());
-    let contract = fixture();
+fn adding_a_document_keeps_the_services_reason() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
+    let refused =
+        json!({"detail": {"code": "invalid_request", "message": "HTML exceeds the limit"}});
     let server = serve(
         listener,
         vec![
             (200, identity.clone()),
+            (201, json!({"record": {"id": 7}, "created": true})),
+            (422, refused),
+            (403, json!({})),
+            // A server error, even with a message, leaves the outcome unknown.
+            (
+                504,
+                json!({"detail": {"code": "internal", "message": "timeout after write"}}),
+            ),
+            // An ID first used before protocol 2 replays its stored answer.
             (
                 200,
-                json!({"name":"my-skill","path":"/s","tags":["all"],"warnings":["not recorded"]}),
+                json!({"record": {"id": 7}, "created": false, "request_id": "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71"}),
             ),
-            (422, json!({"detail": "no SKILL.md in the folder"})),
-            (201, json!({"record": {"id": 7}, "created": true})),
-            (422, json!({"detail": [{"msg": "HTML exceeds the limit"}]})),
-            (403, json!({})),
         ],
     );
     let connection = profile.connect().unwrap();
-    let folder = Path::new("/absolute/folder/my-skill");
     assert_eq!(
-        connection.add_skill(folder),
-        Ok(AddedSkill {
-            name: "my-skill".into(),
-            warnings: vec!["not recorded".into()],
-        })
-    );
-    assert_eq!(
-        connection.add_skill(folder),
-        Err(AddError::Refused("no SKILL.md in the folder".into()))
-    );
-    assert_eq!(
-        connection.add_document("Overview", "<h1>Overview</h1>"),
+        connection.add_document(
+            "Overview",
+            "<h1>Overview</h1>",
+            "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71"
+        ),
         Ok(7)
     );
     assert_eq!(
-        connection.add_document("Overview", "<h1>Overview</h1>"),
+        connection.add_document(
+            "Overview",
+            "<h1>Overview</h1>",
+            "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71"
+        ),
         Err(AddError::Refused("HTML exceeds the limit".into()))
     );
     assert_eq!(
-        connection.add_document("Overview", "<h1>Overview</h1>"),
+        connection.add_document(
+            "Overview",
+            "<h1>Overview</h1>",
+            "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71"
+        ),
         Err(AddError::Connection(Error::Refused(403)))
+    );
+    assert_eq!(
+        connection.add_document(
+            "Overview",
+            "<h1>Overview</h1>",
+            "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71"
+        ),
+        Err(AddError::Connection(Error::Unavailable))
+    );
+    assert_eq!(
+        connection.add_document(
+            "Overview",
+            "<h1>Overview</h1>",
+            "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71"
+        ),
+        Ok(7)
     );
     let requests = server.join().unwrap();
     let body = |request: &str| -> Value {
         serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap()
     };
-    assert!(requests[1].starts_with("post /api/skills "));
-    assert_eq!(body(&requests[1]), contract["skills_copy"]["request"]);
-    assert!(requests[3].starts_with("post /api/documents "));
-    let document = body(&requests[3]);
-    let expected = &contract["operator_document"]["request"];
+    assert!(requests[1].starts_with("post /api/documents "));
+    let document = body(&requests[1]);
     // The fixture server lowercases what it records.
-    for field in ["author", "title", "html"] {
+    assert_eq!(
+        (&document["author"], &document["title"], &document["html"]),
+        (
+            &json!("operator"),
+            &json!("overview"),
+            &json!("<h1>overview</h1>")
+        )
+    );
+    assert_eq!(document["supersedes_id"], Value::Null);
+    // The request ID travels in its header, never in the body.
+    assert_eq!(document.get("request_id"), None);
+    assert!(
+        requests[1].contains("\r\nx-backbone-request-id: 019a8f3e7c2b7d4e9a1f2b3c4d5e6f71\r\n")
+    );
+}
+
+fn served_entry(socket: &str) -> Value {
+    json!({
+        "state": "serving", "protocol_version": 2, "backbone_version": "0.2.0",
+        "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
+        "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+        "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"}, "home": true,
+        "socket": socket, "tmux_socket": "/run/profile/tmux.sock",
+        "credential_reference": {"type": "socket"}
+    })
+}
+
+#[test]
+fn rust_service_entries_list_and_connect_without_a_key() {
+    let (_directory, listener, socket) = crate::transport::tests::local_listener();
+    let entry = served_entry(&socket);
+    let failed = json!({"state": "failed", "profile_id": "9f8e7d6c5b4a", "code": "database_unreachable", "reason": "fixture"});
+    let later = json!({"state": "moving", "profile_id": "1a2b3c4d5e6f"});
+    let listed = json!({"profiles": [entry, failed, later]});
+    let items = list(&serde_json::to_vec(&listed).unwrap()).unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].state, State::Ready);
+    assert_eq!(
+        (&items[1].state, items[1].display_name.as_str()),
+        (&State::Failed, "9f8e7d6c5b4a")
+    );
+    assert_eq!(
+        Profile::parse(&serde_json::to_vec(&failed).unwrap())
+            .unwrap()
+            .connect()
+            .err(),
+        Some(Error::NotReady)
+    );
+    assert_eq!(
+        Profile::parse(&serde_json::to_vec(&later).unwrap()).err(),
+        Some(Error::Unsupported)
+    );
+    // Whose accounts: an absent field, `null`, a value this app doesn't know
+    // or one of the wrong type is Unknown, and never fails the list.
+    assert_eq!(items[0].accounts, Accounts::Unknown);
+    assert_eq!(items[1].accounts, Accounts::Unknown);
+    for (value, accounts) in [
+        (json!("machine_user"), Accounts::MachineUser),
+        (json!("own"), Accounts::Own),
+        (json!("unknown"), Accounts::Unknown),
+        (json!("a_value_to_come"), Accounts::Unknown),
+        (json!(null), Accounts::Unknown),
+        (json!(7), Accounts::Unknown),
+        (json!({"kind": "own"}), Accounts::Unknown),
+        (json!(["own"]), Accounts::Unknown),
+        (json!({"own": null}), Accounts::Unknown),
+        (json!({"machine_user": null}), Accounts::Unknown),
+    ] {
+        for base in [served_entry(&socket), failed.clone()] {
+            let mut entry = base;
+            entry["accounts"] = value.clone();
+            let shown = Profile::parse(&serde_json::to_vec(&entry).unwrap()).unwrap();
+            assert_eq!(shown.item().accounts, accounts, "{value}");
+            let listed = json!({"profiles": [entry]});
+            let items = list(&serde_json::to_vec(&listed).unwrap()).unwrap();
+            assert_eq!(items[0].accounts, accounts, "{value}");
+        }
+    }
+    // The failure's stable code is kept for logs; one this app doesn't know is Other.
+    assert_eq!(items[1].failure, Some(Failure::DatabaseUnreachable));
+    let mut later_code = failed.clone();
+    later_code["code"] = json!("a_code_to_come");
+    assert_eq!(
+        Profile::parse(&serde_json::to_vec(&later_code).unwrap())
+            .unwrap()
+            .item()
+            .failure,
+        Some(Failure::Other)
+    );
+    // A reason that can't be shown as given is left out.
+    let reason = |reason: &str| {
+        let mut entry = failed.clone();
+        entry["reason"] = json!(reason);
+        Profile::parse(&serde_json::to_vec(&entry).unwrap())
+            .unwrap()
+            .item()
+            .reason
+            .clone()
+    };
+    assert_eq!(
+        reason("Its folder is not readable.").as_deref(),
+        Some("Its folder is not readable.")
+    );
+    for unshown in ["", "   ", "two\nlines", "bell\u{7}"] {
+        assert_eq!(reason(unshown), None, "{unshown:?}");
+    }
+    // Only the object the service writes is read, never a positional array.
+    assert_eq!(list(b"[[]]").err(), Some(Error::Invalid));
+    assert_eq!(
+        Profile::parse(br#"["failed", "9f8e7d6c5b4a", null, null]"#).err(),
+        Some(Error::Invalid)
+    );
+
+    let profile = Profile::parse(&serde_json::to_vec(&entry).unwrap()).unwrap();
+    let identity = handshake(entry.clone());
+    let mut restarted = identity.clone();
+    restarted["instance_id"] = json!("0190c3a2c1107a3b8c9d0e1f2a3b4c5e");
+    let agents = json!({"items": [{"name": "worker", "state": "working"}]});
+    // The service's shell reply names its run, with no installation or generation.
+    let opened = json!({
+        "schema_version": 1, "profile_id": "0a1b2c3d4e5f",
+        "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+        "shell_id": "0123456789ab", "session": "shell-0123456789ab", "created": true
+    });
+    let mut foreign = opened.clone();
+    foreign["profile_id"] = json!("1a2b3c4d5e6f");
+    let server = serve(
+        listener,
+        vec![
+            (200, identity),
+            (200, agents),
+            (200, json!({"items": []})),
+            (200, json!({"machines": []})),
+            (200, opened.clone()),
+            (200, foreign),
+            (200, restarted.clone()),
+            (200, restarted),
+        ],
+    );
+    let connection = profile.connect().unwrap();
+    // The machine stands in for the generation, so a restart keeps the identity.
+    assert_eq!(connection.identity().lifecycle_id, "5f2c9e0d1b7a4e38");
+    assert_eq!(
+        connection.tmux_socket(),
+        Path::new("/run/profile/tmux.sock")
+    );
+    assert_eq!(connection.roster().unwrap().states["worker"], "working");
+    let shell = || connection.ensure_shell("0123456789ab", None);
+    assert_eq!(shell().as_deref(), Ok("shell-0123456789ab"));
+    assert_eq!(shell().err(), Some(Error::BindingMismatch));
+    // A restarted service still serves this connection; a new one reads its entry again.
+    assert_eq!(connection.verify(), Ok(()));
+    assert_eq!(profile.connect().err(), Some(Error::BindingMismatch));
+    for request in server.join().unwrap() {
+        assert!(request.contains("x-backbone-profile-id: 0a1b2c3d4e5f\r\n"));
+        assert!(!request.contains("authorization") && !request.contains("lifecycle"));
+    }
+}
+
+#[test]
+fn the_rust_service_takes_a_skill_folders_files() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let entry = served_entry(&socket);
+    let profile = Profile::parse(&serde_json::to_vec(&entry).unwrap()).unwrap();
+    let mut identity = entry.clone();
+    for field in ["state", "socket", "tmux_socket", "credential_reference"] {
+        identity.as_object_mut().unwrap().remove(field);
+    }
+    let folder = directory.path().join("page-layout");
+    fs::create_dir_all(folder.join("scripts")).unwrap();
+    fs::create_dir_all(folder.join(".git")).unwrap();
+    fs::write(folder.join("SKILL.md"), "---\nname: page-layout\n---\n").unwrap();
+    fs::write(folder.join("scripts/check.sh"), "#!/bin/sh\n").unwrap();
+    for (file, mode) in [("SKILL.md", 0o644), ("scripts/check.sh", 0o755)] {
+        fs::set_permissions(folder.join(file), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    fs::write(folder.join(".git/HEAD"), "ref").unwrap();
+    std::os::unix::fs::symlink(folder.join("SKILL.md"), folder.join("link.md")).unwrap();
+    std::os::unix::fs::symlink(folder.join("scripts"), folder.join("linked")).unwrap();
+    let changed = json!({
+        "name": "page-layout", "description": "Lay out a page.", "tags": ["all"],
+        "error": null, "relinked": [], "warnings": ["builder was not reached"]
+    });
+    let refused =
+        json!({"detail": {"code": "conflict", "message": "page-layout is already in the store"}});
+    let server = serve(
+        listener,
+        vec![(200, identity), (200, changed), (409, refused)],
+    );
+    let connection = profile.connect().unwrap();
+    assert_eq!(
+        connection.add_skill(&folder),
+        Ok(AddedSkill {
+            name: "page-layout".into(),
+            warnings: vec!["builder was not reached".into()],
+        })
+    );
+    assert_eq!(
+        connection.add_skill(&folder),
+        Err(AddError::Refused(
+            "page-layout is already in the store".into()
+        ))
+    );
+    // The fixture server keeps each request in lower case.
+    let requests = server.join().unwrap();
+    let body: Value = serde_json::from_str(requests[1].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "name": "page-layout", "tags": ["all"], "replace": false, "actor": "app",
+            "files": [
+                {"path": "skill.md", "mode": 0o644,
+                 "content_base64": "ls0tcm5hbwu6ihbhz2utbgf5b3v0ci0tlqo="},
+                {"path": "scripts/check.sh", "mode": 0o755,
+                 "content_base64": "iyevymlul3nocg=="}
+            ]
+        })
+    );
+}
+
+#[test]
+fn a_skill_folder_is_read_within_the_services_bounds() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut deep = directory.path().join("deep");
+    for _ in 0..16 {
+        deep = deep.join("d");
+    }
+    fs::create_dir_all(&deep).unwrap();
+    let wide = directory.path().join("wide");
+    fs::create_dir(&wide).unwrap();
+    for index in 0..=2_000 {
+        fs::write(wide.join(format!("{index}.md")), "").unwrap();
+    }
+    for (folder, reason) in [("deep", "nested too deeply"), ("wide", "2,000 entries")] {
+        let Err(AddError::Refused(refusal)) = served::skill(&directory.path().join(folder)) else {
+            panic!("{folder} was read");
+        };
+        assert!(refusal.contains(reason), "{refusal}");
+    }
+}
+
+#[test]
+fn a_served_first_agent_starts_under_its_request_id_and_keeps_a_refusal() {
+    use super::setup::start::{Readiness, Start};
+    let (_directory, listener, socket) = crate::transport::tests::local_listener();
+    let entry = served_entry(&socket);
+    let mut identity = entry.clone();
+    for field in ["state", "socket", "tmux_socket", "credential_reference"] {
+        identity.as_object_mut().unwrap().remove(field);
+    }
+    // As the service's agent-started.json, and the same with nothing running.
+    let started = json!({"ok": true, "session": "guide", "name": "guide",
+        "working_directory": "/home/sam/Agents/guide", "runtime": "claude", "model": "opus",
+        "repo": "", "already_existed": false, "ready": "not_waited", "evidence": []});
+    let mut exited = started.clone();
+    exited["ok"] = json!(false);
+    exited["ready"] = json!("exited");
+    exited["reason"] = json!("The CLI exited before its prompt.");
+    exited["evidence"] = json!(["The CLI exited before its prompt.", "Exit status 1"]);
+    let refusal =
+        json!({"detail": {"code": "invalid_request", "message": "Directory does not exist: /x"}});
+    let server = serve(
+        listener,
+        vec![
+            (200, identity),
+            (200, started),
+            (200, exited),
+            (400, refusal),
+        ],
+    );
+    let connection = Profile::parse(&serde_json::to_vec(&entry).unwrap())
+        .unwrap()
+        .connect()
+        .unwrap();
+    let start = Start::new(
+        "guide",
+        Path::new("/home/sam/Agents/guide"),
+        "claude",
+        Some("opus"),
+        Some("acme/app"),
+    )
+    .unwrap();
+    let id = "019a7c105c407a108b203c40d5e6f708";
+    let first = connection.start_first_agent(&start, id).unwrap();
+    assert!(first.ok && first.name == "guide" && first.ready == Readiness::NotWaited);
+    let second = connection.start_first_agent(&start, id).unwrap();
+    assert!(!second.ok && second.ready == Readiness::Exited);
+    assert_eq!(
+        second.reason.as_deref(),
+        Some("The CLI exited before its prompt.")
+    );
+    assert_eq!(
+        connection.start_first_agent(&start, id).err(),
+        Some(AddError::Refused("Directory does not exist: /x".into()))
+    );
+    // A badly spelled request ID is refused before anything is sent.
+    assert_eq!(
+        connection
+            .start_first_agent(&start, "019A7C10-5C40-7A10-8B20-3C40D5E6F708")
+            .err(),
+        Some(AddError::Connection(Error::Invalid))
+    );
+    let requests = server.join().unwrap();
+    for request in &requests[1..] {
+        assert!(request.starts_with("post /api/agents/start "), "{request}");
+        assert!(request.contains(&format!("x-backbone-request-id: {id}\r\n")));
+        let body: Value = serde_json::from_str(request.rsplit("\r\n\r\n").next().unwrap()).unwrap();
         assert_eq!(
-            document[field].as_str().unwrap(),
-            expected[field].as_str().unwrap().to_ascii_lowercase()
+            body,
+            json!({"name": "guide", "dir": "/home/sam/agents/guide", "runtime": "claude",
+                "model": "opus", "watch": ["acme/app"], "wait": false})
         );
     }
-    assert_eq!(document["supersedes_id"], expected["supersedes_id"]);
-    let retried = body(&requests[4]);
-    assert_eq!(document["request_id"], retried["request_id"]);
-    assert_eq!(document["request_id"].as_str().unwrap().len(), 68);
+    // Reads still carry no request ID.
+    assert!(!requests[0].contains("x-backbone-request-id"));
+    for invalid in [
+        Start::new("guide", Path::new("Agents/guide"), "claude", None, None),
+        Start::new("guide", Path::new("/a"), "shell", None, None),
+        Start::new("guide", Path::new("/a"), "claude", None, Some("acme")),
+        Start::new("guide", Path::new("/a"), "claude", None, Some("acme/app/x")),
+        Start::new("guide", Path::new("/a"), "claude", None, Some("acme/..")),
+    ] {
+        assert_eq!(invalid.err(), Some(Error::Invalid));
+    }
+}
+mod access;
+
+#[test]
+fn a_start_on_this_machine_sends_the_same_bytes_as_before() {
+    use super::setup::start::Start;
+    let start = Start::new(
+        "guide",
+        Path::new("/a"),
+        "claude",
+        Some("opus"),
+        Some("acme/app"),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_string(&start).unwrap(),
+        r#"{"name":"guide","dir":"/a","runtime":"claude","model":"opus","watch":["acme/app"],"wait":false}"#
+    );
+    let bare = Start::new("guide", Path::new("/a"), "claude", None, None).unwrap();
+    assert_eq!(
+        serde_json::to_string(&bare).unwrap(),
+        r#"{"name":"guide","dir":"/a","runtime":"claude","wait":false}"#
+    );
+}
+
+#[test]
+fn a_start_on_another_machine_names_it_with_a_repository_or_a_folder_there() {
+    use super::setup::start::Start;
+    let machine = "1b2c3d4e5f6a7b8c9d0e1f2a8f4e2b1c9d3a7e6f5b0c1d2e3f4a5b6c7d8e9f0a";
+    let body = |start: Start| serde_json::to_value(start).unwrap();
+    assert_eq!(
+        body(
+            Start::on_machine(
+                "app",
+                machine,
+                " acme/app ",
+                Some("claude"),
+                Some("opus"),
+                None
+            )
+            .unwrap()
+        ),
+        json!({"name": "app", "machine": machine, "repo": "acme/app", "runtime": "claude",
+            "model": "opus", "wait": false})
+    );
+    for folder in ["/srv/app", "~/work/app"] {
+        assert_eq!(
+            body(
+                Start::on_machine(
+                    "app",
+                    machine,
+                    folder,
+                    Some("codex"),
+                    None,
+                    Some("acme/app")
+                )
+                .unwrap()
+            ),
+            json!({"name": "app", "dir": folder, "machine": machine, "runtime": "codex",
+                "watch": ["acme/app"], "wait": false})
+        );
+    }
+    // Where its tools aren't listed, the profile's default tool starts.
+    assert_eq!(
+        body(Start::on_machine("app", machine, "acme/app", None, None, None).unwrap()),
+        json!({"name": "app", "machine": machine, "repo": "acme/app", "wait": false})
+    );
+    for invalid in [
+        Start::on_machine("app", machine, "work/app/x", None, None, None),
+        // GitHub names no owner or repository `.` or `..`: these are paths.
+        Start::on_machine("app", machine, "./app", None, None, None),
+        Start::on_machine("app", machine, "../app", None, None, None),
+        Start::on_machine("app", machine, "acme/.", None, None, None),
+        Start::on_machine("app", machine, "acme/..", None, None, None),
+        Start::on_machine("app", machine, "app", None, None, None),
+        Start::on_machine("app", machine, "", None, None, None),
+        Start::on_machine("app", machine, "acme/app", None, Some("opus"), None),
+        Start::on_machine("app", machine, "acme/app", Some("shell"), None, None),
+        Start::on_machine("app", "../x", "acme/app", None, None, None),
+        Start::on_machine("app", "", "acme/app", None, None, None),
+    ] {
+        assert_eq!(invalid.err(), Some(Error::Invalid));
+    }
+}
+
+#[test]
+fn a_refused_start_on_another_machine_shows_backbones_reason_and_its_checks() {
+    use super::setup::start::Start;
+    let (_directory, listener, socket) = crate::transport::tests::local_listener();
+    let entry = served_entry(&socket);
+    let mut identity = entry.clone();
+    for field in ["state", "socket", "tmux_socket", "credential_reference"] {
+        identity.as_object_mut().unwrap().remove(field);
+    }
+    let fixture = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    let offline = json!({"detail": {"code": "machine_unreachable", "message": "Machine desktop is offline."}});
+    let server = serve(
+        listener,
+        vec![
+            (200, identity),
+            (
+                409,
+                fixture(include_str!("setup/fixtures/error-start-refused.json")),
+            ),
+            (
+                200,
+                fixture(include_str!("setup/fixtures/agent-started-refused.json")),
+            ),
+            (503, offline),
+        ],
+    );
+    let connection = Profile::parse(&serde_json::to_vec(&entry).unwrap())
+        .unwrap()
+        .connect()
+        .unwrap();
+    let start = Start::on_machine("alice", "1b2c3d4e", "acme/app", None, None, None).unwrap();
+    let id = "019a7c105c407a108b203c40d5e6f708";
+    assert_eq!(
+        connection.start_first_agent(&start, id).err(),
+        Some(AddError::Refused(
+            "alice cannot start on desktop: 2 checks failed (swarm worktrees must finish and be \
+             removed first: /Users/alice/code/app/.backbone/swarms/team; desktop runs a version \
+             of Backbone too old to check a start there: update it first)"
+                .into()
+        ))
+    );
+    let started = connection.start_first_agent(&start, id).unwrap();
+    assert_eq!(
+        (started.ok, started.reason.as_deref()),
+        (
+            false,
+            Some("the brief could not be written: no space left on device")
+        )
+    );
+    assert_eq!(
+        connection.start_first_agent(&start, id).err(),
+        Some(AddError::Refused("Machine desktop is offline.".into()))
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn the_profiles_machines_and_another_machines_tools_are_read() {
+    use super::{runtime_catalog::Authentication, setup::start::Tools};
+    use crate::MachineState;
+    let (_directory, listener, socket) = crate::transport::tests::local_listener();
+    let entry = served_entry(&socket);
+    let mut identity = entry.clone();
+    for field in ["state", "socket", "tmux_socket", "credential_reference"] {
+        identity.as_object_mut().unwrap().remove(field);
+    }
+    let fixture = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    // A service older than the route answers as for any unknown route.
+    let no_route = json!({"detail": {"code": "not_found", "message": "the API has no such route"}});
+    let listed = fixture(include_str!("setup/fixtures/machine-runtimes.json"));
+    let mut newer = listed.clone();
+    newer["schema_version"] = json!(2);
+    let mut elsewhere = listed.clone();
+    elsewhere["machine"] = json!("1b2c3d4e");
+    // A tool with no sign-in at all still says `unavailable`; it is no
+    // sign-in problem, and the tool's own field stands.
+    let mut no_sign_in = listed.clone();
+    no_sign_in["items"].as_array_mut().unwrap().push(json!({
+        "authentication": "not_applicable", "available": true, "display_name": "OpenCode",
+        "efforts": [], "id": "opencode", "models": [], "reports_state": "hooks + terminal",
+        "setup_supported": true, "unattended": {"args": [], "sandboxed": false, "supported": true},
+        "sign_in": {"storage": "unavailable", "message": "opencode has no sign-in here"}}));
+    let older = fixture(include_str!(
+        "setup/fixtures/machine-runtimes-older-backbone.json"
+    ));
+    // Another unavailable reply, which names no machine, is still a refusal.
+    let busy = json!({"detail": {"code": "unavailable", "message": "the home is starting"}});
+    let server = serve(
+        listener,
+        vec![
+            (200, identity),
+            (200, fixture(include_str!("setup/fixtures/machines.json"))),
+            (
+                200,
+                json!({"items": [{"name": "builder", "state": "idle"}], "total": 1}),
+            ),
+            (
+                200,
+                fixture(include_str!("setup/fixtures/machine-runtimes.json")),
+            ),
+            (404, no_route),
+            (
+                503,
+                fixture(include_str!(
+                    "setup/fixtures/machine-runtimes-unreachable.json"
+                )),
+            ),
+            (
+                404,
+                fixture(include_str!(
+                    "setup/fixtures/machine-runtimes-not-found.json"
+                )),
+            ),
+            (200, newer),
+            (200, elsewhere),
+            (503, older.clone()),
+            (503, older),
+            (503, busy),
+            (200, no_sign_in),
+        ],
+    );
+    let connection = Profile::parse(&serde_json::to_vec(&entry).unwrap())
+        .unwrap()
+        .connect()
+        .unwrap();
+    let machines = connection.machines().unwrap();
+    assert_eq!(
+        machines
+            .iter()
+            .map(|m| (m.name.as_str(), m.home, m.state))
+            .collect::<Vec<_>>(),
+        [
+            ("laptop", true, MachineState::Online),
+            ("desktop", false, MachineState::Offline)
+        ]
+    );
+    assert_eq!(
+        machines[1].last_seen.as_deref(),
+        Some("2026-11-10T13:40:12Z")
+    );
+    assert_eq!(connection.agent_names().unwrap(), ["builder"]);
+    let machine = "5f0c9a1e7b2d4c6e8f0a1b3c5d7e9f2a4b6c8d0e1f3a5b7c9d2e4f6a8b0c1d3e";
+    let Tools::Listed {
+        catalog,
+        checked_at,
+    } = connection.machine_tools(machine).unwrap()
+    else {
+        panic!("the machine's tools were not listed");
+    };
+    assert_eq!(checked_at.as_deref(), Some("2026-11-27T16:00:00Z"));
+    // Signed in or not as that machine stores a login.
+    assert_eq!(
+        catalog
+            .items()
+            .iter()
+            .map(|r| (r.id.as_str(), r.available, r.authentication))
+            .collect::<Vec<_>>(),
+        [
+            ("claude", true, Authentication::Authenticated),
+            ("codex", false, Authentication::NotAuthenticated)
+        ]
+    );
+    assert!(matches!(
+        connection.machine_tools(machine),
+        Ok(Tools::NotListed(None))
+    ));
+    assert_eq!(
+        connection.machine_tools(machine).err(),
+        Some(AddError::Refused(
+            "machine 'build-box' cannot be reached now, so its runtimes are not known".into()
+        ))
+    );
+    assert_eq!(
+        connection.machine_tools("nope").err(),
+        Some(AddError::Refused(
+            "no machine of this profile has the ID 'nope'".into()
+        ))
+    );
+    // A newer shape is told apart from a malformed one, and another
+    // machine's reply is never taken for the one asked about.
+    assert_eq!(
+        connection.machine_tools(machine).err(),
+        Some(AddError::Connection(Error::Unsupported))
+    );
+    assert_eq!(
+        connection.machine_tools(machine).err(),
+        Some(AddError::Connection(Error::Invalid))
+    );
+    // A reachable machine on an older Backbone: not listed, with its reason.
+    let Ok(Tools::NotListed(Some(reason))) = connection.machine_tools(machine) else {
+        panic!("an older Backbone's machine was not told apart");
+    };
+    assert_eq!(
+        reason,
+        "machine 'build-box' runs an older Backbone that cannot list its runtimes; upgrade it to see them"
+    );
+    // Only for the machine it names.
+    assert_eq!(
+        connection.machine_tools("1b2c3d4e").err(),
+        Some(AddError::Refused(reason))
+    );
+    assert_eq!(
+        connection.machine_tools(machine).err(),
+        Some(AddError::Refused("the home is starting".into()))
+    );
+    let Ok(Tools::Listed { catalog, .. }) = connection.machine_tools(machine) else {
+        panic!("the machine's tools were not listed");
+    };
+    let opencode = catalog.items().iter().find(|r| r.id == "opencode").unwrap();
+    assert_eq!(
+        (opencode.available, opencode.authentication),
+        (true, Authentication::NotApplicable)
+    );
+    assert_eq!(
+        connection.machine_tools("../agents").err(),
+        Some(AddError::Connection(Error::Invalid))
+    );
+    let requests = server.join().unwrap();
+    assert!(
+        requests[1].starts_with("get /api/profile/machines "),
+        "{}",
+        requests[1]
+    );
+    assert!(
+        requests[2].starts_with("get /api/agents "),
+        "{}",
+        requests[2]
+    );
+    assert!(
+        requests[3].starts_with(&format!("get /api/profile/machines/{machine}/runtimes ")),
+        "{}",
+        requests[3]
+    );
+}
+mod browsers;
+mod peers;
+
+#[test]
+fn a_profile_locked_without_pro_is_listed_as_locked() {
+    let catalog = serde_json::json!({"profiles": [
+        {"state": "inactive", "profile_id": "p-second", "display_name": "Client work",
+         "accounts": "own", "code": "pro_required", "reason": "Pro is needed to use it."},
+        {"state": "inactive", "profile_id": "p-third", "code": "pro_required",
+         "reason": "Pro is needed to use it.", "message": "Ignored."}
+    ]});
+    let items = list(catalog.to_string().as_bytes()).unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].state, State::Locked);
+    assert_eq!(items[0].display_name, "Client work");
+    assert_eq!(items[0].accounts, Accounts::Own);
+    assert_eq!(items[0].reason.as_deref(), Some("Pro is needed to use it."));
+    assert_eq!(items[0].failure, None);
+    assert_eq!(items[1].display_name, "p-third");
+    assert_eq!(items[1].reason.as_deref(), Some("Pro is needed to use it."));
+    // Inactive for a reason other than Pro is a profile not served.
+    let other = serde_json::json!({"profiles": [{"state": "inactive", "profile_id": "p-4",
+        "code": "moved_away", "reason": "Moved."}]});
+    let items = list(other.to_string().as_bytes()).unwrap();
+    assert_eq!(items[0].state, State::Failed);
+    assert_eq!(items[0].failure, Some(Failure::Other));
+}
+
+#[test]
+fn an_addition_refused_for_want_of_pro_says_where_to_sign_up() {
+    let response = |body: Value| crate::transport::local::Response {
+        status: 403,
+        body: body.to_string().into_bytes(),
+        sheet_warnings: None,
+    };
+    let pro = response(
+        json!({"detail": {"code": "pro_required", "feature": "connections",
+        "message": "Backbone's own words"}}),
+    );
+    assert!(matches!(
+        added(&pro),
+        Err(AddError::Refused(why))
+            if why == "Connections with other people need Pro. Sign up in Settings › Pro."
+    ));
+    let other = response(json!({"detail": {"code": "forbidden", "message": "Not allowed."}}));
+    assert!(matches!(added(&other), Err(AddError::Refused(why)) if why == "Not allowed."));
 }

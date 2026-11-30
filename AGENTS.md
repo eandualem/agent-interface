@@ -5,22 +5,25 @@ Applies to every agent and all work in this repository.
 Agent Interface reimplements
 [tmux-workspaces](https://github.com/eandualem/tmux-workspaces) in Rust as a
 native desktop app. The binary and packages are named `agent-interface`.
-Legacy names remain only for upgrade compatibility and upstream attribution.
+The earlier name remains only in upstream attribution.
 
 ## Architecture and documentation
 
-Keep `docs/ARCHITECTURE.md` accurate for contributors: explain the current
+Keep `ARCHITECTURE.md` accurate for contributors: explain the current
 crate boundaries, process and data ownership, and relevant technical tradeoffs.
+`docs/` holds only user-facing documentation; architecture, design internals,
+developer specs and benchmark guides live outside it, at the repository root.
 Public documentation helps readers install, use, understand and contribute to
 the app. Development research, acceptance worklists and historical run receipts
 belong in the local memory directory described below.
 
 ## Product contract
 
-- This app replaces the Python tool entirely; nothing may depend on it.
-  Its layout and proportions were the reference for this app's window. The
-  navigation panel, menus and settings are native UI with real icons;
-  the terminals keep their terminal rendering.
+- The app and its packages contain and run no Python; the only Python is
+  the tooling under `scripts/`.
+- The earlier tool's layout and proportions were the reference for this
+  app's window. The navigation panel, menus and settings are native UI with
+  real icons; the terminals keep their terminal rendering.
 - Terminal panes are drawn natively, never in a web view. Targets: bulk
   output equal to Ghostty running tmux; typing latency and frame pacing
   equal to plain Ghostty. Speed claims are measured, with the method and
@@ -28,9 +31,8 @@ belong in the local memory directory described below.
 - tmux is the only process layer. The app is a client and runs no daemon of
   its own.
 - macOS first, Linux from the same code. Windows is optional.
-- Existing libraries carry over: read and write `layouts.db` (schema v2)
-  and its shell server with the established conflict rules. New fields need
-  not stay readable by the Python tool.
+- The library is `layouts.db` (schema v2) with its shell server and
+  established conflict rules: the app's own storage.
 - The app works with Agent Backbone directly for the agents roster, and the
   core stays useful without it.
 
@@ -49,16 +51,21 @@ server.
   sessions on private servers. A check against a live session is read-only
   (`-f read-only,ignore-size`) and is reported to the maintainer before it
   runs.
-- The Python repository belongs to its own agent. Ask that agent for library
-  and schema facts; never edit that repository.
 
 ## Models and swarms
 
-- Implementation code is written by you, or by swarm members running Claude
-  Code with `claude-opus-5-5`. No other model writes implementation code.
-- Use Codex `gpt-6-astra` as much as the work needs, in swarms too, for
-  research, analysis, benchmarking and verification. Codex `gpt-5.6-sol` may
-  serve in a swarm in a non-implementation role. Fable models are not used.
+- Implementation code is written by the repository's main agent, or by a
+  swarm's one coder, which runs Claude Code with `claude-opus-5-5` at `high`
+  effort. No one else writes implementation code.
+- A swarm's coordinator runs Claude Code with `claude-opus-5-5` at `high`
+  effort. It designs and directs the work; it writes no implementation code
+  and never reviews.
+- Reviews follow the shared review policy of the Agent Backbone environment
+  this repository is developed in. It sets the rounds, their models and
+  effort, and they are not repeated here. Every round runs in a fresh
+  context, separate from the implementer's and from earlier rounds.
+- Use Codex `gpt-6.2-astra` as much as the work needs for research, analysis,
+  benchmarking and verification.
 - Work at the depth the problem needs: progress matters more than token
   economy.
 
@@ -89,22 +96,52 @@ with a body saying why. Once the workspace exists, keep `cargo fmt --check`,
 `cargo clippy --all-targets -- -D warnings` and `cargo test` passing before
 each commit.
 
+## Trying a feature in the installed app
+
+When the maintainer asks to try a feature before it merges, build its branch
+and install that build over the installed app. Make no backup of the
+installed app and plan no restore step: if the feature is dropped, build
+`develop` and install it; if it is kept, the branch goes through review and
+merges.
+
 ## Build output
 
-Rust and Zig builds are large. Clearing outdated build output is routine
-work at every task boundary, not something left until the disk is full:
+Rust and Zig builds are large, and cargo keeps every superseded artifact in
+`deps/` and every old session in `incremental/`, so a live `target/` grows
+without limit unless it is swept. Keep build output small continuously,
+without asking. These rules bind everyone working in this repository's
+checkouts, swarm coordinators, coders and reviewers included, and every
+swarm brief repeats them:
 
-- When no task needs the current build, run `cargo clean` and remove
-  `.zig-cache`. During longer work, remove `target/debug/incremental` and
-  build profiles that are no longer in use.
-- When a branch is merged or abandoned, remove its linked worktree together
-  with the `target/` inside it, after saving any uncommitted, untracked or
+- Keep the most recent build of each active checkout warm, so the next build
+  and test cycle does not start from scratch. Never `cargo clean` a checkout
+  you are still working in.
+- Sweep a live `target/` after every build and test cycle by running the
+  cycle through `python3 scripts/sweep_target.py`. It runs the checks each
+  commit needs (see Branches) and a build, deletes every artifact the
+  cycle did not use, keeping exactly the most recent build, deletes
+  `target/debug/incremental` once it passes 2 GB, then runs the tests,
+  stopping them if one runs longer than 10 minutes while tests run in
+  parallel with the default output. It reads what the cycle used from
+  cargo's own report, not from file access times, which macOS updates only
+  after a write, and removes nothing while another build holds `target/`.
+  Arguments after `--` go to `cargo test`.
+  A worktree that builds into another checkout's `target/` is not swept:
+  give it its own.
+- Remove build profiles, targets and caches not in use now, such as a
+  packaging target once its build is installed, or `.zig-cache`.
+- When a branch is merged or abandoned, remove its linked worktree and the
+  `target/` inside it at once, after saving any uncommitted, untracked or
   ignored files that are still needed. The main checkout is never removed;
   switch it to another branch instead.
-- Of the app bundle copies you made yourself, keep one previous bundle as
-  the rollback for the installed app and delete older backups and preview
-  bundles. Delete archives you built locally in `dist/` once a newer build
-  replaces them.
+- Remove a review checkout as soon as its review finishes.
+- Check by size, not only by free disk: after every build and every merge,
+  measure the repository's total build output (main checkout, every
+  worktree and every review checkout) and keep it within 5 GB for each
+  active checkout. One warm build is 3 to 5 GB.
+- Delete the app bundle copies and preview bundles you made yourself; the
+  installed app needs no rollback copy. Delete archives you built locally
+  in `dist/` once a newer build replaces them.
 - Leave alone the installed app, anything you did not create, the output of
   a build that is still running, and release archives waiting to be
   published.

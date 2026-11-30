@@ -1,5 +1,5 @@
 //! Gate 5, control-mode fidelity
-//! (`docs/BENCHMARKING.md`), by the
+//! (`BENCHMARKING.md`), by the
 //! recovery harness: each scenario rebuilds a pane with
 //! the app's recovery code on a control connection and compares it, cell by
 //! cell, with an ordinary tmux client attached to the same pane.

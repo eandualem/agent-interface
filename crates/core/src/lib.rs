@@ -4,7 +4,6 @@
 
 mod actions;
 mod choices;
-pub mod keymap;
 pub mod merge;
 mod navigation;
 
@@ -34,13 +33,23 @@ pub struct Workspace {
     pub icon: Option<String>,
     /// Optional named native icon, which takes precedence over `icon`.
     pub symbol: Option<String>,
-    /// Optional stable provider profile ID. None preserves legacy/standalone routing.
+    /// Optional stable provider profile ID. None is a workspace without a profile:
+    /// terminals and any existing Artifacts panes, no Agent Backbone.
     /// This is a lookup key, never an authenticated connection or credential.
     pub profile_id: Option<String>,
     /// Tabs in saved order.
     pub tabs: Vec<Tab>,
     /// Initially selected tab, or the empty string for an empty workspace.
     pub selected: String,
+}
+
+impl Workspace {
+    /// Connections panes across all saved tabs in this workspace.
+    pub fn connections_panes(&self) -> impl Iterator<Item = (&Tab, &Leaf)> {
+        self.tabs
+            .iter()
+            .flat_map(|tab| tab.connections_panes().map(move |leaf| (tab, leaf)))
+    }
 }
 
 /// A named split tree.
@@ -56,6 +65,17 @@ pub struct Tab {
     pub focus: String,
     /// Show only this tab's selected pane in the current window.
     pub expanded: bool,
+}
+
+impl Tab {
+    /// Leaves containing this workspace's profile connections view.
+    pub fn connections_panes(&self) -> impl Iterator<Item = &Leaf> {
+        self.tree.leaves().into_iter().filter(|leaf| {
+            leaf.view
+                .as_ref()
+                .is_some_and(|view| view.kind == ViewKind::Connections)
+        })
+    }
 }
 
 /// One terminal area or a split between two areas.
@@ -178,13 +198,17 @@ pub enum ViewKind {
     Tags,
     /// Authored progress updates and retained answers.
     Reports,
+    /// Conversations with other Backbone profiles.
+    Connections,
     /// Locally published HTML documents.
     Artifacts,
+    /// What each agent may reach, and the requests for more.
+    Access,
 }
 
 impl ViewKind {
     /// Every kind, in the order the new-pane chooser lists them.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Skills,
         Self::Policies,
         Self::Tags,
@@ -193,7 +217,9 @@ impl ViewKind {
         Self::Activity,
         Self::Agent,
         Self::Reports,
+        Self::Connections,
         Self::Artifacts,
+        Self::Access,
     ];
 
     /// The saved name.
@@ -207,7 +233,9 @@ impl ViewKind {
             Self::Policies => "policies",
             Self::Tags => "tags",
             Self::Reports => "reports",
+            Self::Connections => "connections",
             Self::Artifacts => "artifacts",
+            Self::Access => "access",
         }
     }
 
@@ -269,6 +297,8 @@ impl AgentSection {
 /// A session name on its original tmux server, even while offline.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attachment {
+    /// Open this agent through the named profile. Its home resolves the current machine.
+    pub remote_profile: Option<String>,
     /// Raw session name, not a tmux command target.
     pub session: String,
     /// Explicit absolute socket path, or the default source server.

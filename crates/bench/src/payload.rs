@@ -1,5 +1,5 @@
 //! Seeded benchmark payloads: the terminal output the milestone-0 gates send
-//! through tmux and replay (`docs/BENCHMARKING.md`).
+//! through tmux and replay (`BENCHMARKING.md`).
 //!
 //! Each [`Kind`] imitates one sort of real output, written for a 200×50
 //! terminal. [`generate`] is a pure function of its arguments, built on a
@@ -15,7 +15,7 @@
 //!   no replies;
 //! - uses only these sequences: CSI with a final `m`, `K`, `J`, `H`, `r`,
 //!   `L` or `M`, and ESC `M`, ESC `7` and ESC `8`;
-//! - never contains `~` or `tw-bench`, which the harness's markers use;
+//! - never contains `~` or `ai-bench`, which the harness's markers use;
 //! - ends with [`TAIL`].
 
 /// The end of every payload: default style, the whole screen as the scroll
@@ -104,11 +104,11 @@ impl Rng {
     }
 
     /// Returns true `percent` times in a hundred.
-    fn chance(&mut self, percent: usize) -> bool {
+    pub(crate) fn chance(&mut self, percent: usize) -> bool {
         self.below(100) < percent
     }
 
-    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+    pub(crate) fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
         &items[self.below(items.len())]
     }
 }
@@ -163,13 +163,13 @@ fn push_cursor_position(out: &mut Vec<u8>, row: usize, col: usize) {
 }
 
 // ASCII text, shared by every kind. Words never contain `-`, so no output can
-// spell `tw-bench`; `-` appears only between the digits of a date.
+// spell `ai-bench`; `-` appears only between the digits of a date.
 
 const LOWER: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
 const HEX: &[u8] = b"0123456789abcdef";
 
 /// Pushes a word of 1 to 12 letters and returns its length.
-fn push_word(rng: &mut Rng, out: &mut Vec<u8>) -> usize {
+pub(crate) fn push_word(rng: &mut Rng, out: &mut Vec<u8>) -> usize {
     let len = rng.range(1, 12);
     let capital = rng.chance(10);
     for i in 0..len {
@@ -407,7 +407,7 @@ fn push_run(rng: &mut Rng, out: &mut Vec<u8>, first: u32, last: u32, len: usize)
 }
 
 /// Pushes one space-free piece of multilingual text and returns its width.
-fn push_unicode_segment(rng: &mut Rng, out: &mut Vec<u8>) -> usize {
+pub(crate) fn push_unicode_segment(rng: &mut Rng, out: &mut Vec<u8>) -> usize {
     match rng.below(100) {
         0..=24 => push_word(rng, out),
         25..=37 => push_latin_word(rng, out),
@@ -789,7 +789,7 @@ mod tests {
                 assert!(!payload.contains(&b'~'), "{kind:?}");
                 assert!(!payload.contains(&b'\r'), "{kind:?}");
                 assert!(!payload.contains(&b'\t'), "{kind:?}");
-                assert!(!contains(&payload, b"tw-bench"), "{kind:?}");
+                assert!(!contains(&payload, b"ai-bench"), "{kind:?}");
                 assert_only_allowed_sequences(kind, &payload);
             }
         }

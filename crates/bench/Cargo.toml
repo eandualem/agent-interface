@@ -15,9 +15,14 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-alacritty_terminal.workspace = true
+base64.workspace = true
 libc.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+signal-hook.workspace = true
 tempfile.workspace = true
+agent-interface-core = { path = "../core" }
+agent-interface-store = { path = "../store" }
 agent-interface-term = { path = "../term" }
 agent-interface-test-support = { path = "../test-support" }
 agent-interface-tmux = { path = "../tmux" }

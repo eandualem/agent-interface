@@ -1,6 +1,7 @@
 //! The New workspace popover: a name, the profile it joins, or a new profile.
-//! Its owner binds the verified result to a workspace explicitly; constructing
-//! this popover does not change app sources.
+//! The same list, without the name or New profile, chooses the profile of an
+//! existing workspace. Its owner binds the verified result to a workspace
+//! explicitly; constructing this popover does not change app sources.
 
 use super::{
     components as ui,
@@ -11,7 +12,7 @@ use crate::profiles::{
     Client, Error,
     selection::{Selected, Selection},
 };
-use agent_interface_roster::profiles::{Item, Kind, State};
+use agent_interface_roster::profiles::{Accounts, Item, State};
 use gpui::{
     Context, Entity, EventEmitter, FocusHandle, ScrollHandle, SharedString, Subscription, Window,
     div, prelude::*, px,
@@ -31,7 +32,7 @@ pub(super) enum Choice {
     NewProfile {
         name: String,
     },
-    /// Profiles are unavailable: a workspace that runs terminals only.
+    /// Profiles are unavailable: the workspace is made without a profile.
     Plain {
         name: String,
     },
@@ -143,18 +144,25 @@ pub(super) struct ProfilePicker {
     closed: bool,
     pub focus: FocusHandle,
     scroll: ScrollHandle,
-    has_bound_workspaces: bool,
+    /// The name of the workspace whose profile this chooses, instead of
+    /// making a new workspace.
+    change: Option<String>,
 }
 impl EventEmitter<Choice> for ProfilePicker {}
 impl ProfilePicker {
     pub fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
+        // Choosing a workspace's profile has no name to type.
+        if self.change.is_some() {
+            return self.focus.clone();
+        }
         self.name.read(cx).focus.clone()
     }
     /// The caller supplies the already resolved executable and captured caller
-    /// context. No ambient provider or Default profile is selected implicitly.
+    /// context. Nothing, not even the Default profile, is selected implicitly.
+    /// With `change`, it chooses the profile of the workspace of that name.
     pub fn new(
         client: Client,
-        has_bound_workspaces: bool,
+        change: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -171,7 +179,7 @@ impl ProfilePicker {
             closed: false,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
-            has_bound_workspaces,
+            change,
         };
         picker.refresh(cx);
         picker
@@ -196,9 +204,8 @@ impl ProfilePicker {
         cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |picker, cx| {
-                let result = first_run(result, picker.has_bound_workspaces);
                 if !picker.closed && picker.catalog.complete(&ticket, result) {
-                    picker.on_new = picker.catalog.focused.is_none();
+                    picker.on_new = picker.catalog.focused.is_none() && picker.change.is_none();
                     picker.reveal_focus();
                     cx.notify();
                 }
@@ -267,7 +274,7 @@ impl ProfilePicker {
     }
     /// Enter: the chosen row, or a terminals-only workspace without profiles.
     fn confirm(&mut self, cx: &mut Context<Self>) {
-        if self.catalog.error.is_some() {
+        if self.catalog.error.is_some() && self.change.is_none() {
             let name = self.typed(cx);
             if !name.is_empty() {
                 self.finish(Choice::Plain { name }, cx);
@@ -287,7 +294,7 @@ impl ProfilePicker {
                 self.catalog.focus_last();
                 self.on_new = self.catalog.focused.is_none();
             }
-        } else if by > 0 && self.catalog.at_end() {
+        } else if by > 0 && self.catalog.at_end() && self.change.is_none() {
             self.on_new = true;
         } else {
             self.catalog.navigate(by);
@@ -313,30 +320,41 @@ impl ProfilePicker {
         {
             return ("Didn't start".into(), true);
         }
-        match (&item.state, &item.kind) {
-            (State::Ready, Kind::LegacyDefault) => ("Your own sign-ins".into(), false),
-            (State::Ready, _) => ("".into(), false),
-            (State::Creating, _) => ("Creating…".into(), false),
-            (State::Failed, _) => ("Didn't finish".into(), true),
+        match item.state {
+            State::Ready => (
+                whose_accounts(item.accounts).unwrap_or_default().into(),
+                false,
+            ),
+            State::Failed => ("Didn't finish".into(), true),
+            State::Locked => ("Locked · Pro".into(), false),
         }
     }
 }
 
-/// An absent registry is a fresh machine, unless a saved workspace needs a profile:
-/// then the registry was lost, and showing an empty list would hide that.
-fn first_run(
-    result: Result<Vec<Item>, Error>,
-    has_bound_workspaces: bool,
-) -> Result<Vec<Item>, Error> {
-    match result {
-        Err(Error::RegistryAbsent) if !has_bound_workspaces => Ok(Vec::new()),
-        other => other,
+/// Whose accounts a profile's agents use, in plain words, or nothing when
+/// the service doesn't say.
+pub(super) fn whose_accounts(accounts: Accounts) -> Option<&'static str> {
+    match accounts {
+        Accounts::MachineUser => Some("Uses your accounts"),
+        Accounts::Own => Some("Uses its own accounts"),
+        Accounts::Unknown => None,
     }
 }
 
-pub(super) fn message(error: &Error) -> &'static str {
-    use agent_interface_roster::profiles::Error as ProfileError;
-    match error {
+pub(super) fn message(error: &Error) -> SharedString {
+    use agent_interface_roster::profiles::{Error as ProfileError, MINIMUM_BACKBONE};
+    let text = match error {
+        Error::Profile(ProfileError::Outdated(running)) => {
+            return format!(
+                "This profile\u{2019}s Agent Backbone is version {running}. This app needs \
+                 {MINIMUM_BACKBONE} or newer. Run `backbone upgrade`, then try again."
+            )
+            .into();
+        }
+        Error::Profile(ProfileError::VersionUnknown) => {
+            "This profile\u{2019}s Agent Backbone didn\u{2019}t report a version this app can \
+             read. Run `backbone upgrade`, then try again."
+        }
         Error::CommandFailed => "Profile discovery was refused or failed.",
         Error::TimedOut => "Profile discovery timed out. Try again.",
         Error::Cancelled => "Profile selection was cancelled.",
@@ -345,19 +363,19 @@ pub(super) fn message(error: &Error) -> &'static str {
             "The profile identity changed or its binding was refused. Refresh and try again."
         }
         Error::Profile(ProfileError::Unsupported) => {
-            "This provider does not support profile connections."
+            "The app cannot read this profile’s protocol version or state."
         }
         Error::Profile(
             ProfileError::Unavailable
             | ProfileError::Refused(_)
             | ProfileError::RegistrationChanged,
-        ) => "The profile could not be reached or authenticated. Its service may be stopped.",
+        ) => "The profile could not be reached or authenticated.",
         Error::Unavailable => "The profile discovery command is unavailable.",
-        Error::RegistryAbsent => "The profile registry is missing.",
         Error::Invalid | Error::TooLarge | Error::Profile(ProfileError::Invalid) => {
             "The provider returned invalid profile information."
         }
-    }
+    };
+    text.into()
 }
 
 impl Render for ProfilePicker {
@@ -417,9 +435,12 @@ impl Render for ProfilePicker {
                         .font_weight(t.text.row_selected.weight()),
                     &t.text.row,
                 )
-                .child("New workspace"),
+                .child(match &self.change {
+                    Some(name) => format!("Profile for {name}"),
+                    None => "New workspace".into(),
+                }),
             )
-            .child(field);
+            .when(self.change.is_none(), |menu| menu.child(field));
         if let Some(error) = self.catalog.error {
             return menu.child(
                 div()
@@ -431,7 +452,11 @@ impl Render for ProfilePicker {
                     .pb(px(t.space.s10))
                     .child(
                         ui::text(div().text_color(c.text_2), &t.text.status).child(
-                            "Profiles aren't available right now. This workspace can still run terminals.",
+                            if self.change.is_some() {
+                                "Profiles aren't available right now."
+                            } else {
+                                "Profiles aren't available right now. This workspace can still run terminals."
+                            },
                         ),
                     )
                     .child(ui::text(div().text_color(c.muted), &t.text.meta).child(message(&error)))
@@ -471,12 +496,7 @@ impl Render for ProfilePicker {
             rows = rows.child(
                 ui::row(SharedString::from(format!("profile-{id}")), selected)
                     .when(!ready, |row| row.cursor_default().opacity(0.65))
-                    .child(ui::profile_mark(
-                        &id,
-                        &item.display_name,
-                        item.kind == Kind::LegacyDefault,
-                        t.size.profile_mark,
-                    ))
+                    .child(ui::profile_mark(&item.display_name, t.size.profile_mark))
                     .child(
                         div()
                             .flex_1()
@@ -511,7 +531,7 @@ impl Render for ProfilePicker {
                         .text_color(c.muted),
                     &t.text.meta,
                 )
-                .child("Each profile keeps its own sign-ins, agents, skills and policies."),
+                .child("Each profile keeps its own agents, skills and policies."),
             )
             .child(rows);
         if let Some((_, error)) = &self.selection_error {
@@ -525,6 +545,9 @@ impl Render for ProfilePicker {
                 )
                 .child(message(error)),
             );
+        }
+        if self.change.is_some() {
+            return menu;
         }
         menu.child(ui::menu_rule()).child(
             ui::row("profiles-new", self.on_new)
@@ -545,14 +568,24 @@ impl Render for ProfilePicker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_interface_roster::profiles::Kind;
     fn item(id: &str, state: State) -> Item {
         Item {
             profile_id: id.into(),
             display_name: "same label".into(),
-            kind: Kind::Isolated,
             state,
+            reason: None,
+            failure: None,
+            accounts: Default::default(),
         }
+    }
+    #[test]
+    fn whose_accounts_is_said_in_plain_words_and_never_as_the_raw_value() {
+        assert_eq!(
+            whose_accounts(Accounts::MachineUser),
+            Some("Uses your accounts")
+        );
+        assert_eq!(whose_accounts(Accounts::Own), Some("Uses its own accounts"));
+        assert_eq!(whose_accounts(Accounts::Unknown), None);
     }
     #[test]
     fn moving_down_past_the_last_ready_profile_reaches_new_profile() {
@@ -575,25 +608,12 @@ mod tests {
     }
 
     #[test]
-    fn absent_registry_is_first_run_only_without_bound_workspaces() {
-        assert!(first_run(Err(Error::RegistryAbsent), false).is_ok_and(|items| items.is_empty()));
-        assert_eq!(
-            first_run(Err(Error::RegistryAbsent), true).err(),
-            Some(Error::RegistryAbsent)
-        );
-        assert_eq!(
-            first_run(Err(Error::CommandFailed), false).err(),
-            Some(Error::CommandFailed)
-        );
-    }
-
-    #[test]
     fn refresh_invalidates_stale_rows_results_and_readiness_without_using_labels() {
         let mut catalog = Catalog::default();
         let first = catalog.begin();
         assert!(catalog.complete(
             &first,
-            Ok(vec![item("a", State::Ready), item("b", State::Creating)])
+            Ok(vec![item("a", State::Ready), item("b", State::Failed)])
         ));
         assert!(catalog.can_choose("a"));
         assert_eq!(catalog.focused.as_deref(), Some("a"));
@@ -621,7 +641,7 @@ mod tests {
         let mut items = (0..40)
             .map(|index| item(&format!("p-{index}"), State::Ready))
             .collect::<Vec<_>>();
-        items[20].state = State::Creating;
+        items[20].state = State::Failed;
         assert!(catalog.complete(&large, Ok(items)));
         for _ in 0..20 {
             catalog.navigate(1);

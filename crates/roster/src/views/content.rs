@@ -1,6 +1,6 @@
-//! Content read through one verified connection. No desktop actions or local files.
+//! Content read through one verified connection. It only reads.
 
-use super::{Api, DocumentRevision, Provider, ReportPage, ReportQuery, documents, reports};
+use super::{Api, DocumentRevision, ReportPage, ReportQuery, documents, reports};
 use crate::profiles::{Connection, Identity};
 
 /// Retained content and explicitly supported read-only observation views.
@@ -8,11 +8,13 @@ use crate::profiles::{Connection, Identity};
 pub enum Request {
     /// Configured agents and swarms from the captured profile.
     Team,
+    /// Agent chooser rows from the roster independently of swarm discovery.
+    Members,
     /// Tag membership and shared library associations.
     Tags,
     /// Policy layers with catalog identities and provider-owned base/swarm text.
     Policies,
-    /// Skill catalog and provider previews, without reading local files.
+    /// Skill catalog and provider previews.
     Skills,
     /// Token usage on the captured profile.
     Usage(super::Range),
@@ -29,16 +31,14 @@ pub enum Request {
 }
 
 impl Request {
-    /// Documents are read only on an explicit request, never periodically.
+    /// A Document's HTML is read only on an explicit request, never
+    /// periodically. Its list is metadata and is read like other feeds.
     pub fn explicit(&self) -> bool {
-        matches!(
-            self,
-            Self::Document(_) | Self::Reports(ReportQuery::Documents(..), _)
-        )
+        matches!(self, Self::Document(_))
     }
 }
 
-/// Retained content without legacy URL-based action authority.
+/// Retained content, each from the connection that read it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Data {
     /// Team observation from the originating connection.
@@ -53,7 +53,7 @@ pub enum Data {
     Usage(super::Usage),
     /// Deliveries, events and state history from the originating connection.
     Activity(super::Activity),
-    /// A feed page or a single report/answer. Item provider URLs stay empty.
+    /// A feed page or a single report/answer.
     Reports(ReportPage),
     /// Size- and digest-checked HTML from the originating connection.
     Document(DocumentRevision),
@@ -73,7 +73,7 @@ pub enum Error {
 /// One observation, always labelled with its original identity and request.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Read {
-    /// Full authenticated origin, including the accepting lifecycle.
+    /// The profile and machine that accepted the record.
     pub identity: Identity,
     /// Feed filters, cursor or detail ID answered by this observation.
     pub request: Request,
@@ -82,10 +82,10 @@ pub struct Read {
 }
 
 /// Read on an I/O worker, retaining the same connection for every chained GET.
-/// Pagination and later detail requests must use this same connection. No
-/// environment, legacy configuration, local runtime files or actions are read.
+/// Pagination and later detail requests must use this same connection.
 pub fn read(connection: &Connection, request: &Request, live: &dyn Fn() -> bool) -> Read {
     let observation = match request {
+        Request::Members => Some(super::bound::Request::Members),
         Request::Team => Some(super::bound::Request::Team),
         Request::Tags => Some(super::bound::Request::Tags),
         Request::Policies => Some(super::bound::Request::Policies),
@@ -110,15 +110,10 @@ pub fn read(connection: &Connection, request: &Request, live: &dyn Fn() -> bool)
             }),
         };
     }
-    let api = Api {
-        provider: Provider::Bound {
-            connection,
-            error: Default::default(),
-        },
-        live,
-    };
+    let api = Api::new(connection, live);
     let result = match request {
-        Request::Team
+        Request::Members
+        | Request::Team
         | Request::Tags
         | Request::Policies
         | Request::Skills
@@ -133,9 +128,7 @@ pub fn read(connection: &Connection, request: &Request, live: &dyn Fn() -> bool)
         Request::Report(id) => reports::read_report(&api, *id).map(Data::Reports),
         Request::Document(id) => documents::read(&api, *id).map(Data::Document),
     };
-    let Provider::Bound { error, .. } = &api.provider else {
-        unreachable!()
-    };
+    let error = &api.error;
     // Enrichment is optional for ordinary HTTP refusals or unreadable metadata,
     // but a failed bound transport invalidates the whole chain, even if the
     // content decoder otherwise succeeded. Cancellation also discards results.
@@ -154,7 +147,7 @@ pub fn read(connection: &Connection, request: &Request, live: &dyn Fn() -> bool)
 }
 
 /// Read one agent card section on the same verified connection, into an agent
-/// already inspected under its saved registration. No local files are read.
+/// already inspected under its saved registration.
 pub fn agent_part(
     connection: &Connection,
     part: &super::Part,
@@ -164,18 +157,10 @@ pub fn agent_part(
     if !crate::valid_agent(&agent.name) {
         return Err(Error::Content(super::UNREADABLE));
     }
-    let api = Api {
-        provider: Provider::Bound {
-            connection,
-            error: Default::default(),
-        },
-        live,
-    };
+    let api = Api::new(connection, live);
     let name = agent.name.clone();
     super::read_part(&api, &name, part, agent);
-    let Provider::Bound { error, .. } = &api.provider else {
-        unreachable!()
-    };
+    let error = &api.error;
     if let Some(error) = error.get() {
         Err(Error::Connection(error))
     } else if !live() {
@@ -185,27 +170,52 @@ pub fn agent_part(
     }
 }
 
+/// The ID of document `document_id`'s newest revision, read from its
+/// metadata-only history; `None` when Backbone has no such document.
+pub fn newest_document_revision(
+    connection: &Connection,
+    document_id: &str,
+) -> Result<Option<u64>, Error> {
+    let api = Api::new(connection, &|| true);
+    let result =
+        documents::newest(&api, document_id).map(|newest| newest.and_then(|newest| newest.id()));
+    finish(&api, result)
+}
+
+/// `known` brought up to its document's newest revision from the
+/// metadata-only history; `None` when Backbone has no such document. Its
+/// title, size and digest stay as last read.
+pub fn newest_document(
+    connection: &Connection,
+    known: &super::DocumentMetadata,
+) -> Result<Option<super::DocumentMetadata>, Error> {
+    let api = Api::new(connection, &|| true);
+    let result = documents::newest(&api, &known.document_id)
+        .map(|newest| newest.map(|newest| documents::advance(known, &newest)));
+    finish(&api, result)
+}
+
+/// A read chain's result, failed by the first transport failure in it.
+fn finish<T>(api: &Api<'_>, result: Result<T, &'static str>) -> Result<T, Error> {
+    match api.error.get() {
+        Some(error) => Err(Error::Connection(error)),
+        None => result.map_err(Error::Content),
+    }
+}
+
 /// Read plan-view runtime metadata on the same verified profile as its plans.
 /// A binding refusal invalidates the complete metadata read.
 pub fn members(
     connection: &Connection,
 ) -> Result<std::collections::BTreeMap<String, super::Member>, Error> {
-    let api = Api {
-        provider: Provider::Bound {
-            connection,
-            error: Default::default(),
-        },
-        live: &|| true,
-    };
+    let api = Api::new(connection, &|| true);
     let result = super::library::agents(&api).map(|agents| {
         agents
             .into_iter()
             .map(|agent| (agent.name.clone(), agent))
             .collect()
     });
-    let Provider::Bound { error, .. } = &api.provider else {
-        unreachable!()
-    };
+    let error = &api.error;
     match error.get() {
         Some(error) => Err(Error::Connection(error)),
         None => result.map_err(Error::Content),

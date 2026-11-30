@@ -1,16 +1,17 @@
 //! The terminal path from a tmux control-mode client to a drawn grid, and
-//! read-only library polling on a storage worker.
+//! library reads and saves on a storage worker.
 //!
 //! The native desktop window manages saved layouts, terminal connections and
 //! optional information views. A separate benchmark window measures the terminal path.
 
 #![forbid(unsafe_code)]
 
+pub mod adoption;
+mod agent_browser;
 pub mod artifacts;
-mod compat;
+pub mod code_figures;
 pub mod desktop;
 pub mod diagnostics;
-pub mod keymap;
 pub mod library;
 pub mod panes;
 pub mod profiles;

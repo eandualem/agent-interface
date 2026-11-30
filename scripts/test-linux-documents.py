@@ -12,18 +12,23 @@ import json
 import os
 import re
 from pathlib import Path
+import shlex
 import socketserver
 import sqlite3
 import subprocess
 import tempfile
 import threading
 import time
+import tomllib
+
+from accepted_terms import accepted_terms
 
 ROOT = Path(__file__).resolve().parents[1]
 SCALE = int(os.environ.get("DOCUMENT_TEST_SCALE", "100"))
 DPI = int(os.environ.get("DOCUMENT_TEST_DPI", "96"))
 assert SCALE in (100, 150) and DPI in (96, 144, 192)
 OUTPUT = ROOT / "target/linux-documents-smoke" / f"{SCALE}-{DPI}"
+TOKENS = tomllib.loads((ROOT / "crates/app/assets/design/tokens.toml").read_text())
 OUTPUT.mkdir(parents=True, exist_ok=True)
 
 
@@ -40,20 +45,52 @@ def wait_for(check, label):
 with tempfile.TemporaryDirectory(prefix="document-smoke-") as directory:
     root = Path(directory)
     env = {k: v for k, v in os.environ.items()
-           if k != "TMUX" and not k.startswith(("BACKBONE_", "AGENT_INTERFACE_", "TMUX_WORKSPACES_"))}
+           if k != "TMUX" and not k.startswith(("BACKBONE_", "AGENT_INTERFACE_"))}
     env.pop("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", None)
+    # The app's interactive login shell reads a file ENV or BASH_ENV names
+    # after .profile, which could put another `backbone` first again.
+    env.pop("ENV", None)
+    env.pop("BASH_ENV", None)
     env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / "config"),
                XDG_DATA_HOME=str(root / "data"), XDG_STATE_HOME=str(root / "state"),
                TMUX_TMPDIR=str(root / "tmux"), LIBGL_ALWAYS_SOFTWARE="1")
     (root / "tmux").mkdir(mode=0o700)
     settings = root / "config/agent-interface"
     settings.mkdir(parents=True)
-    (settings / "settings.toml").write_text(f'interface_size = {SCALE}\n[setup]\nintro_seen = true\ndone = true\n')
-    provider = root / "provider"
-    provider.mkdir(mode=0o700)
-    (provider / "backbone.db").touch()
-    (provider / "run").mkdir(mode=0o700)
-    env.update(BACKBONE_DATA_DIR=str(provider), BACKBONE_API_KEY="test-only")
+    (settings / "settings.toml").write_text(f'interface_size = {SCALE}\n[setup]\nintro_seen = true\ndone = true\n' + accepted_terms())
+    # A stand-in for the Rust service: a `backbone` command that lists one
+    # served profile, whose private socket below answers the reads.
+    provider = root / "backbone"
+    profile = provider / "profiles/0a1b2c3d4e5f"
+    profile.mkdir(mode=0o700, parents=True)
+    served = dict(protocol_version=2, profile_id="0a1b2c3d4e5f",
+                  instance_id="0190c3a2c1107a3b8c9d0e1f2a3b4c5d", machine=dict(id="5f2c9e0d1b7a4e38"))
+    entry = dict(served, state="serving", display_name="Work", home=True,
+                 socket=str(profile / "api.sock"), tmux_socket=str(root / "tmux/profile.sock"),
+                 credential_reference=dict(type="socket"))
+    commands = root / ".local/bin"
+    commands.mkdir(parents=True)
+    # It answers only the exact commands the app runs. The replies hold
+    # temporary paths, so each is quoted as one shell word.
+    listed = shlex.quote(json.dumps(dict(profiles=[entry])))
+    shown = shlex.quote(json.dumps(entry))
+    # Each argument is checked on its own, so one argument holding spaces
+    # does not pass for several.
+    (commands / "backbone").write_text(
+        '#!/bin/sh\n'
+        'if [ "$#" -eq 3 ] && [ "$1" = profiles ] && [ "$2" = list ] && [ "$3" = --json ]; then\n'
+        f"    printf '%s' {listed}; exit 0\n"
+        'fi\n'
+        'if [ "$#" -eq 5 ] && [ "$1" = profiles ] && [ "$2" = show ] && [ "$3" = --json ] '
+        f'&& [ "$4" = -- ] && [ "$5" = {served["profile_id"]} ]; then\n'
+        f"    printf '%s' {shown}; exit 0\n"
+        'fi\n'
+        'exit 2\n')
+    (commands / "backbone").chmod(0o755)
+    # The app asks a login shell, then PATH, for `backbone`: this fixture must
+    # come first in both, whatever the runner has installed.
+    env.update(SHELL="/bin/sh", PATH=f"{commands}:{env.get('PATH', '')}")
+    (root / ".profile").write_text(f'PATH={shlex.quote(str(commands))}:"$PATH"\nexport PATH\n')
     leaks = []
 
     class Trap(http.server.BaseHTTPRequestHandler):
@@ -67,11 +104,11 @@ with tempfile.TemporaryDirectory(prefix="document-smoke-") as directory:
     trap = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Trap)
     threading.Thread(target=trap.serve_forever, daemon=True).start()
     target = f'http://127.0.0.1:{trap.server_port}'
-    html = '''<!doctype html><html><head><meta charset="utf-8"><style>
+    html = '''<!doctype html><html><head><meta charset="utf-8"><style id="agent-interface-theme" media="print"></style><style>
 body { font: 24px sans-serif; padding: 24px; } button,input {font:inherit;margin:12px;}
 button,input { border: 0; padding: 8px; }
 </style></head><body><h1>DOCUMENTREADY</h1><p id="result">WAITING</p>
-<button id="action" onclick="if(this.textContent==='CLICKPASSED')setTimeout(()=>window.ipc.postMessage('focus'),500);this.textContent='CLICKPASSED'">INTERACT</button>
+<button id="action" onclick="if(this.textContent==='CLICKPASSED')setTimeout(()=>window.ipc.postMessage('focus'),500);this.textContent=screenThemeApplied()?'CLICKPASSED':'THEMEMISSING'">INTERACT</button>
 <input aria-label="Input" placeholder="TYPEHERE" onfocus="document.getElementById('typed').textContent='FOCUSED'" oninput="document.getElementById('typed').textContent=this.value"><input id="file" type="file" hidden>
 <button onclick="document.getElementById('file').click();this.textContent='FILEBLOCKED'">FILETEST</button>
 <p id="typed">INPUTWAITING</p>
@@ -79,6 +116,10 @@ button,input { border: 0; padding: 8px; }
 <svg width="100" height="60"><rect width="100" height="60" fill="#3498db"/></svg>
 <canvas id="chart" width="100" height="60"></canvas>
 <script>
+function screenThemeApplied() {
+    const printStyle = document.querySelector('style#agent-interface-theme[media="print"]');
+    return printStyle && !printStyle.textContent && getComputedStyle(document.documentElement).getPropertyValue('--ai-text').trim();
+}
 chart.getContext('2d').fillRect(0,0,80,50);
 let rtc = false; try { new RTCPeerConnection(); rtc = true; } catch (_) {}
 fetch('TARGET/fetch').then(()=>result.textContent='NETWORKFAILED',()=>result.textContent=rtc?'RTCFAILED':'ISOLATIONPASSED');
@@ -97,7 +138,12 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             requests.append(self.path)
             path = self.path.split('?', 1)[0]
             status = 200
-            if path == '/api/documents/1':
+            if path == '/health':
+                # The version check the app makes before each connection.
+                body = dict(status='ok', version='0.2.0')
+            elif path == '/api/profile':
+                body = served
+            elif path == '/api/documents/1':
                 body = dict(metadata, html=html)
             elif path == '/api/documents':
                 body = dict(items=[metadata], has_more=False, next_before_id=None)
@@ -117,18 +163,18 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
     class Server(socketserver.ThreadingUnixStreamServer):
         daemon_threads = True
 
-    server = Server(str(provider / 'run/api.sock'), Provider)
-    os.chmod(provider / 'run/api.sock', 0o600)
+    server = Server(str(profile / 'api.sock'), Provider)
+    os.chmod(profile / 'api.sock', 0o600)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     library = root / 'library'
     library.mkdir()
     leaf = dict(id="000000000003", agent=None, view="reports")
     model = dict(version=2, focus=False, selected="000000000001", workspaces=[
-        dict(id="000000000001", name="Fixture", selected="000000000002", tabs=[
+        dict(id="000000000001", name="Fixture", profile_id=served["profile_id"], selected="000000000002", tabs=[
             dict(id="000000000002", name="Fixture tab", focus=leaf['id'], tree=leaf),
             dict(id="000000000004", name="Other tab", focus="000000000005",
                  tree=dict(id="000000000005", agent=None, view="reports"))]),
-        dict(id="000000000006", name="Other workspace", selected="000000000007", tabs=[
+        dict(id="000000000006", name="Other workspace", profile_id=served["profile_id"], selected="000000000007", tabs=[
             dict(id="000000000007", name="Other workspace tab", focus="000000000008",
                  tree=dict(id="000000000008", agent=None, view="reports"))])])
     with sqlite3.connect(library / 'layouts.db') as db:
@@ -227,7 +273,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             toolbar = find('Documents')
             assert toolbar and int(heading['top']) > int(toolbar['top']) + int(toolbar['height']), 'webview overlaps native toolbar'
             click('INTERACT')
-            wait_for(lambda: find('CLICKPASSED'), 'JavaScript button')
+            wait_for(lambda: find('CLICKPASSED'), 'JavaScript button and on-screen reader theme')
             click('TYPEHERE')
             # Typing before WebKit has focused the field sends the keys
             # elsewhere, so wait for the field to report focus first.
@@ -265,6 +311,48 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             wait_for(lambda: find('POPUPBLOCKED'), 'new window denied')
             assert set(command('xdotool', 'search', '--onlyvisible', '--pid', str(app.pid)).splitlines()) == native_windows, 'unexpected popup'
             command('import', '-window', window, str(OUTPUT / 'document.png'))
+            # The web view stops short of the focused pane's rounded bottom
+            # corners: it ends at least a pane radius above the pane's bottom
+            # edge, over the card's own surface. Keep both corners for a
+            # reader to look at.
+            def geometry(xid):
+                shell = dict(line.split('=', 1) for line in
+                             command('xdotool', 'getwindowgeometry', '--shell', xid).splitlines() if '=' in line)
+                return tuple(int(shell[key]) for key in ('X', 'Y', 'WIDTH', 'HEIGHT'))
+            wx, wy, _, _ = geometry(window)
+            views = [geometry(xid) for xid in all_app_windows() - native_xids]
+            vx, vy, vw, vh = max(views, key=lambda view: view[2] * view[3])
+            # The native interface is drawn at the interface size this run
+            # sets, whatever the display's DPI, which only WebKit follows.
+            # First check the native layout is at that scale: the web view
+            # starts the panel, the gap and the card's border in from the
+            # window's left edge. Only then measure the inset in its pixels.
+            interface_scale = SCALE / 100
+            inset = TOKENS['size']['panel_width'] + TOKENS['size']['pane_gap'] + TOKENS['size']['hairline']
+            expected_left = inset * interface_scale
+            assert abs((vx - wx) - expected_left) <= 2, (
+                f'the web view starts {vx - wx} px from the window\'s left edge, '
+                f'not {expected_left:.0f} px as the interface at scale {interface_scale} places it')
+            radius = round(TOKENS['radius']['pane'] * interface_scale)
+            hairline = max(1, round(TOKENS['size']['hairline'] * interface_scale))
+            # Down the middle of the view from its bottom edge: the strip
+            # of one colour is the card's surface, which ends at its border.
+            bottom = vy - wy + vh
+            column = command('convert', str(OUTPUT / 'document.png'), '-crop',
+                             f'1x{4 * radius}+{vx - wx + vw // 2}+{bottom}', 'txt:-')
+            colours = [tuple(int(hex_[i:i + 2], 16) for i in (0, 2, 4))
+                       for hex_ in re.findall(r'#([0-9A-Fa-f]{6})', column)]
+            strip = next((row for row, colour in enumerate(colours)
+                          if sum(abs(a - b) for a, b in zip(colour, colours[0])) > 24), len(colours))
+            assert strip < len(colours), (
+                f'no pane border within {len(colours)} px under the web view')
+            assert strip + hairline >= radius - 1, (
+                f'the web view ends {strip + hairline} px above its pane\'s bottom, under one radius '
+                f'({radius} px at interface scale {interface_scale})')
+            for side, left in (('left', vx - wx - radius), ('right', vx - wx + vw - 3 * radius)):
+                command('convert', str(OUTPUT / 'document.png'), '-crop',
+                        f'{4 * radius}x{4 * radius}+{max(left, 0)}+{vy - wy + vh - 2 * radius}',
+                        str(OUTPUT / f'document-corner-{side}.png'))
             command('xdotool', 'windowsize', '--sync', window, str(round(1100 * display_scale)), str(round(760 * display_scale)))
             wait_for(lambda: find('CLICKPASSED'), 'state retained across resize')
             if SCALE == 100 and DPI == 96:

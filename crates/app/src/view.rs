@@ -1,5 +1,5 @@
 //! The terminal grid: draws the panes' owned display data with GPUI
-//! (`docs/ARCHITECTURE.md`).
+//! (`ARCHITECTURE.md`).
 //!
 //! Terminal columns come from the display data, never from text layout.
 //! Ligatures are off. With a monospaced font, each run of plain ASCII text
@@ -30,6 +30,9 @@ use gpui::{
 use crate::panes::{PaneLayout, Panes};
 
 mod accessibility;
+pub(crate) mod backend;
+pub(crate) mod remote;
+use backend::Backend;
 mod clipboard;
 mod scroll;
 mod selection;
@@ -99,7 +102,7 @@ fn is_monospaced(text_system: &TextSystem, appearance: &Appearance) -> bool {
 /// A view that draws the panes of one tmux window and sends typed keys to one
 /// of them.
 pub struct TerminalView {
-    panes: Option<Arc<Panes>>,
+    panes: Option<Arc<dyn Backend>>,
     grid: Rc<RefCell<Grid>>,
     // Input goes to this exact pane after explicit clicking or navigation.
     input: Option<PaneId>,
@@ -110,6 +113,9 @@ pub struct TerminalView {
     input_queue: InputQueue,
     input_error: Option<String>,
     input_rejection: Option<String>,
+    /// Whether an ended session's message is left unpainted, while its
+    /// agent restarts into a new one.
+    quiet_end: bool,
     closed_reported: bool,
     wheel: Option<(PaneId, f32)>,
     program_press: Option<(PaneId, Button, Pointer)>,
@@ -145,6 +151,9 @@ struct Grid {
     /// The size last declared to tmux for an embedded view, in cells.
     requested: Option<(u16, u16)>,
     contributes_size: bool,
+    /// While set, an embedded view keeps the size it last declared and scales
+    /// to its bounds instead: its pane is moving, not resizing.
+    hold_size: bool,
 }
 
 impl TerminalView {
@@ -168,7 +177,7 @@ impl TerminalView {
     /// A terminal inside a workspace. It takes focus only on a click and a
     /// detached session does not close the application.
     pub(crate) fn embedded(
-        panes: Arc<Panes>,
+        panes: Arc<dyn Backend>,
         layout: Vec<PaneLayout>,
         input: PaneId,
         appearance: Appearance,
@@ -180,7 +189,7 @@ impl TerminalView {
 
     #[allow(clippy::too_many_arguments)]
     fn create(
-        panes: Arc<Panes>,
+        panes: Arc<dyn Backend>,
         layout: Vec<PaneLayout>,
         input: PaneId,
         appearance: Appearance,
@@ -267,6 +276,7 @@ impl TerminalView {
                 selection: None,
                 requested: None,
                 contributes_size: false,
+                hold_size: false,
             })),
             input: (!embedded).then_some(input),
             initial_input: input,
@@ -276,6 +286,7 @@ impl TerminalView {
             input_queue,
             input_error: None,
             input_rejection: None,
+            quiet_end: false,
             closed_reported: false,
             wheel: None,
             program_press: None,
@@ -283,6 +294,19 @@ impl TerminalView {
             wheel_gesture: WheelGesture::default(),
             drag: None,
             autoscrolling: false,
+        }
+    }
+
+    /// Whether its session has ended, even before its last output is drawn.
+    pub(crate) fn ended(&self) -> bool {
+        self.panes().closed()
+    }
+
+    /// Leave an ended session's message unpainted while `quiet`.
+    pub(crate) fn quiet_end(&mut self, quiet: bool, cx: &mut Context<Self>) {
+        if self.quiet_end != quiet {
+            self.quiet_end = quiet;
+            cx.notify();
         }
     }
 
@@ -326,12 +350,24 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn panes(&self) -> &Panes {
+    fn panes(&self) -> &dyn Backend {
         self.panes.as_deref().expect("terminal entity is alive")
+    }
+
+    pub(crate) fn set_agent_default(&mut self, size: Option<(u16, u16)>, cx: &mut Context<Self>) {
+        if self.panes().set_agent_default(size) {
+            self.grid.borrow_mut().requested = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn show(&self) {
+        self.panes().set_visible(true);
     }
 
     /// A retained hidden view must not constrain a displayed client's size.
     pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
+        self.panes().set_visible(false);
         let mut grid = self.grid.borrow_mut();
         if grid.contributes_size && self.panes().ignore_size().is_ok() {
             grid.contributes_size = false;
@@ -359,6 +395,22 @@ impl TerminalView {
                 self.closed_reported = true;
                 cx.emit(Disconnected(self.panes().failure()));
             }
+        }
+    }
+
+    /// Whether the session's windows may differ from the last listing: tmux
+    /// reported a change, or the client has gone and reports nothing.
+    pub(crate) fn windows_changed(&self) -> bool {
+        self.panes().take_windows_changed() || self.panes().is_finished()
+    }
+
+    /// While held, an embedded view declares no new size to tmux and scales
+    /// what it shows to its bounds. Releasing it declares the size again.
+    pub(crate) fn hold_size(&mut self, hold: bool, cx: &mut Context<Self>) {
+        let mut grid = self.grid.borrow_mut();
+        if grid.hold_size != hold {
+            grid.hold_size = hold;
+            cx.notify();
         }
     }
 
@@ -930,17 +982,14 @@ impl Render for TerminalView {
         };
         let embedded = self.embedded;
         let panes = self.panes.clone();
-        let message = self
-            .input_rejection
-            .clone()
-            .or(self.input_error.clone())
-            .or_else(|| {
-                self.panes().is_finished().then(|| {
-                    self.panes()
-                        .failure()
-                        .unwrap_or_else(|| "Session disconnected.".into())
-                })
-            });
+        let message = painted(
+            self.input_rejection.as_deref(),
+            self.input_error.as_deref(),
+            self.quiet_end,
+            || self.panes().is_finished(),
+            || self.panes().closed(),
+            || self.panes().failure(),
+        );
         div()
             .id(("terminal-input", cx.entity_id()))
             .size_full()
@@ -1094,7 +1143,8 @@ impl Render for TerminalView {
                             // these bounds would, then scale only until tmux
                             // reports the new layout.
                             let size = grid.cells_in(bounds);
-                            if grid.requested != Some(size)
+                            if !grid.hold_size
+                                && grid.requested != Some(size)
                                 && let Some(panes) = &panes
                                 && panes.set_size(size.0, size.1).is_ok()
                             {
@@ -1129,6 +1179,32 @@ impl Render for TerminalView {
                 )
             })
     }
+}
+
+/// The message painted over a terminal, if any. `finished` is whether its
+/// session has ended and its last output was drawn, `closed` whether its
+/// client has exited, and `failure` why; each is read only when needed,
+/// so a live terminal's frame reads the session's state once. While
+/// `quiet`, as when its agent restarts, an ended session's failure is no
+/// error, nor is input that failed because of it; a rejection of input is
+/// still shown.
+fn painted(
+    rejection: Option<&str>,
+    input_error: Option<&str>,
+    quiet: bool,
+    finished: impl Fn() -> bool,
+    closed: impl Fn() -> bool,
+    failure: impl Fn() -> Option<String>,
+) -> Option<String> {
+    if let Some(rejection) = rejection {
+        return Some(rejection.into());
+    }
+    if let Some(error) = input_error
+        && !(quiet && (finished() || closed() || failure().is_some()))
+    {
+        return Some(error.into());
+    }
+    (finished() && !quiet).then(|| failure().unwrap_or_else(|| "Session disconnected.".into()))
 }
 
 pub(crate) struct InputQueue {
@@ -1199,8 +1275,8 @@ impl InputQueue {
     }
 }
 
-pub(crate) fn input_queue(
-    panes: Arc<Panes>,
+pub(crate) fn input_queue<B: Backend + ?Sized + 'static>(
+    panes: Arc<B>,
     report: impl Fn(Option<String>) + Send + 'static,
 ) -> InputQueue {
     let (sender, pending) = std::sync::mpsc::channel::<(PaneId, Input, Arc<InputReservation>)>();
@@ -1482,7 +1558,7 @@ impl Grid {
                 } else if is_cursor {
                     Some(self.appearance.cursor.into())
                 } else {
-                    self.colors(cell.style).1
+                    self.background(cell.style)
                 }
             });
             if run.map(|(_, color)| Some(color)) == Some(background) {
@@ -1516,6 +1592,9 @@ impl Grid {
         let mut run = String::new();
         let mut run_start = 0;
         let mut run_style: Option<TextRun> = None;
+        // The cell style and selection of the run's last cell: a cell with
+        // the same ones joins the run without building its text style.
+        let mut run_key = None;
         for col in 0..screen.cols() {
             let Some((text, cell)) = screen.cell(row, col) else {
                 break;
@@ -1524,18 +1603,25 @@ impl Grid {
                 continue;
             }
             let is_cursor = cursor.visible && cursor.row == row && cursor.col == col;
-            let mut style = self.text_run(cell.style);
-            if selected.contains(&col) {
-                style.color = self.appearance.selection_text.into();
-            } else if is_cursor {
-                style.color = self.appearance.background.into();
-            }
+            let is_selected = selected.contains(&col);
             let text = if text.is_empty() { " " } else { text };
             let plain = self.batch_ascii
                 && cell.width == Width::Narrow
                 && matches!(text.as_bytes(), [byte] if byte.is_ascii_graphic() || *byte == b' ');
+            let key = (cell.style, is_selected);
+            if plain && !is_cursor && run_style.is_some() && run_key == Some(key) {
+                run.push_str(text);
+                continue;
+            }
+            let mut style = self.text_run(cell.style);
+            if is_selected {
+                style.color = self.appearance.selection_text.into();
+            } else if is_cursor {
+                style.color = self.appearance.background.into();
+            }
             if plain && !is_cursor && run_style.as_ref() == Some(&style) {
                 run.push_str(text);
+                run_key = Some(key);
                 continue;
             }
             self.paint_run(&mut run, run_start, run_style.take(), x, y, window, cx);
@@ -1543,6 +1629,7 @@ impl Grid {
                 run.push_str(text);
                 run_start = col;
                 run_style = Some(style);
+                run_key = Some(key);
             } else {
                 let mut single = text.to_owned();
                 self.paint_run(&mut single, col, Some(style), x, y, window, cx);
@@ -1641,6 +1728,19 @@ impl Grid {
         }
     }
 
+    /// The background half of [`Self::colors`], without converting the text
+    /// colour: most cells have the default background.
+    fn background(&self, style: Style) -> Option<Hsla> {
+        if style.attributes.contains(Attributes::INVERSE) {
+            let foreground = self
+                .color(style.foreground)
+                .unwrap_or(self.appearance.foreground);
+            Some(foreground.into())
+        } else {
+            self.color(style.background).map(Into::into)
+        }
+    }
+
     /// Returns a colour, or `None` for the default colour.
     fn color(&self, color: Color) -> Option<Rgba> {
         match color {
@@ -1694,6 +1794,70 @@ fn input_key(key: &Keystroke, repeat: bool) -> Option<Input> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restart_keeps_its_ended_sessions_failure_quiet_but_not_a_rejection() {
+        let pipe = "writing to control client: Broken pipe (os error 32)";
+        // The session's state as (finished, closed, failure).
+        let paint =
+            |rejection, input, quiet, (finished, closed, failure): (bool, bool, Option<&str>)| {
+                painted(
+                    rejection,
+                    input,
+                    quiet,
+                    || finished,
+                    || closed,
+                    || failure.map(Into::into),
+                )
+            };
+        let ended = (true, true, Some(pipe));
+        // Its session ended: its failure, and input that failed for it.
+        assert_eq!(paint(None, None, false, ended).as_deref(), Some(pipe));
+        assert_eq!(paint(None, None, true, ended), None);
+        assert_eq!(
+            paint(None, Some(pipe), true, (false, false, Some(pipe))),
+            None
+        );
+        assert_eq!(paint(None, Some(pipe), true, (true, true, None)), None);
+        // A clean exit: closed, no failure, its last output not yet drawn.
+        let exited = "the control client has exited";
+        assert_eq!(paint(None, Some(exited), true, (false, true, None)), None);
+        assert_eq!(
+            paint(None, Some(exited), false, (false, true, None)).as_deref(),
+            Some(exited)
+        );
+        // A live session: its input error and a rejection still show.
+        assert_eq!(
+            paint(None, Some("busy"), true, (false, false, None)).as_deref(),
+            Some("busy")
+        );
+        let rejected = "Input was not sent: terminal queue is busy or disconnected.";
+        assert_eq!(
+            paint(Some(rejected), Some(pipe), true, ended).as_deref(),
+            Some(rejected)
+        );
+        // A live terminal's frame reads only whether its session finished.
+        let reads = std::cell::Cell::new(0);
+        let count = || reads.set(reads.get() + 1);
+        let message = painted(
+            None,
+            None,
+            false,
+            || {
+                count();
+                false
+            },
+            || {
+                count();
+                false
+            },
+            || {
+                count();
+                None
+            },
+        );
+        assert_eq!((message, reads.get()), (None, 1));
+    }
 
     #[test]
     fn closing_input_queue_delivers_mouse_release_before_shutdown() {
