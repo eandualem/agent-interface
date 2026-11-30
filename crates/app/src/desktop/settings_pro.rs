@@ -10,6 +10,10 @@ use super::{
 use crate::profiles::{Client, Error, ProFailure};
 use agent_interface_roster::pro::{Code, Feature, Plan, Refusal, Standing, Status};
 use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Whether a `pro` request is under way, wherever it was started.
+static RUNNING: AtomicBool = AtomicBool::new(false);
 
 enum Load {
     Loading,
@@ -215,6 +219,8 @@ impl Pro {
         self.forgetting = false;
         self.run(vec!["forget".into()], cx, |page, _| {
             page.note = Some("The account was deleted, and Pro removed from this machine.".into());
+            // Its plan is gone: show none until the next read says what is.
+            page.load = Load::Loading;
         });
     }
 
@@ -229,11 +235,20 @@ impl Pro {
         let Some(client) = self.client.clone().filter(|_| !self.busy) else {
             return;
         };
+        // One request at a time, also across a closed and reopened Settings.
+        if RUNNING.swap(true, Ordering::SeqCst) {
+            self.note =
+                Some("An earlier request is still under way. Try again in a moment.".into());
+            cx.notify();
+            return;
+        }
         self.busy = true;
         self.note = None;
         let work = cx.background_executor().spawn(async move {
             let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-            client.pro(&arguments, &|| true)
+            let result = client.pro(&arguments, &|| true);
+            RUNNING.store(false, Ordering::SeqCst);
+            result
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -490,6 +505,12 @@ impl Render for Pro {
                 ui::button("pro-forget", label, ui::Button::Secondary)
                     .on_click(cx.listener(|page, _, _, cx| page.forget(cx))),
             );
+            if self.forgetting && !self.busy {
+                actions = actions.child(
+                    ui::text_action("pro-forget-keep", "Keep it")
+                        .on_click(cx.listener(|page, _, _, cx| page.cancel(cx))),
+                );
+            }
         }
         body = body.child(actions);
         if let Some(note) = &self.note {

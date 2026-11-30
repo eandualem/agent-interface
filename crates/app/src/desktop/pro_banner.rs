@@ -27,16 +27,23 @@ impl Global for Banner {}
 pub fn start(cx: &mut App) {
     cx.set_global(Banner::default());
     cx.spawn(async move |cx| {
+        // Found once: finding it runs the login shell.
+        let mut client = None;
         loop {
             let before = cx.update(|cx| cx.default_global::<Banner>().shown);
-            let status = cx
+            let found = client.take();
+            let (found, status) = cx
                 .background_executor()
-                .spawn(async {
-                    super::onboarding::probe::profile_client()?
-                        .pro_status(&|| true)
-                        .ok()
+                .spawn(async move {
+                    let Some(found) = found.or_else(super::onboarding::probe::profile_client)
+                    else {
+                        return (None, None);
+                    };
+                    let status = found.pro_status(&|| true).ok();
+                    (Some(found), status)
                 })
                 .await;
+            client = found;
             // A failed read keeps the status shown.
             cx.update(|cx| {
                 let banner = cx.default_global::<Banner>();
@@ -59,9 +66,14 @@ pub fn show(status: &Status, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// The sentence the banner shows, when Pro is in its last days.
-fn sentence(status: &Status) -> Option<String> {
-    if !status.is_expiring() {
+/// The sentence the banner shows at `now`, when Pro is in its last days.
+fn sentence(status: &Status, now: chrono::DateTime<chrono::Utc>) -> Option<String> {
+    let ended = status
+        .expires_at
+        .as_deref()
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .is_some_and(|at| at <= now);
+    if !status.is_expiring() || ended {
         return None;
     }
     let when = match status.days_left {
@@ -82,7 +94,7 @@ pub fn band(cx: &App) -> Option<Div> {
     if banner.dismissed {
         return None;
     }
-    let text = sentence(banner.status.as_ref()?)?;
+    let text = sentence(banner.status.as_ref()?, chrono::Utc::now())?;
     let (t, c) = (tokens(), colors());
     Some(
         ui::text(
@@ -122,21 +134,29 @@ mod tests {
     #[test]
     fn the_banner_shows_only_in_pro_s_last_days() {
         let status = |body: &str| Status::parse(body.as_bytes()).unwrap();
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-27T12:00:00Z")
+            .unwrap()
+            .to_utc();
         let ending = status(r#"{"plan":"pro_trial","state":"expiring","days_left":3}"#);
         assert_eq!(
-            sentence(&ending).unwrap(),
+            sentence(&ending, now).unwrap(),
             "Pro ends in 3 days. Then your main profile stays fully usable; other profiles \
              lock, and machines and Connections stop. Nothing is deleted."
         );
         let last = status(r#"{"plan":"pro","state":"expiring","days_left":0}"#);
-        assert!(sentence(&last).unwrap().starts_with("Pro ends today."));
+        assert!(sentence(&last, now).unwrap().starts_with("Pro ends today."));
         for quiet in [
             r#"{"plan":"pro_trial","state":"active","days_left":20}"#,
             r#"{"plan":"pro_trial","state":"expired","days_left":0}"#,
             r#"{"plan":"free","state":"active"}"#,
             r#"{"plan":"owner","state":"expiring"}"#,
         ] {
-            assert_eq!(sentence(&status(quiet)), None, "{quiet}");
+            assert_eq!(sentence(&status(quiet), now), None, "{quiet}");
         }
+        // Once its end has passed, a status that said so is no longer shown.
+        let passed = status(
+            r#"{"plan":"pro_trial","state":"expiring","days_left":0,"expires_at":"2026-12-27T11:00:00Z"}"#,
+        );
+        assert_eq!(sentence(&passed, now), None);
     }
 }

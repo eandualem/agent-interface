@@ -154,6 +154,9 @@ pub fn show_pro(cx: &mut App) {
         if let Some(handle) = cx.try_global::<Open>().map(|Open(handle)| *handle) {
             let _ = handle.update(cx, |view, _, cx| {
                 view.select_page(Page::Pro, cx);
+                // As choosing a page does: a shortcut being recorded stops.
+                view.recording = None;
+                view.refusal = None;
                 cx.notify();
             });
         }

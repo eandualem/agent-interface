@@ -112,7 +112,7 @@ impl Entry {
                 accounts,
             } => {
                 // Only Pro locks a profile; another reason is a failure to serve it.
-                locked = code.as_deref().is_none_or(|code| code == "pro_required");
+                locked = code.as_deref() == Some("pro_required");
                 let name = display_name.unwrap_or_else(|| profile_id.clone());
                 let reason = reason.filter(|reason| {
                     !reason.trim().is_empty() && !reason.chars().any(char::is_control)

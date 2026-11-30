@@ -495,8 +495,8 @@ shows the plan and asks Agent Backbone to sign up.
 **Settings → Pro** shows the plan (Free, Pro trial, Pro or Owner), what it
 allows, when it ends and the account's email. To sign up, choose **Sign up**,
 type your email and choose **Send code**, then type the 6-digit code from the
-email and choose **Verify**. The code works for 10 minutes; **New code** asks
-for another. Sign-up sends the terms version you accepted and when. **Forget
+email and choose **Verify**. The code works for 10 minutes; **New code** goes
+back to the email to send another. Sign-up sends the terms version you accepted and when. **Forget
 this account**, chosen twice, deletes the account and removes Pro from this
 machine.
 
