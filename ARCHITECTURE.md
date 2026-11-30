@@ -160,13 +160,15 @@ per-segment copies of long targets. Initial snapshots are released after restora
 output only for panes in its selected window. A hidden local tile keeps its
 control client and drains output. After an idle resize it defers a new
 snapshot until the tile is shown, produces more output, receives input or a
-history read, or its client exits. Showing the tile waits one quiet interval
-first, since the first paint can resize it again and one snapshot then serves
-both. Input and history reads for a stale pane wait until its snapshot
+history read, or its client exits. Showing the tile or new output waits one
+quiet interval first: the first paint can resize the tile again, so one
+snapshot serves both, and a session that is ending exits in that interval and
+gets its held output drawn. Input and history reads for a stale pane wait until its snapshot
 arrives, and that pane is captured before other stale panes. Output arriving
-during the wait is held, up to 1 MB; if the client exits and no snapshot can
-be taken, the held output is drawn at the new size as the best final frame
-available.
+during the wait is held, up to 1 MB. A client that has exited answers no
+snapshot, so the held output is then drawn at the new size as the best final
+frame available; a pane whose engine copy is only a capture keeps its last
+frame.
 In-flight recovery and disconnect handling still run while hidden. Recovery uses the state tmux
 can report; it cannot reconstruct every historical parser or input mode.
 tmux does not report a partly received UTF-8 character as pending, so when the

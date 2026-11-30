@@ -94,6 +94,10 @@ struct State {
     /// Pane recoveries started, for tests that count snapshots.
     #[cfg(test)]
     recoveries: usize,
+    /// Each pane's size in the worker's layout, for tests that wait for a
+    /// resize to reach it.
+    #[cfg(test)]
+    sizes: Vec<(PaneId, u16, u16)>,
     /// Whether the panes are being dropped, so pending work is abandoned.
     cancelled: bool,
     /// The owned child has exited, after any ordered detach command.
@@ -358,18 +362,22 @@ impl LivePane {
         }
         if self.captured || self.needs_capture {
             self.needs_capture |= !bytes.is_empty();
-            if let Some(held) = &mut self.held {
-                if held.len() + bytes.len() > HELD_LIMIT {
-                    self.held = None;
-                } else {
-                    held.extend_from_slice(bytes);
-                }
-            }
+            self.hold(bytes);
         } else {
             (_, self.needs_capture) = crate::stream::write_until_wrap(&mut self.terminal, bytes)
                 .map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+
+    fn hold(&mut self, bytes: &[u8]) {
+        if let Some(held) = &mut self.held {
+            if held.len() + bytes.len() > HELD_LIMIT {
+                self.held = None;
+            } else {
+                held.extend_from_slice(bytes);
+            }
+        }
     }
 }
 
@@ -579,7 +587,9 @@ impl WindowState {
         for pane in &change.panes {
             if let Some((_, terminal)) = self.terminals.iter_mut().find(|(id, _)| *id == pane.id) {
                 terminal.needs_capture = true;
-                if idle {
+                // A capture-only engine is not streamed into, so it cannot
+                // draw held output.
+                if idle && !terminal.captured {
                     terminal.held = Some(Vec::new());
                 }
             } else {
@@ -824,6 +834,16 @@ impl Panes {
     #[cfg(test)]
     fn recoveries(&self) -> usize {
         self.shared.lock().recoveries
+    }
+
+    /// Waits until the worker's layout gives `pane` this size.
+    #[cfg(test)]
+    fn wait_for_size(&self, pane: PaneId, size: (u16, u16)) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !self.shared.lock().sizes.contains(&(pane, size.0, size.1)) {
+            assert!(Instant::now() < deadline, "the worker never saw {size:?}");
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// Takes the waiting update, if there is one.
@@ -1351,12 +1371,12 @@ fn work(
                 state = shared.lock();
             }
         }
-        if capture_unavailable && state.closed && state.queue.is_empty() && !window.ready() {
+        if state.closed && state.queue.is_empty() && recovering.is_none() && !window.ready() {
             if let Err(error) = window.draw_held(&mut changed) {
                 state.failure = Some(error);
                 break;
             }
-            if !window.ready() {
+            if capture_unavailable && !window.ready() {
                 // The new geometry cannot be verified without another capture.
                 // Preserve the previous display and report transport failure.
                 changed.clear();
@@ -1368,30 +1388,37 @@ fn work(
         {
             window.settle_at = None;
         }
-        // Waiting input or a history read goes first: its caller has one
+        // An ongoing recovery chain goes first, against its original
+        // deadline. Then waiting input or a history read: its caller has one
         // deadline however many other panes are stale.
-        let wanted = window
-            .inputs
-            .iter()
-            .map(|request| request.pane)
-            .chain(window.reads.iter().map(|request| request.pane))
-            .find(|pane| {
-                window
-                    .layout
-                    .panes
+        let stale = |pane: &PaneId| {
+            window
+                .layout
+                .panes
+                .iter()
+                .any(|visible| visible.id == *pane)
+                && window
+                    .terminals
                     .iter()
-                    .any(|visible| visible.id == *pane)
-                    && window
-                        .terminals
-                        .iter()
-                        .any(|(id, terminal)| id == pane && terminal.needs_capture)
-            });
+                    .any(|(id, terminal)| id == pane && terminal.needs_capture)
+        };
+        let wanted = window
+            .terminals
+            .iter()
+            .filter(|(_, terminal)| terminal.recovery_deadline.is_some())
+            .map(|(pane, _)| *pane)
+            .chain(window.inputs.iter().map(|request| request.pane))
+            .chain(window.reads.iter().map(|request| request.pane))
+            .find(stale);
         if !capture_unavailable
             && window.settle_at.is_none()
             && recovering.is_none()
             && let Some((pane, terminal)) = window.terminals.iter_mut().find(|(pane, terminal)| {
                 wanted.is_none_or(|wanted| wanted == *pane)
                     && terminal.needs_capture
+                    // An exited client answers no capture: held output is
+                    // drawn instead once the queue is drained.
+                    && !(state.closed && terminal.held.is_some())
                     // Finish an ongoing chain against its original deadline.
                     // Queued input and the final update also need current state.
                     && (!state.hidden
@@ -1522,6 +1549,12 @@ fn work(
                 &mut changed,
             );
             state = shared.lock();
+            #[cfg(test)]
+            {
+                state.sizes = (window.layout.panes.iter())
+                    .map(|pane| (pane.id, pane.cols, pane.rows))
+                    .collect();
+            }
             match result {
                 Ok(Some(pane)) => {
                     window.layout.panes.retain(|rect| rect.id != pane);
@@ -1625,11 +1658,24 @@ fn apply(
             }
         }
         Event::Output(pane, bytes) => {
-            window.idle_resize = false;
+            if std::mem::take(&mut window.idle_resize)
+                && terminals
+                    .iter()
+                    .any(|(_, terminal)| terminal.held.is_some())
+            {
+                // A session that is ending prints its last output just before
+                // its client exits, which then answers no snapshot. Wait one
+                // quiet interval, so its held output is drawn instead.
+                window.settle_at = Some(Instant::now() + SETTLE);
+            }
             if let Some((recovery, _, _, _)) = recovering.as_mut()
                 && recovery.pane() == pane
             {
                 recovery.output(&bytes);
+                // Kept too in case the client exits before the snapshot.
+                if let Some((_, terminal)) = terminals.iter_mut().find(|(id, _)| *id == pane) {
+                    terminal.hold(&bytes);
+                }
                 return Ok(None);
             }
             if let Some((_, terminal)) = terminals.iter_mut().find(|(id, _)| *id == pane) {
@@ -2566,8 +2612,9 @@ mod tests {
                 ])
                 .unwrap();
         }
-        // Allow geometry and its quiet interval to reach the idle worker.
-        assert!(woken.recv_timeout(Duration::from_millis(400)).is_err());
+        panes.wait_for_size(pane, (107, 28));
+        // Past the quiet interval, a shown tile would have taken a snapshot.
+        assert!(woken.recv_timeout(SETTLE * 3).is_err());
         assert_eq!(panes.recoveries(), before);
         panes.set_visible(true);
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -2639,8 +2686,9 @@ mod tests {
                 "28",
             ])
             .unwrap();
-        // Allow geometry and its quiet interval to reach the idle worker.
-        assert!(woken.recv_timeout(Duration::from_millis(400)).is_err());
+        panes.wait_for_size(pane, (107, 28));
+        // Past the quiet interval, a shown tile would have taken a snapshot.
+        assert!(woken.recv_timeout(SETTLE * 3).is_err());
         (server, panes, woken, pane)
     }
 
@@ -2664,6 +2712,58 @@ mod tests {
         // The read did not answer from the rows the snapshot replaces.
         assert_eq!(panes.recoveries(), before + 1);
         assert_eq!(screen.cols(), 107);
+    }
+
+    #[test]
+    fn final_output_of_a_hidden_stale_pane_is_drawn_when_its_client_exits() {
+        // The pane prints once told to and exits, ending its private session,
+        // so its last output and the client's exit arrive together.
+        let (server, panes, woken, pane) =
+            hidden_after_resize("exec sh -c 'stty -echo; read x; printf done'");
+        server
+            .run(&["send-keys", "-t", TmuxServer::SESSION, "Enter"])
+            .unwrap();
+        wait_for_row(&panes, &woken, pane, "done");
+    }
+
+    #[test]
+    fn a_capture_only_pane_holds_no_output_through_a_resize() {
+        let pane = LivePane {
+            terminal: Terminal::new(10, 2, 0).unwrap(),
+            size: (10, 2),
+            offset: (0, 0),
+            captured: true,
+            needs_capture: false,
+            recovery_deadline: None,
+            expects_character_start: false,
+            held: None,
+        };
+        let mut window = WindowState {
+            layout: layout::Change {
+                window: 0,
+                panes: vec![],
+            },
+            terminals: vec![(PaneId(1), pane)],
+            geometry_changed: false,
+            settle_at: None,
+            idle_resize: false,
+            generation: 0,
+            inputs: vec![],
+            reads: vec![],
+            reported: None,
+        };
+        let resized = layout::Change {
+            window: 0,
+            panes: vec![layout::Pane {
+                id: PaneId(1),
+                left: 0,
+                top: 0,
+                cols: 20,
+                rows: 3,
+            }],
+        };
+        window.change_layout(resized, 0).unwrap();
+        assert!(window.terminals[0].1.held.is_none());
     }
 
     #[test]
