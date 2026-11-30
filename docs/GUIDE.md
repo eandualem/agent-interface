@@ -6,6 +6,18 @@ their views belong to a workspace with a profile, served by a running Agent
 Backbone; a workspace without a profile holds terminals and existing
 **Artifacts** panes.
 
+Before anything else, the first launch asks you to accept the
+[Terms of Service](https://agentinterface.dev/terms/) and
+[Privacy Policy](https://agentinterface.dev/privacy/). The screen sums them up:
+agents run on your own machines under your own CLIs, accounts and permissions;
+you review and are responsible for what they do; and the app is a preview,
+provided as is. Nothing opens or starts until you choose **Accept**; **Quit**
+closes the app. The app saves the version you accepted and when, in its
+settings file, and asks again only when that version changes. Updating from a
+version without this screen asks once. Both documents stay in the **Help** menu
+and in **Settings › General › Terms**, which shows the version you accepted.
+Accepting covers the Agent Backbone the installer adds.
+
 If no library exists, the first launch creates one empty workspace. Add a tab
 with **+**, Command-T on macOS, or Ctrl+Shift+T on Linux, then choose **Open
 terminal** or pick a tmux session from its list. Opening an empty workspace does not start a

@@ -71,7 +71,10 @@ Backbone yet; see [connecting Agent Backbone](docs/INSTALL.md#connect-agent-back
 curl -fsSL https://raw.githubusercontent.com/eandualem/agent-interface/main/install.sh | sh
 ```
 
-**2. Open Agent Interface.** With Agent Backbone installed, native onboarding
+**2. Open Agent Interface.** Accept the
+[Terms of Service](https://agentinterface.dev/terms/) and
+[Privacy Policy](https://agentinterface.dev/privacy/) when it first opens. With
+Agent Backbone installed, native onboarding
 creates your first profile, signs you in to an agent tool and starts your first
 agent, its orchestrator. Without it, first run says so and **Continue with terminals**
 opens the workspace.
