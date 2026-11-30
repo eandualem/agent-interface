@@ -301,11 +301,11 @@ fn stop(tmpdir: &Path, socket_name: &str) {
         &["list-clients", "-F", "#{client_pid}"],
     ]
     .iter()
-    .filter_map(|args| run(tmpdir, socket_name, args).ok())
+    .filter_map(|args| run_within(tmpdir, socket_name, args, ANSWER).ok())
     .collect::<String>();
     let pids: Vec<&str> = pids.split_whitespace().collect();
     // The result is ignored because the server may already have exited.
-    let _ = run(tmpdir, socket_name, &["kill-server"]);
+    let _ = run_within(tmpdir, socket_name, &["kill-server"], ANSWER);
     for signal in [None, Some("TERM"), Some("KILL")] {
         let mut left = running(&pids, socket_name);
         if let Some(signal) = signal {
@@ -681,6 +681,50 @@ fn run(tmpdir: &Path, socket_name: &str, args: &[&str]) -> io::Result<String> {
     output(command, args)
 }
 
+/// How long stopping a server waits for each answer from it, so that a
+/// server that has stopped answering cannot hold the stop.
+const ANSWER: Duration = Duration::from_secs(2);
+
+/// Runs one tmux command as [`run`] does, but gives up after `within`.
+fn run_within(
+    tmpdir: &Path,
+    socket_name: &str,
+    args: &[&str],
+    within: Duration,
+) -> io::Result<String> {
+    let mut child = command(tmpdir, socket_name)
+        .arg("-N")
+        .arg("--")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let deadline = Instant::now() + within;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            let mut text = String::new();
+            if let Some(mut stdout) = child.stdout.take() {
+                stdout.read_to_string(&mut text)?;
+            }
+            return if status.success() {
+                Ok(text)
+            } else {
+                Err(io::Error::other(format!("tmux {} failed", args.join(" "))))
+            };
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "tmux did not answer",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Runs `command` with `args` as its tmux command and returns its standard
 /// output, or an error carrying its standard error.
 fn output(mut command: Command, args: &[&str]) -> io::Result<String> {
@@ -703,6 +747,39 @@ fn control(tmpdir: &Path, socket_name: &str, args: &[&str]) -> io::Result<Child>
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
+}
+
+#[cfg(test)]
+mod bounded {
+    use super::*;
+    use std::os::unix::fs::DirBuilderExt;
+
+    #[test]
+    fn a_server_that_does_not_answer_is_given_up_on() {
+        let tmpdir = tempfile::tempdir().unwrap();
+        let uid = rustix::process::getuid().as_raw();
+        let sockets = tmpdir.path().join(format!("tmux-{uid}"));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&sockets)
+            .unwrap();
+        // Accepts a client and never answers, as a wedged server would.
+        let listener = std::os::unix::net::UnixListener::bind(sockets.join("hung")).unwrap();
+        let _accepting = std::thread::spawn(move || {
+            let held: Vec<_> = listener.incoming().take(1).collect();
+            std::thread::sleep(Duration::from_secs(30));
+            drop(held);
+        });
+        let started = Instant::now();
+        let result = run_within(
+            tmpdir.path(),
+            "hung",
+            &["list-clients"],
+            Duration::from_millis(300),
+        );
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
 }
 
 #[cfg(test)]
