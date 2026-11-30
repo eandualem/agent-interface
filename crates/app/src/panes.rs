@@ -2732,10 +2732,12 @@ mod tests {
 
     #[test]
     fn final_output_of_a_hidden_stale_pane_is_drawn_when_its_client_exits() {
-        // The pane prints once told to and exits, ending its private session,
-        // so its last output and the client's exit arrive together.
+        // The pane prints once told to and exits, ending its private session.
+        // The short pause lets tmux forward the output before the pane goes,
+        // which it need not do under load. Which of the snapshot and the exit
+        // comes first depends on timing, and both must show the output.
         let (server, panes, woken, pane) =
-            hidden_after_resize("exec sh -c 'stty -echo; read x; printf done'");
+            hidden_after_resize("exec sh -c 'stty -echo; read x; printf done; sleep 0.05'");
         server
             .run(&["send-keys", "-t", TmuxServer::SESSION, "Enter"])
             .unwrap();
