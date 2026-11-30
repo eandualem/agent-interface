@@ -776,11 +776,13 @@ fn read_text(entry: &mut impl Read) -> Result<Vec<u8>, Failure> {
     Ok(text)
 }
 
-/// Puts each of the [`TEXTS`] in the share folder, readable by all, by a
+/// Puts each of the [`TEXTS`] in the share folder, with mode 0644, by a
 /// rename over its earlier copy. Nothing else in the folder is touched: it
 /// can hold the earlier Backbone's data.
 fn write_texts(places: &Places, texts: &Texts) -> Result<(), Failure> {
     fs::create_dir_all(&places.share).map_err(Failure::failed)?;
+    // Opened first, so a folder that cannot be synced changes nothing.
+    let folder = File::open(&places.share).map_err(Failure::failed)?;
     for (name, bytes) in TEXTS.iter().zip(texts) {
         let mut file = tempfile::Builder::new()
             .prefix(".agent-interface-backbone.")
@@ -796,9 +798,7 @@ fn write_texts(places: &Places, texts: &Texts) -> Result<(), Failure> {
         file.persist(places.share.join(name))
             .map_err(|error| Failure::failed(error.error))?;
     }
-    File::open(&places.share)
-        .and_then(|directory| directory.sync_all())
-        .map_err(Failure::failed)
+    folder.sync_all().map_err(Failure::failed)
 }
 
 /// Copies an archive's entry to `out`: an entry that cannot be read is
@@ -1552,6 +1552,11 @@ mod tests {
             with((Regular, "LICENSE", 0o644, b"MIT")),
             with((Regular, "THIRD-PARTY-NOTICES", 0o644, NOTICES)),
             with((Directory, "THIRD-PARTY-NOTICES/a/", 0o755, b"")),
+            {
+                let mut entries = without("THIRD-PARTY-NOTICES");
+                entries.push((Directory, "THIRD-PARTY-NOTICES/", 0o755, b""));
+                entries
+            },
             with((
                 Regular,
                 "Agent Backbone.app/Contents/Info.plist/extra",
@@ -1599,6 +1604,9 @@ mod tests {
         }
         fixture.installed("0.2.0");
         fixture.assert_texts();
+        for name in TEXTS {
+            fs::write(share.join(name), b"old").unwrap();
+        }
         fixture.installed("0.3.0");
         fixture.assert_texts();
         assert_eq!(fs::read(share.join("backbone.db")).unwrap(), b"data");
@@ -1613,7 +1621,9 @@ mod tests {
         for target in [TARGET, APPLE] {
             let fixture = Fixture::new();
             // A folder where LICENSE goes: the rename over it fails.
-            fs::create_dir_all(fixture.places.share.join("LICENSE")).unwrap();
+            let folder = fixture.places.share.join("LICENSE");
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("kept"), b"kept").unwrap();
             let release = match target {
                 TARGET => fixture.release("0.2.0", &good(&program("0.2.0"))),
                 _ => fixture.bundle_release("0.2.0"),
@@ -1623,6 +1633,7 @@ mod tests {
             assert_eq!(fixture.bin(), Vec::<String>::new(), "{target}");
             assert_eq!(fixture.applications(), Vec::<String>::new(), "{target}");
             assert_eq!(fixture.share(), ["LICENSE"], "{target}");
+            assert_eq!(names(&folder), ["kept"], "{target}");
         }
     }
 
