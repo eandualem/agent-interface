@@ -508,6 +508,10 @@ fn kill_server(server: &Registration, root: &Path) -> Value {
 /// records why and what happened: appended to `teardowns.jsonl`, and in
 /// `guard-teardown.json` if no teardown came first.
 pub fn tear_down(root: &Path, reason: &str) -> Value {
+    // Published first, before any wait on tmux, so a launcher about to
+    // start the app, and every load tool, stop at once.
+    let _ = fs::write(root.join(super::launch::ABANDONED), "");
+    let _ = fs::write(root.join(STOP), "");
     let servers: Vec<Value> = registrations(root)
         .iter()
         .map(|server| kill_server(server, root))
@@ -797,6 +801,9 @@ mod tests {
         assert_eq!(record["servers"][0]["stopped"], true, "{record}");
         assert!(server.run(&["has-session"]).is_err());
         assert!(root.path().join("guard-teardown.json").exists());
+        // The markers that stop a pending app and all load came first.
+        assert!(root.path().join(super::super::launch::ABANDONED).exists());
+        assert!(root.path().join(STOP).exists());
         // A later teardown keeps the first record and adds its own.
         tear_down(root.path(), "again");
         let first: Value = serde_json::from_str(

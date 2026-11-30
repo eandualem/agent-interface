@@ -34,6 +34,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
         Some("launch") => launch::launch(&options()?),
         Some("stop") => launch::stop(&options()?),
         Some("guard") => status::guard(&options()?),
+        Some("gate") => launch::gate(&options()?),
         Some("observe") => observe::observe(&options()?),
         Some("host") => {
             let host = host::host();

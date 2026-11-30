@@ -282,7 +282,10 @@ answering on it has the registered process ID and start time. It runs
 that does not answer within 5 seconds by its process ID, only if that process
 started when the registration says. `stress launch`
 records the app as pending before Launch Services starts it, so a teardown
-also stops an app that started but was never fully recorded. A process is
+also stops an app that started but was never fully recorded. A teardown
+first marks the start abandoned and asks everything to stop, and the bundle's
+launcher runs `stress gate` just before it starts the app, so the app never
+starts on a limit crossed after Launch Services was asked to open it. A process is
 identified by its process ID together with its start time, recorded when the
 bundle's launcher starts, which the app keeps, so a later process given the
 same ID is never stopped. `stress stop`, a `stop` file, the

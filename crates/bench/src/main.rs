@@ -157,6 +157,11 @@ usage: agent-interface-bench stress guard --root DIR [options]
   pressure above normal, on any swap growth beyond the allowance, or on
   available memory still falling below the floor
 
+usage: agent-interface-bench stress gate --root DIR
+  succeeds only while the app may start: a guard status under a second old
+  that allows load, no build, no stop asked for; the bundle runs it just
+  before it starts the app
+
 usage: agent-interface-bench stress stop --root DIR
   a clean stop: every registered tmux server, then the app by its process
   ID; the run and its guard end; reports changes outside DIR

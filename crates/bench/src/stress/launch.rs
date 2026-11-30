@@ -478,10 +478,13 @@ fn start_app(root: &Path, options: &Options, build: &Build) -> Result<(), String
         ));
     }
     let pid_file = root.join("app.pid");
+    let bench = std::env::current_exe().map_err(|error| error.to_string())?;
     let script = format!(
         "#!/bin/sh\n\
          # A start given up on, or a stop asked for, runs nothing.\n\
          for marker in {}; do [ -e \"$marker\" ] && exit 0; done\n\
+         # Nor does a start the guard does not allow at this moment.\n\
+         {} stress gate --root {} || exit 0\n\
          echo $$ > {}\n\
          exec /usr/bin/env -i {} {} --data-dir {} > {} 2>&1\n",
         [super::status::STOP, "stop.json", ABANDONED]
@@ -489,6 +492,8 @@ fn start_app(root: &Path, options: &Options, build: &Build) -> Result<(), String
             .map(|name| quote(&root.join(name).to_string_lossy()))
             .collect::<Vec<_>>()
             .join(" "),
+        quote(&bench.to_string_lossy()),
+        quote(&root.to_string_lossy()),
         quote(&pid_file.to_string_lossy()),
         variables
             .iter()
@@ -541,7 +546,19 @@ fn start_app(root: &Path, options: &Options, build: &Build) -> Result<(), String
         match opening.try_wait() {
             Ok(Some(status)) if status.success() => break,
             Ok(Some(status)) => return Err(format!("open failed: {status}")),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            // A silent guard while open runs means no start.
+            Ok(None) if Instant::now() < deadline => {
+                if let Err(reason) =
+                    super::status::fresh(root, host::monotonic_ns(), super::status::STALE)
+                {
+                    let _ = opening.kill();
+                    let _ = opening.wait();
+                    return Err(format!(
+                        "the guard went silent while the app was opened: {reason}"
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
             _ => {
                 let _ = opening.kill();
                 let _ = opening.wait();
@@ -574,6 +591,12 @@ fn start_app(root: &Path, options: &Options, build: &Build) -> Result<(), String
         }
         if root.join(super::status::STOP).exists() || root.join("stop.json").exists() {
             return Err("a stop was asked for while the app started".into());
+        }
+        if let Err(reason) = super::status::fresh(root, host::monotonic_ns(), super::status::STALE)
+        {
+            return Err(format!(
+                "the guard went silent while the app started: {reason}"
+            ));
         }
         std::thread::sleep(Duration::from_millis(100));
     };
@@ -611,6 +634,14 @@ fn kill(signal: &str, pid: u32) -> bool {
         .args([signal, &pid.to_string()])
         .status()
         .is_ok_and(|status| status.success())
+}
+
+/// `stress gate --root DIR`: succeeds only if the app may start now, as
+/// [`launch_gate`] decides; the bundle's launcher runs it just before it
+/// starts the app.
+pub fn gate(options: &Options) -> Result<(), String> {
+    let root = PathBuf::from(options.required("root")?);
+    launch_gate(&root, host::monotonic_ns())
 }
 
 /// `stress stop --root DIR`: a clean stop. Every registered tmux server
@@ -705,7 +736,7 @@ pub fn stop_app(root: &Path) -> Result<Value, String> {
 }
 
 /// The marker that tells the bundle's launcher not to start the app.
-const ABANDONED: &str = "start-abandoned";
+pub const ABANDONED: &str = "start-abandoned";
 
 /// How long a teardown waits for the launcher of a pending app to record
 /// its process ID.
@@ -921,6 +952,32 @@ mod tests {
                 .unwrap_err()
                 .contains("cannot be isolated")
         );
+    }
+
+    #[test]
+    fn the_gate_command_refuses_without_a_fresh_ok() {
+        let root = tempfile::tempdir().unwrap();
+        let options = Options::parse(&[
+            "--root".to_owned(),
+            root.path().to_string_lossy().into_owned(),
+        ])
+        .unwrap();
+        assert!(gate(&options).is_err());
+        let reading = json!({"monotonic_ns": host::monotonic_ns(), "state": "ok", "builds": 0});
+        fs::write(
+            root.path().join(super::super::status::FILE),
+            reading.to_string(),
+        )
+        .unwrap();
+        // The registry check may refuse on an account where it exists.
+        assert_eq!(gate(&options).is_ok(), shared_registry().is_ok());
+        let violated = json!({"monotonic_ns": host::monotonic_ns(), "state": "violated", "reason": "x", "builds": 0});
+        fs::write(
+            root.path().join(super::super::status::FILE),
+            violated.to_string(),
+        )
+        .unwrap();
+        assert!(gate(&options).is_err());
     }
 
     #[test]
