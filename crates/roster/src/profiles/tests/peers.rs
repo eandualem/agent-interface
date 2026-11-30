@@ -158,6 +158,11 @@ fn a_refused_connection_request_keeps_the_service_reason() {
                 409,
                 refusal("binding_required", "bind this workspace first"),
             ),
+            (
+                403,
+                json!({"detail":{"code":"pro_required","feature":"connections","message":"x"}}),
+            ),
+            (403, refusal("forbidden", "not allowed")),
         ],
     );
     let c = profile.connect().unwrap();
@@ -173,6 +178,12 @@ fn a_refused_connection_request_keeps_the_service_reason() {
         c.invite_peer("peer", "k6").map(drop),
         Err(AddError::Connection(Error::BindingRequired))
     );
+    // Without Pro, Connections say so and where to sign up; another 403 keeps its status.
+    assert_eq!(
+        c.invite_peer("peer", "k7").map(drop),
+        reason("Connections with other people need Pro. Sign up in Settings › Pro.")
+    );
+    assert_eq!(c.answer_peer("req", true, "k8").map(drop), status(403));
     server.join().unwrap();
 }
 

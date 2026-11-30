@@ -43,6 +43,8 @@ pub(super) struct Pro {
     forgetting: bool,
     /// Each status read's number; only the latest one is shown.
     reads: u64,
+    /// Why the plan shown could not be read again, so it may be out of date.
+    stale: Option<SharedString>,
     /// A code was sent: the code field takes the keyboard when it is drawn.
     focus_code: bool,
     _events: Vec<Subscription>,
@@ -74,6 +76,7 @@ impl Pro {
             note: None,
             forgetting: false,
             reads: 0,
+            stale: None,
             focus_code: false,
             _events: events,
         };
@@ -106,9 +109,14 @@ impl Pro {
                         match status {
                             Ok(status) => {
                                 super::pro_banner::show(&status, cx);
+                                page.stale = None;
                                 Load::Ready(status)
                             }
-                            Err(_) if matches!(page.load, Load::Ready(_)) => return,
+                            Err(failure) if matches!(page.load, Load::Ready(_)) => {
+                                page.stale = Some(unread(&failure));
+                                cx.notify();
+                                return;
+                            }
                             Err(failure) => Load::Failed(unread(&failure)),
                         }
                     }
@@ -217,11 +225,10 @@ impl Pro {
             return;
         }
         self.forgetting = false;
-        self.run(vec!["forget".into()], cx, |page, _, cx| {
+        self.run(vec!["forget".into()], cx, |page, _, _| {
             page.note = Some("The account was deleted, and Pro removed from this machine.".into());
             // Its plan is gone: show none until the next read says what is.
             page.load = Load::Loading;
-            super::pro_banner::forget(cx);
         });
     }
 
@@ -245,6 +252,7 @@ impl Pro {
         }
         self.busy = true;
         self.note = None;
+        let forgets = arguments.first().map(String::as_str) == Some("forget");
         let work = cx.background_executor().spawn(async move {
             let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
             let result = client.pro(&arguments, &|| true);
@@ -253,6 +261,10 @@ impl Pro {
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
+            // The account is gone even if Settings closed meanwhile.
+            if forgets && result.is_ok() {
+                cx.update(super::pro_banner::forget);
+            }
             let _ = this.update(cx, |page, cx| {
                 page.busy = false;
                 match result {
@@ -463,6 +475,14 @@ impl Render for Pro {
             card = card.child(row(label, value.into()));
         }
         body = body.child(card).child(ui::group_note(standing(&status)));
+        if let Some(stale) = &self.stale {
+            body = body.child(ui::group_note(stale.clone())).child(
+                div().child(
+                    ui::button("pro-check-again", "Check again", ui::Button::Secondary)
+                        .on_click(cx.listener(|page, _, _, cx| page.refresh(cx))),
+                ),
+            );
+        }
         if matches!(status.plan, Plan::ProTrial | Plan::Pro) && status.standing != Standing::Expired
         {
             body = body.child(ui::group_note(
