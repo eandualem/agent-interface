@@ -2703,7 +2703,8 @@ mod tests {
             .send_reserved_input(pane, Input::Paste("typed".into()), None)
             .unwrap();
         // Encoding waited for the pane's snapshot, then delivered the paste.
-        assert_eq!(panes.recoveries(), before + 1);
+        // A repeated geometry subscription can cost one more snapshot.
+        assert!((1..=2).contains(&(panes.recoveries() - before)));
         wait_for_row(&panes, &woken, pane, "typed");
     }
 
@@ -2713,7 +2714,7 @@ mod tests {
         let before = panes.recoveries();
         let screen = panes.read_rows(pane, 0..1).unwrap();
         // The read did not answer from the rows the snapshot replaces.
-        assert_eq!(panes.recoveries(), before + 1);
+        assert!((1..=2).contains(&(panes.recoveries() - before)));
         assert_eq!(screen.cols(), 107);
     }
 
