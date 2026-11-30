@@ -323,13 +323,16 @@ returns its roster; these reads change nothing. The scene waits on the icon at i
 handoff until the check has answered, and the tagline then reads "Getting
 things ready…".
 
-The agent service is started without asking and is not named on screen
-unless the person opens Details, or no `backbone` command is installed. When it doesn't answer, first run runs Agent
-Backbone's own setup, `backbone setup --file REQUEST --jsonl` with a schema-3
-`initialize` request (`profile_name: Default`, `service: user` and the
-`core-v1` starter), which decides what the computer is: it keeps a profile the
-computer has (`existing_preserved`), or makes the first one and the login
-service (`initialized`), starting this installation's own login service. The
+Nothing is set up before the person names the first profile. Its Continue
+runs Agent Backbone's own setup, `backbone setup --file REQUEST --jsonl` with
+a schema-3 `initialize` request (`profile_name` as typed, `service: user` and
+the `core-v1` starter), which decides what the computer is: it keeps a profile
+the computer has (`existing_preserved`), or makes the first one with that name
+and the login service (`initialized`), starting this installation's own login
+service. First run goes on with the profile setup names in
+`data.profile.profile_id`, and never asks the service for another profile, as
+a second one needs Pro. The service is not named on screen unless the person
+opens Details, or no `backbone` command is installed. The
 app restarts no service itself: it can't tell safely whose a login service is,
 and setup starts this installation's. The request lives in memory for the run:
 after lost output, an answer its exit code contradicts, or `outcome_unknown` or

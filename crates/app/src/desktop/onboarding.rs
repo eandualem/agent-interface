@@ -105,8 +105,6 @@ enum Stage {
 #[derive(Clone, PartialEq, Eq)]
 enum Service {
     Checking,
-    /// The app is starting or setting it up.
-    Starting,
     Ready,
     /// It couldn't, and why, in technical words for Details.
     Failed(String),
@@ -144,11 +142,6 @@ pub(in crate::desktop) struct Onboarding {
     resume: Option<String>,
     /// The request making it, when the app closed before it was made.
     resume_request: Option<(String, Option<(String, String)>)>,
-    /// The service was set up once; only Try again repeats it.
-    repaired: bool,
-    /// This run's setup request, while setup says the same request may
-    /// follow: Try again sends it again. It is kept in memory only.
-    setup_request: Option<String>,
     /// The guide's pane asked for, and why it didn't open if it didn't.
     opening: Option<(Open, Option<&'static str>)>,
     directory: Option<PathBuf>,
@@ -191,8 +184,6 @@ impl Onboarding {
             leaving: None,
             resume,
             resume_request,
-            repaired: false,
-            setup_request: None,
             opening: None,
             directory,
         };
@@ -284,17 +275,16 @@ impl Onboarding {
         cx.notify();
     }
 
-    /// Start the agent service without asking, with Agent Backbone's own
-    /// setup, which keeps what this computer has or sets it up.
+    /// Go on to the first profile once Agent Backbone is here. Its setup
+    /// runs when the person names that profile, and keeps a profile this
+    /// computer already has.
     fn start_service(&mut self, cx: &mut Context<Self>) {
         let Some(probe) = self.probe.clone() else {
             return;
         };
-        if matches!(probe.backbone, Backbone::Running) {
-            self.service = Service::Ready;
-            if self.flow.is_none() {
-                self.pending_flow = probe.client();
-            }
+        if probe.path("backbone").is_none() {
+            self.service =
+                Service::Failed("Agent Backbone isn't installed on this computer.".into());
             return;
         }
         // Starting an older service again would not change its version.
@@ -302,51 +292,34 @@ impl Onboarding {
             self.service = Service::Failed(reason.clone());
             return;
         }
-        // Repair runs once; if the service still doesn't answer, say so.
-        if self.repaired {
-            self.service = Service::Failed(match &probe.backbone {
-                Backbone::Unreachable(reason) => {
-                    format!("Agent Backbone stopped answering after it was started ({reason}).")
-                }
-                _ => "Agent Backbone stopped answering after it was started.".to_owned(),
-            });
-            return;
+        self.service = Service::Ready;
+        if self.flow.is_none() {
+            self.pending_flow = probe.client();
         }
-        self.repaired = true;
-        self.service = Service::Starting;
-        let mut request = self.setup_request.take();
-        let saved = self.resume.clone();
-        let work = cx.background_executor().spawn(async move {
-            let result = start(&probe, &mut request, saved.as_deref());
-            (result, request)
-        });
-        cx.spawn(async move |view, cx| {
-            let (result, request) = work.await;
-            let _ = view.update(cx, |view, cx| {
-                view.setup_request = request;
-                match result {
-                    Ok(()) => {
-                        view.service = Service::Ready;
-                        view.check(cx);
-                    }
-                    Err(reason) => {
-                        // The reason may be the service's own words, which stay out of the log.
-                        tracing::warn!(event = "setup_service_failed", "Agent service not started");
-                        view.service = Service::Failed(reason);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        cx.notify();
     }
 
     /// Make the first profile's flow, or carry on with the one made before.
     fn make_flow(&mut self, client: Client, window: &mut Window, cx: &mut Context<Self>) {
         let directory = self.directory.clone();
+        let setup = self.probe.clone().map(|probe| {
+            let saved = self.resume.clone();
+            // This run's request and the name it was for, while setup says the
+            // same request may follow: Try again sends it again. Kept in memory.
+            let request = std::sync::Mutex::new((None::<String>, String::new()));
+            std::sync::Arc::new(move |name: &str| {
+                let mut request = request
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if request.1 != name {
+                    *request = (None, name.to_owned());
+                }
+                start(&probe, &mut request.0, saved.as_deref(), name)
+            }) as flow::FirstRunSetup
+        });
         let flow = cx.new(|cx| {
             let mut flow = Flow::new(client.clone(), directory, String::new(), None, window, cx);
-            flow.for_first_run(cx);
+            flow.for_first_run(setup, cx);
             flow
         });
         // During the scene, keys skip it; the name field takes them after.
@@ -615,7 +588,6 @@ impl Onboarding {
                     ui::text_action("service-again", "Check again").on_click(cx.listener(
                         |view, _, _, cx| {
                             view.service = Service::Checking;
-                            view.repaired = false;
                             view.check(cx);
                         },
                     )),
@@ -635,7 +607,6 @@ impl Onboarding {
                 ui::setup_button("service-again", "Try again", true, false).on_click(cx.listener(
                     |view, _, _, cx| {
                         view.service = Service::Checking;
-                        view.repaired = false;
                         view.details = false;
                         view.check(cx);
                     },
@@ -948,15 +919,24 @@ fn forget_request(settings: &mut Settings) {
 /// When nothing answers, the service's own failure of `saved`, the first
 /// profile made before, is shown, or with nothing saved the first failed
 /// profile's. Blocks; runs off the UI thread.
-fn start(probe: &Probe, request: &mut Option<String>, saved: Option<&str>) -> Result<(), String> {
+/// Set this computer up with a first profile named `name`, or keep the one it
+/// has, and return that profile's ID once the service answers.
+fn start(
+    probe: &Probe,
+    request: &mut Option<String>,
+    saved: Option<&str>,
+    name: &str,
+) -> Result<String, String> {
     let Some(backbone) = probe.path("backbone") else {
         return Err("Agent Backbone isn't installed on this computer.".into());
     };
     // A failed profile's own reason goes before setup's or the wait's.
     let failure =
         |otherwise: String| probe::saved_failure(probe.client(), saved).unwrap_or(otherwise);
-    install::initialize_backbone(backbone, &probe.path_env, request).map_err(failure)?;
-    answered().ok_or_else(|| {
+    let profile = install::initialize_backbone(backbone, &probe.path_env, request, name)
+        .map_err(failure)?
+        .ok_or_else(|| "Agent Backbone's setup didn't say which profile it set up.".to_owned())?;
+    answered().map(|()| profile).ok_or_else(|| {
         failure(format!(
             "Agent Backbone was set up but did not answer (waited {} s). Its log is service.log in Agent Backbone's directory.",
             SERVICE_WAIT.as_secs()
@@ -1028,7 +1008,7 @@ mod tests {
         std::fs::set_permissions(&backbone, std::fs::Permissions::from_mode(0o700)).unwrap();
         let probe = Probe::with_backbone(backbone, "/usr/bin:/bin".into());
         assert_eq!(
-            start(&probe, &mut None, Some("0a1b2c3d4e5f")),
+            start(&probe, &mut None, Some("0a1b2c3d4e5f"), "Default"),
             Err("Its folder is not readable.".into())
         );
     }

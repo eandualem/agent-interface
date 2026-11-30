@@ -109,6 +109,11 @@ pub(in crate::desktop) struct Parts {
     pub body: AnyElement,
 }
 
+/// First run's setup of this computer for the profile named: the ID of the
+/// profile it made or kept, or why it couldn't.
+pub(in crate::desktop) type FirstRunSetup =
+    std::sync::Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+
 pub(in crate::desktop) struct Flow {
     client: Client,
     directory: Option<PathBuf>,
@@ -137,6 +142,8 @@ pub(in crate::desktop) struct Flow {
     pub focus: FocusHandle,
     /// This is the person's first profile, made as the app is set up.
     first: bool,
+    /// First run's setup, which makes or keeps the first profile.
+    first_run_setup: Option<FirstRunSetup>,
     /// What the profile's agents commit as, fixed when Continue was pressed.
     chosen: Option<Identity>,
     /// The screen last drawn, and when it arrived, for its fade.
@@ -196,6 +203,7 @@ impl Flow {
             ticket: Ticket::default(),
             focus: cx.focus_handle(),
             first: false,
+            first_run_setup: None,
             chosen: None,
             arrived: None,
         }
@@ -203,8 +211,11 @@ impl Flow {
 
     /// Make this the person's first profile: it says so, suggests a name
     /// ready to type over, and has nothing to go back to.
-    pub fn for_first_run(&mut self, cx: &mut Context<Self>) {
+    /// First run: `setup` sets this computer up with the profile named, or
+    /// keeps the one it has, rather than the service making another.
+    pub fn for_first_run(&mut self, setup: Option<FirstRunSetup>, cx: &mut Context<Self>) {
         self.first = true;
+        self.first_run_setup = setup;
         self.name.update(cx, |field, cx| {
             field.set_value(FIRST_NAME, cx);
             field.select_all(cx);
@@ -395,6 +406,38 @@ impl Flow {
         }
         let display = self.name.read(cx).value().trim().to_owned();
         if display.is_empty() {
+            return;
+        }
+        // First run sets the computer up with the profile named, and goes on
+        // with the profile setup made or kept.
+        if let Some(setup) = self.first_run_setup.clone()
+            && self.profile.is_none()
+            && matches!(
+                self.stalled,
+                None | Some(Stalled::Failed | Stalled::NotStarted)
+            )
+        {
+            self.stalled = None;
+            self.error = None;
+            self.busy = true;
+            self.chosen = Some(self.identity(cx));
+            let work = cx
+                .background_executor()
+                .spawn(async move { setup(&display) });
+            cx.spawn(async move |this, cx| {
+                let result = work.await;
+                let _ = this.update(cx, |flow, cx| match result {
+                    Ok(id) => flow.resume_saved(id, cx),
+                    Err(reason) => {
+                        flow.busy = false;
+                        flow.stalled = Some(Stalled::Failed);
+                        flow.error = Some(reason.into());
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+            cx.notify();
             return;
         }
         let resume = self.stalled.take();
