@@ -305,9 +305,9 @@ impl Connection {
         self.write(method, path, Some(body), Some(key))
     }
 
-    /// A connection request keeps the service's reason only for a conflict or
-    /// an invalid request; any other refusal, such as a 404 from a service
-    /// without the route, keeps its status.
+    /// A connection request keeps the service's reason only for a conflict, an
+    /// invalid request or a refusal for want of Pro; any other refusal, such
+    /// as a 404 from a service without the route, keeps its status.
     fn request_peer<T: DeserializeOwned>(
         &self,
         path: String,
@@ -315,7 +315,10 @@ impl Connection {
         key: &str,
     ) -> Result<T, AddError> {
         let response = self.send_peer("POST", &path, &body, key)?;
-        if matches!(response.status, 409 | 422) {
+        let pro = response.status == 403
+            && crate::pro::Refusal::parse(&response.body)
+                .is_some_and(|refusal| refusal.pro_required().is_some());
+        if matches!(response.status, 409 | 422) || pro {
             added(&response)?;
         }
         successful(&response)?;

@@ -417,6 +417,10 @@ impl Browser {
                 | Open::Shell { profile_id, .. } => profile_id.clone(),
             };
             let profile = client.show(&profile_id, &live).map_err(|_| unavailable)?;
+            // Agent Backbone serves no profile locked without Pro.
+            if profile.item().state == agent_interface_roster::profiles::State::Locked {
+                return Err(agent_interface_roster::pro::Feature::InactiveProfile.needs_pro());
+            }
             let session = match open {
                 Open::Agent { name, .. } => name,
                 // Started and checked by the sign-in pane on the same profile.

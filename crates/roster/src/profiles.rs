@@ -143,6 +143,9 @@ pub enum State {
     Ready,
     /// The service could not start serving it.
     Failed,
+    /// Kept but not served without Pro: Agent Backbone serves only the main
+    /// profile then. Nothing in it is deleted.
+    Locked,
 }
 
 /// Discovery metadata. `Ready` describes the listing, not a verified connection.
@@ -795,6 +798,15 @@ fn successful(response: &local::Response) -> Result<(), Error> {
 fn added(response: &local::Response) -> Result<(), AddError> {
     if (200..300).contains(&response.status) {
         return Ok(());
+    }
+    // An action that needs Pro says which, and where to sign up.
+    if let Some(feature) =
+        crate::pro::Refusal::parse(&response.body).and_then(|refusal| refusal.pro_required())
+    {
+        return Err(AddError::Refused(format!(
+            "{} Sign up in Settings › Pro.",
+            feature.needs_pro()
+        )));
     }
     let refusal: serde_json::Value = serde_json::from_slice(&response.body).unwrap_or_default();
     // The service's reason is the message beside its code.

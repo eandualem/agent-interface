@@ -11,7 +11,10 @@ pub mod selection;
 pub mod setup;
 pub mod setup_controller;
 
-use agent_interface_roster::profiles::{self, Item, Profile};
+use agent_interface_roster::{
+    pro,
+    profiles::{self, Item, Profile},
+};
 use std::{
     ffi::OsString,
     io::Read,
@@ -23,6 +26,8 @@ use std::{
 
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(8);
+/// Sign-up waits on the website, through Agent Backbone.
+const PRO_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Fixed diagnostics; command output, credentials and provider prose stay private.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +46,19 @@ pub enum Error {
     Cancelled,
     /// The provider record was malformed, unsupported or for another profile.
     Profile(profiles::Error),
+}
+
+/// Why a `backbone pro` command did not succeed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProFailure {
+    /// Agent Backbone refused it, and said why.
+    Refused(pro::Refusal),
+    /// Agent Backbone's service could not be reached: nothing changed.
+    Unreachable,
+    /// Whether it happened is not known.
+    Unknown,
+    /// It failed otherwise, as on an Agent Backbone without `pro`.
+    Failed(Error),
 }
 
 /// A discovery operation's executable and operator context, captured together.
@@ -125,12 +143,72 @@ impl Client {
         Ok(profile)
     }
 
+    /// Agent Backbone's Pro status. An Agent Backbone without the `pro`
+    /// commands fails with [`ProFailure::Failed`].
+    pub fn pro_status(&self, live: &dyn Fn() -> bool) -> Result<pro::Status, ProFailure> {
+        let bytes = self.pro_output(&["status"], live, TIMEOUT)?;
+        pro::Status::parse(&bytes).ok_or(ProFailure::Failed(Error::Profile(
+            profiles::Error::Unsupported,
+        )))
+    }
+
+    /// Runs `backbone pro VERB --json ARGUMENTS`, such as `signup`, `verify`
+    /// or `forget`, and returns its body when it succeeds.
+    pub fn pro(&self, arguments: &[&str], live: &dyn Fn() -> bool) -> Result<Vec<u8>, ProFailure> {
+        self.pro_output(arguments, live, PRO_TIMEOUT)
+    }
+
+    fn pro_output(
+        &self,
+        arguments: &[&str],
+        live: &dyn Fn() -> bool,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, ProFailure> {
+        let (verb, rest) = arguments
+            .split_first()
+            .ok_or(ProFailure::Failed(Error::Invalid))?;
+        let mut command = vec!["pro", verb, "--json"];
+        command.extend(rest);
+        let (code, bytes) = self
+            .output(&command, live, timeout, true)
+            .map_err(ProFailure::Failed)?;
+        if code == Some(0) {
+            return Ok(bytes);
+        }
+        // Agent Backbone prints a refusal on stdout and exits 1; it exits 3
+        // when its service can't be reached, and 4 when the outcome is unknown.
+        if let Some(refusal) = pro::Refusal::parse(&bytes) {
+            return Err(ProFailure::Refused(refusal));
+        }
+        Err(match code {
+            Some(3) => ProFailure::Unreachable,
+            Some(4) => ProFailure::Unknown,
+            _ => ProFailure::Failed(Error::CommandFailed),
+        })
+    }
+
     fn read(
         &self,
         arguments: &[&str],
         live: &dyn Fn() -> bool,
         timeout: Duration,
     ) -> Result<Vec<u8>, Error> {
+        match self.output(arguments, live, timeout, false)? {
+            (Some(0), bytes) => Ok(bytes),
+            _ => Err(Error::CommandFailed),
+        }
+    }
+
+    /// Runs the command, and returns its exit code and what it printed on
+    /// stdout. A non-zero exit is a failure at once unless `drain`, which
+    /// reads stdout to its end, for a refusal printed there.
+    fn output(
+        &self,
+        arguments: &[&str],
+        live: &dyn Fn() -> bool,
+        timeout: Duration,
+        drain: bool,
+    ) -> Result<(Option<i32>, Vec<u8>), Error> {
         if !live() {
             return Err(Error::Cancelled);
         }
@@ -152,6 +230,7 @@ impl Client {
         let mut bytes = Vec::new();
         let mut eof = false;
         let mut exited = false;
+        let mut code = None;
         loop {
             if !live() {
                 return Err(Error::Cancelled);
@@ -193,7 +272,8 @@ impl Client {
                 )
                 .map_err(|_| Error::Unavailable)?;
                 if let Some(status) = status {
-                    if status.exit_status() != Some(0) {
+                    code = status.exit_status();
+                    if code != Some(0) && !drain {
                         return Err(Error::CommandFailed);
                     }
                     exited = true;
@@ -204,7 +284,7 @@ impl Client {
             }
             if exited && eof {
                 return if live() {
-                    Ok(bytes)
+                    Ok((code, bytes))
                 } else {
                     Err(Error::Cancelled)
                 };

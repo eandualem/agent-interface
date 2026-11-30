@@ -1488,3 +1488,48 @@ fn the_profiles_machines_and_another_machines_tools_are_read() {
 }
 mod browsers;
 mod peers;
+
+#[test]
+fn a_profile_locked_without_pro_is_listed_as_locked() {
+    let catalog = serde_json::json!({"profiles": [
+        {"state": "inactive", "profile_id": "p-second", "display_name": "Client work",
+         "accounts": "own", "code": "pro_required", "reason": "Pro is needed to use it."},
+        {"state": "inactive", "profile_id": "p-third", "code": "pro_required",
+         "reason": "Pro is needed to use it.", "message": "Ignored."}
+    ]});
+    let items = list(catalog.to_string().as_bytes()).unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].state, State::Locked);
+    assert_eq!(items[0].display_name, "Client work");
+    assert_eq!(items[0].accounts, Accounts::Own);
+    assert_eq!(items[0].reason.as_deref(), Some("Pro is needed to use it."));
+    assert_eq!(items[0].failure, None);
+    assert_eq!(items[1].display_name, "p-third");
+    assert_eq!(items[1].reason.as_deref(), Some("Pro is needed to use it."));
+    // Inactive for a reason other than Pro is a profile not served.
+    let other = serde_json::json!({"profiles": [{"state": "inactive", "profile_id": "p-4",
+        "code": "moved_away", "reason": "Moved."}]});
+    let items = list(other.to_string().as_bytes()).unwrap();
+    assert_eq!(items[0].state, State::Failed);
+    assert_eq!(items[0].failure, Some(Failure::Other));
+}
+
+#[test]
+fn an_addition_refused_for_want_of_pro_says_where_to_sign_up() {
+    let response = |body: Value| crate::transport::local::Response {
+        status: 403,
+        body: body.to_string().into_bytes(),
+        sheet_warnings: None,
+    };
+    let pro = response(
+        json!({"detail": {"code": "pro_required", "feature": "connections",
+        "message": "Backbone's own words"}}),
+    );
+    assert!(matches!(
+        added(&pro),
+        Err(AddError::Refused(why))
+            if why == "Connections with other people need Pro. Sign up in Settings › Pro."
+    ));
+    let other = response(json!({"detail": {"code": "forbidden", "message": "Not allowed."}}));
+    assert!(matches!(added(&other), Err(AddError::Refused(why)) if why == "Not allowed."));
+}

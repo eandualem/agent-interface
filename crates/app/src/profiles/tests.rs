@@ -306,3 +306,59 @@ pub(super) fn step(request_id: &str, seq: u64, step: &str) -> Value {
     json!({"schema_version": 3, "request_id": request_id, "seq": seq, "type": "step",
         "step": step, "status": "completed"})
 }
+
+#[test]
+fn pro_commands_return_their_body_or_why_they_did_not_succeed() {
+    let (directory, client) = stub(
+        r#"
+printf '%s\n' "$*" >> "$CAPTURE"
+case "$*" in
+  "pro status --json") printf '{"plan":"free","state":"active","limits":{"profiles":1,"machines":1,"connections":false}}' ;;
+  "pro signup --json person@example.com --terms-version 2026-11-30 --terms-accepted-at 2026-11-30T12:00:00Z") printf '{}' ;;
+  "pro verify --json person@example.com 000000") printf '{"detail":{"code":"invalid_code","tries_left":4}}'; echo 'That code is wrong.' >&2; exit 1 ;;
+  "pro verify --json person@example.com 111111") echo 'service down' >&2; exit 3 ;;
+  "pro verify --json person@example.com 222222") echo 'no answer' >&2; exit 4 ;;
+  "pro forget --json") echo 'usage' >&2; exit 2 ;;
+esac
+"#,
+    );
+    let status = client.pro_status(&|| true).unwrap();
+    assert_eq!(status.plan, pro::Plan::Free);
+    let signed_up = client.pro(
+        &[
+            "signup",
+            "person@example.com",
+            "--terms-version",
+            "2026-11-30",
+            "--terms-accepted-at",
+            "2026-11-30T12:00:00Z",
+        ],
+        &|| true,
+    );
+    assert_eq!(signed_up, Ok(b"{}".to_vec()));
+    let verify = |code: &str| client.pro(&["verify", "person@example.com", code], &|| true);
+    let Err(ProFailure::Refused(refused)) = verify("000000") else {
+        panic!("the refusal was not read");
+    };
+    assert_eq!(refused.code, pro::Code::InvalidCode);
+    assert_eq!(refused.tries_left, Some(4));
+    assert_eq!(verify("111111"), Err(ProFailure::Unreachable));
+    assert_eq!(verify("222222"), Err(ProFailure::Unknown));
+    // A failure with no refusal body, as from a Backbone without `pro`.
+    assert_eq!(
+        client.pro(&["forget"], &|| true),
+        Err(ProFailure::Failed(Error::CommandFailed))
+    );
+    assert_eq!(
+        fs::read_to_string(directory.path().join("calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        6
+    );
+    let (_directory, old) = stub("echo 'unknown command' >&2; exit 2");
+    assert_eq!(
+        old.pro_status(&|| true).unwrap_err(),
+        ProFailure::Failed(Error::CommandFailed)
+    );
+}

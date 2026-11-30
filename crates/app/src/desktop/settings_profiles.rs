@@ -237,6 +237,7 @@ impl Render for Profiles {
                     let state: SharedString = match item.state {
                         State::Ready => "".into(),
                         State::Failed => "Didn't finish".into(),
+                        State::Locked => "Locked · Pro".into(),
                     };
                     card = card.child(
                         ui::group_row(
@@ -247,7 +248,11 @@ impl Render for Profiles {
                                     .into_any_element(),
                             ),
                             item.display_name.clone(),
-                            match super::peer_inbox::Sources::attention(&id, cx) {
+                            // A locked profile's last Connections news is stale.
+                            match (item.state != State::Locked)
+                                .then(|| super::peer_inbox::Sources::attention(&id, cx))
+                                .flatten()
+                            {
                                 Some(label) => div()
                                     .flex()
                                     .items_center()

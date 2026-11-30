@@ -326,6 +326,7 @@ impl ProfilePicker {
                 false,
             ),
             State::Failed => ("Didn't finish".into(), true),
+            State::Locked => ("Locked · Pro".into(), false),
         }
     }
 }

@@ -38,10 +38,12 @@ mod pane_cards;
 mod pane_drag;
 mod pane_motion;
 mod peer_inbox;
+mod pro_banner;
 mod profile_management;
 mod profile_picker;
 mod profile_shells;
 mod settings;
+mod settings_pro;
 mod settings_profiles;
 mod settings_window;
 mod shortcuts;
@@ -273,6 +275,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                     cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
                     return;
                 }
+                pro_banner::start(cx);
                 cx.activate(true);
             };
             // Nothing opens or starts until the terms in force are accepted:
@@ -4322,6 +4325,7 @@ impl Render for Browser {
                     }
                 }),
             )
+            .children(pro_banner::band(cx))
             .child(
                 div()
                     .flex()

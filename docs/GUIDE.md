@@ -130,8 +130,8 @@ Double-click a pane header to expand it, then double-click again or press Escape
 to restore the split layout. Expansion belongs to that tab: switching tabs leaves
 their own layouts unchanged, and returning restores the tab's previous view.
 
-Settings (Command-comma) has General, Appearance, Shortcuts, Agents and
-Profiles pages. It offers a theme, the interface size,
+Settings (Command-comma) has General, Appearance, Shortcuts, Agents, Profiles
+and Pro pages. It offers a theme, the interface size,
 the terminal text size, whether panes show headers (always, on hover or never) and editable shortcuts;
 changes apply to every window at once and are saved in
 `$XDG_CONFIG_HOME/agent-interface/settings.toml`, or
@@ -482,6 +482,37 @@ for each direction of a connection. When Connections can't be read, the pane
 says why, with **Retry** and **Preview with sample data**, which shows example
 records that change nothing. Delivering messages between profiles needs a later
 Agent Backbone release.
+
+## Pro
+
+Without signing up, one profile on one machine has every feature but
+Connections. Pro adds more profiles on a machine, more machines in a profile,
+and Connections with other people's profiles. Signing up needs only an email
+and gives a month of Pro free.
+Agent Backbone keeps the licence and decides what is allowed; Agent Interface
+shows the plan and asks Agent Backbone to sign up.
+
+**Settings → Pro** shows the plan (Free, Pro trial, Pro or Owner), what it
+allows, when it ends and the account's email. To sign up, choose **Sign up**,
+type your email and choose **Send code**, then type the 6-digit code from the
+email and choose **Verify**. Until Pro sign-up opens, Agent Backbone answers
+that it isn't open yet, and the page says so. The code works for 10 minutes; **New code** goes
+back to the email to send another. Sign-up sends the terms version you accepted and when. **Forget
+this account**, chosen twice, deletes the account and removes Pro from this
+machine.
+
+When Agent Backbone refuses a new profile for want of Pro, **New profile** says
+so and its button becomes **Sign up for Pro**, which opens Settings → Pro;
+afterwards, **Continue** asks again. Other actions Agent Backbone refuses for
+want of Pro, such as a Connections request, say which feature needs Pro and to
+sign up in Settings → Pro. In Pro's last 7 days a quiet banner in
+each workspace window says when it ends; **×** hides it.
+
+When Pro ends, your main profile, the machine's first, stays fully usable.
+Other profiles are locked and their sign-ins are signed out: they show as
+**Locked · Pro** in Settings → Profiles and in the profile picker. Machine links
+stop, and Connections stop. Nothing is deleted, and signing up again unlocks
+them.
 
 ## Rename and save changes
 

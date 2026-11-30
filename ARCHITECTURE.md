@@ -1969,6 +1969,32 @@ Bound native Policies retain shared catalog IDs with the displayed instruction l
 
 `roster::views::content` owns Team and Tags reads, and `desktop::views` owns their native panes. Bound Team and Tags panes use the same captured content connection and generation checks as other observations, with live status from a matching `LiveAgents` origin. Tag membership drill-down stays within the pane. Bound Team rows can open registration-pinned Agent cards; name-only terminal navigation and ambient tag-mutation commands remain unavailable.
 
+### Pro
+
+Agent Backbone holds the Pro licence and enforces every limit; the app has no
+gating logic and keeps no Pro state of its own. It speaks to Agent Backbone
+through the `backbone` command line, as for other machine-level work:
+`backbone pro status --json` for the plan, and `pro signup`, `pro verify` and
+`pro forget` for the account. The roster crate's `pro` module reads the status
+body and the refusal body (`{"detail": {"code", "feature", ...}}`) into types,
+and the screens key what they show off the refusal's code and feature, never its
+message. The command runner in `crates/app/src/profiles.rs` reads stdout to the
+end on a non-zero exit, so a refused command's body reaches the app; every other
+caller still treats any non-zero exit as a failure.
+
+Settings › Pro reads the status each time the page opens. Sign-up passes the
+accepted terms version and time from settings. A profile create refused with
+`pro_required` is recorded with that code, and New Profile then offers sign-up.
+A refusal over the profile's socket with that code, such as a Connections
+request, reads as the feature's sentence and where to sign up, instead of the
+service's own message.
+`backbone profiles list --json` lists a profile kept but not served without Pro
+as `state: inactive` with code `pro_required`; the app shows it as
+`State::Locked`, not as failed or
+unknown. The last-7-days banner reads the status when the app opens and every
+six hours, in the background; an Agent Backbone without the `pro` commands, or
+none, shows no banner and a Pro page that says so.
+
 ### Verified profile selection
 
 Profile selection uses an explicit cancellable handoff in the app crate. Each attempt retains its discovery client and requested profile ID, reads one profile entry and authenticates its connection before exposing a selected result. Per-owner tickets reject superseded or cancelled completions, including repeated choices of the same ID. Entry labels and readiness confer no connection authority, and a failed choice supplies no replacement for existing workspace connections. This handoff performs no service or account changes; workspace activation consumes only that authenticated result.

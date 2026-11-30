@@ -143,7 +143,8 @@ fn the_rust_service_makes_a_profile_under_the_requests_own_id() {
 printf '%s\n' "$*" >> "$CAPTURE"
 case "$2" in
   list) if test -f "$CAPTURE.listed"; then printf '{{"profiles":[%s]}}\n' "$(/bin/cat "$CAPTURE.listed")"; else printf '{{"profiles":[]}}\n'; fi;;
-  create) test -f "$CAPTURE.refuse" && exit 1; test -f "$CAPTURE.unknown" && exit 4
+  create) test -f "$CAPTURE.pro" && printf '{{"detail":{{"code":"pro_required","feature":"second_profile","message":"Pro"}}}}' && exit 1
+test -f "$CAPTURE.refuse" && exit 1; test -f "$CAPTURE.unknown" && exit 4
 test -f "$CAPTURE.unreachable" && exit 3
 /bin/cat <<'FIXTURE'
 {entry}
@@ -202,6 +203,13 @@ esac
         repeated.retry(&|| true),
         Err(Error::CommandFailed)
     ));
+    // A profile locked without Pro, under another name, is not the one made.
+    let locked = serde_json::json!({"state": "inactive", "profile_id": "9f8e7d6c5b4a",
+        "display_name": "Client work", "code": "pro_required", "reason": "Pro"});
+    fs::write(dir.path().join("calls.listed"), locked.to_string()).unwrap();
+    let mut settled = Operation::new(&client, prepared());
+    let receipt = settled.retry(&|| true).unwrap();
+    assert_eq!(receipt.status, Status::Failed);
     fs::remove_file(dir.path().join("calls.listed")).unwrap();
     let receipt = repeated.retry(&|| true).unwrap();
     assert_eq!(receipt.status, Status::Failed);
@@ -213,4 +221,12 @@ esac
     let receipt = refused.apply(&|| true).unwrap();
     assert_eq!(receipt.status, Status::Failed);
     assert_eq!(receipt.error_code.as_deref(), Some("refused"));
+    fs::remove_file(dir.path().join("calls.refuse")).unwrap();
+
+    // Without Pro, Agent Backbone refuses a second profile and says why.
+    fs::write(dir.path().join("calls.pro"), "").unwrap();
+    let mut needs_pro = Operation::new(&client, prepared());
+    let receipt = needs_pro.apply(&|| true).unwrap();
+    assert_eq!(receipt.status, Status::Failed);
+    assert_eq!(receipt.error_code.as_deref(), Some("pro_required"));
 }

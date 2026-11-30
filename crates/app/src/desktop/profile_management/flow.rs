@@ -63,6 +63,8 @@ enum Stalled {
     NotStarted,
     /// Nothing usable was made: a new request is safe.
     Failed,
+    /// Agent Backbone refused it for want of Pro: sign up, then try again.
+    NeedsPro,
     /// A profile made before couldn't be read: read it again.
     Lookup(String),
     /// The saved create request can't be read: it can only be forgotten.
@@ -364,6 +366,12 @@ impl Flow {
 
     /// Continue from the name: create the profile, then connect.
     fn create(&mut self, cx: &mut Context<Self>) {
+        if !self.busy && matches!(self.stalled, Some(Stalled::NeedsPro)) {
+            // Back here after sign-up, Continue asks again.
+            self.stalled = None;
+            cx.notify();
+            return super::super::settings_window::show_pro(cx);
+        }
         if !self.busy
             && let Some(Stalled::Unreadable(key)) = &self.stalled
         {
@@ -702,6 +710,7 @@ impl Flow {
             (false, Some(Stalled::Lookup(_))) => "Check again".to_owned(),
             (false, Some(Stalled::Unreadable(_))) => "Forget it".to_owned(),
             (false, Some(Stalled::NotStarted | Stalled::Failed)) => "Try again".to_owned(),
+            (false, Some(Stalled::NeedsPro)) => "Sign up for Pro".to_owned(),
             (false, None) => "Continue".to_owned(),
         };
         let name_field = ui::setup_field(self.name.read(cx).focus.is_focused(window))
@@ -1142,36 +1151,37 @@ fn make(
         .map(|journal| Controller::new(journal, &client))
         .map_err(|_| unavailable(&made))?;
     let mut copies_git_identity = prepared.as_ref().is_some_and(Prepared::copies_git_identity);
-    let profile =
-        match (made, resume) {
-            // Read it again: an earlier attempt may have changed it.
-            (Some(profile), Some(Stalled::NotStarted)) => client
-                .show(&profile.item().profile_id, &alive)
-                .unwrap_or(profile),
-            (_, resume) => {
-                let receipt = match (prepared, resume) {
-                    (Some(prepared), _) => {
-                        let key = Controller::key(prepared.request_id());
-                        let result = controller
-                            .enqueue(prepared)
-                            .and_then(|_| controller.submit(&key, &alive));
-                        result.map_err(|_| unconfirmed(key))?
-                    }
-                    (None, Some(Stalled::Unconfirmed(key))) => {
-                        copies_git_identity = controller
-                            .read(&key)
-                            .is_ok_and(|saved| saved.copies_git_identity);
-                        recover(&controller, &key, &alive)?
-                    }
-                    _ => return Err((Stalled::Failed, None, "Give the profile a name.")),
-                };
-                match (receipt.status, receipt.identity) {
-                    (Status::Succeeded, Some(identity)) => {
-                        client.show(&identity.profile_id, &alive).map_err(|_| {
+    let profile = match (made, resume) {
+        // Read it again: an earlier attempt may have changed it.
+        (Some(profile), Some(Stalled::NotStarted)) => client
+            .show(&profile.item().profile_id, &alive)
+            .unwrap_or(profile),
+        (_, resume) => {
+            let receipt = match (prepared, resume) {
+                (Some(prepared), _) => {
+                    let key = Controller::key(prepared.request_id());
+                    let result = controller
+                        .enqueue(prepared)
+                        .and_then(|_| controller.submit(&key, &alive));
+                    result.map_err(|_| unconfirmed(key))?
+                }
+                (None, Some(Stalled::Unconfirmed(key))) => {
+                    copies_git_identity = controller
+                        .read(&key)
+                        .is_ok_and(|saved| saved.copies_git_identity);
+                    recover(&controller, &key, &alive)?
+                }
+                _ => return Err((Stalled::Failed, None, "Give the profile a name.")),
+            };
+            match (receipt.status, receipt.identity) {
+                (Status::Succeeded, Some(identity)) => {
+                    client.show(&identity.profile_id, &alive).map_err(|_| {
                         // Made, then removed: only the list can say so, and
                         // then a new request is safe.
                         let gone = client.list(&alive).is_ok_and(|items| {
-                            items.iter().all(|item| item.profile_id != identity.profile_id)
+                            items
+                                .iter()
+                                .all(|item| item.profile_id != identity.profile_id)
                         });
                         if gone {
                             (
@@ -1183,20 +1193,28 @@ fn make(
                             unconfirmed(Controller::key(&receipt.request_id))
                         }
                     })?
-                    }
-                    (Status::Succeeded, None) => {
-                        return Err(unconfirmed(Controller::key(&receipt.request_id)));
-                    }
-                    (Status::Failed, _) => {
-                        return Err((
-                            Stalled::Failed,
-                            None,
-                            "The profile could not be made. Try again.",
-                        ));
-                    }
+                }
+                (Status::Succeeded, None) => {
+                    return Err(unconfirmed(Controller::key(&receipt.request_id)));
+                }
+                (Status::Failed, _) if receipt.error_code.as_deref() == Some("pro_required") => {
+                    return Err((
+                        Stalled::NeedsPro,
+                        None,
+                        "Another profile needs Pro. Sign up in Settings › Pro, then come back \
+                             and continue.",
+                    ));
+                }
+                (Status::Failed, _) => {
+                    return Err((
+                        Stalled::Failed,
+                        None,
+                        "The profile could not be made. Try again.",
+                    ));
                 }
             }
-        };
+        }
+    };
     // The service serves a profile from the moment it makes it.
     Ok(Made {
         library,

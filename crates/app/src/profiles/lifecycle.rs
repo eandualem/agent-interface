@@ -2,9 +2,12 @@
 //! A timeout is an unknown outcome, never permission to allocate another ID.
 
 use super::{Client, Error, OUTPUT_LIMIT};
-use agent_interface_roster::profiles::{
-    self,
-    operations::{Prepared, Receipt},
+use agent_interface_roster::{
+    pro,
+    profiles::{
+        self,
+        operations::{Prepared, Receipt},
+    },
 };
 use std::{
     ffi::OsString,
@@ -172,7 +175,14 @@ impl Operation {
                     .observe_created(&profile)
                     .map_err(Error::Profile);
             }
-            Some(1) if !repeat || self.unnamed(&name, live)? => "refused",
+            // Agent Backbone refuses a second profile without Pro.
+            Some(1) if !repeat || self.unnamed(&name, live)? => {
+                if pro::Refusal::parse(&bytes).is_some_and(|r| r.pro_required().is_some()) {
+                    "pro_required"
+                } else {
+                    "refused"
+                }
+            }
             Some(2) => "refused",
             Some(3) if !repeat => "unreachable",
             _ => return Err(Error::CommandFailed),
@@ -202,10 +212,12 @@ impl Operation {
             return Ok(false);
         };
         Ok(entries.iter().all(|entry| {
-            matches!(entry["state"].as_str(), Some("serving" | "failed"))
-                && entry["display_name"]
-                    .as_str()
-                    .is_some_and(|listed| listed != name)
+            matches!(
+                entry["state"].as_str(),
+                Some("serving" | "failed" | "inactive")
+            ) && entry["display_name"]
+                .as_str()
+                .is_some_and(|listed| listed != name)
         }))
     }
 

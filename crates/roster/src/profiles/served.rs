@@ -61,6 +61,17 @@ enum Entry {
         #[serde(default, deserialize_with = "accounts")]
         accounts: Option<Accounts>,
     },
+    /// Kept, but not served without Pro: every profile but the main one.
+    Inactive {
+        profile_id: String,
+        display_name: Option<String>,
+        #[serde(default)]
+        reason: Option<String>,
+        #[serde(default, deserialize_with = "text")]
+        code: Option<String>,
+        #[serde(default, deserialize_with = "accounts")]
+        accounts: Option<Accounts>,
+    },
     /// A state this app does not know; such a profile is not offered.
     #[serde(other)]
     Unknown,
@@ -80,10 +91,35 @@ fn accounts<'de, D: serde::Deserializer<'de>>(
     })
 }
 
+/// A string field, where a value of another type reads as not given.
+fn text<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(text) => Some(text),
+        _ => None,
+    })
+}
+
 impl Entry {
     fn profile(self) -> Result<Option<Profile>, Error> {
+        let mut locked = false;
         let (profile_id, display_name, binding, reason, failure, accounts) = match self {
             Self::Unknown => return Ok(None),
+            Self::Inactive {
+                profile_id,
+                display_name,
+                reason,
+                code,
+                accounts,
+            } => {
+                // Only Pro locks a profile; another reason is a failure to serve it.
+                locked = code.as_deref() == Some("pro_required");
+                let name = display_name.unwrap_or_else(|| profile_id.clone());
+                let reason = reason.filter(|reason| {
+                    !reason.trim().is_empty() && !reason.chars().any(char::is_control)
+                });
+                let failure = (!locked).then_some(Failure::Other);
+                (profile_id, name, None, reason, failure, accounts)
+            }
             Self::Failed {
                 profile_id,
                 display_name,
@@ -143,6 +179,8 @@ impl Entry {
             display_name,
             state: if binding.is_some() {
                 State::Ready
+            } else if locked {
+                State::Locked
             } else {
                 State::Failed
             },
