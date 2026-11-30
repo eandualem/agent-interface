@@ -780,14 +780,14 @@ if '--write-out' in args:
         self.assertIn("PostgreSQL is ready for Agent Backbone.", result.stdout)
         user = subprocess.check_output(["id", "-un"], text=True).strip()
         commands = log.read_text().splitlines()
-        # The version check and createuser run as the postgres account.
-        self.assertEqual(sum(line.startswith("sudo runuser -u postgres -- sh -c ") for line in commands), 2)
+        # The version check, createuser and the grant run as the postgres account.
+        self.assertEqual(sum(line.startswith("sudo runuser -u postgres -- sh -c ") for line in commands), 3)
         self.assertEqual([line for line in commands if not line.startswith("sudo runuser")], [
             "sudo -v", "sudo apt-get -o DPkg::Lock::Timeout=300 update", "apt-get -o DPkg::Lock::Timeout=300 update",
             "sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y postgresql",
             "apt-get -o DPkg::Lock::Timeout=300 install -y postgresql", "sudo systemctl enable --now postgresql",
             "systemctl enable --now postgresql",
-            "createuser -w -h " + str(self.postgresql) + " -p 5432 --createdb -- " + user])
+            "createuser -w -h " + str(self.postgresql) + " -p 5432 -- " + user])
         self.assertEqual(self.backbone_version(), "backbone 0.2.0")
 
     def test_postgresql_older_than_16_is_not_installed(self):

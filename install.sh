@@ -502,7 +502,7 @@ prepare_postgresql() {
             # Another update may hold the package lists for a moment.
             run_step 'Refreshing package information' sudo apt-get -o DPkg::Lock::Timeout=300 update ||
                 { sleep 10; run_step 'Refreshing package information' sudo apt-get -o DPkg::Lock::Timeout=300 update; } || :
-            postgresql_candidate=$(apt-cache policy postgresql 2>/dev/null | sed -n 's/^ *Candidate: *\([0-9]*\).*/\1/p')
+            postgresql_candidate=$(LC_ALL=C apt-cache policy postgresql 2>/dev/null | sed -n 's/^ *Candidate: *\([0-9]*\).*/\1/p')
             [ "${postgresql_candidate:-0}" -ge 16 ] &&
                 run_step 'Installing PostgreSQL' sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y postgresql
         elif command -v dnf >/dev/null 2>&1; then
@@ -512,7 +512,7 @@ prepare_postgresql() {
                 { sudo test -e /var/lib/pgsql/data/PG_VERSION ||
                     run_step 'Creating the PostgreSQL database' sudo postgresql-setup --initdb; }
         elif command -v zypper >/dev/null 2>&1; then
-            postgresql_candidate=$(zypper --non-interactive info postgresql-server 2>/dev/null | sed -n 's/^Version *: *\([0-9]*\).*/\1/p' | head -n 1)
+            postgresql_candidate=$(sudo env LC_ALL=C ZYPP_LOCK_TIMEOUT=300 zypper --non-interactive info postgresql-server 2>/dev/null | sed -n 's/^Version *: *\([0-9]*\).*/\1/p' | head -n 1)
             [ "${postgresql_candidate:-0}" -ge 16 ] &&
                 run_step 'Installing PostgreSQL' sudo env ZYPP_LOCK_TIMEOUT=300 zypper --non-interactive install postgresql-server
         else
@@ -533,12 +533,16 @@ prepare_postgresql() {
         printf '%s\n' "$postgresql_help" >&2
         return 0
     fi
-    # Make the role, or let an existing one create databases.
+    # Make the role if it is missing, and let it create databases only once
+    # it signs in without a password, as Agent Backbone does.
     postgresql_user=$(id -un)
-    if ! postgresql_admin createuser --createdb -- "$postgresql_user" 2>/dev/null; then
-        printf '%s\n' 'ALTER ROLE :"name" CREATEDB;' |
-            postgresql_admin psql -X -q -v ON_ERROR_STOP=1 -v name="$postgresql_user" -d postgres || :
+    postgresql_admin createuser -- "$postgresql_user" 2>/dev/null || :
+    if [ "$(postgresql_client psql -w -X -d postgres -tAc 'select true' 2>/dev/null)" != t ]; then
+        printf '%s\n' "$postgresql_help" >&2
+        return 0
     fi
+    printf '%s\n' 'ALTER ROLE :"name" CREATEDB;' |
+        postgresql_admin psql -X -q -v ON_ERROR_STOP=1 -v name="$postgresql_user" -d postgres || :
     if postgresql_usable; then
         printf '%s\n' 'PostgreSQL is ready for Agent Backbone.'
     else
