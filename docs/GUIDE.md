@@ -24,8 +24,10 @@ terminal** or pick a tmux session from its list. Opening an empty workspace does
 shell. To open another saved library, open Settings, choose **Open another**,
 and select its folder. The shortcut is Command-O on macOS or Ctrl+Shift+O on Linux.
 
-First run with Agent Backbone creates a profile and then starts its first agent,
-the orchestrator, in Claude Code, Codex or Antigravity CLI. Under **More options**, the **Orchestrator** switch gives it
+First run with Agent Backbone sets up your first profile under the name you
+give it, or carries on with the profile this computer already has, and then
+starts its first agent, the orchestrator, in Claude Code, Codex or
+Antigravity CLI. Under **More options**, the **Orchestrator** switch gives it
 the orchestrator's role: the agent that speaks for the profile and may reach
 beyond its own repository. It starts on; turn it off to start an ordinary
 agent instead. Existing profiles are not changed. An Agent Backbone too old to
@@ -35,8 +37,8 @@ start again.
 The first time the app opens, a short opening scene plays; any key, a click or
 **Skip** (bottom left) goes straight to setup, and **Interface size** stays at
 the bottom right throughout first run. When the system asks for reduced
-motion, or the app is drawn in software, as on WSL, the scene and other
-animations are left out so the app stays responsive.
+motion, or the app is drawn in software, as on WSL, the scene and screen
+fades are left out and spinners hold still, so the app stays responsive.
 
 Ordinary terminals and attached tmux sessions run on the same computer as the
 app. In a workspace with a profile, agents on the profile's other machines open

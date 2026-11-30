@@ -331,7 +331,8 @@ impl Onboarding {
             return;
         }
         let resuming = self.resume.is_some() || self.resume_request.is_some();
-        if !resuming || matches!(probe.backbone, Backbone::Running) {
+        // Once the profile carried on with answers, it is ready.
+        if !resuming || self.service == Service::Ready {
             self.service = Service::Ready;
             // The flow takes the computer as it is once nothing is missing.
             if self.flow.is_none() && missing(&probe).is_empty() {
@@ -355,8 +356,16 @@ impl Onboarding {
         let mut request = self.setup_request.take();
         let saved = self.resume.clone();
         let work = cx.background_executor().spawn(async move {
-            // The computer has its first profile, which setup keeps.
-            let result = start(&probe, &mut request, saved.as_deref(), flow::FIRST_NAME);
+            let saved = saved.as_deref();
+            let result = match saved {
+                // The profile carried on with answers, whatever else does.
+                Some(id) if probe::answers(probe.client(), Some(id)) == Backbone::Running => Ok(()),
+                None if probe.backbone == Backbone::Running => Ok(()),
+                // The computer has its first profile, which setup keeps;
+                // then the one carried on with must answer.
+                _ => set_up(&probe, &mut request, saved, flow::FIRST_NAME)
+                    .and_then(|first| ready(&probe, saved, saved.unwrap_or(&first.id))),
+            };
             (result, request)
         });
         cx.spawn(async move |view, cx| {
@@ -364,9 +373,9 @@ impl Onboarding {
             let _ = view.update(cx, |view, cx| {
                 view.setup_request = request;
                 match result {
-                    Ok(_) => {
+                    Ok(()) => {
                         view.service = Service::Ready;
-                        view.check(cx);
+                        view.start_service(cx);
                     }
                     Err(reason) => {
                         // The reason may be the service's own words, which stay out of the log.
@@ -388,15 +397,21 @@ impl Onboarding {
             // This run's request and the name it was for, while setup says the
             // same request may follow: Try again sends it again. Kept in memory.
             let request = std::sync::Mutex::new((None::<String>, String::new()));
-            std::sync::Arc::new(move |name: &str| {
-                let mut request = request
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if request.1 != name {
-                    *request = (None, name.to_owned());
-                }
-                start(&probe, &mut request.0, saved.as_deref(), name)
-            }) as flow::FirstRunSetup
+            let (asked, waited) = ((probe.clone(), saved.clone()), (probe, saved));
+            flow::FirstRunSetup {
+                set_up: std::sync::Arc::new(move |name: &str| {
+                    let mut request = request
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if request.1 != name {
+                        *request = (None, name.to_owned());
+                    }
+                    set_up(&asked.0, &mut request.0, asked.1.as_deref(), name)
+                }),
+                ready: std::sync::Arc::new(move |id: &str| {
+                    ready(&waited.0, waited.1.as_deref(), id)
+                }),
+            }
         });
         let flow = cx.new(|cx| {
             let mut flow = Flow::new(client.clone(), directory, String::new(), None, window, cx);
@@ -1009,14 +1024,14 @@ fn forget_request(settings: &mut Settings) {
 }
 
 /// Set this computer up with a first profile named `name`, or keep the one
-/// it has, and return that profile once the service answers for it. Setup
+/// it has, and return that profile, not yet waited for ([`ready`]). Setup
 /// decides what this computer is: it keeps a profile it has, or makes the
 /// first one and starts this installation's service. `request` is this
 /// run's setup request, kept for Try again while setup says it may follow.
-/// When nothing answers, the service's own failure of `saved`, the first
-/// profile made before, is shown, or with nothing saved the first failed
-/// profile's. Blocks; runs off the UI thread.
-fn start(
+/// On failure, the service's own failure of `saved`, the first profile made
+/// before, is shown, or with nothing saved the first failed profile's.
+/// Blocks; runs off the UI thread.
+fn set_up(
     probe: &Probe,
     request: &mut Option<String>,
     saved: Option<&str>,
@@ -1028,15 +1043,22 @@ fn start(
     // A failed profile's own reason goes before setup's or the wait's.
     let failure =
         |otherwise: String| probe::saved_failure(probe.client(), saved).unwrap_or(otherwise);
-    let profile = install::initialize_backbone(backbone, &probe.path_env, request, name)
+    install::initialize_backbone(backbone, &probe.path_env, request, name)
         .map_err(failure)?
-        .ok_or_else(|| "Agent Backbone's setup didn't say which profile it set up.".to_owned())?;
-    match answered(probe, &profile.id) {
-        Some(Backbone::Running) => Ok(profile),
+        .ok_or_else(|| "Agent Backbone's setup didn't say which profile it set up.".to_owned())
+}
+
+/// Wait until the profile `id` answers, or say why it doesn't. Blocks; runs
+/// off the UI thread.
+fn ready(probe: &Probe, saved: Option<&str>, id: &str) -> Result<(), String> {
+    let failure =
+        |otherwise: String| probe::saved_failure(probe.client(), saved).unwrap_or(otherwise);
+    match answered(probe, id) {
+        Some(Backbone::Running) => Ok(()),
         // An older service answers too, and can't run this app's agents.
         Some(Backbone::Outdated(reason)) => Err(reason),
         // The profile setup named says why it isn't served, else as above.
-        _ => Err(probe::saved_failure(probe.client(), Some(&profile.id)).unwrap_or_else(|| failure(format!(
+        _ => Err(probe::saved_failure(probe.client(), Some(id)).unwrap_or_else(|| failure(format!(
             "Agent Backbone was set up but did not answer (waited {} s). Its log is service.log in Agent Backbone's directory.",
             SERVICE_WAIT.as_secs()
         )))),
@@ -1099,7 +1121,7 @@ mod tests {
         std::fs::set_permissions(&backbone, std::fs::Permissions::from_mode(0o700)).unwrap();
         let probe = Probe::with_backbone(backbone, "/usr/bin:/bin".into());
         assert_eq!(
-            start(&probe, &mut None, Some("0a1b2c3d4e5f"), "Default"),
+            set_up(&probe, &mut None, Some("0a1b2c3d4e5f"), "Default").map(|_| ()),
             Err("Its folder is not readable.".into())
         );
     }

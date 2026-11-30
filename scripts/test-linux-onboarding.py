@@ -45,6 +45,8 @@ DISABLED_ACCENT = "#" + "".join(f"{round((a + s) / 2):02x}" for a, s in zip(acce
 SETUP_FIXTURES = ROOT / "crates/roster/src/profiles/setup/fixtures"
 INITIALIZE = json.loads((SETUP_FIXTURES / "setup-initialize.json").read_text())
 FIRST_AGENT = json.loads((SETUP_FIXTURES / "setup-first-agent.json").read_text())
+# The first profile's name, typed over the suggested one.
+NAME = "Studio"
 REQUEST_ID = re.compile(r"[0-9a-f]{12}7[0-9a-f]{3}[89ab][0-9a-f]{15}")
 
 
@@ -212,6 +214,10 @@ with tempfile.TemporaryDirectory(prefix="onboarding-", dir="/tmp") as directory:
             value = capture(main, "profile")
             assert "Agent Backbone" not in value, "the service was named on screen"
             assert "Personal" in value, "the suggested name"
+            # The suggestion is selected, so typing replaces it: setup gets
+            # the name typed, not the suggestion.
+            command("xdotool", "type", "--window", main, "--delay", "50", NAME)
+            wait_for(lambda: NAME in text(main), "the name typed")
 
             click(main, "Continue")
             wait_for(lambda: re.search(r"your\s+orchestrator", text(main)), "Start your orchestrator", timeout=60)
@@ -222,7 +228,7 @@ with tempfile.TemporaryDirectory(prefix="onboarding-", dir="/tmp") as directory:
             assert setups[0].keys() == INITIALIZE.keys(), setups
             assert fresh_request_id(setups[0]["request_id"]), setups
             assert same({**setups[0], "request_id": INITIALIZE["request_id"]},
-                        {**INITIALIZE, "profile_name": "Personal"}), setups
+                        {**INITIALIZE, "profile_name": NAME}), setups
             # Each tool's card says whether it is signed in; nothing else opens.
             # Both tools' account reads answer first (what each said is
             # asserted below); OCR reads the plain cards reliably, but the
@@ -236,10 +242,10 @@ with tempfile.TemporaryDirectory(prefix="onboarding-", dir="/tmp") as directory:
             assert list(app_windows()) == [main], "first run opened or closed a window"
             # Setup made the one profile, and first run went on with it: no
             # second profile was asked of the service.
-            created = log("create.jsonl")
+            created = log("create-attempts.jsonl")
             assert created == [], created
             profiles = json.loads((root / "fake/state.json").read_text())["profiles"]
-            assert [p["display_name"] for p in profiles] == ["Personal"], profiles
+            assert [p["display_name"] for p in profiles] == [NAME], profiles
             profile_id = profiles[0]["profile_id"]
             # The machine's first profile uses the machine user's accounts,
             # which hold no login here: both tools ask for a sign-in when they
@@ -281,7 +287,7 @@ with tempfile.TemporaryDirectory(prefix="onboarding-", dir="/tmp") as directory:
             spaces = layout["workspaces"]
             # The first profile takes over the starting workspace; no empty one is left.
             assert len(spaces) == 1, spaces
-            assert spaces[0]["name"] == "Personal" and spaces[0]["profile_id"] == profile_id, spaces
+            assert spaces[0]["name"] == NAME and spaces[0]["profile_id"] == profile_id, spaces
 
             starts = []
             if SCALE == 100:
@@ -299,7 +305,7 @@ with tempfile.TemporaryDirectory(prefix="onboarding-", dir="/tmp") as directory:
                 command("xdotool", "windowsize", "--sync", window, "1600", "1500")
                 time.sleep(1)
                 click(window, "Profiles")
-                click(window, "Personal")
+                click(window, NAME)
                 wait_for(lambda: re.search(r"Sign-in", text(window)), "the profile's page")
 
                 def scroll_to(pattern, description):

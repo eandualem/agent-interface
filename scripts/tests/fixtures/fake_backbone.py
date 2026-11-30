@@ -301,6 +301,8 @@ def cli(argv):
 
 
 def create(args):
+    # Every attempt is logged, before it is checked or refused.
+    log("create-attempts.jsonl", {"argv": args})
     name = after_dashes(args)
     request_id = option(args, "--request-id")
     if option(args, "--starter") != "core-v1" or not request_id or name is None:

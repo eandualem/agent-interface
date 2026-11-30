@@ -281,7 +281,9 @@ Agent Backbone, Agent Interface works as a native workspace for tmux: first run
 says **Agent Backbone isn't installed**, **Continue with terminals** opens the
 workspace, and **Check again** continues setup once it is installed. When Agent
 Backbone is installed but can't be set up, the profile step says why, with
-**Try again** and **Continue with terminals**.
+**Try again** and **Continue with terminals**. If first run was interrupted
+and the service doesn't start when it carries on, it says **Agents can't
+start yet**, with the same two choices and the reason under **Details**.
 
 The app finds the profiles Agent Backbone serves through its `backbone` command
 and connects to each over the private Unix socket the service reports. The

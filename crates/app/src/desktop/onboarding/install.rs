@@ -125,10 +125,12 @@ pub fn initialize_backbone(
     request: &mut Option<String>,
     profile_name: &str,
 ) -> Result<Option<FirstProfile>, String> {
+    // A request kept from an earlier click reached setup then.
+    let reached = request.is_some();
     let request_id = request
         .get_or_insert_with(|| uuid::Uuid::now_v7().simple().to_string())
         .clone();
-    let result = initialize(backbone, path_env, &request_id, profile_name);
+    let result = initialize(backbone, path_env, &request_id, profile_name, reached);
     if !result.as_ref().is_err_and(|stopped| stopped.again) {
         *request = None;
     }
@@ -174,13 +176,13 @@ fn initialize(
     path_env: &str,
     request_id: &str,
     profile_name: &str,
+    mut reached: bool,
 ) -> Result<Option<FirstProfile>, Stopped> {
     let request = initialize_request(request_id, profile_name).to_string();
     let deadline = Instant::now() + SETUP_LIMIT;
     let mut last = None;
     // Whether setup ran with this request: until it has, a failure here is
     // known to have changed nothing, and Try again makes a new request.
-    let mut reached = false;
     for _ in 0..SENDS {
         // What came of a send that ran out of time isn't known.
         let sent =
@@ -863,8 +865,12 @@ mod tests {
         );
         assert_eq!(sent(&directory).len(), 3);
         assert_eq!(request.as_deref(), Some(ID));
-        // Setup that never ran changed nothing: Try again makes a new request.
-        let mut request = Some(ID.to_owned());
+        // Then setup that can't start keeps that request for the next Try.
+        assert!(run(Path::new("/nonexistent/backbone"), &mut request).is_err());
+        assert_eq!(request.as_deref(), Some(ID));
+        // Setup that never ran with a new request changed nothing: Try again
+        // makes a new one.
+        let mut request = None;
         assert!(run(Path::new("/nonexistent/backbone"), &mut request).is_err());
         assert_eq!(request, None);
     }

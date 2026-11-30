@@ -168,9 +168,7 @@ fn the_guide_offers_to_install_only_tools_setup_starts() {
     };
     let ids = ["claude", "codex", "opencode", "antigravity"];
     let catalog = catalog(&json!({"schema_version": 1, "items": ids.map(tool)}));
-    let offered = catalog
-        .items()
-        .iter()
+    let offered = guide_tools(&catalog)
         .filter(|runtime| guide_card(runtime, false, None).3 == Some("Install"))
         .map(|runtime| runtime.id.as_str())
         .collect::<Vec<_>>();

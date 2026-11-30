@@ -308,8 +308,8 @@ stays while each screen's words change under it. Any key, a click or Skip jumps
 to its handoff, and a system that asks for reduced motion opens without it. So
 does a window drawn in software (gpui's `is_software_emulated`, such as
 lavapipe on WSL): every frame then costs the processor that typing and clicks
-wait on, so the app turns motion off everywhere (`App::set_reduce_motion`),
-with no scene or fades and spinners at rest. The
+wait on, so the app sets `App::set_reduce_motion`: first run has no scene
+or screen fades, and spinners drawn with gpui's animations hold still. The
 scene is a pure function of time, redrawn every frame, so tests check its beats
 and that its last frame is the app icon. Its clock starts on the second painted
 frame, so a slow first frame cannot eat the laugh.
@@ -347,15 +347,18 @@ such as how to start the service (`service_unavailable`, which names
 `backbone up --detach`) or PostgreSQL; when setup says the same request may
 follow, Try again sends it again, else a new one; setup that never ran, such
 as a `backbone` that can't start, changed nothing, so Try again makes a new
-request. The profile setup named is then given 30 seconds to answer; an older
-service that answers says to upgrade. A failure stays on the name screen, in
+request. First run saves the profile setup named, with any Git name and
+email typed for it, before giving it 30 seconds to answer; Try again then
+waits for that profile again rather than sending setup another request. An
+older service that answers says to upgrade. A failure stays on the name screen, in
 setup's words, with Try again and Continue with terminals.
 
 A first run that closed partway carries on with what it saved: the profile
 setup named, with any Git name and email typed for it, or an earlier
-version's create request. When the service doesn't answer then, first run
-runs the same `initialize` first, which keeps the profile; if the service
-still doesn't answer, "Agents can't start yet" offers Try again and Continue
+version's create request. When that profile doesn't answer then (another
+profile answering is not enough), first run runs the same `initialize`
+first, which keeps the profile, and waits for the saved one; if it still
+doesn't answer, "Agents can't start yet" offers Try again and Continue
 with terminals, and Details holds the technical reason and where the
 service's log is. An earlier version's request that the service refused for
 want of Pro goes on with the profile this computer has. Without a `backbone` command nothing has failed: "Agent
@@ -379,8 +382,10 @@ line reads "Git name and email, optional", and Add opens two fields. Once the
 profile runs, the app sets the computer's pair, or a typed one, inside a
 profile with its own accounts; a profile on the machine user's accounts
 commits with this computer's settings, so a typed pair fills only the ones
-the computer lacks. A profile setup kept keeps its own Git settings unless a
-pair was typed. Continue runs setup (above) and the authenticated selection on
+the computer lacks. The computer's settings are read with the files they
+include, and one that can't be read is never written; the write finishes
+before the profile is bound. A profile setup kept keeps its own Git settings
+unless a pair was typed. Continue runs setup (above) and the authenticated selection on
 the profile setup named, as New profile does with the one it creates; no
 second profile is asked for, as that needs Pro. New profile shows the
 computer's pair with Change, and opens the fields when the computer has no
