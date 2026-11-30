@@ -48,7 +48,9 @@ impl TmuxServer {
     /// Starts a private server holding one detached 200×50 session,
     /// [`Self::SESSION`], that runs `sh`.
     pub fn start() -> io::Result<Self> {
-        Self::start_by(|tmpdir, socket_name| output(command(tmpdir, socket_name), &START).map(drop))
+        Self::start_by(true, |tmpdir, socket_name| {
+            output(command(tmpdir, socket_name), &START).map(drop)
+        })
     }
 
     /// Starts a private server as [`Self::start`] does, but has `launch` run
@@ -60,7 +62,7 @@ impl TmuxServer {
     /// do the programs its panes run. This lets a benchmark have the system
     /// start the server as it starts the programs compared with it.
     pub fn start_with(launch: impl FnOnce(&str) -> io::Result<()>) -> io::Result<Self> {
-        Self::start_by(|tmpdir, socket_name| {
+        Self::start_by(true, |tmpdir, socket_name| {
             launch(&shell_command(tmpdir, socket_name, &[], &START))?;
             run(tmpdir, socket_name, &["has-session", "-t", Self::SESSION]).map(drop)
         })
@@ -71,7 +73,23 @@ impl TmuxServer {
     /// exact socket and must not start any other server. Normal cleanup and
     /// interrupt tracking own it before the callback begins.
     pub fn start_on_socket(start: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<Self> {
-        Self::start_by(|tmpdir, name| {
+        Self::start_on_socket_by(true, start)
+    }
+
+    /// Starts a server as [`Self::start_on_socket`] does, but without first
+    /// stopping stale fixture servers in `/tmp`: for a long-running harness
+    /// that must touch no server it did not start itself.
+    pub fn start_on_socket_unswept(
+        start: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        Self::start_on_socket_by(false, start)
+    }
+
+    fn start_on_socket_by(
+        sweep: bool,
+        start: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        Self::start_by(sweep, |tmpdir, name| {
             let tmpdir = tmpdir.canonicalize()?;
             let parent = tmpdir.join(format!("tmux-{}", tmpdir.metadata()?.uid()));
             std::fs::DirBuilder::new().mode(0o700).create(&parent)?;
@@ -83,11 +101,16 @@ impl TmuxServer {
     /// Starts a private server with `start`, which runs the one command that
     /// may start it, [`START`], on the private directory and socket name it
     /// is given.
-    fn start_by(start: impl FnOnce(&Path, &str) -> io::Result<()>) -> io::Result<Self> {
+    fn start_by(
+        sweep: bool,
+        start: impl FnOnce(&Path, &str) -> io::Result<()>,
+    ) -> io::Result<Self> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         static SWEPT: Once = Once::new();
         // Outside the lock, so that an interrupt does not wait for it.
-        SWEPT.call_once(|| remove_stale(Path::new("/tmp")));
+        if sweep {
+            SWEPT.call_once(|| remove_stale(Path::new("/tmp")));
+        }
         // The list stays locked until the server runs, so an interrupt
         // either finds the server in it or stops it from starting.
         let mut started = started();
