@@ -23,6 +23,8 @@ struct Step {
     reply: Option<(u16, Value)>,
     delay: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     replace: bool,
+    /// The `X-Backbone-Request-ID` the request must carry.
+    request_id: Option<&'static str>,
 }
 
 impl Step {
@@ -34,6 +36,7 @@ impl Step {
             reply: Some((200, reply)),
             delay: None,
             replace: false,
+            request_id: None,
         }
     }
     fn post(path: &'static str, request: Value, reply: Value) -> Self {
@@ -61,11 +64,11 @@ fn provider_with_probe(
     let mut listener = UnixListener::bind(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     let probe = listener.try_clone().unwrap();
-    let identity = json!({"protocol_version":1,"profile_id":format!("profile-{label}"),
+    let identity = json!({"protocol_version":2,"profile_id":format!("profile-{label}"),
         "instance_id":format!("instance-{label}"),"machine":{"id":format!("machine-{label}")}});
     let profile = Profile::parse(
         &serde_json::to_vec(&json!({"state":"serving",
-        "protocol_version":1,"profile_id":identity["profile_id"],"display_name":label,
+        "protocol_version":2,"profile_id":identity["profile_id"],"display_name":label,
         "instance_id":identity["instance_id"],"machine":identity["machine"],"socket":path,
         "tmux_socket":directory.path().join("tmux.sock"),
         "credential_reference":{"type":"socket"}}))
@@ -133,6 +136,12 @@ fn provider_with_probe(
                 step.path != "/health",
                 "{headers}"
             );
+            if let Some(id) = step.request_id {
+                assert!(
+                    headers.contains(&format!("\r\nx-backbone-request-id: {id}\r\n")),
+                    "{headers}"
+                );
+            }
             if let Some(expected) = step.request {
                 let length = headers
                     .lines()
@@ -181,12 +190,18 @@ fn accepted(label: &str) -> Value {
 #[test]
 fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_binding() {
     let message = Message {
-        request_id: "same-request".into(),
+        request_id: "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71".into(),
         text: "Draft".into(),
         recipient: Some("worker-id".into()),
         anchor: None,
     };
     let body = serde_json::to_value(&message).unwrap();
+    // The request ID travels in its header, never in the body.
+    assert_eq!(body.get("request_id"), None);
+    let sent = |reply: Value| Step {
+        request_id: Some("019a8f3e7c2b7d4e9a1f2b3c4d5e6f71"),
+        ..Step::post("/api/conversations/report/7/messages", body.clone(), reply)
+    };
     let (arrived, reading) = mpsc::channel();
     let (release, delayed) = mpsc::channel();
     let (_dir_a, a, server_a) = provider(
@@ -196,27 +211,29 @@ fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_b
             Step {
                 reply: None,
                 delay: Some((arrived, delayed)),
-                ..Step::post(
-                    "/api/conversations/report/7/messages",
-                    body.clone(),
-                    json!({}),
-                )
+                ..sent(json!({}))
             },
-            Step::post(
-                "/api/conversations/report/7/messages",
-                body.clone(),
-                accepted("a"),
-            ),
+            sent(accepted("a")),
             Step::post(
                 "/api/conversations/report/7/read",
                 json!({"read_through":7}),
                 json!({"read_through":7,"total":1,"unread":0}),
             ),
-            Step::post(
-                "/api/conversations/report/7/messages/7/redeliver",
-                json!({"request_id":"retry-delivery"}),
-                json!({"result":"already_pending"}),
-            ),
+            Step {
+                request_id: Some("019a8f3e7c2b7d4e9a1f2b3c4d5e6f72"),
+                ..Step::post(
+                    "/api/conversations/report/7/messages/7/redeliver",
+                    json!({}),
+                    json!({"result":"already_pending"}),
+                )
+            },
+            Step {
+                reply: Some((
+                    409,
+                    json!({"detail":{"code":"request_conflict","message":"Used for another request."}}),
+                )),
+                ..sent(json!({}))
+            },
             Step::get(
                 "/api/conversations/report/7?limit=50&before=older",
                 page("a"),
@@ -224,11 +241,7 @@ fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_b
             Step {
                 reply: Some((409, json!({"detail":{"code":"binding_mismatch"}}))),
                 replace: true,
-                ..Step::post(
-                    "/api/conversations/report/7/messages",
-                    body.clone(),
-                    json!({}),
-                )
+                ..sent(json!({}))
             },
         ],
     );
@@ -236,7 +249,7 @@ fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_b
         "b",
         vec![
             Step::get("/api/conversations/report/7?limit=50", page("b")),
-            Step::post("/api/conversations/report/7/messages", body, accepted("b")),
+            sent(accepted("b")),
             Step::get(
                 "/api/conversations/report/7?limit=50&before=older",
                 page("b"),
@@ -269,9 +282,10 @@ fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_b
     ));
     assert_eq!(client_a.read(7).unwrap().read_through, 7);
     assert_eq!(
-        client_a.redeliver(7, "retry-delivery"),
+        client_a.redeliver(7, "019a8f3e7c2b7d4e9a1f2b3c4d5e6f72"),
         conversations::Outcome::AlreadyPending
     );
+    assert_eq!(client_a.send(&message), conversations::Outcome::Conflict);
     assert!(
         format!(
             "{:?}",

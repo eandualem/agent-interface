@@ -11,6 +11,8 @@ use std::{
 fn id(n: u8) -> Id {
     Id::parse(format!("{n:032x}")).unwrap()
 }
+/// A request ID in the form protocol 2 takes: a UUIDv7 in 32 lowercase hex digits.
+const REQUEST_ID: &str = "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71";
 fn record(revision: u8) -> serde_json::Value {
     json!({
         "sheet_id":id(1),"title":"Opportunity tracker","author_id":id(2),"author_name":"example-agent","agent_name":"example-agent",
@@ -84,11 +86,14 @@ fn private_http_fixture_checks_lost_reply_retry_and_stale_drafts() {
         assert!(headers.starts_with(&format!("POST /api/sheets/{}/feedback HTTP/1.1", id(1))));
         let value: serde_json::Value = serde_json::from_slice(&original).unwrap();
         assert!(value["author"].is_null());
-        assert_eq!(value["request_id"], json!(id(7)));
+        assert_eq!(value.get("request_id"), None);
+        let header = format!("x-backbone-request-id: {REQUEST_ID}");
+        assert!(headers.to_ascii_lowercase().contains(&header));
         drop(first); // Commit may have happened; deliberately lose the reply.
         let (mut retry, _) = listener.accept().unwrap();
-        let (_, retried) = request(&mut retry);
+        let (retry_headers, retried) = request(&mut retry);
         assert_eq!(original, retried);
+        assert!(retry_headers.to_ascii_lowercase().contains(&header));
         reply(&mut retry, 200, receipt("operation"));
         let (mut stale, _) = listener.accept().unwrap();
         request(&mut stale);
@@ -164,7 +169,7 @@ fn private_http_fixture_checks_lost_reply_retry_and_stale_drafts() {
     });
     let client = Client::bound(connection);
     let feedback = Feedback::operator(
-        id(7),
+        Id::parse(REQUEST_ID).unwrap(),
         id(3),
         FeedbackKind::Question,
         "What changed?".into(),

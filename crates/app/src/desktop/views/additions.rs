@@ -1,12 +1,18 @@
 //! Add a person's own skill folder or HTML document to the pane's profile.
 
-use std::{io::Read, path::Path};
+use std::{
+    io::Read,
+    path::Path,
+    sync::Mutex,
+    time::{Duration, SystemTime},
+};
 
 use agent_interface_roster::{
     profiles::{AddError, Connection, Error},
     views::{DOCUMENT_HTML_LIMIT, ReportQuery},
 };
 use gpui::{Context, Div, PathPromptOptions, Stateful, div, prelude::*, px};
+use sha2::{Digest, Sha256};
 
 use super::ViewPane;
 use crate::desktop::{
@@ -29,6 +35,29 @@ pub(super) struct State {
     running: bool,
     outcome: Option<Result<String, String>>,
 }
+
+/// Recent document publications that Backbone took or did not answer, for the
+/// whole app, so they outlast the pane they were added from.
+static RECENT_DOCUMENTS: Mutex<Vec<Publication>> = Mutex::new(Vec::new());
+
+/// A recent document publication. Adding the same title and HTML to the same
+/// profile again, such as after a lost reply, resends it under the same
+/// request ID, so Backbone answers with the first result instead of
+/// publishing it twice.
+pub(super) struct Publication {
+    content: String,
+    request_id: String,
+    /// Wall-clock time, as Backbone measures an ID's age; a monotonic clock
+    /// stops while the computer sleeps.
+    at: SystemTime,
+}
+
+/// Backbone keeps a request ID's first result for seven days; a day less
+/// leaves room for clock differences.
+const REUSE: Duration = Duration::from_secs(6 * 24 * 60 * 60);
+
+/// How many recent publications keep their request IDs.
+const RECENT: usize = 32;
 
 /// Shown only on a profile connection, whose provider accepts these additions.
 pub(super) fn button(
@@ -96,11 +125,9 @@ fn add(pane: &mut ViewPane, kind: Kind, path: std::path::PathBuf, cx: &mut Conte
     if pane.additions.running {
         return;
     }
-    pane.additions = State {
-        kind: Some(kind),
-        running: true,
-        outcome: None,
-    };
+    pane.additions.kind = Some(kind);
+    pane.additions.running = true;
+    pane.additions.outcome = None;
     let work = cx.background_executor().spawn(async move {
         match kind {
             Kind::Skill => add_skill(&connection, &path),
@@ -141,10 +168,66 @@ fn add_skill(connection: &Connection, path: &Path) -> Result<String, String> {
 fn add_document(connection: &Connection, path: &Path) -> Result<String, String> {
     let title = title(path)?;
     let html = html(path)?;
-    connection
-        .add_document(&title, &html)
-        .map_err(refusal)
-        .map(|_| format!("Added {title}."))
+    let identity = connection.identity();
+    let content = format!(
+        "{:x}",
+        Sha256::new()
+            .chain_update(&identity.profile_id)
+            .chain_update([0])
+            .chain_update(&identity.installation_id)
+            .chain_update([0])
+            .chain_update(&title)
+            .chain_update([0])
+            .chain_update(&html)
+            .finalize()
+    );
+    let recent = || RECENT_DOCUMENTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (publication, retried) = publication(&mut recent(), content, SystemTime::now());
+    let result = connection.add_document(&title, &html, &publication.request_id);
+    if keeps_id(&result, retried) {
+        let mut recent = recent();
+        if recent.len() == RECENT {
+            recent.remove(0);
+        }
+        recent.push(publication);
+    }
+    result.map_err(refusal).map(|_| format!("Added {title}."))
+}
+
+/// Whether the next addition of the same content reuses this request ID. A
+/// first attempt that was refused took nothing under it. A retry keeps it,
+/// since an earlier attempt may have been taken, unless the ID conflicts: then
+/// it belongs to another request and only a new one can send this.
+fn keeps_id(result: &Result<u64, AddError>, retried: bool) -> bool {
+    match result {
+        Ok(_) | Err(AddError::Connection(Error::Unavailable | Error::Invalid)) => true,
+        Err(AddError::Connection(Error::Refused(409))) => false,
+        Err(_) => retried,
+    }
+}
+
+/// Take the recent publication of the same content while Backbone still holds
+/// its first result, and say so; anything else is a new publication.
+fn publication(
+    recent: &mut Vec<Publication>,
+    content: String,
+    now: SystemTime,
+) -> (Publication, bool) {
+    recent.retain(|previous| now.duration_since(previous.at).is_ok_and(|age| age < REUSE));
+    match recent
+        .iter()
+        .position(|previous| previous.content == content)
+    {
+        Some(index) => (recent.remove(index), true),
+        None => (
+            Publication {
+                content,
+                request_id: uuid::Uuid::now_v7().simple().to_string(),
+                at: now,
+            },
+            false,
+        ),
+    }
 }
 
 /// The file's name is the title; there is no form to ask for another.
@@ -207,5 +290,46 @@ mod tests {
         assert!(html(&file).unwrap_err().contains("UTF-8"));
         std::fs::write(&file, vec![b'a'; DOCUMENT_HTML_LIMIT + 1]).unwrap();
         assert!(html(&file).unwrap_err().contains("limit"));
+    }
+
+    #[test]
+    fn adding_the_same_document_again_reuses_its_request_id() {
+        let now = SystemTime::now();
+        let mut recent = Vec::new();
+        let (a, retried) = publication(&mut recent, "a".into(), now);
+        assert!(!retried);
+        let id = uuid::Uuid::parse_str(&a.request_id).unwrap();
+        assert_eq!(
+            (id.get_version_num(), id.simple().to_string()),
+            (7, a.request_id.clone())
+        );
+        let first = a.request_id.clone();
+        recent.push(a);
+        // Another document in between does not displace it.
+        let (b, _) = publication(&mut recent, "b".into(), now);
+        assert_ne!(b.request_id, first);
+        recent.push(b);
+        let (again, retried) = publication(&mut recent, "a".into(), now);
+        assert_eq!((again.request_id.as_str(), retried), (first.as_str(), true));
+        // Its age counts from the first attempt, not from the retry.
+        recent.push(again);
+        let (late, _) = publication(&mut recent, "a".into(), now + REUSE);
+        assert_ne!(late.request_id, first);
+    }
+
+    #[test]
+    fn a_retry_keeps_its_request_id_unless_it_conflicts() {
+        let refused = Err(AddError::Connection(Error::Refused(503)));
+        assert!(keeps_id(&Ok(7), false));
+        assert!(keeps_id(
+            &Err(AddError::Connection(Error::Unavailable)),
+            false
+        ));
+        assert!(!keeps_id(&refused, false));
+        assert!(keeps_id(&refused, true));
+        assert!(!keeps_id(
+            &Err(AddError::Connection(Error::Refused(409))),
+            true
+        ));
     }
 }

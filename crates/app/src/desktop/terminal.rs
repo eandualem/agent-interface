@@ -1927,7 +1927,7 @@ mod tests {
             .unwrap()
             .trim()
             .into();
-        let identity = json!({"protocol_version":1,"profile_id":"profile-a","instance_id":"instance-a","machine":{"id":"machine-a"}});
+        let identity = json!({"protocol_version":2,"profile_id":"profile-a","instance_id":"instance-a","machine":{"id":"machine-a"}});
         let (_dir, connection, server) = provider_with_tmux(
             "a",
             (0..3)
@@ -1975,7 +1975,7 @@ mod tests {
             .unwrap()
             .trim()
             .into();
-        let identity = json!({"protocol_version":1,"profile_id":"profile-a","instance_id":"instance-a","machine":{"id":"machine-a"}});
+        let identity = json!({"protocol_version":2,"profile_id":"profile-a","instance_id":"instance-a","machine":{"id":"machine-a"}});
         let (_dir, connection, server) = provider_with_tmux(
             "a",
             vec![

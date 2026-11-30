@@ -109,7 +109,7 @@ impl Entry {
                 accounts,
                 ..
             } => {
-                if protocol_version != 1 {
+                if protocol_version != 2 {
                     return Err(Error::Unsupported);
                 }
                 if !valid_id(&instance_id)
@@ -201,7 +201,7 @@ pub(super) fn verify(
         machine: VerifiedMachine,
     }
     let reply: Reply = object(bytes)?;
-    if reply.protocol_version != 1 {
+    if reply.protocol_version != 2 {
         return Err(Error::Unsupported);
     }
     if reply.profile_id != expected.profile_id

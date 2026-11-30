@@ -449,9 +449,20 @@ effective user with mode 0600, inside a directory owned by that user with mode
 0700, and the connected peer's UID must match before any HTTP is sent. This
 authenticates the OS account, not an individual process within that account.
 There is no TCP fallback. Every request for a profile carries
-`X-Backbone-Profile-ID`, and a
-request that changes a record may carry `X-Backbone-Request-ID`, so a repeat
-after a lost reply gets the first result. A failed entry keeps the service's
+`X-Backbone-Profile-ID`, and a request that changes a record may carry
+`X-Backbone-Request-ID`, so a repeat after a lost reply gets the first
+result. A repeat counts only from the same caller, with the same method,
+target (query included) and body, and only for seven days after the ID's own time, so a retry resends
+the request unchanged. The app speaks Backbone protocol 2, in which this
+header is the only place for a request ID: a request body never carries one.
+A profile served under another protocol version is refused as unsupported.
+Conversation messages, redelivery, sheet feedback and Document publication
+send a UUIDv7 here. Adding the same document again within six days reuses the
+ID of a recent publication that Backbone took or did not answer, so a lost
+reply cannot publish it twice. When Backbone answers `409 request_conflict`,
+the ID was already used for a different request and nothing changed: a
+conversation message shows as not sent and takes a new ID for its next send,
+and a document addition starts a new request. A failed entry keeps the service's
 `reason`, a sentence for a person that the workspace shows as given.
 
 Connecting first reads the service's `GET /health`, which names no profile,
@@ -740,8 +751,8 @@ no longer holds stay with the older ones, which load on request, and older
 owner messages still pending or held are re-read by ID with each poll. Until
 Backbone first answers, a message waits rather than choosing a path, and a
 retry always takes the path the message first took. Each message carries a
-client request ID, so a send whose outcome is unknown is retried with the same
-ID and stored at most once; a stored message whose delivery failed is redelivered without a new
+client request ID in its `X-Backbone-Request-ID` header, so a send whose
+outcome is unknown is retried with the same ID and stored at most once; a stored message whose delivery failed is redelivered without a new
 entry. Opening the panel reveals the newest messages; later arrivals follow only
 while the reader stays at the bottom. A painted frame at the bottom advances
 the owner's read marker through that frame's fetched entries. The "new" divider

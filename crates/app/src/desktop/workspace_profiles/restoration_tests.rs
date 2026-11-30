@@ -13,7 +13,7 @@ fn handshake(label: &str) -> Reply {
     Reply::ok(
         "/api/profile",
         json!({
-            "protocol_version":1, "profile_id":format!("profile-{label}"),
+            "protocol_version":2, "profile_id":format!("profile-{label}"),
             "instance_id":format!("instance-{label}"),
             "machine":{"id":format!("machine-{label}")}
         }),
@@ -25,7 +25,7 @@ fn discovery(root: &Path, providers: &[(&Path, &Connection)]) -> Client {
         let identity = connection.identity();
         let label = identity.profile_id.trim_start_matches("profile-");
         let record = json!({
-            "state":"serving", "protocol_version":1, "profile_id":identity.profile_id,
+            "state":"serving", "protocol_version":2, "profile_id":identity.profile_id,
             "display_name":"Same display name", "instance_id":format!("instance-{label}"),
             "machine":{"id":identity.installation_id}, "socket":directory.join("api.sock"),
             "tmux_socket":connection.tmux_socket(), "credential_reference":{"type":"socket"}

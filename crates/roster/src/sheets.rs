@@ -118,7 +118,7 @@ impl Client {
         self.connection.identity()
     }
     fn request(&self, path: &str, body: Option<Vec<u8>>, limit: usize) -> Result<Vec<u8>, Error> {
-        self.response(path, body, limit)
+        self.response(path, body, limit, None)
             .map(|response| response.body)
     }
     fn response(
@@ -126,19 +126,22 @@ impl Client {
         path: &str,
         body: Option<Vec<u8>>,
         limit: usize,
+        request_id: Option<&Id>,
     ) -> Result<crate::transport::local::Response, Error> {
         let mutation = body.is_some();
-        let result = self
-            .connection
-            .response(path, body, limit)
-            .map_err(|error| match error {
-                crate::profiles::Error::BindingRequired
-                | crate::profiles::Error::BindingMismatch => Error::BindingRefused,
-                _ if mutation => Error::Unknown,
-                // The connection refuses a body over `limit` as Invalid.
-                crate::profiles::Error::Invalid => Error::Unreadable,
-                _ => Error::Unavailable,
-            })?;
+        let result = match (body, request_id) {
+            (Some(body), Some(id)) => self.connection.post(path, body, &id.to_string(), limit),
+            (body, _) => self.connection.response(path, body, limit),
+        };
+        let result = result.map_err(|error| match error {
+            crate::profiles::Error::BindingRequired | crate::profiles::Error::BindingMismatch => {
+                Error::BindingRefused
+            }
+            _ if mutation => Error::Unknown,
+            // The connection refuses a body over `limit` as Invalid.
+            crate::profiles::Error::Invalid => Error::Unreadable,
+            _ => Error::Unavailable,
+        })?;
         if (200..300).contains(&result.status) {
             return Ok(result);
         }
@@ -316,6 +319,7 @@ impl Client {
         self.prepare(
             format!("/api/sheets/{sheet}/feedback"),
             feedback,
+            feedback.request_id.clone(),
             METADATA_LIMIT,
             Expected::Feedback {
                 sheet: sheet.clone(),
@@ -327,6 +331,7 @@ impl Client {
         &self,
         path: String,
         body: &impl Serialize,
+        request_id: Id,
         limit: usize,
         expected: Expected,
     ) -> Result<Prepared, Error> {
@@ -338,6 +343,7 @@ impl Client {
             client: self.clone(),
             path,
             body,
+            request_id,
             expected,
         })
     }
@@ -349,10 +355,15 @@ impl Client {
         }
         // A separately verified connection must not replace the one that
         // prepared an uncertain mutation.
-        let bytes =
-            request
-                .client
-                .request(&request.path, Some(request.body.clone()), METADATA_LIMIT)?;
+        let bytes = request
+            .client
+            .response(
+                &request.path,
+                Some(request.body.clone()),
+                METADATA_LIMIT,
+                Some(&request.request_id),
+            )?
+            .body;
         match &request.expected {
             Expected::Feedback { sheet, revision } => {
                 let result: FeedbackReceipt =
@@ -387,7 +398,7 @@ impl Client {
         if let Some(tab) = tab {
             path.push_str(&format!("&tab_id={tab}"));
         }
-        let response = self.response(&path, None, FILE_LIMIT)?;
+        let response = self.response(&path, None, FILE_LIMIT, None)?;
         let warnings = match response.sheet_warnings {
             Some(header) if header.len() <= 4096 => {
                 serde_json::from_slice::<Vec<String>>(&header).map_err(|_| Error::Unreadable)?
@@ -455,6 +466,7 @@ pub struct Prepared {
     client: Client,
     path: String,
     body: Vec<u8>,
+    request_id: Id,
     expected: Expected,
 }
 /// A confirmed mutation response.

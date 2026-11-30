@@ -283,7 +283,8 @@ pub enum Page {
 /// An owner message to append.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Message {
-    /// Client idempotency key; a retry reuses it.
+    /// Client request ID, sent as `X-Backbone-Request-ID`; a retry reuses it.
+    #[serde(skip)]
     pub request_id: String,
     /// The text; Agent Backbone sets its length limit.
     pub text: String,
@@ -310,6 +311,9 @@ pub enum Outcome {
     },
     /// No answer that says either way; retry with the same request ID.
     Unknown,
+    /// The request ID was already used for another request. Nothing changed,
+    /// and only a new request ID can send this one.
+    Conflict,
 }
 
 /// Why a conversation could not be read.
@@ -426,7 +430,7 @@ fn send_using(connection: &Connection, kind: Kind, id: &str, message: &Message) 
     let Ok(body) = serde_json::to_vec(message) else {
         return Outcome::Unknown;
     };
-    outcome(exchange(connection, &path, Some(body)))
+    outcome(post(connection, &path, body, &message.request_id))
 }
 
 /// Queue a new delivery for a failed owner message. Runs on an I/O worker.
@@ -440,10 +444,7 @@ fn redeliver_using(
     let Some(path) = base(kind, id).map(|base| format!("{base}/messages/{entry}/redeliver")) else {
         return Outcome::Unknown;
     };
-    let body = serde_json::json!({ "request_id": request_id })
-        .to_string()
-        .into_bytes();
-    outcome(exchange(connection, &path, Some(body)))
+    outcome(post(connection, &path, b"{}".to_vec(), request_id))
 }
 
 /// Move the owner's read marker forward. Runs on an I/O worker.
@@ -504,6 +505,17 @@ fn exchange(
         .map_err(Error::Connection)
 }
 
+fn post(
+    connection: &Connection,
+    path: &str,
+    body: Vec<u8>,
+    request_id: &str,
+) -> Result<crate::transport::local::Response, Error> {
+    connection
+        .post(path, body, request_id, LIMIT)
+        .map_err(Error::Connection)
+}
+
 fn parse<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
     if body.len() > LIMIT {
         return Err(Error::Unreadable);
@@ -547,6 +559,12 @@ fn outcome(response: Result<crate::transport::local::Response, Error>) -> Outcom
         }
         Err(_) => return Outcome::Unknown,
     };
+    if response.status == 409
+        && serde_json::from_slice::<serde_json::Value>(&response.body)
+            .is_ok_and(|refusal| refusal["detail"]["code"] == "request_conflict")
+    {
+        return Outcome::Conflict;
+    }
     let Ok(reply) = parse::<Reply>(&response.body) else {
         return Outcome::Unknown;
     };

@@ -5,7 +5,7 @@ use std::{fs, os::unix::fs::PermissionsExt};
 /// `profile_id` as the Rust service lists it while serving it.
 fn entry(profile_id: &str) -> Value {
     json!({
-        "state": "serving", "protocol_version": 1, "profile_id": profile_id,
+        "state": "serving", "protocol_version": 2, "profile_id": profile_id,
         "display_name": "Work", "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
         "machine": {"id": "5f2c9e0d1b7a4e38"}, "socket": "/run/profile/api.sock",
         "tmux_socket": "/run/profile/tmux.sock", "credential_reference": {"type": "socket"}
@@ -123,7 +123,7 @@ fn discovery_rejects_wrong_profiles_and_invalid_or_oversized_output() {
         Err(Error::Invalid)
     ));
     let mut later = entry("profile-a");
-    later["protocol_version"] = json!(2);
+    later["protocol_version"] = json!(3);
     let later = json!({"profiles": [later]});
     let (_directory, client) = stub(&format!("/bin/cat <<'FIXTURE'\n{later}\nFIXTURE"));
     assert!(matches!(
@@ -241,7 +241,7 @@ pub(super) fn first_agent(
 ) -> profiles::setup::Prepared {
     use profiles::setup::{Agent, Brief, Prepared};
     let entry = json!({
-        "state": "serving", "protocol_version": 1, "backbone_version": "0.1.0",
+        "state": "serving", "protocol_version": 2, "backbone_version": "0.1.0",
         "profile_id": profile_id, "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
         "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"}, "home": true,

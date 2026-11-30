@@ -14,7 +14,7 @@ fn socket(server: &TmuxServer) -> PathBuf {
 fn identity(label: &str) -> Reply {
     Reply::ok(
         "/api/profile",
-        json!({"protocol_version":1,"profile_id":format!("profile-{label}"),
+        json!({"protocol_version":2,"profile_id":format!("profile-{label}"),
         "instance_id":format!("instance-{label}"),"machine":{"id":format!("machine-{label}")}}),
     )
 }

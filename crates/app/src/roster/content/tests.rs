@@ -69,11 +69,11 @@ pub(crate) fn provider_with_tmux(
     let mut listener = UnixListener::bind(&socket).unwrap();
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
     let identity = json!({
-        "protocol_version":1, "profile_id":format!("profile-{label}"),
+        "protocol_version":2, "profile_id":format!("profile-{label}"),
         "instance_id":format!("instance-{label}"), "machine":{"id":format!("machine-{label}")}
     });
     let profile = profiles::Profile::parse(&serde_json::to_vec(&json!({
-        "state":"serving","protocol_version":1,"profile_id":identity["profile_id"],
+        "state":"serving","protocol_version":2,"profile_id":identity["profile_id"],
         "display_name":label,"instance_id":identity["instance_id"],"machine":identity["machine"],
         "socket":socket,"tmux_socket":tmux.unwrap_or_else(|| directory.path().join("tmux.sock")),
         "credential_reference":{"type":"socket"}

@@ -29,7 +29,7 @@ fn provider(
     let tmux = directory.path().join("tmux.sock");
     let profile = Profile::parse(
         &serde_json::to_vec(&json!({
-            "state": "serving", "protocol_version": 1,
+            "state": "serving", "protocol_version": 2,
             "profile_id": format!("profile-{label}"),
             "display_name": label,
             "instance_id": format!("instance-{label}"),
@@ -122,7 +122,7 @@ fn provider(
                 (
                     200,
                     json!({
-                        "protocol_version": 1,
+                        "protocol_version": 2,
                         "profile_id": format!("profile-{label}"),
                         "instance_id": format!("instance-{label}"),
                         "machine": {"id": format!("machine-{label}")}
@@ -260,7 +260,7 @@ fn pushed_state_and_run_changes_read_the_roster_and_runs_at_once() {
     let listener = UnixListener::bind(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     let identity = json!({
-        "protocol_version": 1, "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
+        "protocol_version": 2, "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
         "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"}, "home": true
     });
@@ -430,7 +430,7 @@ fn a_pushed_state_shows_before_a_read_and_outlives_a_read_it_overlaps() {
     let listener = UnixListener::bind(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     let identity = json!({
-        "protocol_version": 1, "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
+        "protocol_version": 2, "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
         "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"}, "home": true
     });
@@ -767,7 +767,7 @@ fn an_open_stream_slows_the_poll_and_its_end_reads_at_once() {
     let listener = UnixListener::bind(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     let identity = json!({
-        "protocol_version": 1, "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
+        "protocol_version": 2, "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
         "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"}, "home": true
     });
@@ -930,7 +930,7 @@ fn a_hidden_roster_reads_slowly_and_reads_at_once_when_shown() {
     let listener = UnixListener::bind(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     let identity = json!({
-        "protocol_version": 1, "profile_id": "profile-h", "display_name": "h",
+        "protocol_version": 2, "profile_id": "profile-h", "display_name": "h",
         "instance_id": "instance-h", "machine": {"id": "machine-h"}
     });
     let mut entry = identity.clone();

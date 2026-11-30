@@ -167,7 +167,7 @@ def new_profile(state, display_name):
 
 def discovery(state, profile):
     """A served profile as its discovery file says it."""
-    return {"protocol_version": 1, "backbone_version": VERSION,
+    return {"protocol_version": 2, "backbone_version": VERSION,
             "profile_id": profile["profile_id"], "display_name": profile["display_name"],
             "instance_id": state["instance_id"], "machine": dict(state["machine"]), "home": True,
             "socket": profile["socket"], "tmux_socket": profile["tmux_socket"],

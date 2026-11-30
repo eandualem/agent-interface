@@ -25,7 +25,7 @@ pub(super) mod tests {
     -> (tempfile::TempDir, crate::profiles::Connection, UnixListener) {
         let (directory, listener, socket) = local_listener();
         let mut entry = serde_json::json!({
-            "state": "serving", "protocol_version": 1,
+            "state": "serving", "protocol_version": 2,
             "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
             "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
             "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"}, "home": true,

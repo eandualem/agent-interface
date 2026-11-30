@@ -13,7 +13,6 @@ pub mod browsers;
 pub mod operations;
 
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 pub mod accounts;
 pub mod peers;
@@ -572,10 +571,9 @@ impl Connection {
         Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
     }
 
-    /// Publish a person's own document on this profile and return its revision.
-    /// The request ID comes from the content, so a repeat is the same publication.
-    /// Runs on an I/O worker.
-    pub fn add_document(&self, title: &str, html: &str) -> Result<u64, AddError> {
+    /// Publish a person's own document on this profile under `request_id` and
+    /// return its revision. Runs on an I/O worker.
+    pub fn add_document(&self, title: &str, html: &str, request_id: &str) -> Result<u64, AddError> {
         #[derive(Deserialize)]
         struct Reply {
             record: Record,
@@ -584,20 +582,26 @@ impl Connection {
         struct Record {
             id: u64,
         }
-        let digest = Sha256::new()
-            .chain_update(title)
-            .chain_update([0])
-            .chain_update(html)
-            .finalize();
         let body = serde_json::to_vec(&serde_json::json!({
             "author": "operator",
-            "request_id": format!("app:{digest:x}"),
             "title": title,
             "html": html,
             "supersedes_id": null,
         }))
         .map_err(|_| Error::Invalid)?;
-        let response = self.response("/api/documents", Some(body), RESPONSE_LIMIT)?;
+        let response = self.write("POST", "/api/documents", Some(body), Some(request_id))?;
+        // A server error leaves the outcome unknown, whatever its message says;
+        // 503 and 507 refuse before anything is stored.
+        if response.status >= 500 && !matches!(response.status, 503 | 507) {
+            return Err(Error::Unavailable.into());
+        }
+        // The ID belongs to another request; this one changed nothing.
+        if response.status == 409
+            && serde_json::from_slice::<serde_json::Value>(&response.body)
+                .is_ok_and(|refusal| refusal["detail"]["code"] == "request_conflict")
+        {
+            return Err(Error::Refused(409).into());
+        }
         added(&response)?;
         let reply: Reply = serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
         Ok(reply.record.id)
@@ -675,12 +679,42 @@ impl Connection {
         self.write_within(method, path, body, request_id, Duration::from_secs(15))
     }
 
+    /// Post `body` under `request_id`, reading a reply of at most `limit` bytes.
+    pub(crate) fn post(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        request_id: &str,
+        limit: usize,
+    ) -> Result<local::Response, Error> {
+        self.write_limited(
+            "POST",
+            path,
+            Some(body),
+            Some(request_id),
+            limit,
+            Duration::from_secs(15),
+        )
+    }
+
     fn write_within(
         &self,
         method: &'static str,
         path: &str,
         body: Option<Vec<u8>>,
         request_id: Option<&str>,
+        timeout: Duration,
+    ) -> Result<local::Response, Error> {
+        self.write_limited(method, path, body, request_id, RESPONSE_LIMIT, timeout)
+    }
+
+    fn write_limited(
+        &self,
+        method: &'static str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        request_id: Option<&str>,
+        limit: usize,
         timeout: Duration,
     ) -> Result<local::Response, Error> {
         let response = local::profile_write(
@@ -690,11 +724,11 @@ impl Connection {
             &self.identity.profile_id,
             body,
             request_id,
-            RESPONSE_LIMIT,
+            limit,
             timeout,
         )
         .map_err(|_| Error::Unavailable)?;
-        if response.body.len() > RESPONSE_LIMIT {
+        if response.body.len() > limit {
             return Err(Error::Invalid);
         }
         if let Some(error) = binding_refusal(&response) {
