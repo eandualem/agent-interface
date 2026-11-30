@@ -158,6 +158,23 @@ pub fn register(root: &Path, socket: &Path) -> Result<(), String> {
     )
 }
 
+/// The socket a registration names: `socket`, or `tmpdir` and
+/// `socket_name` as `TmuxServer::address` gives them, the socket then being
+/// `tmux-UID/NAME` in that directory as tmux places it.
+fn socket_of(registration: &Value) -> Option<PathBuf> {
+    if let Some(socket) = registration["socket"].as_str() {
+        return Some(PathBuf::from(socket));
+    }
+    let tmpdir = Path::new(registration["tmpdir"].as_str()?);
+    let name = registration["socket_name"].as_str()?;
+    // A name with a path in it could point outside the directory.
+    if name.is_empty() || name.contains('/') {
+        return None;
+    }
+    let tmpdir = tmpdir.canonicalize().unwrap_or_else(|_| tmpdir.to_owned());
+    Some(tmpdir.join(format!("tmux-{}", host::uid())).join(name))
+}
+
 /// The sockets registered under `root`.
 fn registered(root: &Path) -> Vec<PathBuf> {
     let mut sockets: Vec<PathBuf> = fs::read_dir(root.join(SERVERS))
@@ -172,7 +189,7 @@ fn registered(root: &Path) -> Vec<PathBuf> {
                 })
                 .filter_map(|entry| fs::read_to_string(entry.path()).ok())
                 .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
-                .filter_map(|value| value["socket"].as_str().map(PathBuf::from))
+                .filter_map(|value| socket_of(&value))
                 .collect()
         })
         .unwrap_or_default();
@@ -440,5 +457,12 @@ mod tests {
             Some("a default server")
         );
         assert_eq!(refuse(Path::new("relative")), Some("not an absolute path"));
+        // The other form of registration names the same socket.
+        let address = json!({"tmpdir": tmpdir, "socket_name": name});
+        assert_eq!(socket_of(&address), Some(socket));
+        assert_eq!(
+            socket_of(&json!({"tmpdir": "/tmp", "socket_name": "../x"})),
+            None
+        );
     }
 }

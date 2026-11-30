@@ -230,6 +230,23 @@ pub fn launch(options: &Options) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
     }
     let mut guard = spawn_guard(&root, options)?;
+    // What a person or tool driving the run needs to check what guards it.
+    let bench = std::env::current_exe().map_err(|error| error.to_string())?;
+    let (bench_commit, bench_dirty, _) = provenance(&bench, None);
+    let supervisor = json!({
+        "supervisor_pid": std::process::id(),
+        "guard_pid": guard.id(),
+        "root": root,
+        "status": root.join(status::FILE),
+        "servers": root.join(status::SERVERS),
+        "bench": bench,
+        "bench_sha256": sha256(&bench)?,
+        "bench_commit": bench_commit,
+        "bench_dirty": bench_dirty,
+    });
+    fs::write(root.join("supervisor.json"), format!("{supervisor:#}\n"))
+        .map_err(|error| error.to_string())?;
+    println!("{supervisor}");
     let started = Instant::now();
     let mut app_started = false;
     loop {
