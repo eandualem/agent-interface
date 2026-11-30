@@ -1484,6 +1484,9 @@ impl LiveTerminal {
                                 cx,
                             )
                         });
+                        if !terminal.shown {
+                            view.update(cx, |view, cx| view.hide(cx));
+                        }
                         terminal.default_size = Some(ready.default_size);
                         if terminal.protect_size {
                             view.update(cx, |view,cx| view.set_agent_default(terminal.default_size,cx));
