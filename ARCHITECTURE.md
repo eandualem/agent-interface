@@ -409,6 +409,19 @@ profile made before the app closed (`profile`) goes straight to its orchestrator
 content area, titled "New profile" and "Start its orchestrator", with Cancel and Skip
 for now. An explicit library directory skips first run.
 
+Before any of this, and before the workspace window exists, `desktop::terms`
+asks for acceptance of the Terms of Service and Privacy Policy in a window of
+its own. Until Accept, no library opens, no session is restored, the agent
+service is not started, and New Window, New Profile, Open Library and Settings
+only bring that window forward. Accept saves `[terms]` (`version`,
+`accepted_at` in RFC 3339) in `settings.toml` and, only once that save has
+succeeded, opens the app as a launch normally would; a failed save is shown on
+the screen and Accept tries again. Enter accepts too. Because the check compares the saved version with
+`terms::VERSION`, an install that predates the screen and a changed version
+both ask once, explicit library directories included. The documents are hosted
+on the website; the app only links to them, from Settings and, on macOS, the
+Help menu (the pinned GPUI does not draw application menus on Linux).
+
 ### Limitations
 
 - The Git name and email are not part of the create request. Once the profile

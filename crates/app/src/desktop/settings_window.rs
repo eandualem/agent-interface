@@ -599,6 +599,26 @@ impl SettingsWindow {
                     .into_any_element(),
             ]))
             .child(Self::section([
+                Self::label("TERMS").into_any_element(),
+                div()
+                    .flex()
+                    .gap(px(t.space.s8))
+                    .child(
+                        ui::button("terms-of-service", "Terms of Service", ui::Button::Secondary)
+                            .on_click(|_, _, cx| cx.open_url(super::terms::TERMS_URL)),
+                    )
+                    .child(
+                        ui::button("privacy-policy", "Privacy Policy", ui::Button::Secondary)
+                            .on_click(|_, _, cx| cx.open_url(super::terms::PRIVACY_URL)),
+                    )
+                    .into_any_element(),
+                Self::note(match Settings::current().terms {
+                    Some((version, at)) => format!("Accepted version {version} on {at}."),
+                    None => "Not accepted yet.".to_owned(),
+                })
+                .into_any_element(),
+            ]))
+            .child(Self::section([
                 Self::label("DIAGNOSTIC LOGGING").into_any_element(),
                 levels.into_any_element(),
                 Self::note("Off disables diagnostic records. Warnings is the quiet default. Debug records lifecycle events; Trace adds operation timings. Changes apply now and on future launches.").into_any_element(),

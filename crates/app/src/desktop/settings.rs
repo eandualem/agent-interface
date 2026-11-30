@@ -61,6 +61,7 @@ static SETUP_PROFILE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(N
 static SETUP_REQUEST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static SETUP_IDENTITY: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
 static PEER_LISTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static TERMS: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
 /// At most this many minimised peer lists are kept, so the file stays small.
 /// They are kept in the order they were minimised, so the oldest gives way.
 const MAX_PEER_LISTS: usize = 512;
@@ -103,6 +104,9 @@ pub struct Settings {
     /// The workspaces whose Connections peer list was minimised, each by
     /// its profile and workspace (see `views::connections`).
     pub minimised_peer_lists: Vec<String>,
+    /// The Terms of Service and Privacy Policy version accepted, and when,
+    /// in RFC 3339 (see `terms`).
+    pub terms: Option<(String, String)>,
 }
 
 impl Default for Settings {
@@ -122,6 +126,7 @@ impl Default for Settings {
             setup_request: None,
             setup_identity: None,
             minimised_peer_lists: Vec::new(),
+            terms: None,
         }
     }
 }
@@ -232,6 +237,20 @@ impl Settings {
             keys.drain(..keys.len().saturating_sub(MAX_PEER_LISTS));
             settings.minimised_peer_lists = keys;
         }
+        if let Some(terms) = table.get("terms").and_then(toml::Value::as_table) {
+            let text = |key| {
+                terms
+                    .get(key)
+                    .and_then(toml::Value::as_str)
+                    .filter(|value| {
+                        !value.is_empty()
+                            && value.len() <= 64
+                            && !value.chars().any(char::is_control)
+                    })
+                    .map(str::to_owned)
+            };
+            settings.terms = text("version").zip(text("accepted_at"));
+        }
         if let Some(shortcuts) = table.get("shortcuts").and_then(toml::Value::as_table) {
             settings.shortcuts = super::shortcuts::Bindings::from_entries(
                 shortcuts
@@ -303,6 +322,13 @@ impl Settings {
                 .join(", ");
             text.push_str(&format!("\n[connections]\nminimised = [{keys}]\n"));
         }
+        if let Some((version, at)) = &self.terms {
+            text.push_str(&format!(
+                "\n[terms]\nversion = {}\naccepted_at = {}\n",
+                toml::Value::String(version.clone()),
+                toml::Value::String(at.clone())
+            ));
+        }
         let changed = self.shortcuts.changed();
         if !changed.is_empty() {
             text.push_str("\n[shortcuts]\n");
@@ -337,6 +363,9 @@ impl Settings {
         *PEER_LISTS
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = self.minimised_peer_lists.clone();
+        *TERMS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = self.terms.clone();
     }
 
     /// The settings windows are drawing with now.
@@ -365,6 +394,10 @@ impl Settings {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone(),
             minimised_peer_lists: PEER_LISTS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone(),
+            terms: TERMS
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone(),
@@ -766,6 +799,7 @@ mod tests {
             setup_request: Some("89ef4567".into()),
             setup_identity: Some(("Sam O'Brien \"ops\"".into(), "sam@example.com".into())),
             minimised_peer_lists: vec!["0123abcd/4c1f0e9a2b3d".into(), "5d6e7f8a9b0c".into()],
+            terms: Some(("2026-11-30".into(), "2026-11-30T09:30:15Z".into())),
         };
         assert_eq!(Settings::parse(&light.to_toml()), light);
         let partial = Settings {

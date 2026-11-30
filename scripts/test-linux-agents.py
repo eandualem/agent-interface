@@ -27,6 +27,8 @@ import threading
 import time
 import tomllib
 
+from accepted_terms import accepted_terms
+
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "target/linux-desktop-smoke/agents"
 OUTPUT.mkdir(parents=True, exist_ok=True)
@@ -122,7 +124,7 @@ with tempfile.TemporaryDirectory(prefix="agents-smoke-", dir="/tmp") as director
     (root / "tmux").mkdir(mode=0o700)
     settings = root / "config/agent-interface"
     settings.mkdir(parents=True)
-    (settings / "settings.toml").write_text("[setup]\nintro_seen = true\ndone = true\n")
+    (settings / "settings.toml").write_text("[setup]\nintro_seen = true\ndone = true\n" + accepted_terms())
     # lead's browser: an agent-browser session named as it is, whose daemon
     # is this script, on a page at github.com.
     browsers = root / "agent-browser"

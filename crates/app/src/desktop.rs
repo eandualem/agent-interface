@@ -49,6 +49,7 @@ mod sidebar;
 mod split_resize;
 mod status;
 mod terminal;
+mod terms;
 mod theme_editor;
 mod themes;
 mod views;
@@ -86,7 +87,11 @@ actions!(
         /// Select all text in the focused reader or field.
         SelectAll,
         /// Close the active window; its sessions keep running.
-        CloseWindow
+        CloseWindow,
+        /// Open the Terms of Service on the website.
+        TermsOfService,
+        /// Open the Privacy Policy on the website.
+        PrivacyPolicy
     ]
 );
 
@@ -115,6 +120,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
     }
     let failure = Rc::new(RefCell::new(None));
     let opened = Rc::clone(&failure);
+    let failure_message = Rc::clone(&failure);
     gpui::Application::with_platform(zoom::platform())
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
@@ -143,8 +149,19 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             .detach();
             // Defer: a window that is dispatching this action cannot be updated
             // until dispatch returns.
-            cx.on_action(|_: &OpenSettings, cx| cx.defer(settings_window::show));
-            cx.on_action(|_: &NewProfile, cx| cx.defer(new_profile));
+            // While the terms wait for an answer, nothing else opens.
+            cx.on_action(|_: &OpenSettings, cx| {
+                if !waiting_for_terms(cx) {
+                    cx.defer(settings_window::show)
+                }
+            });
+            cx.on_action(|_: &NewProfile, cx| {
+                if !waiting_for_terms(cx) {
+                    cx.defer(new_profile)
+                }
+            });
+            cx.on_action(|_: &TermsOfService, cx| cx.open_url(terms::TERMS_URL));
+            cx.on_action(|_: &PrivacyPolicy, cx| cx.open_url(terms::PRIVACY_URL));
             cx.on_action(|_: &ClosePane, cx| {
                 if let Some(window) = cx.active_window() {
                     cx.defer(move |cx| {
@@ -193,6 +210,9 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             // The source chooses its library at launch; keep the native choice in
             // the application menu rather than in the panel.
             cx.on_action(|_: &OpenLibrary, cx| {
+                if waiting_for_terms(cx) {
+                    return;
+                }
                 if let Some(window) = browser_window(cx) {
                     cx.defer(move |cx| {
                         let _ = window.update(cx, |browser, _, cx| browser.pick_library(cx));
@@ -212,6 +232,9 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                 });
             });
             cx.on_action(|_: &NewWindow, cx| {
+                if waiting_for_terms(cx) {
+                    return;
+                }
                 // Dispatch currently borrows the originating window. Open after it
                 // returns, retaining that window's identity even if focus changes.
                 // With only Settings open, start a window on the default library.
@@ -235,21 +258,33 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             // A fresh install opens with first run over the window; an explicit
             // library never does.
             let first = directory.is_none() && onboarding::first_run(&preferences);
-            let result = open_browser(directory, source, cx);
-            if first
-                && result.is_ok()
-                && let Some(handle) = browser_window(cx)
-            {
-                let _ = handle.update(cx, |browser, window, cx| {
-                    browser.start_onboarding(window, cx)
-                });
-            }
-            if let Err(error) = result {
-                *opened.borrow_mut() = Some(format!("cannot open window: {error}"));
+            let launch = move |cx: &mut App| {
+                let result = open_browser(directory, source, cx);
+                if first
+                    && result.is_ok()
+                    && let Some(handle) = browser_window(cx)
+                {
+                    let _ = handle.update(cx, |browser, window, cx| {
+                        browser.start_onboarding(window, cx)
+                    });
+                }
+                if let Err(error) = result {
+                    *opened.borrow_mut() = Some(format!("cannot open window: {error}"));
+                    cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+                    return;
+                }
+                cx.activate(true);
+            };
+            // Nothing opens or starts until the terms in force are accepted:
+            // a fresh install, an upgrade and a changed version all ask once.
+            if terms::accepted(&preferences) {
+                launch(cx);
+            } else if let Err(error) = terms::show(launch, cx) {
+                *failure_message.borrow_mut() = Some(format!("cannot open window: {error}"));
                 cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
-                return;
+            } else {
+                cx.activate(true);
             }
-            cx.activate(true);
         });
     failure.borrow_mut().take().map_or(Ok(()), Err)
 }
@@ -306,6 +341,14 @@ fn configure_menu(cx: &mut App) {
             ],
             disabled: false,
         },
+        Menu {
+            name: "Help".into(),
+            items: vec![
+                MenuItem::action("Terms of Service", TermsOfService),
+                MenuItem::action("Privacy Policy", PrivacyPolicy),
+            ],
+            disabled: false,
+        },
     ]);
 }
 
@@ -321,6 +364,15 @@ fn edit_key(key: &str) -> gpui::KeyDownEvent {
         is_held: false,
         prefer_character_input: false,
     }
+}
+
+/// The terms are waiting for an answer: bring their window forward instead.
+fn waiting_for_terms(cx: &mut App) -> bool {
+    let waiting = terms::pending();
+    if waiting {
+        terms::activate(cx);
+    }
+    waiting
 }
 
 /// The active workspace window, else any open one, for application commands

@@ -235,7 +235,9 @@ login service is defined, the installer changes none of them and doesn't
 install Backbone. It says an earlier Backbone was found and
 left in place, and finishes installing the app.
 
-With the service installed, open Agent Interface to continue onboarding. Onboarding
+With the service installed, open Agent Interface. It first asks you to accept
+its Terms of Service and Privacy Policy, which also cover Agent Backbone, then
+continues with onboarding. Onboarding
 creates your first profile, and offers to install Git, tmux or an agent tool
 when one is missing; each agent tool signs in inside its own terminal. Without
 Agent Backbone, Agent Interface works as a native workspace for tmux: first run
