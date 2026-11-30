@@ -1638,6 +1638,37 @@ mod tests {
     }
 
     #[test]
+    fn a_share_folder_that_cannot_be_synced_keeps_its_texts() {
+        for target in [TARGET, APPLE] {
+            let fixture = Fixture::new();
+            let share = &fixture.places.share;
+            fs::create_dir_all(share).unwrap();
+            for name in TEXTS {
+                fs::write(share.join(name), b"old").unwrap();
+            }
+            // Writable and searchable, but it cannot be opened to sync it.
+            fs::set_permissions(share, fs::Permissions::from_mode(0o300)).unwrap();
+            let readable = File::open(share).is_ok();
+            let release = match target {
+                TARGET => fixture.release("0.2.0", &good(&program("0.2.0"))),
+                _ => fixture.bundle_release("0.2.0"),
+            };
+            let result = fixture.run(&release);
+            fs::set_permissions(share, fs::Permissions::from_mode(0o755)).unwrap();
+            if readable {
+                // Run as root, which opens it anyway.
+                continue;
+            }
+            let failure = result.unwrap_err();
+            assert_eq!(failure.status(), status::FAILED, "{target}: {failure}");
+            for name in TEXTS {
+                assert_eq!(fs::read(share.join(name)).unwrap(), b"old", "{target}");
+            }
+            assert_eq!(fixture.bin(), Vec::<String>::new(), "{target}");
+        }
+    }
+
+    #[test]
     fn the_share_folder_follows_xdg_data_home() {
         let places = |data: Option<&str>| {
             Places::from_variables(|name| match name {
