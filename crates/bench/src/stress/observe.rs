@@ -2,10 +2,11 @@
 //! (`BENCHMARKING.md`).
 //!
 //! It sends each line of standard input as a command and keeps every
-//! receipt the app sends. Sent commands go to `commands.jsonl` and receipts
-//! to `receipts.jsonl` in the fixture directory, each with `observer_ns`,
-//! the `CLOCK_MONOTONIC` time this side sent or received it, beside the
-//! app's own `mono`. Production builds have no such socket; their runs
+//! receipt the app sends. Sent commands go to `commands.jsonl`, with
+//! `observer_ns` just before the write and `written_ns` after it, and
+//! receipts to `receipts.jsonl`, with `observer_ns` when received, all on
+//! `CLOCK_MONOTONIC` beside the app's own `mono`. A failed log write ends
+//! the observer with an error, so the logs it leaves are complete. Production builds have no such socket; their runs
 //! record only what the fixture measures itself.
 
 use std::fs::{File, OpenOptions};
@@ -51,31 +52,42 @@ fn relay(
     linger: Duration,
 ) -> Result<(), String> {
     let reader = stream.try_clone().map_err(|error| error.to_string())?;
-    let listening = thread::spawn(move || {
+    let listening = thread::spawn(move || -> Result<(), String> {
         for line in BufReader::new(reader).lines() {
             let Ok(line) = line else { break };
-            let _ = writeln!(receipts, "{}", stamped(&line, monotonic_ns()));
+            writeln!(receipts, "{}", stamped(&line, monotonic_ns()))
+                .map_err(|error| format!("a receipt was not logged: {error}"))?;
         }
+        Ok(())
     });
     let mut writer = stream;
-    for command in commands.lines() {
-        let command = command.map_err(|error| error.to_string())?;
-        if command.trim().is_empty() {
-            continue;
+    let sending = (|| {
+        for command in commands.lines() {
+            let command = command.map_err(|error| error.to_string())?;
+            if command.trim().is_empty() {
+                continue;
+            }
+            let before = monotonic_ns();
+            writer
+                .write_all(format!("{command}\n").as_bytes())
+                .map_err(|error| format!("the app closed the socket: {error}"))?;
+            let after = monotonic_ns();
+            writeln!(
+                sent,
+                "{}",
+                json!({"observer_ns": before, "written_ns": after, "command": command})
+            )
+            .map_err(|error| format!("a command was not logged: {error}"))?;
         }
-        writer
-            .write_all(format!("{command}\n").as_bytes())
-            .map_err(|error| format!("the app closed the socket: {error}"))?;
-        let _ = writeln!(
-            sent,
-            "{}",
-            json!({"observer_ns": monotonic_ns(), "command": command})
-        );
-    }
-    thread::sleep(linger);
+        thread::sleep(linger);
+        Ok::<(), String>(())
+    })();
+    // Whatever happened, the connection closes and the logger finishes.
     let _ = writer.shutdown(std::net::Shutdown::Both);
-    let _ = listening.join();
-    Ok(())
+    let logging = listening
+        .join()
+        .map_err(|_| "the receipt logger failed".to_owned())?;
+    sending.and(logging)
 }
 
 /// `stress observe --root DIR`: see the module documentation.
@@ -151,6 +163,7 @@ mod tests {
         let sent = read("commands.jsonl");
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[1]["command"], "2 tab 0 1");
+        assert!(sent[1]["observer_ns"].as_u64() <= sent[1]["written_ns"].as_u64());
         let receipts = read("receipts.jsonl");
         assert_eq!(receipts[0]["seq"], 1);
         assert_eq!(receipts[1]["seq"], 2);
@@ -159,6 +172,35 @@ mod tests {
                 .iter()
                 .all(|receipt| receipt["observer_ns"].as_u64().is_some())
         );
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_written_fails_the_observer() {
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("observe.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let app = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            for line in BufReader::new(stream).lines() {
+                if line.is_err() {
+                    break;
+                }
+            }
+        });
+        let path = directory.path().join("log");
+        std::fs::write(&path, "").unwrap();
+        // Opened for reading only, so every write to it fails.
+        let read_only = || File::open(&path).unwrap();
+        let stream = UnixStream::connect(&socket).unwrap();
+        let result = relay(
+            stream,
+            &b"1 state\n"[..],
+            read_only(),
+            read_only(),
+            Duration::ZERO,
+        );
+        assert!(result.unwrap_err().contains("not logged"));
+        app.join().unwrap();
     }
 
     #[test]

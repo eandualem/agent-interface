@@ -261,9 +261,14 @@ pub fn tear_down(root: &Path, reason: &str) -> Value {
     {
         let _ = std::io::Write::write_all(&mut log, format!("{record}\n").as_bytes());
     }
-    let first = root.join("guard-teardown.json");
-    if !first.exists() {
-        let _ = fs::write(first, format!("{record:#}\n"));
+    // Created only if absent, in one step, so the first teardown's record
+    // wins even when the guard and its supervisor tear down at once.
+    if let Ok(mut first) = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(root.join("guard-teardown.json"))
+    {
+        let _ = std::io::Write::write_all(&mut first, format!("{record:#}\n").as_bytes());
     }
     record
 }
