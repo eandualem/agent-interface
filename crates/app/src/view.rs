@@ -125,6 +125,9 @@ pub struct TerminalView {
     /// because the drag is past its top or bottom.
     drag: Option<gpui::Point<Pixels>>,
     autoscrolling: bool,
+    /// Whether `hide` has told the backend this view is hidden since it was
+    /// created or last shown.
+    hidden: std::cell::Cell<bool>,
 }
 
 pub(crate) struct Disconnected(pub Option<String>);
@@ -294,6 +297,7 @@ impl TerminalView {
             wheel_gesture: WheelGesture::default(),
             drag: None,
             autoscrolling: false,
+            hidden: std::cell::Cell::new(false),
         }
     }
 
@@ -362,11 +366,13 @@ impl TerminalView {
     }
 
     pub(crate) fn show(&self) {
+        self.hidden.set(false);
         self.panes().set_visible(true);
     }
 
     /// A retained hidden view must not constrain a displayed client's size.
     pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
+        self.hidden.set(true);
         self.panes().set_visible(false);
         let mut grid = self.grid.borrow_mut();
         if grid.contributes_size && self.panes().ignore_size().is_ok() {
@@ -375,6 +381,12 @@ impl TerminalView {
             grid.requested = None;
             cx.notify();
         }
+    }
+
+    /// Whether [`Self::hide`] still needs to run (not yet hidden, or an
+    /// earlier `ignore_size` call failed and must be retried).
+    pub(crate) fn needs_hide(&self) -> bool {
+        !self.hidden.get() || self.grid.borrow().contributes_size
     }
 
     pub(crate) fn suspend_input(&mut self) {

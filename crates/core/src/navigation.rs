@@ -4,18 +4,40 @@ use std::collections::HashMap;
 impl Node {
     /// Leaves in split order: first child before second child.
     pub fn leaves(&self) -> Vec<&Leaf> {
-        let mut pending = vec![self];
         let mut leaves = Vec::new();
-        while let Some(node) = pending.pop() {
-            match node {
-                Node::Leaf(leaf) => leaves.push(leaf),
-                Node::Split { first, second, .. } => {
-                    pending.push(second);
-                    pending.push(first);
-                }
+        self.for_each_leaf(&mut |leaf| leaves.push(leaf));
+        leaves
+    }
+
+    /// Visit every leaf in split order (first child before second child)
+    /// without allocating.
+    pub fn for_each_leaf<'a>(&'a self, visit: &mut impl FnMut(&'a Leaf)) {
+        match self {
+            Node::Leaf(leaf) => visit(leaf),
+            Node::Split { first, second, .. } => {
+                first.for_each_leaf(visit);
+                second.for_each_leaf(visit);
             }
         }
-        leaves
+    }
+
+    /// Whether any leaf in split order satisfies `predicate`, stopping at the
+    /// first match without allocating.
+    pub fn any_leaf(&self, predicate: &mut impl FnMut(&Leaf) -> bool) -> bool {
+        match self {
+            Node::Leaf(leaf) => predicate(leaf),
+            Node::Split { first, second, .. } => {
+                first.any_leaf(predicate) || second.any_leaf(predicate)
+            }
+        }
+    }
+
+    /// Number of leaves in this subtree without allocating.
+    pub fn leaf_count(&self) -> usize {
+        match self {
+            Node::Leaf(_) => 1,
+            Node::Split { first, second, .. } => first.leaf_count() + second.leaf_count(),
+        }
     }
 }
 
@@ -27,7 +49,7 @@ impl Layout {
             space
                 .tabs
                 .iter()
-                .any(|tab| tab.tree.leaves().iter().any(|leaf| leaf.id == pane))
+                .any(|tab| tab.tree.any_leaf(&mut |leaf| leaf.id == pane))
         })
     }
 
@@ -302,5 +324,48 @@ mod tests {
         assert!(incoming.retain_navigation(&previous));
         assert!(incoming.tab().is_none());
         assert!(!incoming.clone().retain_navigation(&incoming));
+    }
+
+    #[test]
+    fn leaf_visitors_match_leaves_order_and_short_circuit() {
+        let tree = Node::Split {
+            id: "s1".into(),
+            direction: Direction::Right,
+            ratio: 0.5,
+            first: Box::new(Node::Split {
+                id: "s2".into(),
+                direction: Direction::Below,
+                ratio: 0.5,
+                first: Box::new(leaf("a")),
+                second: Box::new(leaf("b")),
+            }),
+            second: Box::new(Node::Split {
+                id: "s3".into(),
+                direction: Direction::Below,
+                ratio: 0.5,
+                first: Box::new(leaf("c")),
+                second: Box::new(leaf("d")),
+            }),
+        };
+        let mut visited = Vec::new();
+        tree.for_each_leaf(&mut |l| visited.push(l.id.as_str()));
+        let via_leaves: Vec<&str> = tree.leaves().iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(visited, ["a", "b", "c", "d"]);
+        assert_eq!(visited, via_leaves);
+        assert_eq!(tree.leaf_count(), 4);
+
+        let mut checked = 0usize;
+        assert!(tree.any_leaf(&mut |l| {
+            checked += 1;
+            l.id == "b"
+        }));
+        assert_eq!(checked, 2);
+
+        checked = 0;
+        assert!(!tree.any_leaf(&mut |l| {
+            checked += 1;
+            l.id == "missing"
+        }));
+        assert_eq!(checked, 4);
     }
 }

@@ -719,15 +719,46 @@ fn tab_name(label: &str) -> String {
     }
 }
 
+#[cfg(test)]
 fn saved_view(layout: &Layout, id: &str, view: &View) -> bool {
     layout.workspaces.iter().any(|workspace| {
         workspace.tabs.iter().any(|tab| {
             tab.tree
-                .leaves()
-                .into_iter()
-                .any(|leaf| leaf.id == id && leaf.view.as_ref() == Some(view))
+                .any_leaf(&mut |leaf| leaf.id == id && leaf.view.as_ref() == Some(view))
         })
     })
+}
+
+/// Frame-local first-match index of every leaf in a layout, avoiding repeated
+/// full-layout scans during render reconciliation.
+struct LeafIndex<'a> {
+    by_id: HashMap<&'a str, (&'a agent_interface_core::Workspace, &'a Leaf)>,
+}
+
+impl<'a> LeafIndex<'a> {
+    fn from_layout(layout: &'a Layout) -> Self {
+        let mut by_id = HashMap::new();
+        for space in &layout.workspaces {
+            for tab in &space.tabs {
+                tab.tree.for_each_leaf(&mut |leaf| {
+                    by_id.entry(leaf.id.as_str()).or_insert((space, leaf));
+                });
+            }
+        }
+        Self { by_id }
+    }
+
+    fn contains_target(&self, target: &terminal::Target) -> bool {
+        self.by_id
+            .get(target.leaf.id.as_str())
+            .is_some_and(|(space, leaf)| target.matches_entry(space, leaf))
+    }
+
+    fn has_view(&self, id: &str, view: &View) -> bool {
+        self.by_id
+            .get(id)
+            .is_some_and(|(_, leaf)| leaf.view.as_ref() == Some(view))
+    }
 }
 
 struct AgentMenu {
@@ -3414,6 +3445,8 @@ impl Render for Browser {
             .filter(|leaf| leaf.runs_terminal())
             .cloned()
             .collect::<Vec<_>>();
+        let drawn_terminal_ids: std::collections::HashSet<&str> =
+            leaves.iter().map(|leaf| leaf.id.as_str()).collect();
         // Hidden tabs retain their clients. Record window choices for targets
         // that may need to reconnect after a saved arrangement changes.
         for (id, terminal) in &self.terminals {
@@ -3423,49 +3456,44 @@ impl Render for Browser {
                     .insert(id.clone(), (terminal.target.clone(), selected));
             }
         }
-        self.window_choices.retain(|_, (target, _)| {
-            self.layout
-                .as_ref()
-                .is_some_and(|layout| target.exists_in(layout.model()))
-        });
-        self.terminals.retain(|_, terminal| {
-            self.layout
-                .as_ref()
-                .is_some_and(|layout| terminal.read(cx).target.exists_in(layout.model()))
-        });
+        if let Some(layout) = &self.layout {
+            let index = LeafIndex::from_layout(layout.model());
+            self.window_choices
+                .retain(|_, (target, _)| index.contains_target(target));
+            self.terminals
+                .retain(|_, terminal| index.contains_target(&terminal.read(cx).target));
+        } else {
+            self.window_choices.clear();
+            self.terminals.clear();
+        }
         // Terminals in hidden tabs also restart lost shells, so every retained
         // terminal follows its saved directory.
         if let Some(layout) = &self.layout {
-            for leaf in layout
-                .model()
-                .workspaces
-                .iter()
-                .flat_map(|workspace| &workspace.tabs)
-                .flat_map(|tab| tab.tree.leaves())
-            {
-                if let Some(terminal) = self.terminals.get(&leaf.id) {
-                    // A hidden pane follows its agent's restart too, so it
-                    // does not miss the restart leaving the list, while it
-                    // still holds the connection that roster comes from.
-                    let hidden = !leaves.iter().any(|drawn| drawn.id == leaf.id);
-                    let current = self
-                        .pane_connection(&leaf.id)
-                        .ok()
-                        .flatten()
-                        .map(|connection| connection.connection_key());
-                    let held = terminal
-                        .read(cx)
-                        .target
-                        .connection
-                        .as_ref()
-                        .map(|connection| connection.connection_key());
-                    let status = (hidden && current.is_some() && held == current)
-                        .then(|| self.pane_agent(leaf))
-                        .flatten();
-                    terminal.update(cx, |terminal, cx| {
-                        terminal.set_cwd(leaf);
-                        if let Some(status) = status {
-                            terminal.set_restart(Some(status), cx);
+            for space in &layout.model().workspaces {
+                for tab in &space.tabs {
+                    tab.tree.for_each_leaf(&mut |leaf| {
+                        if let Some(terminal) = self.terminals.get(&leaf.id) {
+                            // A hidden pane follows its agent's restart too, so it
+                            // does not miss the restart leaving the list, while it
+                            // still holds the connection that roster comes from.
+                            let hidden = !drawn_terminal_ids.contains(leaf.id.as_str());
+                            let status = if hidden
+                                && let workspace_profiles::Route::Bound(connection) =
+                                    self.workspace_profiles.route(space)
+                                && terminal.read(cx).target.connection.as_ref().is_some_and(
+                                    |held| held.connection_key() == connection.connection_key(),
+                                ) {
+                                self.workspace_agents(space)
+                                    .and_then(|agents| attached_agent(leaf, connection, agents))
+                            } else {
+                                None
+                            };
+                            terminal.update(cx, |terminal, cx| {
+                                terminal.set_cwd(leaf);
+                                if let Some(status) = status {
+                                    terminal.set_restart(Some(status), cx);
+                                }
+                            });
                         }
                     });
                 }
@@ -3662,6 +3690,12 @@ impl Render for Browser {
             .iter()
             .filter_map(|leaf| Some((leaf.id.clone(), leaf.view.clone()?)))
             .collect();
+        let shown_ids: std::collections::HashSet<&str> =
+            shown.iter().map(|(id, _)| id.as_str()).collect();
+        let view_index = self
+            .layout
+            .as_ref()
+            .map(|layout| LeafIndex::from_layout(layout.model()));
         self.views.retain(|id, (pane, _)| {
             let pane = pane.read(cx);
             shown
@@ -3671,11 +3705,11 @@ impl Render for Browser {
                 // document, its scroll and its chat. Access is read afresh:
                 // a hidden one would keep its browser stream open.
                 || (pane.view.kind != agent_interface_core::ViewKind::Access
-                    && self
-                        .layout
+                    && view_index
                         .as_ref()
-                        .is_some_and(|layout| saved_view(layout.model(), id, &pane.view)))
+                        .is_some_and(|index| index.has_view(id, &pane.view)))
         });
+        drop(view_index);
         for (id, view) in shown.clone() {
             let connections = view.kind == agent_interface_core::ViewKind::Connections;
             // Access panes are told their profile's name too.
@@ -3854,10 +3888,12 @@ impl Render for Browser {
         self.sync_browser_views(&drawn, focused.as_deref(), window, cx);
         let expanded = focused.as_deref();
         for (id, terminal) in &self.terminals {
-            if !leaves.iter().any(|leaf| &leaf.id == id)
+            if !drawn_terminal_ids.contains(id.as_str())
                 || expanded.is_some_and(|focused| focused != id)
             {
-                terminal.update(cx, |terminal, cx| terminal.hide(cx));
+                if terminal.read(cx).needs_hide(cx) {
+                    terminal.update(cx, |terminal, cx| terminal.hide(cx));
+                }
             } else if !terminal.read(cx).is_shown() {
                 terminal.update(cx, |terminal, cx| terminal.show(cx));
             }
@@ -3866,7 +3902,7 @@ impl Render for Browser {
             // A pane the layout hides goes with its native page; one hidden
             // only with the window pauses.
             let in_layout = !self.profile_content_unavailable()
-                && shown.iter().any(|(shown, _)| shown == id)
+                && shown_ids.contains(id.as_str())
                 && expanded.is_none_or(|focused| focused == id);
             let appeared =
                 view.read(cx)
