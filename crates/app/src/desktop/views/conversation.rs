@@ -154,6 +154,9 @@ pub(super) struct Conversation {
     /// kept so a read marker that failed is asked again by the poll, which
     /// no longer redraws when nothing changed.
     painted: Option<u64>,
+    /// Last presented `(draft_is_empty, can_send)` pair, so typing characters
+    /// that keep both unchanged does not notify the conversation panel.
+    presented_draft: (bool, bool),
     _poll: Option<Task<()>>,
     _input: Subscription,
 }
@@ -274,31 +277,97 @@ impl Stored {
         all.iter().cycle().skip(start).take(50).copied().collect()
     }
 
+    /// Apply older entries returned by a poll in a single pass over stored
+    /// history while recording every returned ID. Duplicate IDs in `older`
+    /// take the last returned entry; matching entries prefer `earlier` before
+    /// `page` (matching [`Self::entry_mut`]).
+    fn apply_older(
+        &mut self,
+        older: impl IntoIterator<Item = stored::Entry>,
+        returned: &mut Vec<u64>,
+    ) {
+        let mut updates: HashMap<u64, stored::Entry> = HashMap::new();
+        let mut min_id = u64::MAX;
+        let mut max_id = 0u64;
+        for entry in older {
+            let id = entry.id;
+            returned.push(id);
+            min_id = min_id.min(id);
+            max_id = max_id.max(id);
+            updates.insert(id, entry);
+        }
+        if updates.is_empty() {
+            return;
+        }
+        for slot in self.earlier.iter_mut().chain(
+            self.page
+                .iter_mut()
+                .flat_map(|page| page.entries.iter_mut()),
+        ) {
+            if slot.id < min_id || slot.id > max_id {
+                continue;
+            }
+            if let Some(entry) = updates.remove(&slot.id) {
+                *slot = entry;
+                if updates.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+
     /// After a read that began at `started` and returned `returned`: forget
     /// redeliveries queued before it whose entries it returned, since it shows
     /// their state, and notes for entries Backbone no longer reports failed.
     fn settle(&mut self, started: std::time::Instant, returned: &[u64]) {
-        self.redelivery.retain(|id, state| {
-            !matches!(state, Redelivery::Queued(at) if *at < started && returned.contains(id))
-        });
-        let noted: Vec<u64> = self
+        if self.redelivery.is_empty() {
+            return;
+        }
+        if self
             .redelivery
+            .values()
+            .any(|state| matches!(state, Redelivery::Queued(at) if *at < started))
+        {
+            let returned_set: std::collections::HashSet<u64> = returned.iter().copied().collect();
+            self.redelivery.retain(|id, state| {
+                !matches!(state, Redelivery::Queued(at) if *at < started && returned_set.contains(id))
+            });
+        }
+        let mut noted: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        let mut min_id = u64::MAX;
+        let mut max_id = 0u64;
+        for (&id, state) in &self.redelivery {
+            if matches!(state, Redelivery::Note(_)) {
+                min_id = min_id.min(id);
+                max_id = max_id.max(id);
+                noted.insert(id);
+            }
+        }
+        if noted.is_empty() {
+            return;
+        }
+        for entry in self
+            .earlier
             .iter()
-            .filter(|(_, state)| matches!(state, Redelivery::Note(_)))
-            .map(|(id, _)| *id)
-            .collect();
-        for id in noted {
-            let failed = self.entry_mut(id).is_none_or(|entry| {
-                matches!(
+            .chain(self.page.iter().flat_map(|page| page.entries.iter()))
+        {
+            if entry.id < min_id || entry.id > max_id {
+                continue;
+            }
+            if noted.remove(&entry.id) {
+                let failed = matches!(
                     entry.body,
                     Body::Message {
                         delivery: Some(stored::Delivery::Failed),
                         ..
                     }
-                )
-            });
-            if !failed {
-                self.redelivery.remove(&id);
+                );
+                if !failed {
+                    self.redelivery.remove(&entry.id);
+                }
+                if noted.is_empty() {
+                    break;
+                }
             }
         }
     }
@@ -727,7 +796,13 @@ impl Conversation {
             |conversation, _, event, window, cx| match event {
                 NameEvent::Save => conversation.send(cx),
                 NameEvent::Cancel => conversation.close(window, cx),
-                NameEvent::Changed(_) => cx.notify(),
+                NameEvent::Changed(_) => {
+                    let state = conversation.draft_state(cx);
+                    if state != conversation.presented_draft {
+                        conversation.presented_draft = state;
+                        cx.notify();
+                    }
+                }
             },
         );
         Self {
@@ -761,6 +836,7 @@ impl Conversation {
             thread_focus: cx.focus_handle(),
             clock: super::Clock::default(),
             painted: None,
+            presented_draft: (true, false),
             _poll: None,
             _input: input,
         }
@@ -934,16 +1010,13 @@ impl Conversation {
                         let mut returned: Vec<u64> =
                             page.entries.iter().map(|entry| entry.id).collect();
                         stored.receive(page);
-                        for entry in older
-                            .and_then(Result::ok)
-                            .into_iter()
-                            .flat_map(|page| page.entries)
-                        {
-                            returned.push(entry.id);
-                            if let Some(shown) = stored.entry_mut(entry.id) {
-                                *shown = entry;
-                            }
-                        }
+                        stored.apply_older(
+                            older
+                                .and_then(Result::ok)
+                                .into_iter()
+                                .flat_map(|page| page.entries),
+                            &mut returned,
+                        );
                         stored.settle(started, &returned);
                     }
                     // A record Backbone has no conversation for keeps the
@@ -1317,6 +1390,10 @@ impl Conversation {
         cx.notify();
     }
 
+    fn draft_state(&self, cx: &gpui::App) -> (bool, bool) {
+        (self.draft(cx).is_empty(), self.can_send(cx))
+    }
+
     fn can_send(&self, cx: &gpui::App) -> bool {
         let field = self.field.read(cx);
         // A skill or policy sends only once Backbone has its conversation.
@@ -1337,6 +1414,7 @@ impl Conversation {
         }
         let text = self.field.read(cx).value().to_owned();
         self.field.update(cx, |field, cx| field.clear(cx));
+        self.presented_draft = self.draft_state(cx);
         let at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0.0, |now| now.as_secs_f64());
@@ -1874,6 +1952,7 @@ impl Conversation {
                     .into_any_element(),
             );
         }
+        let mut seen_agent_reply = false;
         for (at, entry) in entries.iter().enumerate() {
             let local = epoch(&entry.created_at).and_then(Local::at);
             if let (Some(local), Some(now)) = (local, now)
@@ -2000,13 +2079,11 @@ impl Conversation {
                 }
             });
             if stored.kind == Kind::Interaction
+                && !seen_agent_reply
                 && matches!(&entry.author, Author::Agent { .. })
                 && matches!(&entry.body, Body::Message { .. })
-                && !entries[..at].iter().any(|entry| {
-                    matches!(&entry.author, Author::Agent { .. })
-                        && matches!(&entry.body, Body::Message { .. })
-                })
             {
+                seen_agent_reply = true;
                 out.push(ui::interaction_after_note().into_any_element());
             }
         }
@@ -2218,7 +2295,21 @@ impl Conversation {
         }
         let scroll = self.scroll.clone();
         let entity = cx.entity().downgrade();
-        let last = self.stored.as_ref().and_then(Stored::last);
+        let last = self.stored.as_ref().and_then(|stored| {
+            let painted_last = stored.last()?;
+            let due = should_defer_mark_read(
+                self.open,
+                self.shown(),
+                self.painted,
+                painted_last,
+                Some(painted_last),
+                stored.page.as_ref().and_then(|page| page.read_through),
+                stored.marking,
+                stored.mark_at,
+                std::time::Instant::now(),
+            );
+            due.then_some(painted_last)
+        });
         div()
             .relative()
             .flex_1()
@@ -2280,6 +2371,34 @@ fn read_marker_due(last_attempt: Option<std::time::Instant>, now: std::time::Ins
     last_attempt.is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(5))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn should_defer_mark_read(
+    open: bool,
+    shown: bool,
+    painted: Option<u64>,
+    painted_last: u64,
+    fetched_last: Option<u64>,
+    read_through: Option<u64>,
+    marking: Option<u64>,
+    mark_at: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> bool {
+    if !(open && shown) {
+        return false;
+    }
+    if painted.is_none_or(|recorded| painted_last > recorded) {
+        return true;
+    }
+    if !read_marker_due(mark_at, now) {
+        return false;
+    }
+    let Some(fetched_last) = fetched_last else {
+        return false;
+    };
+    let last = fetched_last.min(painted_last);
+    !(read_through.is_some_and(|read| read >= last) || marking >= Some(last))
+}
+
 fn at_latest(height: gpui::Pixels, offset: gpui::Pixels, maximum: gpui::Pixels) -> bool {
     height > px(0.) && offset + maximum <= px(1.)
 }
@@ -2337,6 +2456,7 @@ impl Conversation {
             };
         }
         let can_send = self.can_send(cx);
+        self.presented_draft = (self.draft(cx).is_empty(), can_send);
         let agent = self.agent();
         let status = self.status().map(|status| {
             div().child(ui::agent_symbol(status.state)).child(
@@ -2690,5 +2810,201 @@ mod tests {
             .push(page(&[30], None).entries.remove(0));
         stored.receive(page(&[29, 30], Some("before-29")));
         assert_eq!(stored.earlier_cursor.as_deref(), Some("before-29"));
+    }
+
+    #[test]
+    fn apply_older_and_settle_preserve_precedence_and_missing_notes() {
+        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
+        server.join().unwrap();
+        let origin = connection.identity().clone();
+        let make_entry = |id: u64, text: &str, delivery: &str| -> stored::Entry {
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "kind": "message",
+                "created_at": "2026-10-27T14:00:00Z",
+                "author": {"type": "owner"},
+                "text": text,
+                "delivery": delivery,
+            }))
+            .unwrap()
+        };
+
+        let now = std::time::Instant::now();
+        let before = now.checked_sub(Duration::from_secs(10)).unwrap();
+        let after = now + Duration::from_secs(10);
+
+        let mut initial_page = page(&[], None);
+        initial_page.entries = vec![
+            make_entry(2, "page-dup-2", "failed"),
+            make_entry(10, "page-10", "delivered"),
+        ];
+        let mut stored = Stored {
+            bound: stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
+            kind: Kind::Report,
+            supported: Some(true),
+            page: Some(initial_page),
+            fetched: vec![2, 10],
+            earlier: vec![
+                make_entry(1, "earlier-1", "failed"),
+                make_entry(2, "earlier-dup-2", "failed"),
+                make_entry(3, "earlier-3", "failed"),
+            ],
+            earlier_cursor: None,
+            divider: None,
+            reading: false,
+            read_at: None,
+            marking: None,
+            mark_at: None,
+            redelivery: HashMap::from([
+                (1, Redelivery::Note("still failed".into())),
+                (2, Redelivery::Note("delivered now".into())),
+                (99, Redelivery::Note("not loaded".into())),
+                (3, Redelivery::Queued(before)),
+                (4, Redelivery::Queued(before)), // missing from stored, present in older -> settles!
+                (5, Redelivery::Queued(after)),  // queued after read started -> kept!
+            ]),
+            turn: 0,
+        };
+
+        let older = vec![
+            make_entry(2, "first-dup-update", "failed"),
+            make_entry(2, "last-dup-update", "delivered"),
+            make_entry(3, "settled-3", "delivered"),
+            make_entry(4, "not-in-stored-4", "delivered"),
+            make_entry(5, "after-start-5", "delivered"),
+        ];
+        let mut returned = vec![10];
+        stored.apply_older(older, &mut returned);
+        stored.settle(now, &returned);
+
+        // Last returned entry wins for ID 2, and updates `earlier` (first match) leaving `page` untouched.
+        assert!(matches!(
+            &stored.earlier[1].body,
+            Body::Message { text, delivery: Some(stored::Delivery::Delivered), .. }
+                if text == "last-dup-update"
+        ));
+        assert!(matches!(
+            &stored.page.as_ref().unwrap().entries[0].body,
+            Body::Message { text, delivery: Some(stored::Delivery::Failed), .. }
+                if text == "page-dup-2"
+        ));
+        // Still-failed note (1), missing-entry note (99), and post-start queued (5) remain;
+        // delivered note (2), pre-start queued (3), and missing-from-stored queued (4) are removed.
+        assert_eq!(
+            stored.redelivery.get(&1),
+            Some(&Redelivery::Note("still failed".into()))
+        );
+        assert!(!stored.redelivery.contains_key(&2));
+        assert!(!stored.redelivery.contains_key(&3));
+        assert!(!stored.redelivery.contains_key(&4));
+        assert_eq!(stored.redelivery.get(&5), Some(&Redelivery::Queued(after)));
+        assert_eq!(
+            stored.redelivery.get(&99),
+            Some(&Redelivery::Note("not loaded".into()))
+        );
+    }
+
+    #[test]
+    fn should_defer_mark_read_preserves_new_watermarks_and_suppresses_noops() {
+        let now = std::time::Instant::now();
+        let recent = now.checked_sub(Duration::from_secs(1));
+        let expired = now.checked_sub(Duration::from_secs(10));
+
+        // Closed or hidden never defers.
+        assert!(!should_defer_mark_read(
+            false,
+            true,
+            None,
+            10,
+            Some(10),
+            None,
+            None,
+            None,
+            now
+        ));
+        assert!(!should_defer_mark_read(
+            true,
+            false,
+            None,
+            10,
+            Some(10),
+            None,
+            None,
+            None,
+            now
+        ));
+
+        // Newly painted higher ID ALWAYS defers even during cooldown or in-flight marking,
+        // so the higher painted watermark is never lost.
+        assert!(should_defer_mark_read(
+            true,
+            true,
+            None,
+            10,
+            Some(10),
+            Some(10),
+            Some(10),
+            recent,
+            now
+        ));
+        assert!(should_defer_mark_read(
+            true,
+            true,
+            Some(9),
+            10,
+            Some(10),
+            Some(9),
+            Some(9),
+            recent,
+            now
+        ));
+
+        // Already recorded watermark suppresses defer when throttled, acknowledged, or in flight.
+        assert!(!should_defer_mark_read(
+            true,
+            true,
+            Some(10),
+            10,
+            Some(10),
+            Some(5),
+            None,
+            recent,
+            now
+        ));
+        assert!(!should_defer_mark_read(
+            true,
+            true,
+            Some(10),
+            10,
+            Some(10),
+            Some(10),
+            None,
+            expired,
+            now
+        ));
+        assert!(!should_defer_mark_read(
+            true,
+            true,
+            Some(10),
+            10,
+            Some(10),
+            Some(5),
+            Some(10),
+            expired,
+            now
+        ));
+
+        // Already recorded watermark retries once cooldown expires and entry is still unacked and not in flight.
+        assert!(should_defer_mark_read(
+            true,
+            true,
+            Some(10),
+            10,
+            Some(10),
+            Some(5),
+            None,
+            expired,
+            now
+        ));
     }
 }
