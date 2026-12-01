@@ -132,32 +132,6 @@ impl Browsing {
 }
 
 impl Pane {
-    /// Show the browsers, or the agents again.
-    pub(super) fn toggle_browsers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.shown = match self.shown {
-            Shown::Browsers => Shown::Agents,
-            Shown::Agents | Shown::Requests => Shown::Browsers,
-        };
-        self.menu = None;
-        self.noting = None;
-        self.adding = None;
-        self.browsing.deleting = None;
-        self.leave_field(window, cx);
-        self.read(cx);
-    }
-
-    /// The switch beside the requests that shows the browsers.
-    pub(super) fn browsers_switch(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let t = tokens();
-        ui::chip(
-            "access-browsers-switch",
-            "Browsers",
-            self.shown == Shown::Browsers,
-        )
-        .gap(px(t.space.s6))
-        .on_click(cx.listener(|pane, _, window, cx| pane.toggle_browsers(window, cx)))
-    }
-
     /// Keep the chosen browser while it is listed; otherwise choose the
     /// first.
     pub(super) fn keep_browser(&mut self) {
@@ -216,6 +190,8 @@ impl Pane {
         self.browsing.deleting = None;
         self.shown = Shown::Browsers;
         self.menu = None;
+        self.adding = None;
+        self.noting = None;
         self.notice = None;
         let field = if name.is_empty() {
             self.name_field.read(cx).focus.clone()
@@ -517,14 +493,20 @@ impl Pane {
 
     fn browsers_header(&self, cx: &mut Context<Self>) -> Div {
         let new = self.browsing.new.is_some();
-        self.header("globe", "Browsers", |profile| {
-            if new {
-                "new browser".to_owned()
-            } else {
-                format!("browsers you signed in to for {profile}, and which agents may use each")
-            }
-        })
-        .when(!new, |el| el.child(self.browsers_switch(cx)))
+        self.header(
+            "globe",
+            "Browsers",
+            |profile| {
+                if new {
+                    "new browser".to_owned()
+                } else {
+                    format!(
+                        "browsers you signed in to for {profile}, and which agents may use each"
+                    )
+                }
+            },
+            cx,
+        )
     }
 
     fn browser_list(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {

@@ -499,6 +499,25 @@ says why, with **Retry** and **Preview with sample data**, which shows example
 records that change nothing. Delivering messages between profiles needs a later
 Agent Backbone release.
 
+## Access and named browsers
+
+**Access** shows what each agent in a profile may reach, who it answers to,
+and what it has asked for. Open it from Jump (type `access` or `browsers`) or
+in an empty pane under **Skills, usage, team…**. Jump shows the workspace's
+Access pane if it has one, else takes an empty pane in the current tab, else
+opens a new tab, as Access needs the room. Tabs in its header switch
+between **Agents**, **Requests** (with how many wait) and **Browsers**.
+
+Under **MAIN AGENTS**, agents that are asking for something come first, then
+those running, so neither is folded away under **Show N more agents**. Choose an agent to see and change its role, place,
+confinement, GitHub repositories, browsers, folders and secrets. Its
+**BROWSERS** section lists the browser requests it is waiting on, with
+**Review**, or **Make it** when the browser asked for doesn't exist yet on this
+computer, and a switch for each named browser. A named browser is a Chrome profile of its
+own that you sign in to once; an agent given it opens those sites signed in,
+in tabs of its own, and never sees a password. Make one under **Browsers**
+with **New browser**.
+
 ## Pro
 
 Without signing up, one profile on one machine has every feature but

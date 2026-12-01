@@ -133,7 +133,7 @@ const VIEWS: [ViewChoice; 9] = [
     ViewChoice {
         glyph: "⚷",
         label: "Access",
-        description: "What each agent may reach, and requests for more",
+        description: "What each agent may reach, requests and browsers",
         scope: "this profile",
         kind: ViewKind::Access,
     },

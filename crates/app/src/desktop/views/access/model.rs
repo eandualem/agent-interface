@@ -24,6 +24,8 @@ pub(super) struct Model {
     pub decided: Option<Vec<Request>>,
     /// The named browsers, as last read or changed.
     pub browsers: Browsers,
+    /// Whether they have been read once, so an empty list means none.
+    pub browsers_read: bool,
     /// Each browser's newest session, by its ID, read while an agent's
     /// detail shows the browsers; a browser never used has none.
     pub newest: std::collections::HashMap<String, Session>,
@@ -227,6 +229,48 @@ pub(super) fn asks(pending: &[Request], name: &str) -> usize {
         .iter()
         .filter(|request| request.agent == name)
         .count()
+}
+
+/// `agents` in the order the list shows them: those with a waiting request
+/// first, then those `running`, then the rest, each part in the served
+/// order; with how many come before the rest, which the list never hides.
+pub(super) fn by_attention<'a>(
+    agents: &[&'a Agent],
+    pending: &[Request],
+    running: impl Fn(&str) -> bool,
+) -> (Vec<&'a Agent>, usize) {
+    let asking = |name: &str| {
+        pending
+            .iter()
+            .any(|r| r.agent == name && r.state == RequestState::Pending)
+    };
+    // Each rank is worked out once, so the sort sees one order.
+    let mut ranked: Vec<(u8, &'a Agent)> = agents
+        .iter()
+        .map(|agent| {
+            let rank = match (asking(&agent.name), running(&agent.name)) {
+                (true, _) => 0,
+                (false, true) => 1,
+                (false, false) => 2,
+            };
+            (rank, *agent)
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    let first = ranked.iter().filter(|(rank, _)| *rank < 2).count();
+    (ranked.into_iter().map(|(_, agent)| agent).collect(), first)
+}
+
+/// The waiting requests `name` made for a browser, in the served order.
+pub(super) fn browser_asks<'a>(pending: &'a [Request], name: &str) -> Vec<&'a Request> {
+    pending
+        .iter()
+        .filter(|request| {
+            request.agent == name
+                && request.state == RequestState::Pending
+                && matches!(request.grant, Grant::Browser { .. })
+        })
+        .collect()
 }
 
 /// Waiting requests split into those on the owner and those on an agent,
@@ -744,6 +788,28 @@ mod tests {
             ]
         );
         assert_eq!(groups.swarm_agents(), 3);
+    }
+
+    #[test]
+    fn agents_asking_come_first_then_those_running_then_the_rest() {
+        let overview = overview();
+        let groups = groups(&overview, Filter::All);
+        let pending = requests("pending");
+        // tester asks; docs-site runs; builder does neither.
+        let (ordered, first) = by_attention(&groups.main, &pending, |name| name == "docs-site");
+        assert_eq!(names(&ordered), ["tester", "docs-site", "builder"]);
+        assert_eq!(first, 2);
+        let (ordered, first) = by_attention(&groups.main, &[], |_| false);
+        assert_eq!(names(&ordered), ["builder", "docs-site", "tester"]);
+        assert_eq!(first, 0);
+        // A request decided since it was read no longer counts.
+        let mut decided = pending.clone();
+        decided[0].state = RequestState::Approved;
+        let (ordered, first) = by_attention(&groups.main, &decided, |_| false);
+        assert_eq!(names(&ordered), ["builder", "docs-site", "tester"]);
+        assert_eq!(first, 0);
+        assert_eq!(browser_asks(&pending, "tester").len(), 1);
+        assert!(browser_asks(&pending, "lead").is_empty());
     }
 
     #[test]

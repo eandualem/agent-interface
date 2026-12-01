@@ -49,6 +49,7 @@ pub(super) enum Target {
     Command(Create, Option<super::creation_origin::Target>),
     NewWorkspace,
     Connections(super::creation_origin::Target),
+    Access(super::creation_origin::Target),
     Settings,
 }
 
@@ -252,6 +253,24 @@ impl Browser {
                 hits.push(hit);
             }
         }
+        // Access holds the named browsers too, so either word finds it.
+        if (matches("Access") || matches("Browsers"))
+            && self.connections_workspace().is_some()
+            && let Some(target) = self.creation_target()
+        {
+            let hit = Hit {
+                group: "COMMANDS",
+                label: "Access".into(),
+                meta: "agents, requests and browsers".into(),
+                agent: None,
+                target: Target::Access(target),
+            };
+            if query == "access" || query == "browsers" {
+                hits.insert(0, hit);
+            } else {
+                hits.push(hit);
+            }
+        }
         for (label, target) in [
             (
                 "New tab",
@@ -316,6 +335,9 @@ impl Browser {
             }
             Target::Connections(target) => {
                 self.open_connections(Some(&target), None, false, window, cx);
+            }
+            Target::Access(target) => {
+                self.open_access(&target, window, cx);
             }
             Target::NewWorkspace => self.begin_workspace(window, cx),
             Target::Settings => cx.defer(super::settings_window::show),

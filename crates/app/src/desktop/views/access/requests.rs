@@ -92,9 +92,12 @@ impl Pane {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.header("shield", "Access", |profile| {
-                format!("what agents in {profile} have asked for")
-            }))
+            .child(self.header(
+                "shield",
+                "Access",
+                |profile| format!("what agents in {profile} have asked for"),
+                cx,
+            ))
             .child(self.requests_toolbar(model, &now, cx))
             .children(self.notice_band(cx))
             .child(column)
@@ -184,8 +187,6 @@ impl Pane {
             .child(self.with_menu(Menu::AgentFilter, filter, choices, cx))
             .child(div().flex_1())
             .children(model::oldest_wait(&model.pending, now))
-            .child(self.waiting_button(count, cx))
-            .child(self.browsers_switch(cx))
     }
 
     fn waiting_card(

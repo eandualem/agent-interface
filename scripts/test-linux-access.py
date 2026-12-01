@@ -405,7 +405,7 @@ with tempfile.TemporaryDirectory(prefix="access-smoke-", dir="/tmp") as director
                 command("xdotool", "click", "--repeat", str(times), "--delay", "50", button)
                 time.sleep(0.3)
 
-            # Its secrets and Docker are below the browser sign-ins, past the
+            # Its secrets and Docker are below its browsers, past the
             # bottom of the detail at this window's height.
             def secret_shown():
                 wheel("5", 3)
@@ -477,9 +477,10 @@ with tempfile.TemporaryDirectory(prefix="access-smoke-", dir="/tmp") as director
             wait_for(granted_shown, "the granted repository shown")
             capture("granted")
 
-            # The waiting requests, and Escape back to the agents.
-            click_word(wait_for(lambda: next(iter(containing("request")), None),
-                                "the requests waiting button"))
+            # The waiting requests, from the header's Requests tab, and
+            # Escape back to the agents.
+            click_word(wait_for(lambda: next(iter(containing("Requests")), None),
+                                "the Requests tab"))
             wait_for(lambda: containing("WAIT"), "the requests view")
             wait_for(lambda: containing("Appro"), "a request's Approve")
             # The first card's reason, "Check the sign-up page as a visitor

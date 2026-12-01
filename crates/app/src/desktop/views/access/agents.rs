@@ -1,14 +1,12 @@
 //! Board A: the agents grouped by role, and the chosen agent's place and
 //! access, one section per kind, each with its changes.
-use super::{Adding, Change, Menu, Pane, model};
+use super::{Adding, Change, Menu, Pane, Shown, model};
 use crate::desktop::{
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
     views::connections::hinted,
 };
-use agent_interface_roster::profiles::access::{
-    Access, Agent, Grant, Mode, Reach, RequestState, Role, Source,
-};
+use agent_interface_roster::profiles::access::{Access, Agent, Grant, Mode, Reach, Role, Source};
 use gpui::{AnyElement, Context, Div, SharedString, Stateful, div, prelude::*, px};
 
 /// How many main agents the list shows before "N more".
@@ -33,9 +31,12 @@ impl Pane {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(self.header("shield", "Access", |profile| {
-                format!("what each agent in {profile} may reach, and who is above whom")
-            }))
+            .child(self.header(
+                "shield",
+                "Access",
+                |profile| format!("what each agent in {profile} may reach, and who is above whom"),
+                cx,
+            ))
             .child(self.toolbar(model, cx))
             .child(
                 div()
@@ -48,15 +49,19 @@ impl Pane {
     }
 
     /// A header of the pane's views: its icon and title, what it shows of
-    /// this profile, by the profile's name, and when it was read.
+    /// this profile, by the profile's name, when it was read, and the tabs
+    /// between the agents, the requests and the browsers.
     pub(super) fn header(
         &self,
         icon: &str,
         title: &'static str,
         subtitle: impl FnOnce(&str) -> String,
+        cx: &mut Context<Self>,
     ) -> Div {
         let c = colors();
         let profile = self.profile_name.as_deref().unwrap_or("this profile");
+        // The new browser sheet keeps the pane until it is saved or cancelled.
+        let sheet = self.shown == Shown::Browsers && self.browsing.new.is_some();
         ui::view_header(icon, title)
             .child(
                 div()
@@ -67,30 +72,53 @@ impl Pane {
                     .text_color(c.muted)
                     .child(subtitle(profile)),
             )
-            .children(self.live_note())
+            // In a narrow pane the read time gives way before the tabs.
+            .children(self.live_note().map(|note| {
+                note.flex_shrink(1.0)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+            }))
+            .when(!sheet, |el| el.child(self.tabs(cx)))
     }
 
-    /// The button that shows the waiting requests, and from them the agents
-    /// again.
-    pub(super) fn waiting_button(&self, waiting: usize, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (t, c) = (tokens(), colors());
-        ui::text(
-            div()
-                .id("access-requests-waiting")
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(t.space.s6))
-                .cursor_pointer()
-                .text_color(c.accent_text),
-            &t.text.meta,
-        )
-        .child(ui::icon("clock", t.size.icon - 1.0, c.accent_text))
-        .child(format!(
-            "{waiting} request{} waiting",
-            if waiting == 1 { "" } else { "s" }
-        ))
-        .on_click(cx.listener(|pane, _, window, cx| pane.toggle_requests(window, cx)))
+    /// The tabs between the agents, the requests, with how many wait, and
+    /// the browsers, with how many there are.
+    fn tabs(&self, cx: &mut Context<Self>) -> Div {
+        let c = colors();
+        let (waiting, browsers) = self.model.as_ref().map_or((0, 0), |model| {
+            let (on_you, on_agent) = model::waiting(&model.pending);
+            (on_you.len() + on_agent.len(), model.browsers.items.len())
+        });
+        let tab = |shown: Shown, label: &'static str, count: usize| {
+            let text = match count {
+                0 => label.to_owned(),
+                n => format!("{label} · {n}"),
+            };
+            ui::segment(
+                SharedString::from(format!("access-view-{label}")),
+                text,
+                self.shown == shown,
+            )
+            // Waiting requests draw the eye from every view.
+            .when(shown == Shown::Requests && waiting > 0, |el| {
+                el.text_color(c.accent_text)
+            })
+            .on_click(cx.listener(move |pane, _, window, cx| {
+                // The tab lists every agent's requests, whichever one an
+                // agent card's Review chose.
+                if shown == Shown::Requests {
+                    pane.agent_filter = None;
+                    pane.card = None;
+                    pane.tab = super::requests::Tab::Waiting;
+                }
+                pane.show(shown, window, cx)
+            }))
+        };
+        ui::segments()
+            .child(tab(Shown::Agents, "Agents", 0))
+            .child(tab(Shown::Requests, "Requests", waiting))
+            .child(tab(Shown::Browsers, "Browsers", browsers))
     }
 
     fn toolbar(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
@@ -113,11 +141,6 @@ impl Pane {
                 cx.notify();
             }))
         });
-        let waiting = model
-            .pending
-            .iter()
-            .filter(|r| r.state == RequestState::Pending)
-            .count();
         ui::view_toolbar()
             .child(
                 ui::field_frame(false)
@@ -127,11 +150,6 @@ impl Pane {
                     .child(hinted(&self.query, "Filter agents", cx)),
             )
             .children(chips)
-            .child(div().flex_1())
-            .when(waiting > 0, |bar| {
-                bar.child(self.waiting_button(waiting, cx))
-            })
-            .child(self.browsers_switch(cx))
     }
 
     fn list(&self, model: &model::Model, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -201,26 +219,38 @@ impl Pane {
         if !groups.main.is_empty() {
             list = list.child(heading("MAIN AGENTS", groups.main.len().to_string(), first));
             first = false;
-            let shown = if self.all_main {
-                groups.main.len()
+            let (main, asking_or_running) =
+                model::by_attention(&groups.main, &model.pending, |name| {
+                    self.agents.get(name).online
+                });
+            // Only agents that neither ask nor run are folded away, and never
+            // while filtering or the chosen one.
+            let chosen = self
+                .selected
+                .as_deref()
+                .and_then(|name| main.iter().position(|a| a.name == name))
+                .map_or(0, |at| at + 1);
+            let shown = if self.all_main || !query.trim().is_empty() {
+                main.len()
             } else {
-                MAIN_SHOWN
+                MAIN_SHOWN.max(asking_or_running).max(chosen)
             };
             list = list.children(
-                groups
-                    .main
-                    .iter()
+                main.iter()
                     .take(shown)
                     .map(|a| self.agent_row(a, model, cx)),
             );
-            let more = groups.main.len().saturating_sub(shown);
+            let more = main.len().saturating_sub(shown);
             if more > 0 {
                 list = list.child(
                     ui::row("access-more-main", false)
                         .h(px(t.size.row))
                         .pl(px(t.space.s10 + t.size.access_mark + t.space.s8))
-                        .text_color(c.muted)
-                        .child(ui::text(div().flex_1(), &t.text.meta).child(format!("{more} more")))
+                        .text_color(c.text_2)
+                        .child(ui::text(div().flex_1(), &t.text.meta).child(format!(
+                            "Show {more} more agent{}",
+                            if more == 1 { "" } else { "s" }
+                        )))
                         .child(ui::icon("chevron-right", t.size.icon - 1.0, c.muted))
                         .on_click(cx.listener(|pane, _, _, cx| {
                             pane.all_main = true;
@@ -433,7 +463,7 @@ impl Pane {
                     .child(self.role_and_place(agent, model, cx))
                     .child(self.confinement(agent, cx))
                     .child(self.github(agent, cx))
-                    .children(self.browser_sign_ins(agent, model, cx))
+                    .child(self.browsers_section(agent, model, cx))
                     .child(self.folders(agent, cx))
                     .child(self.secrets_and_docker(agent, cx)),
             )
@@ -877,21 +907,115 @@ impl Pane {
         )
     }
 
-    /// One row per named browser, its switch giving it to the agent or
-    /// taking it away; none while there are no browsers.
-    fn browser_sign_ins(
-        &self,
-        agent: &Agent,
-        model: &model::Model,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    /// The agent's waiting requests for a browser, each with the way to
+    /// answer it, then one row per named browser, its switch giving it to
+    /// the agent or taking it away; with neither, the way to make one.
+    fn browsers_section(&self, agent: &Agent, model: &model::Model, cx: &mut Context<Self>) -> Div {
         let (t, c) = (tokens(), colors());
         let items = &model.browsers.items;
-        if items.is_empty() {
-            return None;
-        }
+        let asks = model::browser_asks(&model.pending, &agent.name);
         let now = chrono::Local::now().fixed_offset();
         let mut card = ui::group_card();
+        for (at, request) in asks.iter().enumerate() {
+            let Grant::Browser {
+                browser, machine, ..
+            } = &request.grant
+            else {
+                continue;
+            };
+            let named = browser
+                .as_ref()
+                .and_then(|id| items.iter().find(|b| &b.id == id));
+            let label = named
+                .map(|b| b.name.clone())
+                .or_else(|| browser.clone())
+                .unwrap_or_else(|| "a browser".into());
+            // A browser asked for on this machine that is not there yet is
+            // made from here, as the requests view makes it.
+            let missing = browser.clone().filter(|_| {
+                model.browsers_read && named.is_none() && self.on_this_machine(machine.as_ref())
+            });
+            let key = SharedString::from(format!("access-browser-ask-{}", request.id));
+            let name = agent.name.clone();
+            let action = match missing {
+                Some(id) => ui::button(key, "Make it", Button::Secondary)
+                    .h(px(t.size.icon_button))
+                    .on_click(cx.listener(move |pane, _, window, cx| {
+                        pane.start_new(Some((id.clone(), vec![name.clone()])), window, cx);
+                    })),
+                None => ui::button(key, "Review", Button::Secondary)
+                    .h(px(t.size.icon_button))
+                    .on_click(cx.listener(move |pane, _, window, cx| {
+                        pane.agent_filter = Some(name.clone());
+                        pane.tab = super::requests::Tab::Waiting;
+                        // The keys act on a card of this agent's, once chosen.
+                        pane.card = None;
+                        pane.show(Shown::Requests, window, cx);
+                    })),
+            };
+            card = card.child(
+                line(at == 0)
+                    .pr(px(t.space.s12))
+                    .child(ui::icon("clock", t.size.icon, c.accent_text))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_color(c.text)
+                            .child(format!("asks to use {label}")),
+                    )
+                    .child(
+                        ui::text(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .text_color(c.muted),
+                            &t.text.meta,
+                        )
+                        .child(request.reason.trim().to_owned()),
+                    )
+                    .child(action.flex_shrink_0()),
+            );
+        }
+        if items.is_empty() {
+            // Until the browsers are read, none listed does not mean none.
+            if !model.browsers_read {
+                if asks.is_empty() {
+                    card = card.child(
+                        line(true)
+                            .text_color(c.muted)
+                            .child("The browsers have not been read yet."),
+                    );
+                }
+                let note = (!asks.is_empty()).then(|| match asks.len() {
+                    1 => "1 request waits".to_owned(),
+                    n => format!("{n} requests wait"),
+                });
+                return section("BROWSERS", note, card);
+            }
+            card = card.child(
+                line(asks.is_empty())
+                    .pr(px(t.space.s12))
+                    .child(ui::icon("globe", t.size.icon, c.muted))
+                    .child(div().flex_1().text_color(c.muted).child("No browsers yet."))
+                    .child(
+                        ui::button("access-browser-first", "New browser", Button::Secondary)
+                            .h(px(t.size.icon_button))
+                            .on_click(cx.listener(|pane, _, window, cx| {
+                                pane.start_new(None, window, cx);
+                            })),
+                    ),
+            );
+            let note = match asks.len() {
+                0 => "none yet".to_owned(),
+                1 => "1 request waits".to_owned(),
+                n => format!("{n} requests wait"),
+            };
+            return section("BROWSERS", Some(note), card);
+        }
         let mut given = 0;
         for (at, browser) in items.iter().enumerate() {
             let granted = agent
@@ -916,7 +1040,7 @@ impl Pane {
             };
             let switch_key = key.clone();
             card = card.child(
-                line(at == 0)
+                line(at == 0 && asks.is_empty())
                     .pr(px(t.space.s12))
                     .child(super::browsers::letter_mark(
                         &browser.name,
@@ -956,12 +1080,12 @@ impl Pane {
         } else {
             format!("{given} of {} sites you signed in to", items.len())
         };
-        Some(section("BROWSER SIGN-INS", Some(note), card).child(
+        section("BROWSERS", Some(note), card).child(
             ui::text(div().px(px(t.space.s2)).text_color(c.muted), &t.text.meta).child(
                 "It opens these sites already signed in, in tabs of its own. It never sees \
                      a password, or another agent's tabs.",
             ),
-        ))
+        )
     }
 
     fn folders(&self, agent: &Agent, cx: &mut Context<Self>) -> Div {

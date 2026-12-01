@@ -117,6 +117,8 @@ struct Notice {
 pub(super) struct Pane {
     connection: Connection,
     visible: Rc<Cell<bool>>,
+    /// The profile's agents as last observed, for which of them run.
+    agents: crate::desktop::agent_status::LiveAgents,
     /// The records last read; none before the first read.
     model: Option<model::Model>,
     /// When they were read, as HH:MM.
@@ -199,6 +201,7 @@ impl Pane {
     pub(super) fn new(
         connection: Connection,
         visible: Rc<Cell<bool>>,
+        agents: crate::desktop::agent_status::LiveAgents,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -293,6 +296,7 @@ impl Pane {
         Self {
             connection,
             visible,
+            agents,
             model: None,
             read_at: None,
             drawn_ages: None,
@@ -401,6 +405,7 @@ impl Pane {
                         changed |= replace(&mut model.pending, pending.items);
                         if let Some(browsers) = browsers {
                             changed |= replace(&mut model.browsers, browsers);
+                            changed |= replace(&mut model.browsers_read, true);
                         }
                         changed |= pane.browsing.read(detail);
                         pane.keep_new();
@@ -528,12 +533,16 @@ impl Pane {
             return;
         }
         let groups = model::groups(&model.overview, model::Filter::All);
+        // Main agents in the list's own order, those asking first.
+        let (main, _) = model::by_attention(&groups.main, &model.pending, |name| {
+            self.agents.get(name).online
+        });
         self.newest_due = true;
         self.selected = groups
             .orchestrators
             .iter()
             .chain(&groups.coordinators)
-            .chain(&groups.main)
+            .chain(&main)
             .chain(groups.swarms.iter().flat_map(|swarm| &swarm.members))
             .next()
             .map(|agent| agent.name.clone());
@@ -735,17 +744,16 @@ impl Pane {
         cx.notify();
     }
 
-    /// Show the requests, or the agents again.
-    fn toggle_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.shown = match self.shown {
-            Shown::Agents | Shown::Browsers => Shown::Requests,
-            Shown::Requests => Shown::Agents,
-        };
+    /// Show one of the pane's views, closing what was open in it or the
+    /// last; the view already shown is drawn again with what changed.
+    fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
+        self.shown = shown;
         self.browsing.deleting = None;
         self.menu = None;
         self.noting = None;
         self.adding = None;
         self.leave_field(window, cx);
+        self.read(cx);
     }
 
     /// Keys while the pane is selected: Escape closes what is open or returns

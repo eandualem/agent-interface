@@ -7,11 +7,14 @@ use super::{
 use agent_interface_core::{Layout, View, ViewKind, Workspace};
 use gpui::{Context, Window};
 
-fn existing_pane(space: &Workspace) -> Option<(&str, &str)> {
-    space
-        .connections_panes()
-        .next()
-        .map(|(tab, leaf)| (tab.id.as_str(), leaf.id.as_str()))
+fn existing_pane(space: &Workspace, kind: ViewKind) -> Option<(&str, &str)> {
+    space.tabs.iter().find_map(|tab| {
+        tab.tree
+            .leaves()
+            .into_iter()
+            .find(|leaf| leaf.view.as_ref().is_some_and(|view| view.kind == kind))
+            .map(|leaf| (tab.id.as_str(), leaf.id.as_str()))
+    })
 }
 
 fn visible_empty(model: &Layout) -> Option<&str> {
@@ -27,10 +30,10 @@ fn visible_empty(model: &Layout) -> Option<&str> {
         .map(|leaf| leaf.id.as_str())
 }
 
-/// Where a sidebar, Jump or chooser action opens Connections.
+/// Where a sidebar, Jump or chooser action opens Connections or Access.
 #[derive(Debug, PartialEq, Eq)]
 enum Place {
-    /// The workspace's Connections pane, by tab and pane.
+    /// The workspace's pane of the view, by tab and pane.
     Existing(String, String),
     /// An empty pane: the chooser's, else a visible one in the current tab.
     Here(String),
@@ -40,12 +43,14 @@ enum Place {
     NewTab,
 }
 
-/// Choose where Connections opens: the workspace's Connections pane, else
+/// Choose where the view `kind` opens: the workspace's pane of it, else
 /// the chooser's pane, else (unless `new_tab`) a visible empty pane, else
-/// beside the focused pane. A running terminal is never replaced.
-fn place(model: &Layout, chooser: Option<&str>, new_tab: bool) -> Option<Place> {
+/// beside the focused pane; Access, a wide board too narrow beside a pane
+/// for its list and an agent's card, gets a new tab instead. A running
+/// terminal is never replaced.
+fn place(model: &Layout, kind: ViewKind, chooser: Option<&str>, new_tab: bool) -> Option<Place> {
     let space = model.workspace()?;
-    if let Some((tab, leaf)) = existing_pane(space) {
+    if let Some((tab, leaf)) = existing_pane(space, kind) {
         return Some(Place::Existing(tab.to_owned(), leaf.to_owned()));
     }
     if let Some(pane) = chooser {
@@ -56,17 +61,24 @@ fn place(model: &Layout, chooser: Option<&str>, new_tab: bool) -> Option<Place> 
     }
     Some(match visible_empty(model) {
         Some(leaf) => Place::Here(leaf.to_owned()),
+        None if kind == ViewKind::Access => Place::NewTab,
         None => Place::Beside,
     })
 }
 
 fn add_connections_tab(model: &mut Layout) -> bool {
-    if !model.add_tab(Some("Connections".into()), "/".into(), true) {
+    add_view_tab(model, ViewKind::Connections)
+}
+
+/// Add a tab, named for the view `kind`, that shows it.
+fn add_view_tab(model: &mut Layout, kind: ViewKind) -> bool {
+    let name = super::views::about(kind).label;
+    if !model.add_tab(Some(name.into()), "/".into(), true) {
         return false;
     }
     let tab = model.tab().expect("added tab").id.clone();
     let pane = model.pane().expect("new tab has a pane").id.clone();
-    model.show_view(&tab, &pane, View::of(ViewKind::Connections))
+    model.show_view(&tab, &pane, View::of(kind))
 }
 
 /// How many connection rows the panel shows before "N more".
@@ -177,7 +189,7 @@ impl Browser {
                     .find(|s| s.profile_id.as_deref() == Some(profile))
             });
         if let Some(space) = existing
-            && let Some((tab, pane)) = existing_pane(space)
+            && let Some((tab, pane)) = existing_pane(space, ViewKind::Connections)
         {
             let (id, t, p) = (space.id.clone(), tab.to_owned(), pane.to_owned());
             let model = self.layout.as_mut().unwrap().model_mut();
@@ -234,6 +246,29 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.open_profile_view(ViewKind::Connections, target, chooser, new_tab, window, cx)
+    }
+
+    /// Open Access where [`place`] says, as Jump does.
+    pub(super) fn open_access(
+        &mut self,
+        target: &creation_origin::Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.open_profile_view(ViewKind::Access, Some(target), None, false, window, cx)
+    }
+
+    /// Open the profile's view `kind` where [`place`] says.
+    fn open_profile_view(
+        &mut self,
+        kind: ViewKind,
+        target: Option<&creation_origin::Target>,
+        chooser: Option<&str>,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if let Some(update) = self
             .library
             .as_ref()
@@ -261,7 +296,12 @@ impl Browser {
         {
             return false;
         }
-        let Some(place) = place(self.layout.as_ref().unwrap().model(), chooser, new_tab) else {
+        let Some(place) = place(
+            self.layout.as_ref().unwrap().model(),
+            kind,
+            chooser,
+            new_tab,
+        ) else {
             return false;
         };
         self.editing = None;
@@ -271,7 +311,7 @@ impl Browser {
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
         }
-        let add: fn(&mut Layout) -> bool = match place {
+        match place {
             Place::Existing(tab, leaf) => {
                 let model = self.layout.as_mut().unwrap().model_mut();
                 model.choose_tab(&tab);
@@ -281,7 +321,7 @@ impl Browser {
                 return true;
             }
             Place::Here(pane) => {
-                return self.open_view(&pane, View::of(ViewKind::Connections), window, cx);
+                return self.open_view(&pane, View::of(kind), window, cx);
             }
             Place::Beside => {
                 // Split the focused pane as any view opened beside it is.
@@ -291,21 +331,15 @@ impl Browser {
                     .and_then(|layout| layout.model().pane())
                     .map(|pane| pane.id.clone())
                 {
-                    self.open_beside(
-                        &pane,
-                        super::Beside::View(View::of(ViewKind::Connections)),
-                        window,
-                        cx,
-                    );
+                    self.open_beside(&pane, super::Beside::View(View::of(kind)), window, cx);
                     return true;
                 }
-                add_connections_tab
             }
-            Place::NewTab => add_connections_tab,
-        };
+            Place::NewTab => {}
+        }
         let layout = self.layout.as_ref().unwrap();
         let (base, mut proposed) = layout.save_snapshot();
-        if !add(&mut proposed) {
+        if !add_view_tab(&mut proposed, kind) {
             return false;
         }
         self.creation_from = Some(Selection::capture(layout.model()));
@@ -337,11 +371,22 @@ mod tests {
         let terminal = model.pane().unwrap().id.clone();
         let tab = model.tab().unwrap().id.clone();
         // Only a terminal: beside it, or a new tab with Option.
-        assert_eq!(place(&model, None, false), Some(Place::Beside));
-        assert_eq!(place(&model, None, true), Some(Place::NewTab));
+        assert_eq!(
+            place(&model, ViewKind::Connections, None, false),
+            Some(Place::Beside)
+        );
+        // Access takes a tab of its own rather than a narrow split.
+        assert_eq!(
+            place(&model, ViewKind::Access, None, false),
+            Some(Place::NewTab)
+        );
+        assert_eq!(
+            place(&model, ViewKind::Connections, None, true),
+            Some(Place::NewTab)
+        );
         // The chooser names its own pane.
         assert_eq!(
-            place(&model, Some("chooser"), true),
+            place(&model, ViewKind::Connections, Some("chooser"), true),
             Some(Place::Here("chooser".into()))
         );
 
@@ -354,7 +399,7 @@ mod tests {
         assert!(beside.choose_pane(&terminal));
         for new_tab in [false, true] {
             assert_eq!(
-                place(&beside, None, new_tab),
+                place(&beside, ViewKind::Connections, None, new_tab),
                 Some(Place::Existing(tab.clone(), opened.clone()))
             );
         }
@@ -363,8 +408,14 @@ mod tests {
         assert!(model.split(agent_interface_core::Direction::Below, "/".into(), true));
         let empty = model.pane().unwrap().id.clone();
         assert!(model.choose_pane(&terminal));
-        assert_eq!(place(&model, None, false), Some(Place::Here(empty)));
-        assert_eq!(place(&model, None, true), Some(Place::NewTab));
+        assert_eq!(
+            place(&model, ViewKind::Connections, None, false),
+            Some(Place::Here(empty))
+        );
+        assert_eq!(
+            place(&model, ViewKind::Connections, None, true),
+            Some(Place::NewTab)
+        );
     }
 
     #[test]
@@ -451,10 +502,35 @@ mod tests {
         assert!(!model.pane().unwrap().runs_terminal());
         model.add_tab(Some("Connections".into()), "/".into(), true);
         assert_eq!(
-            existing_pane(model.workspace().unwrap()),
+            existing_pane(model.workspace().unwrap(), ViewKind::Connections),
             Some((tab.as_str(), pane.as_str()))
         );
+        // Each view finds only its own pane.
+        assert_eq!(
+            existing_pane(model.workspace().unwrap(), ViewKind::Access),
+            None
+        );
+        assert!(add_view_tab(&mut model, ViewKind::Access));
+        let access = (
+            model.tab().unwrap().id.clone(),
+            model.pane().unwrap().id.clone(),
+        );
+        assert_eq!(
+            existing_pane(model.workspace().unwrap(), ViewKind::Connections),
+            Some((tab.as_str(), pane.as_str()))
+        );
+        assert_eq!(
+            place(&model, ViewKind::Access, None, false),
+            Some(Place::Existing(access.0.clone(), access.1.clone()))
+        );
+        assert_eq!(
+            place(&model, ViewKind::Connections, None, false),
+            Some(Place::Existing(tab.clone(), pane.clone()))
+        );
         model.add_workspace("Other".into());
-        assert_eq!(existing_pane(model.workspace().unwrap()), None);
+        assert_eq!(
+            existing_pane(model.workspace().unwrap(), ViewKind::Connections),
+            None
+        );
     }
 }
