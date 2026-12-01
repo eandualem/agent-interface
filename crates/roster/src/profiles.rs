@@ -641,7 +641,7 @@ impl Connection {
     }
 
     /// As [`Self::response`], waiting at most `wait` for each attempt.
-    fn response_within(
+    pub(crate) fn response_within(
         &self,
         path: &str,
         body: Option<Vec<u8>>,

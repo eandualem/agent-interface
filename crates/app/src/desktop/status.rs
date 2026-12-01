@@ -137,7 +137,7 @@ impl Browser {
                     Route::Bound(connection) => self
                         .active_agents()
                         .and_then(|agents| agents.presence())
-                        .map(|presence| (presence.state, connection.clone())),
+                        .map(|presence| (presence.state, space.id.clone(), connection.clone())),
                     _ => None,
                 };
                 match model.tab() {
@@ -168,7 +168,7 @@ impl Browser {
                     }
                 }
                 // The profile's presence, which only the person sets.
-                if let Some((state, connection)) = presence {
+                if let Some((state, workspace, connection)) = presence {
                     left = left.child(
                         div()
                             .id("presence")
@@ -190,6 +190,7 @@ impl Browser {
                                         cx.notify();
                                     } else {
                                         browser.open_presence_menu(
+                                            workspace.clone(),
                                             connection.clone(),
                                             event.position(),
                                             window,
@@ -311,6 +312,7 @@ impl Browser {
 
     fn open_presence_menu(
         &mut self,
+        workspace: String,
         connection: agent_interface_roster::profiles::Connection,
         at: gpui::Point<gpui::Pixels>,
         window: &mut Window,
@@ -318,7 +320,7 @@ impl Browser {
     ) {
         self.close_menus();
         self.menu_at = Some(at);
-        self.presence_menu = Some(connection);
+        self.presence_menu = Some((workspace, connection));
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
         }
@@ -370,14 +372,40 @@ impl Browser {
         menu
     }
 
-    /// Set the presence of the profile the open picker belongs to. The
-    /// stream brings the new state back to the pill; a refusal is said in
-    /// the bar until the next successful choice or move.
+    /// The workspace shown now, when it is bound to the profile `connection`
+    /// connects to.
+    fn presence_workspace(
+        &self,
+        connection: &agent_interface_roster::profiles::Connection,
+    ) -> Option<String> {
+        let space = self.layout.as_ref()?.model().workspace()?;
+        match self.workspace_profiles.route(space) {
+            Route::Bound(current)
+                if current.identity().profile_id == connection.identity().profile_id =>
+            {
+                Some(space.id.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// Set the presence of the profile the open picker belongs to, unless
+    /// the window has moved to another workspace or profile since it opened,
+    /// or an earlier choice is still on its way. The stream brings the new
+    /// state back to the pill; a refusal is said in the bar while that
+    /// workspace is shown, until the next successful choice or move.
     fn choose_presence(&mut self, state: PresenceState, cx: &mut Context<Self>) {
-        let Some(connection) = self.presence_menu.take() else {
+        let Some((workspace, connection)) = self.presence_menu.take() else {
             return;
         };
         self.close_menus();
+        cx.notify();
+        if self.presence_writing
+            || self.presence_workspace(&connection).as_deref() != Some(workspace.as_str())
+        {
+            return;
+        }
+        self.presence_writing = true;
         let work = cx
             .background_executor()
             .spawn(async move { connection.set_presence(state) });
@@ -385,6 +413,12 @@ impl Browser {
             let result = work.await;
             let _ = this.update(cx, |browser, cx| {
                 const NOT_CHANGED: &str = "Presence not changed";
+                browser.presence_writing = false;
+                let here = browser
+                    .layout
+                    .as_ref()
+                    .and_then(|layout| layout.model().workspace())
+                    .is_some_and(|space| space.id == workspace);
                 match result {
                     Ok(_) => {
                         if browser
@@ -395,6 +429,7 @@ impl Browser {
                             browser.save_notice = None;
                         }
                     }
+                    Err(_) if !here => {}
                     Err(AddError::Refused(reason)) => {
                         browser.save_notice = Some(format!("{NOT_CHANGED}: {reason}"));
                     }
@@ -407,6 +442,5 @@ impl Browser {
             });
         })
         .detach();
-        cx.notify();
     }
 }

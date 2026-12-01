@@ -828,8 +828,11 @@ struct Browser {
     name_click: Option<(String, bool)>,
     tab_menu: Option<TabMenu>,
     agent_menu: Option<AgentMenu>,
-    /// The presence picker, with the connection of the profile it sets.
-    presence_menu: Option<agent_interface_roster::profiles::Connection>,
+    /// The presence picker: the workspace it was opened in and the
+    /// connection of the profile it sets.
+    presence_menu: Option<(String, agent_interface_roster::profiles::Connection)>,
+    /// A presence choice is on its way, so another waits for its answer.
+    presence_writing: bool,
     chooser: Option<Attaching>,
     // A failed proposed edit remains detached until its transaction succeeds.
     pending_save: Option<(Document, Layout)>,
@@ -1242,6 +1245,7 @@ impl Browser {
         self.name_click = None;
         self.tab_menu = None;
         self.agent_menu = None;
+        self.presence_menu = None;
         self.expanded_agents.clear();
         self.collapsed_swarms.clear();
         self.agent_actions_in_flight.clear();

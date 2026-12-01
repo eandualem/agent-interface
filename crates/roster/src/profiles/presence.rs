@@ -3,12 +3,16 @@
 //! at the desk, reachable elsewhere, or not to be disturbed. What Agent
 //! Backbone does in each state is its own behaviour.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 
 use super::{AddError, Connection, Error};
 use crate::{RESPONSE_LIMIT, transport::local};
 
 const PRESENCE: &str = "/api/presence";
+/// How long a read waits for the local service.
+const READ_WAIT: Duration = Duration::from_secs(2);
 
 /// Where the person is, as they chose it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -46,7 +50,8 @@ impl Connection {
     /// The profile's presence; none from a service without presence. Runs
     /// on an I/O worker.
     pub fn presence(&self) -> Result<Option<Presence>, Error> {
-        let response = self.response(PRESENCE, None, RESPONSE_LIMIT)?;
+        // Read with every roster, so a slow answer must not hold the agents.
+        let response = self.response_within(PRESENCE, None, RESPONSE_LIMIT, READ_WAIT)?;
         if response.status == 404 {
             return Ok(None);
         }

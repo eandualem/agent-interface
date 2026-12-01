@@ -380,11 +380,23 @@ impl Snapshot {
     /// Apply a state (with its issue, when the frame says), wait or terminal
     /// queue the push stream reported for one agent, or the owner's
     /// presence, as the next read would show it. False, changing nothing,
-    /// for [`profiles::Change::Read`] or when no agent of that name has that
-    /// registration. A state just reported is no longer stale.
+    /// for [`profiles::Change::Read`], a presence chosen before the one
+    /// held, or when no agent of that name has that registration. A state just reported is no longer stale.
     pub fn apply(&mut self, change: &profiles::Change) -> bool {
         use profiles::Change;
         if let Change::Presence(presence) = change {
+            // A change replayed over a newer read keeps the read: the
+            // service writes `set_at` in one RFC 3339 form, so its text
+            // orders by time.
+            if let (Some(held), Some(pushed)) = (
+                self.presence
+                    .as_ref()
+                    .and_then(|held| held.set_at.as_deref()),
+                presence.set_at.as_deref(),
+            ) && pushed < held
+            {
+                return false;
+            }
             self.presence = Some(presence.clone());
             return true;
         }

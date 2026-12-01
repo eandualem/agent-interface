@@ -1214,6 +1214,14 @@ mod tests {
         };
         assert!(snapshot.apply(&Change::Presence(dnd.clone())));
         assert!(agents.update(snapshot.clone()));
+        assert_eq!(agents.presence(), Some(dnd.clone()));
+        // An older change replayed over that newer read keeps the read.
+        let older = Presence {
+            state: PresenceState::Reachable,
+            set_at: Some("2026-11-28T22:00:00Z".into()),
+        };
+        assert!(!snapshot.apply(&Change::Presence(older)));
+        agents.update(snapshot.clone());
         assert_eq!(agents.presence(), Some(dnd));
         snapshot.unavailable();
         snapshot.observed_at = std::time::Instant::now().checked_sub(TOLERANCE);
