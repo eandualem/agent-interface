@@ -14,16 +14,20 @@
 //!    and puts Backbone in place by renames. On Linux it unpacks `backbone`
 //!    into `~/.local/bin`. On macOS it unpacks `Agent Backbone.app` into
 //!    `~/Applications`, and makes `~/.local/bin/backbone` a symbolic link to
-//!    the program inside. On both, it puts the archive's `LICENSE` and
-//!    `THIRD-PARTY-NOTICES` in `agent-backbone` under `XDG_DATA_HOME` when
-//!    that is an absolute path, else under `~/.local/share`.
+//!    the program: the one inside the bundle in releases up to 0.2.1-rc.1,
+//!    and from 0.2.1 the archive's own `backbone`, which goes in `bin` under
+//!    Backbone's folder, beside a bundle that only launches it. On both, it
+//!    puts the archive's `LICENSE` and `THIRD-PARTY-NOTICES` in
+//!    `agent-backbone` under `XDG_DATA_HOME` when that is an absolute path,
+//!    else under `~/.local/share`.
 //!
 //! The target decides the layout: a target ending in `-apple-darwin` has
-//! the bundle. The installer owns Backbone while a marker it writes beside
-//! `~/.local/bin/backbone` exists and names that layout, also once
-//! `backbone upgrade` has replaced the program or the bundle. Only an owned
-//! program is run, with `--version`, to learn the installed version. Each
-//! refusal has its own exit status, listed in [`status`].
+//! the bundle, and its archive says where the program goes. The installer
+//! owns Backbone while a marker it writes beside `~/.local/bin/backbone`
+//! exists and names that layout, also once `backbone upgrade` has replaced
+//! the program or the bundle. Only an owned program is run, with
+//! `--version`, to learn the installed version. Each refusal has its own
+//! exit status, listed in [`status`].
 
 use std::{
     collections::HashSet,
@@ -85,6 +89,10 @@ const BUNDLE_PROGRAM: &str = "Contents/MacOS/backbone";
 
 /// The prefix of the folder a bundle is unpacked into, in `~/Applications`.
 const STAGING: &str = ".agent-backbone.";
+
+/// Backbone's login service on macOS, under the home folder. A launcher
+/// bundle replacing a bundle that held the program has it rewritten.
+const SERVICE: &str = "Library/LaunchAgents/dev.agent-backbone-rs.plist";
 
 /// The texts every archive holds at its top level, which are installed
 /// into [`Places::share`], never inside the program or the bundle.
@@ -232,9 +240,15 @@ enum Layout {
     /// `Agent Backbone.app/` and the [`TEXTS`]; the bundle goes in
     /// `~/Applications`, and `~/.local/bin/backbone` links to its program.
     Bundle,
+    /// `Agent Backbone.app/`, `backbone` and the [`TEXTS`]: the bundle only
+    /// launches the program, which goes in [`Places::programs`];
+    /// `~/.local/bin/backbone` links to it. Agent Backbone 0.2.1 and later.
+    Launcher,
 }
 
 impl Layout {
+    /// [`Layout::Program`], or [`Layout::Bundle`] for either layout with a
+    /// bundle; the archive tells which.
     fn of(target: &str) -> Layout {
         if target.ends_with("-apple-darwin") {
             Layout::Bundle
@@ -250,6 +264,9 @@ struct Places {
     bin: PathBuf,
     applications: PathBuf,
     share: PathBuf,
+    /// `bin` in Backbone's folder, where the launcher layout's program goes.
+    programs: PathBuf,
+    service: PathBuf,
     earlier_services: [PathBuf; 2],
 }
 
@@ -269,7 +286,12 @@ impl Places {
             absolute("HOME").ok_or_else(|| Failure::failed("HOME is not an absolute path"))?;
         let config = absolute("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
         let data = absolute("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
-        Ok(Places::new(&home, &config, &data))
+        let mut places = Places::new(&home, &config, &data);
+        // Backbone's folder, as Backbone itself finds it.
+        if let Some(folder) = absolute("BACKBONE_DIR") {
+            places.programs = folder.join("bin");
+        }
+        Ok(places)
     }
 
     fn new(home: &Path, config: &Path, data: &Path) -> Places {
@@ -277,6 +299,8 @@ impl Places {
             bin: home.join(".local/bin"),
             applications: home.join("Applications"),
             share: data.join("agent-backbone"),
+            programs: data.join("backbone/bin"),
+            service: home.join(SERVICE),
             // The earlier, Python service's, on macOS and on Linux. The Rust
             // service's are named agent-backbone-rs and are not in the way.
             earlier_services: [
@@ -302,6 +326,18 @@ impl Places {
         self.bundle().join(BUNDLE_PROGRAM)
     }
 
+    fn launcher_program(&self) -> PathBuf {
+        self.programs.join("backbone")
+    }
+
+    /// The program `~/.local/bin/backbone` links to with `layout`.
+    fn linked(&self, layout: Layout) -> PathBuf {
+        match layout {
+            Layout::Launcher => self.launcher_program(),
+            Layout::Program | Layout::Bundle => self.bundle_program(),
+        }
+    }
+
     /// The marker's lines that name `layout`'s places, after its version.
     fn marker_lines(&self, layout: Layout) -> Vec<Vec<u8>> {
         let line =
@@ -311,6 +347,11 @@ impl Places {
             Layout::Bundle => vec![
                 line("link ", self.program()),
                 line("bundle ", self.bundle()),
+            ],
+            Layout::Launcher => vec![
+                line("link ", self.program()),
+                line("bundle ", self.bundle()),
+                line("program ", self.launcher_program()),
             ],
         }
     }
@@ -356,7 +397,9 @@ fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<Stri
             let release = manifest.check(target, &archive).map_err(refused)?;
             match layout {
                 Layout::Program => place(places, &archive, &release.version)?,
-                Layout::Bundle => place_bundle(places, &archive, &release.version)?,
+                Layout::Bundle | Layout::Launcher => {
+                    place_bundle(places, &archive, &release.version)?
+                }
             }
             Ok(format!("{}\n", release.version))
         }
@@ -373,7 +416,8 @@ fn trusted(key: Option<&str>) -> Result<TrustedKey, Failure> {
 ///
 /// With the bundle, an owned link that is missing or leads to a missing
 /// program is no installed version: an interrupted run left it, and a
-/// rerun completes it.
+/// rerun completes it. The link may lead to either layout's program while
+/// a launcher bundle replaces a bundle that held the program.
 fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure> {
     for service in &places.earlier_services {
         if exists(service)?.is_some() {
@@ -387,19 +431,19 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
             let Some(metadata) = found else {
                 return Ok(None);
             };
-            if !metadata.is_file() || marker_names(places, layout)? != Some(true) {
+            if !metadata.is_file() || marked(places)? != Some(Some(Layout::Program)) {
                 return Err(Failure::Earlier);
             }
         }
-        Layout::Bundle => {
-            let owned = marker_names(places, layout)?;
+        Layout::Bundle | Layout::Launcher => {
+            let owned = marked(places)?;
             let bundle = exists(&places.bundle())?;
             if bundle.as_ref().is_some_and(|bundle| !bundle.is_dir()) {
                 return Err(Failure::Earlier);
             }
             match owned {
                 None if found.is_none() && bundle.is_none() => return Ok(None),
-                Some(true) => {}
+                Some(Some(Layout::Bundle | Layout::Launcher)) => {}
                 _ => return Err(Failure::Earlier),
             }
             let Some(metadata) = found else {
@@ -410,10 +454,12 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
                 .then(|| fs::read_link(&program))
                 .transpose()
                 .map_err(|error| unreadable(&program, &error))?;
-            if target != Some(places.bundle_program()) {
+            let Some(target) = target.filter(|target| {
+                *target == places.bundle_program() || *target == places.launcher_program()
+            }) else {
                 return Err(Failure::Earlier);
-            }
-            if exists(&places.bundle_program())?.is_none() {
+            };
+            if exists(&target)?.is_none() {
                 return Ok(None);
             }
         }
@@ -421,22 +467,31 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
     version(&program).map(Some)
 }
 
-/// Whether the marker names `layout`'s places, or `None` when there is no
-/// marker. A marker that is not a regular file names none.
-fn marker_names(places: &Places, layout: Layout) -> Result<Option<bool>, Failure> {
+/// The layout whose places the marker names, `Some(None)` when it names
+/// none of them, or `None` when there is no marker. A marker that is not a
+/// regular file names none.
+fn marked(places: &Places) -> Result<Option<Option<Layout>>, Failure> {
     let path = places.marker();
     let Some(metadata) = exists(&path)? else {
         return Ok(None);
     };
     if !metadata.is_file() {
-        return Ok(Some(false));
+        return Ok(Some(None));
     }
     let marker = fs::read(&path).map_err(|error| unreadable(&path, &error))?;
     let lines: Vec<&[u8]> = marker
         .split(|&byte| byte == b'\n')
-        .filter(|line| line.starts_with(b"link ") || line.starts_with(b"bundle "))
+        .filter(|line| {
+            [&b"link "[..], b"bundle ", b"program "]
+                .iter()
+                .any(|key| line.starts_with(key))
+        })
         .collect();
-    Ok(Some(lines == places.marker_lines(layout)))
+    Ok(Some(
+        [Layout::Program, Layout::Bundle, Layout::Launcher]
+            .into_iter()
+            .find(|&layout| lines == places.marker_lines(layout)),
+    ))
 }
 
 /// The metadata of `path` itself, or `None` when nothing is there.
@@ -460,36 +515,17 @@ fn version(program: &Path) -> Result<Version, Failure> {
             program.display()
         ))
     };
-    let mut attempts = 0;
-    let mut child = loop {
-        match std::process::Command::new(program)
+    let mut child = spawn(
+        std::process::Command::new(program)
             .arg("--version")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            // Another thread's child can hold the program open for writing
-            // until it execs; only the tests run threads.
-            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy && attempts < 50 => {
-                attempts += 1;
-                thread::sleep(Duration::from_millis(10));
-            }
-            spawned => break spawned.map_err(|error| unreadable(&error))?,
-        }
-    };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let status = loop {
-        match child.try_wait().map_err(|error| unreadable(&error))? {
-            Some(status) => break status,
-            None if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
-            None => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(unreadable(&"it did not answer within 10 seconds"));
-            }
-        }
-    };
+            .stderr(Stdio::null()),
+    )
+    .map_err(|error| unreadable(&error))?;
+    let status = finish(&mut child, Duration::from_secs(10))
+        .map_err(|error| unreadable(&error))?
+        .ok_or_else(|| unreadable(&"it did not answer within 10 seconds"))?;
     let mut output = String::new();
     child
         .stdout
@@ -503,6 +539,42 @@ fn version(program: &Path) -> Result<Version, Failure> {
         .filter(|_| status.success())
         .and_then(|version| Version::parse(version).ok())
         .ok_or_else(|| unreadable(&format_args!("it reported {reported:?}")))
+}
+
+/// Starts `command`.
+fn spawn(command: &mut std::process::Command) -> io::Result<std::process::Child> {
+    let mut attempts = 0;
+    loop {
+        match command.spawn() {
+            // Another thread's child can hold the program open for writing
+            // until it execs; only the tests run threads.
+            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy && attempts < 50 => {
+                attempts += 1;
+                thread::sleep(Duration::from_millis(10));
+            }
+            spawned => return spawned,
+        }
+    }
+}
+
+/// Waits for `child` to exit, for `limit` at most, or stops it and returns
+/// `None`.
+fn finish(
+    child: &mut std::process::Child,
+    limit: Duration,
+) -> io::Result<Option<std::process::ExitStatus>> {
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait()? {
+            Some(status) => return Ok(Some(status)),
+            None if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok(None);
+            }
+        }
+    }
 }
 
 fn verified(
@@ -610,7 +682,10 @@ fn unpack(archive: &[u8], out: &mut File) -> Result<Texts, Failure> {
 
 /// Unpacks `Agent Backbone.app` from `archive` into a folder beside its
 /// destination, renames it into place, then links `~/.local/bin/backbone`
-/// to its program by renaming a new link over it.
+/// to its program by renaming a new link over it. With the launcher
+/// layout, the program is renamed into [`Places::programs`] first, and
+/// Backbone's login service, when it has one, is installed again by the
+/// new program, so that it runs through the new bundle.
 ///
 /// The texts, then the marker, are written first, so an interruption
 /// leaves Backbone installed, or something [`installed`] owns and counts
@@ -625,12 +700,24 @@ fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<()
         .prefix(STAGING)
         .tempdir_in(&places.applications)
         .map_err(Failure::failed)?;
-    let texts = unpack_bundle(archive, staging.path())?;
+    let (texts, layout) = unpack_bundle(archive, staging.path())?;
+    let program = match layout {
+        Layout::Launcher => Some(stage_program(places, &staging.path().join("backbone"))?),
+        Layout::Program | Layout::Bundle => None,
+    };
     write_texts(places, &texts)?;
     let (link, bundle) = (places.program(), places.bundle());
     let replaced = exists(&bundle)?.is_some();
     let first = !replaced && exists(&link)?.is_none();
-    write_marker(places, version, Layout::Bundle)?;
+    write_marker(places, version, layout)?;
+    if let Some(program) = program
+        && let Err(error) = program.persist(places.launcher_program())
+    {
+        if first {
+            let _ = fs::remove_file(places.marker());
+        }
+        return Err(Failure::failed(error.error));
+    }
     let aside = staging.path().join("previous");
     if replaced {
         fs::rename(&bundle, &aside).map_err(Failure::failed)?;
@@ -647,16 +734,66 @@ fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<()
     tempfile::Builder::new()
         .prefix(".backbone.")
         .make_in(&places.bin, |path| {
-            std::os::unix::fs::symlink(places.bundle_program(), path)
+            std::os::unix::fs::symlink(places.linked(layout), path)
         })
         .and_then(|new| new.persist(&link).map_err(|error| error.error))
         .map_err(Failure::failed)?;
-    for directory in [&places.applications, &places.bin] {
+    let mut directories = vec![&places.applications, &places.bin];
+    if layout == Layout::Launcher {
+        directories.push(&places.programs);
+    }
+    for directory in directories {
         File::open(directory)
             .and_then(|directory| directory.sync_all())
             .map_err(Failure::failed)?;
     }
+    if layout == Layout::Launcher && exists(&places.service)?.is_some() {
+        reinstall_service(&places.launcher_program())?;
+    }
     Ok(())
+}
+
+/// Copies the launcher layout's program from `unpacked` to a file beside
+/// its destination, with mode 0755.
+fn stage_program(places: &Places, unpacked: &Path) -> Result<tempfile::NamedTempFile, Failure> {
+    fs::create_dir_all(&places.programs).map_err(Failure::failed)?;
+    let mut program = tempfile::Builder::new()
+        .prefix(".backbone.")
+        .tempfile_in(&places.programs)
+        .map_err(Failure::failed)?;
+    File::open(unpacked)
+        .and_then(|mut unpacked| io::copy(&mut unpacked, program.as_file_mut()))
+        .and_then(|_| {
+            program
+                .as_file()
+                .set_permissions(fs::Permissions::from_mode(0o755))
+        })
+        .and_then(|()| program.as_file().sync_all())
+        .map_err(Failure::failed)?;
+    Ok(program)
+}
+
+/// Has `program` install Backbone's login service again, so that it runs
+/// through the bundle now in place.
+fn reinstall_service(program: &Path) -> Result<(), Failure> {
+    let failed = |why: &dyn fmt::Display| {
+        Failure::failed(format_args!(
+            "its login service could not be updated ({why}); run `backbone service install`"
+        ))
+    };
+    let mut child = spawn(
+        std::process::Command::new(program)
+            .args(["service", "install"])
+            .stdin(Stdio::null())
+            // The installer reads the version from this command's output.
+            .stdout(Stdio::null()),
+    )
+    .map_err(|error| failed(&error))?;
+    match finish(&mut child, Duration::from_secs(120)).map_err(|error| failed(&error))? {
+        Some(status) if status.success() => Ok(()),
+        Some(status) => Err(failed(&status)),
+        None => Err(failed(&"it did not finish within 2 minutes")),
+    }
 }
 
 /// Removes the folders that interrupted runs left in `applications`. A
@@ -675,19 +812,21 @@ fn sweep(applications: &Path) -> Result<(), Failure> {
 }
 
 /// Unpacks `Agent Backbone.app` from `archive` into `directory`, and
-/// returns the [`TEXTS`].
+/// returns the [`TEXTS`] and the archive's layout.
 /// The archive holds the texts, and folders and regular files under
-/// `Agent Backbone.app/`, the program among them, each once, by plain
-/// relative paths; anything else is refused. Files keep the archive's
-/// permissions, without setuid, setgid or sticky bits. The texts are read,
-/// not written into `directory`.
-fn unpack_bundle(archive: &[u8], directory: &Path) -> Result<Texts, Failure> {
+/// `Agent Backbone.app/`, each once, by plain relative paths, with the
+/// program either inside the bundle ([`Layout::Bundle`]) or as `backbone`
+/// beside it ([`Layout::Launcher`]), which is unpacked into `directory` too;
+/// anything else is refused. Files keep the archive's permissions, without
+/// setuid, setgid or sticky bits. The texts are read, not written into
+/// `directory`.
+fn unpack_bundle(archive: &[u8], directory: &Path) -> Result<(Texts, Layout), Failure> {
     let refused =
         |why: String| Failure::Refused(format!("Agent Backbone's archive was refused: {why}."));
     let unreadable = |error: io::Error| refused(format!("it cannot be read: {error}"));
     let program_path = format!("{BUNDLE}/{BUNDLE_PROGRAM}");
     let mut entries = tar::Archive::new(flate2::read::GzDecoder::new(archive));
-    let (mut seen, mut program) = (HashSet::new(), false);
+    let (mut seen, mut program, mut launched, mut bundled) = (HashSet::new(), false, false, false);
     let mut texts: [Option<Vec<u8>>; 2] = Default::default();
     for entry in entries.entries().map_err(unreadable)? {
         let mut entry = entry.map_err(unreadable)?;
@@ -712,11 +851,13 @@ fn unpack_bundle(archive: &[u8], directory: &Path) -> Result<Texts, Failure> {
             .iter()
             .position(|text| parts == [text.as_bytes()])
             .filter(|_| kind.is_file());
-        if !plain || !(inside || text.is_some()) {
+        let beside = parts == [b"backbone"] && kind.is_file();
+        if !plain || !(inside || text.is_some() || beside) {
             return Err(refused(format!(
-                "it holds {name:?}, which is not LICENSE, THIRD-PARTY-NOTICES or inside {BUNDLE}"
+                "it holds {name:?}, which is not backbone, LICENSE, THIRD-PARTY-NOTICES or inside {BUNDLE}"
             )));
         }
+        bundled |= inside;
         if !seen.insert(relative.to_vec()) {
             return Err(refused(format!("it holds {name:?} more than once")));
         }
@@ -756,12 +897,22 @@ fn unpack_bundle(archive: &[u8], directory: &Path) -> Result<Texts, Failure> {
             .and_then(|()| file.sync_all())
             .map_err(Failure::failed)?;
         program |= relative == program_path.as_bytes();
+        launched |= beside;
     }
-    match (program, texts) {
-        (true, [Some(license), Some(notices)]) => Ok([license, notices]),
-        _ => Err(refused(format!(
-            "it does not hold all of LICENSE, THIRD-PARTY-NOTICES and {program_path}"
-        ))),
+    let layout = match (program, launched && bundled) {
+        (true, false) => Layout::Bundle,
+        (false, true) => Layout::Launcher,
+        _ => {
+            return Err(refused(format!(
+                "it does not hold {BUNDLE} with exactly one of {program_path} and backbone"
+            )));
+        }
+    };
+    match texts {
+        [Some(license), Some(notices)] => Ok(([license, notices], layout)),
+        _ => Err(refused(
+            "it does not hold both LICENSE and THIRD-PARTY-NOTICES".into(),
+        )),
     }
 }
 
@@ -928,6 +1079,54 @@ mod tests {
             self.release_for(APPLE, version, &raw_archive(&bundle_entries(&program)))
         }
 
+        /// The files of a release of `version` with the launcher layout,
+        /// whose program is `program`.
+        fn launcher_release(&self, version: &str, program: &[u8]) -> Command {
+            self.release_for(APPLE, version, &raw_archive(&launcher_entries(program)))
+        }
+
+        /// Asserts that the launcher layout of `version` is in place,
+        /// linked and marked.
+        fn assert_launcher(&self, version: &str) {
+            let places = &self.places;
+            assert!(
+                fs::read(places.launcher_program())
+                    .unwrap()
+                    .ends_with(format!("echo 'backbone {version}'\n").as_bytes())
+            );
+            assert_eq!(
+                fs::metadata(places.launcher_program())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o755
+            );
+            assert_eq!(
+                fs::read_link(places.program()).unwrap(),
+                places.launcher_program()
+            );
+            assert_eq!(
+                fs::read_to_string(places.marker()).unwrap(),
+                format!(
+                    "{MARKER_HEADER}\nversion {version}\nlink {}\nbundle {}\nprogram {}\n",
+                    places.program().display(),
+                    places.bundle().display(),
+                    places.launcher_program().display()
+                )
+            );
+            assert_eq!(self.bin(), [MARKER, "backbone"]);
+            assert_eq!(self.applications(), [BUNDLE]);
+            assert_eq!(
+                names(&places.bundle().join("Contents/MacOS")),
+                ["AgentBackbone"]
+            );
+            assert_eq!(
+                installed(places, Layout::Bundle),
+                Ok(Some(Version::parse(version).unwrap()))
+            );
+        }
+
         /// Installs a release of `version` with the bundle.
         fn install_bundle(&self, version: &str) {
             let release = self.bundle_release(version);
@@ -1080,6 +1279,48 @@ mod tests {
             (Regular, "LICENSE", 0o644, b"MIT"),
             (Regular, "THIRD-PARTY-NOTICES", 0o644, NOTICES),
         ]
+    }
+
+    /// A launcher bundle and its program beside it, as macOS archives hold
+    /// them from Agent Backbone 0.2.1.
+    fn launcher_entries(program: &[u8]) -> Vec<Entry<'_>> {
+        use EntryType::{Directory, Regular};
+        vec![
+            (Directory, "Agent Backbone.app/", 0o755, b""),
+            (Directory, "Agent Backbone.app/Contents/", 0o755, b""),
+            (
+                Regular,
+                "Agent Backbone.app/Contents/Info.plist",
+                0o644,
+                b"<plist/>",
+            ),
+            (Directory, "Agent Backbone.app/Contents/MacOS/", 0o755, b""),
+            (
+                Regular,
+                "Agent Backbone.app/Contents/MacOS/AgentBackbone",
+                0o755,
+                b"launcher",
+            ),
+            (
+                Regular,
+                "Agent Backbone.app/Contents/_CodeSignature/CodeResources",
+                0o644,
+                b"signed",
+            ),
+            (Regular, "backbone", 0o755, program),
+            (Regular, "LICENSE", 0o644, b"MIT"),
+            (Regular, "THIRD-PARTY-NOTICES", 0o644, NOTICES),
+        ]
+    }
+
+    /// A program that reports `version` and, asked to install the login
+    /// service, notes it in `service-installed` beside itself and exits
+    /// with `status`.
+    fn service_program(version: &str, status: u8) -> Vec<u8> {
+        format!(
+            "#!/bin/sh\nif [ \"$1 $2\" = 'service install' ]; then echo {version} >> \"${{0%/*}}/service-installed\"; exit {status}; fi\necho 'backbone {version}'\n"
+        )
+        .into_bytes()
     }
 
     fn good(program: &[u8]) -> Vec<(&str, &[u8])> {
@@ -1858,5 +2099,140 @@ mod tests {
             fixture.install_bundle("0.2.0");
             fixture.assert_bundle("0.2.0");
         }
+    }
+
+    #[test]
+    fn a_launcher_bundle_is_put_in_place_with_its_program_beside_it() {
+        let fixture = Fixture::new();
+        let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
+        assert_eq!(fixture.run(&release), Ok("0.2.1\n".into()));
+        fixture.assert_launcher("0.2.1");
+        fixture.assert_texts();
+        // No login service yet: first run installs it.
+        assert_eq!(names(&fixture.places.programs), ["backbone"]);
+
+        // As after `backbone upgrade` replaced only the program.
+        fs::write(
+            fixture.places.launcher_program(),
+            service_program("0.3.0", 0),
+        )
+        .unwrap();
+        let older = fixture.launcher_release("0.2.2", &service_program("0.2.2", 0));
+        let failure = fixture.run(&older).unwrap_err();
+        assert!(
+            failure.to_string().contains("older than 0.3.0"),
+            "{failure}"
+        );
+        let release = fixture.launcher_release("0.3.1", &service_program("0.3.1", 0));
+        assert_eq!(fixture.run(&release), Ok("0.3.1\n".into()));
+        fixture.assert_launcher("0.3.1");
+    }
+
+    #[test]
+    fn a_launcher_bundle_replaces_a_bundle_that_held_the_program() {
+        let fixture = Fixture::new();
+        fixture.install_bundle("0.2.0");
+        let service = &fixture.places.service;
+        fs::create_dir_all(service.parent().unwrap()).unwrap();
+        fs::write(service, b"<plist/>").unwrap();
+
+        // The service runs the program that was inside the bundle, so the
+        // new program installs it again; until it has, a rerun does too.
+        let failing = fixture.launcher_release("0.2.1", &service_program("0.2.1", 1));
+        let failure = fixture.run(&failing).unwrap_err();
+        assert_eq!(failure.status(), status::FAILED, "{failure}");
+        assert!(
+            failure.to_string().contains("backbone service install"),
+            "{failure}"
+        );
+        fixture.assert_launcher("0.2.1");
+        let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
+        assert_eq!(fixture.run(&release), Ok("0.2.1\n".into()));
+        fixture.assert_launcher("0.2.1");
+        assert_eq!(
+            fs::read_to_string(fixture.places.programs.join("service-installed")).unwrap(),
+            "0.2.1\n0.2.1\n"
+        );
+    }
+
+    #[test]
+    fn an_interrupted_launcher_install_is_completed_by_a_rerun() {
+        // Marked and the program placed; the old bundle is aside and the
+        // link still leads into it.
+        let fixture = Fixture::new();
+        fixture.install_bundle("0.2.0");
+        write_marker(&fixture.places, &Version::new(0, 2, 1), Layout::Launcher).unwrap();
+        fs::create_dir_all(&fixture.places.programs).unwrap();
+        fs::write(
+            fixture.places.launcher_program(),
+            service_program("0.2.1", 0),
+        )
+        .unwrap();
+        fs::remove_dir_all(fixture.places.bundle()).unwrap();
+        assert_eq!(installed(&fixture.places, Layout::Bundle), Ok(None));
+        let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
+        assert_eq!(fixture.run(&release), Ok("0.2.1\n".into()));
+        fixture.assert_launcher("0.2.1");
+
+        // A link to anything else is not the installer's.
+        let fixture = Fixture::new();
+        fixture.install_bundle("0.2.0");
+        write_marker(&fixture.places, &Version::new(0, 2, 1), Layout::Launcher).unwrap();
+        fs::remove_file(fixture.places.program()).unwrap();
+        symlink(fixture.root.path(), fixture.places.program()).unwrap();
+        assert_eq!(fixture.run(&check(APPLE)), Err(Failure::Earlier));
+    }
+
+    #[test]
+    fn a_bundle_archive_needs_exactly_one_program() {
+        let fixture = Fixture::new();
+        let program = program("0.2.1");
+        let mut both = launcher_entries(&program);
+        both.push((EntryType::Regular, PROGRAM, 0o755, &program));
+        let mut no_bundle = launcher_entries(&program);
+        no_bundle.retain(|entry| !entry.1.starts_with(BUNDLE));
+        let mut folder = launcher_entries(&program);
+        folder.retain(|entry| entry.1 != "backbone");
+        folder.push((EntryType::Directory, "backbone/", 0o755, b""));
+        for entries in [both, no_bundle, folder] {
+            let release = fixture.release_for(APPLE, "0.2.1", &raw_archive(&entries));
+            let failure = fixture.run(&release).unwrap_err();
+            assert_eq!(failure.status(), status::REFUSED, "{entries:?}: {failure}");
+            assert_eq!(fixture.bin(), Vec::<String>::new(), "{entries:?}");
+            assert_eq!(fixture.applications(), Vec::<String>::new(), "{entries:?}");
+            assert_eq!(fixture.share(), Vec::<String>::new(), "{entries:?}");
+        }
+    }
+
+    #[test]
+    fn the_program_folder_follows_backbone_s_own() {
+        let programs = |variables: &[(&str, &str)]| {
+            Places::from_variables(|name| {
+                variables
+                    .iter()
+                    .chain(&[("HOME", "/home/a")])
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| OsString::from(value))
+            })
+            .unwrap()
+            .programs
+        };
+        assert_eq!(
+            programs(&[]),
+            Path::new("/home/a/.local/share/backbone/bin")
+        );
+        assert_eq!(
+            programs(&[("XDG_DATA_HOME", "/data")]),
+            Path::new("/data/backbone/bin")
+        );
+        assert_eq!(
+            programs(&[("XDG_DATA_HOME", "/data"), ("BACKBONE_DIR", "/bb")]),
+            Path::new("/bb/bin")
+        );
+        // A relative value is ignored.
+        assert_eq!(
+            programs(&[("BACKBONE_DIR", "bb")]),
+            Path::new("/home/a/.local/share/backbone/bin")
+        );
     }
 }
