@@ -53,11 +53,17 @@ static SOFTWARE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// processor, which typing and clicks wait on, so motion stops app-wide:
 /// no scene or fades, and spinners hold still.
 pub(in crate::desktop) fn note_renderer(window: &Window, cx: &mut gpui::App) {
-    let software = window.gpu_specs().is_some_and(|specs| {
-        specs.is_software_emulated
-            || software_named(&format!("{} {}", specs.device_name, specs.driver_name))
+    let name = window.gpu_specs().map(|specs| {
+        (
+            specs.is_software_emulated,
+            format!("{} {}", specs.device_name, specs.driver_name),
+        )
     });
-    if software || under_wsl() {
+    let software = name
+        .as_ref()
+        .is_some_and(|(emulated, name)| *emulated || software_named(name));
+    let wsl = under_wsl() || name.is_some_and(|(_, name)| wsl_named(&name));
+    if software || wsl {
         if software {
             tracing::info!(
                 event = "software_renderer",
@@ -71,8 +77,8 @@ pub(in crate::desktop) fn note_renderer(window: &Window, cx: &mut gpui::App) {
     }
 }
 
-/// A renderer named as one that draws on the processor, or through
-/// Direct3D on WSL, which Vulkan and OpenGL may not report as such.
+/// A renderer named as one that draws on the processor, which Vulkan and
+/// OpenGL may not report as such.
 fn software_named(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     [
@@ -81,11 +87,18 @@ fn software_named(name: &str) -> bool {
         "softpipe",
         "swiftshader",
         "basic render",
-        "d3d12",
-        "dozen",
     ]
     .iter()
     .any(|software| name.contains(software))
+}
+
+/// A renderer on Linux that draws through Windows' Direct3D 12, as on WSL.
+fn wsl_named(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    cfg!(target_os = "linux")
+        && ["d3d12", "direct3d12", "dozen"]
+            .iter()
+            .any(|bridge| name.contains(bridge))
 }
 
 /// Windows' Linux, whose windows reach the screen through a remote
@@ -1163,14 +1176,22 @@ mod tests {
     fn renderers_named_as_software_turn_motion_off() {
         for name in [
             "llvmpipe (LLVM 17.0.6, 256 bits) llvmpipe",
-            "D3D12 (Intel(R) UHD Graphics 620) Mesa",
             "D3D12 (Microsoft Basic Render Driver) Mesa",
-            "Microsoft Direct3D12 (NVIDIA GeForce RTX 3060) Dozen",
         ] {
             assert!(software_named(name), "{name}");
         }
-        assert!(!software_named("Apple M2 Pro Metal"));
-        assert!(!software_named("NVIDIA GeForce RTX 3060 NVIDIA"));
+        for name in [
+            "Apple M2 Pro Metal",
+            "NVIDIA GeForce RTX 3060 NVIDIA",
+            "D3D12 (Intel(R) UHD Graphics 620) Mesa",
+        ] {
+            assert!(!software_named(name), "{name}");
+        }
+        assert_eq!(
+            wsl_named("Microsoft Direct3D12 (NVIDIA GeForce RTX 3060) Dozen"),
+            cfg!(target_os = "linux")
+        );
+        assert!(!wsl_named("NVIDIA GeForce RTX 3060 NVIDIA"));
     }
 
     #[test]

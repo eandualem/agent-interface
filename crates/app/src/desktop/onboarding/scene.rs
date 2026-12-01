@@ -378,9 +378,6 @@ fn paint_face(tile: Bounds<Pixels>, face: &Face, window: &mut Window) {
     let [top, middle, bottom] = face.left.map(|p| at(p, face.look));
     segment(window, top, middle, width, color);
     segment(window, middle, bottom, width, color);
-    for center in [top, middle, bottom] {
-        dot(window, center, width, color);
-    }
     let eye = eye_bounds(tile, face);
     let radius = px(EYE[4] * scale);
     window.paint_drop_shadows(eye, Corners::all(radius), &[glow(scale)]);
