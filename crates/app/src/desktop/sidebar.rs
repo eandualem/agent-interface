@@ -911,22 +911,6 @@ impl Browser {
                 .map(|(name, state)| (name.clone(), *state))
                 .collect();
             if let Some(agents) = self.active_agents() {
-                // An offline agent on another machine is an ordinary row.
-                let local_machine = agents.local_machine_id();
-                let (machines, machines_read) = agents.machines();
-                for (name, machine) in agents.offline_with_machines() {
-                    if entries.iter().all(|(listed, _)| *listed != name)
-                        && agent_groups::machine_tag(
-                            local_machine.as_deref(),
-                            &machines,
-                            machines_read,
-                            machine.as_ref(),
-                        )
-                        .is_some()
-                    {
-                        entries.push((name, AgentState::Offline));
-                    }
-                }
                 // An offline agent whose reviews go on keeps a row to carry
                 // them; other runs have nothing to show under it.
                 for name in agents.offline_with_reviews() {

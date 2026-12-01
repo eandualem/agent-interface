@@ -401,8 +401,9 @@ A profile can run agents on more than one machine. In the sidebar's **AGENTS**
 section, every agent is in one list, and an agent on another machine carries a
 tag with that machine's name. When that machine is offline or no longer in the
 profile, the tag says so, and pointing at it shows when the machine was last
-seen. Offline agents on another machine are dimmed and listed last unless
-something is listed under them. Right-click an agent,
+seen. An offline agent on another machine is listed, like one on this
+machine, only while its reviews or swarms go on; it is dimmed and listed last
+unless something under it needs you or works. Right-click an agent,
 or use its **⋯** button, for **Open remote terminal**, **Restart**,
 **Restart (resume)** and **Stop**, or **Resume** and **Start new** when it is
 offline. The Team view can group agents by **Machine**, and Jump shows each

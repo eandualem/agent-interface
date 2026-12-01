@@ -434,26 +434,6 @@ impl LiveAgents {
         )
     }
 
-    /// Offline agents in the current observation with their last reported machine.
-    pub fn offline_with_machines(&self) -> Vec<(String, Option<agent_interface_roster::Machine>)> {
-        let current = self.0.current.borrow();
-        let Some(snapshot) = current.snapshot.as_ref().filter(|s| s.error.is_none()) else {
-            return Vec::new();
-        };
-        current
-            .statuses
-            .iter()
-            .filter(|(_, status)| status.state == AgentState::Offline)
-            .map(|(name, _)| {
-                let machine = snapshot
-                    .details
-                    .get(name)
-                    .and_then(|details| details.machine.clone());
-                (name.clone(), machine)
-            })
-            .collect()
-    }
-
     /// Whether this profile spans more than one machine, considering both
     /// `GET /api/status/services` and the provided/current agents.
     pub fn is_multi_machine(&self, members: &[agent_interface_roster::views::Member]) -> bool {
