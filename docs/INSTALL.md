@@ -221,13 +221,14 @@ app checks that signature against the release key built into the app. The
 installer then downloads that version's archive, and the app checks its SHA-256
 against the signed manifest before it puts Agent Backbone in place. If the
 release manifest can't be downloaded, the installer tries once more five
-seconds later, then finishes with only the app installed and says Agent
-Backbone was not installed.
+seconds later, then finishes with the app installed, leaves any Agent Backbone
+already installed as it is, and says Agent Backbone was not installed or not
+updated.
 
 From 0.2.1, Agent Backbone keeps its data in its own PostgreSQL server, which
 comes with it and starts with its service; there is no database to install or
 set up. On Linux this needs glibc 2.36 or later. Agent Backbone 0.2.0 needed a
-PostgreSQL 16 server of your own; running the installer again moves Agent
+PostgreSQL 16 or later server of your own; running the installer again moves Agent
 Backbone to its latest release.
 
 Running the installer again updates Agent Backbone to its latest release. It never
