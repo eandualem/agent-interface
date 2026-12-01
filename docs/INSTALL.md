@@ -225,35 +225,9 @@ manifest cannot be downloaded, tries once more five seconds later, then
 finishes with only the app installed and says Agent Backbone was not
 installed.
 
-Agent Backbone keeps its data in PostgreSQL 16 or later, which it reaches over
-PostgreSQL's default local socket as your user, with no password; it creates
-its own databases. On Linux, when that isn't set up, the installer does it
-before installing Agent Backbone: it installs the distribution's PostgreSQL
-with `apt-get`, `dnf` or `zypper`, starts it at boot with
-`systemctl enable --now postgresql`, and gives your user a role that can
-create databases, asking for a password through sudo. This needs systemd,
-which Ubuntu under WSL turns on by default. The installer leaves PostgreSQL
-alone when `PGHOST` or `PGPORT` is set, and installs only a distribution
-package of PostgreSQL 16 or later: Ubuntu 24.04, Debian 13, Fedora 40 or
-newer. If PostgreSQL can't be set up, or on macOS it isn't usable, the
-installer says so and finishes; set PostgreSQL up yourself,
-then run the installer again. On Ubuntu that is:
-
-```sh
-sudo apt install postgresql
-sudo systemctl enable --now postgresql
-sudo -u postgres createuser --createdb "$USER"
-```
-
-If your role already exists, give it the right to create databases instead:
-
-```sh
-echo 'ALTER ROLE :"name" CREATEDB;' | sudo -u postgres psql -v name="$(id -un)"
-```
-
-On macOS, install PostgreSQL 16 or later so that it starts at login, listens
-on its default local socket, and lets your user sign in there without a
-password, then run the installer again.
+Agent Backbone keeps its data in its own PostgreSQL server, which comes with
+it and starts with its service; there is no database to install or set up.
+On Linux this needs glibc 2.36 or later.
 
 Running the installer again updates Agent Backbone to its latest release. It never
 installs a version older than the one installed, also after `backbone

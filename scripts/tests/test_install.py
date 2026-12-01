@@ -54,31 +54,15 @@ class InstallTests(unittest.TestCase):
         # Ordinary fixtures must never inspect or configure the host's sandbox
         # policy. Sandbox cases opt into their own redirected paths below.
         self.installer = self.root / "install.sh"
-        self.postgresql = self.root / "pg"
-        self.postgresql.mkdir()
         self.installer.write_text(INSTALL.read_text().replace(
             "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
-            str(self.root / "no-host-userns-policy")).replace(
-            "postgresql_dirs='/var/run/postgresql /tmp'", f"postgresql_dirs={shlex.quote(str(self.postgresql))}"))
+            str(self.root / "no-host-userns-policy")))
         self.command("sudo", "exit 99")
         self.command("apt-get", "exit 99")
         self.command("apparmor_parser", "exit 99")
-        self.command("brew", "exit 99")
-        # A running PostgreSQL with a role that can create databases, unless
-        # a case takes it away.
-        for name in ("PGHOST", "PGPORT", "PGHOSTADDR", "PGSERVICE", "PGDATABASE", "PGUSER"):
-            self.env.pop(name, None)
-        self.listen(self.postgresql / ".s.PGSQL.5432")
-        self.command("pg_isready", "exit 0")
-        self.command("psql", "echo t")
         self.destination = self.home / ".local/lib/agent-interface"
         self.launcher = self.home / f".local/share/applications/{APP_ID}.desktop"
         self.link = self.home / ".local/bin/agent-interface"
-
-    def listen(self, path):
-        server = socket.socket(socket.AF_UNIX)
-        server.bind(str(path))
-        server.close()
 
     def command(self, name, body):
         path = self.tools / name
@@ -757,71 +741,6 @@ if '--write-out' in args:
         share = self.home / ".local/share/agent-backbone"
         self.assertEqual((share / "LICENSE").read_text(), "MIT\n")
         self.assertEqual((share / "THIRD-PARTY-NOTICES").read_text(), "Notices\n")
-
-    def test_postgresql_is_set_up_when_missing(self):
-        self.backbone_releases()
-        self.publish_backbone("0.2.0")
-        socket_path = self.postgresql / ".s.PGSQL.5432"
-        socket_path.unlink()
-        log = self.root / "commands"
-        role = self.root / "role"
-        self.command("psql", 'case "$*" in *"show server_version_num"*) echo 180001; exit;; esac; '
-                             f'[ -e {shlex.quote(str(role))} ] && echo t || exit 2')
-        self.command("sudo", f'echo "sudo $*" >> {shlex.quote(str(log))}; [ "$1" = -v ] && exit 0; exec "$@"')
-        self.command("runuser", 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"')
-        self.command("apt-get", f'echo "apt-get $*" >> {shlex.quote(str(log))}')
-        self.command("apt-cache", "echo 'postgresql:'; echo '  Candidate: 18+290ubuntu1'")
-        self.command("systemctl", f'echo "systemctl $*" >> {shlex.quote(str(log))}; exec '
-                     f'{shlex.quote(sys.executable)} -c "import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])" '
-                     f'{shlex.quote(str(socket_path))}')
-        self.command("createuser", f'echo "createuser $*" >> {shlex.quote(str(log))}; touch {shlex.quote(str(role))}')
-        result = self.install(None)
-        self.assert_app_installed(result)
-        self.assertIn("PostgreSQL is ready for Agent Backbone.", result.stdout)
-        user = subprocess.check_output(["id", "-un"], text=True).strip()
-        commands = log.read_text().splitlines()
-        # The version check, createuser and the grant run as the postgres account.
-        self.assertEqual(sum(line.startswith("sudo runuser -u postgres -- sh -c ") for line in commands), 3)
-        self.assertEqual([line for line in commands if not line.startswith("sudo runuser")], [
-            "sudo -v", "sudo apt-get -o DPkg::Lock::Timeout=300 update", "apt-get -o DPkg::Lock::Timeout=300 update",
-            "sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y postgresql",
-            "apt-get -o DPkg::Lock::Timeout=300 install -y postgresql", "sudo systemctl enable --now postgresql",
-            "systemctl enable --now postgresql",
-            "createuser -w -h " + str(self.postgresql) + " -p 5432 -- " + user])
-        self.assertEqual(self.backbone_version(), "backbone 0.2.0")
-
-    def test_postgresql_older_than_16_is_not_installed(self):
-        self.backbone_releases()
-        self.publish_backbone("0.2.0")
-        (self.postgresql / ".s.PGSQL.5432").unlink()
-        log = self.root / "commands"
-        self.command("sudo", f'echo "sudo $*" >> {shlex.quote(str(log))}; [ "$1" = -v ] && exit 0; exec "$@"')
-        self.command("apt-get", "exit 0")
-        self.command("apt-cache", "echo 'postgresql:'; echo '  Candidate: 14+238'")
-        result = self.install(None)
-        self.assert_app_installed(result)
-        self.assertIn("Agent Backbone needs PostgreSQL 16 or later running", result.stderr)
-        self.assertNotIn("install -y postgresql", log.read_text())
-        self.assertEqual(self.backbone_version(), "backbone 0.2.0")
-
-    def test_postgresql_set_by_hand_is_left_alone(self):
-        self.backbone_releases()
-        self.publish_backbone("0.2.0")
-        (self.postgresql / ".s.PGSQL.5432").unlink()
-        self.env["PGHOST"] = str(self.root / "elsewhere")
-        result = self.install(None)
-        self.assert_app_installed(result)
-        self.assertNotIn("PostgreSQL", result.stdout + result.stderr)
-        self.assertEqual(self.backbone_version(), "backbone 0.2.0")
-
-    def test_postgresql_refused_keeps_the_app_and_agent_backbone(self):
-        self.backbone_releases()
-        self.publish_backbone("0.2.0")
-        (self.postgresql / ".s.PGSQL.5432").unlink()
-        result = self.install(None)
-        self.assert_app_installed(result)
-        self.assertIn("Agent Backbone needs PostgreSQL 16 or later running", result.stderr)
-        self.assertEqual(self.backbone_version(), "backbone 0.2.0")
 
     def test_backbone_bad_signature_is_downloaded_again_once(self):
         self.backbone_releases()
