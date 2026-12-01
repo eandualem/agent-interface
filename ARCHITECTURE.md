@@ -1473,10 +1473,11 @@ regular files, and folders and regular files under `Agent Backbone.app/`, each
 once and by a plain relative path, and refuses links, other entry types,
 absolute paths, `.` or `..` components and anything else at the root. The
 archive holds either the program inside the bundle and no root `backbone`, or
-the root `backbone` with an executable `Contents/MacOS/AgentBackbone`, and
-nothing else is accepted. A Backbone folder that would put the program on or under the
-link, inside the bundle, or on a path with a line break is refused before
-anything changes; the places are compared as the file system resolves them,
+the root `backbone` with an owner-executable `Contents/MacOS/AgentBackbone`,
+`Contents/Info.plist` and `Contents/_CodeSignature/CodeResources`, and nothing
+else is accepted; bundle paths are matched without regard to case. A Backbone folder that would put the program on or under the
+link, inside the bundle or a `.agent-backbone.*` folder in `~/Applications`, or
+on a path with a line break is refused before anything changes; the places are compared as the file system resolves them,
 through links and `..`, and without regard to case. Files keep the archive's permission
 bits, without setuid, setgid or sticky bits, so the program stays executable
 and the bundle's signature holds; the installer never writes inside a placed
@@ -1488,10 +1489,11 @@ bundle and never signs it. In order, `install`:
 2. unpacks the bundle, and the launcher layout's program, into a new such
    folder, so a refused archive changes nothing more;
 3. copies the launcher layout's program to a temporary file beside its
-   destination, with mode 0755, and opens the folders it will sync, so one
-   that cannot be synced changes nothing;
+   destination, with mode 0755, runs it there with `--version` and refuses it
+   unless it reports the release's version, then opens the folders it will
+   sync, so one that cannot be synced changes nothing;
 4. puts the texts in place;
-5. writes the marker;
+5. writes the marker, and syncs its folder;
 6. renames the launcher layout's program to `<Backbone folder>/bin/backbone`;
 7. renames a bundle already in place into that folder, and the new bundle to
    `~/Applications/Agent Backbone.app`; on a first install whose bundle cannot

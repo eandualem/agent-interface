@@ -214,7 +214,7 @@ service that runs your agents. On Linux it installs the `backbone` program as
 `~/Applications/Agent Backbone.app`, which starts Agent Backbone's service and
 keeps its Local Network permission, puts the `backbone` program in
 `${XDG_DATA_HOME:-~/.local/share}/backbone/bin` (or `$BACKBONE_DIR/bin` when you set
-`BACKBONE_DIR` to an absolute path; a relative one is ignored), and makes
+`BACKBONE_DIR`; both are used only when they are absolute paths), and makes
 `~/.local/bin/backbone` a symbolic link to it, so the `backbone` command and the
 service are one program. Agent Backbone releases before 0.2.1 kept the program
 inside the bundle; the installer moves it out and, if Agent Backbone's service
