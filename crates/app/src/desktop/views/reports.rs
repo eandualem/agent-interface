@@ -343,6 +343,7 @@ pub(super) fn reader_frame(
         .child(toolbar)
         .child(
             div()
+                .w_full()
                 .flex_1()
                 .min_h_0()
                 .flex()

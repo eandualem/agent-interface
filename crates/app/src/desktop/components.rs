@@ -2953,6 +2953,7 @@ pub fn conversation_panel() -> Div {
 pub fn conversation_card() -> Div {
     let (t, c) = (tokens(), colors());
     div()
+        .w_full()
         .flex_1()
         .min_h_0()
         .flex()
@@ -3230,6 +3231,7 @@ pub fn message_reply(
     let (t, c) = (tokens(), colors());
     div()
         .group(group.into())
+        .w_full()
         .flex()
         .flex_shrink_0()
         .flex_col()

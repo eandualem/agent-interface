@@ -553,6 +553,7 @@ pub(super) fn render_in<V: Selectable>(
 ) -> gpui::Div {
     let document = ui::text(
         div()
+            .w_full()
             .flex()
             .flex_col()
             .cursor_text()
@@ -572,7 +573,11 @@ fn column<V: Selectable>(
     cx: &mut Context<V>,
 ) -> gpui::Div {
     let (t, c, look) = (tokens(), colors(), reading::look());
-    let mut out = div().flex().flex_col().gap(px(gap)).min_w_0();
+    // Blocks, lists and table rows take their parent's width explicitly:
+    // without a known width, layout measures each nested level twice
+    // (sized, then placed), so nested lists and tables in a long chat cost
+    // exponentially more text measurement on every frame.
+    let mut out = div().flex().flex_col().gap(px(gap)).min_w_0().w_full();
     for (at, block) in blocks.iter().enumerate() {
         out = out.child(match block {
             Block::Heading(level, text) => {
@@ -598,6 +603,7 @@ fn column<V: Selectable>(
             Block::Paragraph(text) => div().child(styled(text, pane, cx)).into_any_element(),
             Block::List { start, items } => {
                 let mut list = div()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .gap(px(t.space.s4))
@@ -609,6 +615,7 @@ fn column<V: Selectable>(
                     };
                     list = list.child(
                         div()
+                            .w_full()
                             .flex()
                             .gap(px(t.space.s8))
                             .child(
@@ -672,6 +679,7 @@ fn column<V: Selectable>(
                     .collect();
                 let row = |cells: &[Inline], header: bool, cx: &mut Context<V>| {
                     let mut line = div()
+                        .w_full()
                         .flex()
                         .border_t(px(t.size.hairline))
                         .border_color(look.table_line)
@@ -691,6 +699,7 @@ fn column<V: Selectable>(
                     line
                 };
                 let mut table = div()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .rounded(px(t.radius.slot))
