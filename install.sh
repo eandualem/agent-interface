@@ -429,6 +429,127 @@ if ! command -v tmux >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/tmux ] && [ ! -
     printf '%s\n' 'Install tmux 3.4 or newer before opening terminal panes (see the installation guide).'
 fi
 
+# Agent Backbone keeps its data in PostgreSQL 16 or later, reached over the
+# default local socket as this user without a password, with a role that can
+# create databases. On Linux, set that up when it is missing. A failure is
+# reported and leaves the app installed. PGHOST or PGPORT means PostgreSQL is
+# managed by hand.
+postgresql_dirs='/var/run/postgresql /tmp'
+# Agent Backbone uses the first directory that has the socket.
+postgresql_socket_dir() {
+    for socket_dir in $postgresql_dirs; do
+        [ -S "$socket_dir/.s.PGSQL.5432" ] && return 0
+    done
+    return 1
+}
+# Run a PostgreSQL client on that socket only, never waiting for a password
+# or a server that stopped answering, as this user or, through sudo, as the
+# postgres account.
+postgresql_timeout=
+command -v timeout >/dev/null 2>&1 && postgresql_timeout='timeout 20'
+postgresql_client() {
+    postgresql_command=$1
+    shift
+    # $postgresql_timeout is empty or the fixed words above.
+    # shellcheck disable=SC2086
+    env -u PGHOSTADDR -u PGSERVICE -u PGDATABASE -u PGUSER -u PGCLUSTER PGPASSFILE=/dev/null \
+        PGCONNECT_TIMEOUT=5 $postgresql_timeout "$postgresql_command" -h "$socket_dir" -p 5432 "$@"
+}
+postgresql_admin() {
+    # sh -c receives the socket directory as $0 and the command as $1.
+    (cd / && sudo runuser -u postgres -- sh -c 'command=$1; shift; exec env -u PGHOSTADDR -u PGSERVICE -u PGDATABASE -u PGUSER -u PGCLUSTER PGPASSFILE=/dev/null PGCONNECT_TIMEOUT=5 '"$postgresql_timeout"' "$command" -w -h "$0" -p 5432 "$@"' \
+        "$socket_dir" "$@")
+}
+postgresql_ready() {
+    postgresql_socket_dir && command -v pg_isready >/dev/null 2>&1 &&
+        postgresql_client pg_isready -q -t 5 >/dev/null 2>&1
+}
+wait_for_postgresql() {
+    postgresql_deadline=$(($(date +%s) + 30))
+    until postgresql_ready; do
+        [ "$(date +%s)" -lt "$postgresql_deadline" ] || return 1
+        sleep 1
+    done
+}
+postgresql_usable() {
+    postgresql_socket_dir || return 1
+    # Homebrew keeps psql off PATH; there, Agent Backbone's setup reports a
+    # server it can't use.
+    if ! command -v psql >/dev/null 2>&1; then
+        [ "$platform" = apple-darwin ]
+        return
+    fi
+    [ "$(postgresql_client psql -w -X -d postgres -tAc \
+        "select current_setting('server_version_num')::int >= 160000 and (rolcreatedb or rolsuper) from pg_roles where rolname = current_user" \
+        2>/dev/null)" = t ]
+}
+prepare_postgresql() {
+    postgresql_help='Agent Backbone needs PostgreSQL 16 or later running, with a role for your user that can create databases. See "Connect Agent Backbone" in the installation guide, then run the installer again.'
+    [ -z "${PGHOST:-}${PGPORT:-}" ] || return 0
+    postgresql_usable && return 0
+    if [ "$platform" = apple-darwin ]; then
+        printf '%s\n' "$postgresql_help" >&2
+        return 0
+    fi
+    printf '%s\n' 'Setting up PostgreSQL for Agent Backbone. sudo may ask for a password.'
+    if ! sudo -v; then
+        printf '%s\n' "$postgresql_help" >&2
+        return 0
+    fi
+    if ! postgresql_ready; then
+        # Install only a package that brings PostgreSQL 16 or later.
+        if command -v apt-get >/dev/null 2>&1; then
+            # Another update may hold the package lists for a moment.
+            run_step 'Refreshing package information' sudo apt-get -o DPkg::Lock::Timeout=300 update ||
+                { sleep 10; run_step 'Refreshing package information' sudo apt-get -o DPkg::Lock::Timeout=300 update; } || :
+            postgresql_candidate=$(LC_ALL=C apt-cache policy postgresql 2>/dev/null | sed -n 's/^ *Candidate: *\([0-9]*\).*/\1/p')
+            [ "${postgresql_candidate:-0}" -ge 16 ] &&
+                run_step 'Installing PostgreSQL' sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y postgresql
+        elif command -v dnf >/dev/null 2>&1; then
+            postgresql_candidate=$(dnf -q repoquery --latest-limit 1 --qf '%{version}\n' postgresql-server 2>/dev/null | sed -n '1s/^\([0-9]*\).*/\1/p')
+            [ "${postgresql_candidate:-0}" -ge 16 ] &&
+                run_step 'Installing PostgreSQL' sudo dnf install -y postgresql-server &&
+                { sudo test -e /var/lib/pgsql/data/PG_VERSION ||
+                    run_step 'Creating the PostgreSQL database' sudo postgresql-setup --initdb; }
+        elif command -v zypper >/dev/null 2>&1; then
+            postgresql_candidate=$(sudo env LC_ALL=C ZYPP_LOCK_TIMEOUT=300 zypper --non-interactive info postgresql-server 2>/dev/null | sed -n 's/^Version *: *\([0-9]*\).*/\1/p' | head -n 1)
+            [ "${postgresql_candidate:-0}" -ge 16 ] &&
+                run_step 'Installing PostgreSQL' sudo env ZYPP_LOCK_TIMEOUT=300 zypper --non-interactive install postgresql-server
+        else
+            false
+        fi || { printf '%s\n' "$postgresql_help" >&2; return 0; }
+        # Without systemd, the package may still have started the server.
+        run_step 'Starting PostgreSQL' sudo systemctl enable --now postgresql || :
+        if ! wait_for_postgresql; then
+            printf '%s\n' "$postgresql_help" >&2
+            return 0
+        fi
+    fi
+    postgresql_socket_dir
+    # Change no role on a server Agent Backbone can't use.
+    postgresql_version=$(postgresql_admin psql -X -d postgres -tAc 'show server_version_num' 2>/dev/null) || :
+    case $postgresql_version in ''|*[!0-9]*) postgresql_version=0 ;; esac
+    if [ "$postgresql_version" -lt 160000 ]; then
+        printf '%s\n' "$postgresql_help" >&2
+        return 0
+    fi
+    # Make the role if it is missing, and let it create databases only once
+    # it signs in without a password, as Agent Backbone does.
+    postgresql_user=$(id -un)
+    postgresql_admin createuser -- "$postgresql_user" 2>/dev/null || :
+    if [ "$(postgresql_client psql -w -X -d postgres -tAc 'select true' 2>/dev/null)" != t ]; then
+        printf '%s\n' "$postgresql_help" >&2
+        return 0
+    fi
+    printf '%s\n' 'ALTER ROLE :"name" CREATEDB;' |
+        postgresql_admin psql -X -q -v ON_ERROR_STOP=1 -v name="$postgresql_user" -d postgres || :
+    if postgresql_usable; then
+        printf '%s\n' 'PostgreSQL is ready for Agent Backbone.'
+    else
+        printf '%s\n' "$postgresql_help" >&2
+    fi
+}
+
 # Agent Backbone, from its signed release. The app is installed whatever
 # happens here: the new app binary makes every check, and a refusal or
 # failure is reported, never returned.
@@ -492,6 +613,8 @@ install_backbone() {
         printf 'Agent Backbone %s could not be downloaded.\n%s\n' "$version" "$retry" >&2
         return 0
     fi
+    # Agent Backbone releases after 0.2.0 bring their own PostgreSQL.
+    [ "$version" != 0.2.0 ] || prepare_postgresql || :
     if version=$("$app" backbone-install install --target "$target" "$manifest" "$manifest.minisig" "$backbone/$name"); then
         printf 'Installed Agent Backbone %s in %s\n' "$version" "$placed"
     else
