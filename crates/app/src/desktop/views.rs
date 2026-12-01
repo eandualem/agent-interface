@@ -1,7 +1,8 @@
 //! Native information views and local HTML artifacts shown beside terminals.
 //!
 //! A [`ViewPane`] exists while its pane is saved in the layout, shown or
-//! not, so it keeps what it shows while hidden. It polls its data on an
+//! not, so it keeps what it shows while hidden; an Access pane only while
+//! shown. It polls its data on an
 //! I/O worker only while visible (`source::Source`). Each view draws its
 //! data in its own module from the shared pieces in `components`, following
 //! the design boards. Every view stays inside its pane: choosing a skill or a
@@ -317,6 +318,10 @@ impl ViewPane {
             return;
         }
         cx.notify();
+        // Its chat may have been opened or closed in another pane meanwhile.
+        if let Some(conversation) = &self.conversation {
+            conversation.update(cx, |conversation, cx| conversation.follow_panel(cx));
+        }
         if let Some(artifacts) = &self.artifacts {
             artifacts.update(cx, |artifacts, cx| {
                 artifacts.rescan(cx);

@@ -1141,9 +1141,9 @@ view that meets neither bottom corner, such as one above a footer, stays
 square. The tradeoff on Linux is a strip of the pane's surface colour under a
 page that paints its own background.
 The view is hidden while native overlays or pane dragging need that space. A
-view pane lives while its pane is saved in the layout: when another tab or
-workspace hides it, its web view is hidden and kept, with its scroll, and
-shown again in place. The tradeoff is one idle web view per hidden open
+view pane lives while its pane is saved in the layout, except Access, whose
+browser stream would stay open: when another tab or workspace hides it, its
+web view is hidden and kept, with its scroll, and shown again in place. The tradeoff is one idle web view per hidden open
 document. Closing the document or its pane releases the web view, so
 reopening starts a fresh document runtime. Native terminals, menus and report views do not use WebKit.
 WebKit's platform processes belong to the renderer; the app adds no daemon.

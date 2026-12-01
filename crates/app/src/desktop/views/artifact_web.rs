@@ -118,6 +118,9 @@ pub(super) struct Surface {
     occluded: bool,
     /// Hidden while its pane is not laid out; shown again when painted.
     parked: Parked,
+    /// Whether the page was given keyboard focus, by a press in it or by
+    /// [`Self::focus`], since focus last went back to its window.
+    focused: Parked,
     #[cfg(target_os = "linux")]
     failure: std::rc::Rc<std::cell::RefCell<Option<String>>>,
 }
@@ -129,14 +132,24 @@ impl Surface {
             && !self.parked.get()
             && let Some(view) = &self.view
         {
+            self.focused.set(true);
             let _ = view.focus();
         }
     }
 
     pub fn focus_parent(&self) {
+        self.focused.set(false);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(view) = &self.view {
             let _ = view.focus_parent();
+        }
+    }
+
+    /// Give focus back to the window only if the page may hold it: a hidden
+    /// page in an inactive window must not pull focus to that window.
+    fn release_focus(&self) {
+        if self.focused.get() {
+            self.focus_parent();
         }
     }
 
@@ -167,7 +180,7 @@ impl Surface {
         if !self.parked.get()
             && let Some(view) = &self.view
         {
-            self.focus_parent();
+            self.release_focus();
             let _ = view.set_visible(false);
             view.park(true);
         }
@@ -177,7 +190,7 @@ impl Surface {
         if self.occluded != occluded {
             self.occluded = occluded;
             if occluded {
-                self.focus_parent();
+                self.release_focus();
             }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if !self.parked.get()
@@ -343,7 +356,7 @@ impl Surface {
                     // The only bridge is a focus notification, never a command channel.
                     .with_initialization_script("document.addEventListener('pointerdown',()=>window.ipc.postMessage('focus'),true);")
                     // A parked page's late notice must not take focus.
-                    .with_ipc_handler({ let parked = self.parked.clone(); move |request| { if request.body() == "focus" && !parked.get() { on_focus(); } } })
+                    .with_ipc_handler({ let (parked, focused) = (self.parked.clone(), self.focused.clone()); move |request| { if request.body() == "focus" && !parked.get() { focused.set(true); on_focus(); } } })
                     .with_initialization_script(&**theme)
                     .build_as_child(parent).map_err(|error| error.to_string())?;
                 #[cfg(target_os = "linux")]

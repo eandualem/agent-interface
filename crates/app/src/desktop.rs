@@ -3668,11 +3668,13 @@ impl Render for Browser {
                 .iter()
                 .any(|(leaf, view)| leaf == id && &pane.view == view)
                 // A hidden saved pane keeps where it was, such as an open
-                // document, its scroll and its chat.
-                || self
-                    .layout
-                    .as_ref()
-                    .is_some_and(|layout| saved_view(layout.model(), id, &pane.view))
+                // document, its scroll and its chat. Access is read afresh:
+                // a hidden one would keep its browser stream open.
+                || (pane.view.kind != agent_interface_core::ViewKind::Access
+                    && self
+                        .layout
+                        .as_ref()
+                        .is_some_and(|layout| saved_view(layout.model(), id, &pane.view)))
         });
         for (id, view) in shown.clone() {
             let connections = view.kind == agent_interface_core::ViewKind::Connections;
@@ -3816,8 +3818,16 @@ impl Render for Browser {
                             views::ViewEvent::Focus => {
                                 // Page IPC is asynchronous: a click notification can
                                 // arrive after a native overlay has taken focus.
+                                // Only a pane drawn now: not one an expanded
+                                // pane hides, nor in a hidden window.
                                 if !browser.web_content_occluded()
+                                    && !browser.window_hidden
                                     && let Some(layout) = &mut browser.layout
+                                    && (!layout.model().focus_mode()
+                                        || layout
+                                            .model()
+                                            .tab()
+                                            .is_some_and(|tab| tab.focus == leaf))
                                     && layout.model_mut().choose_pane(&leaf)
                                 {
                                     // GPUI also handles key equivalents forwarded by

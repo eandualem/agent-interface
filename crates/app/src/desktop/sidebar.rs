@@ -1351,6 +1351,12 @@ impl Browser {
                                 match view.zip(self.selected_navigation_origin()) {
                                     Some((session, origin)) => row
                                         .on_click(cx.listener(move |browser, _, window, cx| {
+                                            // Its agent may have moved since.
+                                            if !browser.agent_target(&agent).is_some_and(|target| {
+                                                target.remote_profile.is_none()
+                                            }) {
+                                                return;
+                                            }
                                             browser.open_run_view(
                                                 &origin,
                                                 &session,

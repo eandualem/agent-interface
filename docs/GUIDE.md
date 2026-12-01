@@ -365,7 +365,8 @@ which open from their agent's card, and the shells the profile opened for panes,
 which belong to their panes.
 
 In a profile's workspace the empty pane lists the profile's agents first, with
-what each one started folded under it: its reviews, its browser and its swarms,
+what each one started folded under it: its reviews and other runs with a
+view, its browser and its swarms,
 whose members show by their short names. Right arrow opens the selected agent
 or swarm; Left arrow closes it, or from a row under another goes up to that
 row. Once the filter holds text, the arrows move its caret instead, and the
