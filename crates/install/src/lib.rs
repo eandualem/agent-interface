@@ -877,7 +877,8 @@ fn stage_program(
     unpacked: &Path,
     release: &Version,
 ) -> Result<tempfile::TempPath, Failure> {
-    // Made writable by this account alone, whatever the umask allows.
+    // Requested mode 0755, still subject to the umask; the check below
+    // covers the owner and the group and other write bits, not ACLs.
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o755)
@@ -887,8 +888,8 @@ fn stage_program(
         .prefix(".backbone.")
         .tempfile_in(&places.programs)
         .map_err(Failure::failed)?;
-    // Only this account may replace the program between its check and its
-    // rename: the folder is its own, and no one else can write in it.
+    // The folder must be this account's, without group or other write bits,
+    // so the program is not replaced between its check and its rename.
     let folder = fs::metadata(&places.programs).map_err(Failure::failed)?;
     let own = program.as_file().metadata().map_err(Failure::failed)?.uid();
     if folder.uid() != own || folder.mode() & 0o022 != 0 {
