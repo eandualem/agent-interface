@@ -889,12 +889,27 @@ fn stage_program(
         .map_err(Failure::failed)?;
     // Only this account may replace the program between its check and its
     // rename: the folder is its own, and no one else can write in it.
-    let folder = fs::metadata(&places.programs).map_err(Failure::failed)?;
     let own = program.as_file().metadata().map_err(Failure::failed)?.uid();
-    if folder.uid() != own || folder.mode() & 0o022 != 0 {
+    let folder = fs::metadata(&places.programs).map_err(Failure::failed)?;
+    let mut shared =
+        (folder.uid() != own || folder.mode() & 0o022 != 0).then(|| places.programs.clone());
+    // Nor can they replace a folder above it; a sticky folder lets others
+    // replace only their own entries.
+    let real = fs::canonicalize(&places.programs).map_err(Failure::failed)?;
+    for above in real.ancestors().skip(1) {
+        if shared.is_some() {
+            break;
+        }
+        let metadata = fs::metadata(above).map_err(Failure::failed)?;
+        let writable = metadata.mode() & 0o022 != 0 && metadata.mode() & 0o1000 == 0;
+        if writable || ![own, 0].contains(&metadata.uid()) {
+            shared = Some(above.to_owned());
+        }
+    }
+    if let Some(shared) = shared {
         return Err(Failure::failed(format_args!(
             "other accounts can change {}; make it yours alone or set BACKBONE_DIR to another folder",
-            places.programs.display()
+            shared.display()
         )));
     }
     File::open(unpacked)
@@ -2558,6 +2573,20 @@ mod tests {
         fixture.install_bundle("0.2.0");
         fs::create_dir_all(&fixture.places.programs).unwrap();
         fs::set_permissions(&fixture.places.programs, fs::Permissions::from_mode(0o777)).unwrap();
+        let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
+        let failure = fixture.run(&release).unwrap_err();
+        assert_eq!(failure.status(), status::FAILED, "{failure}");
+        assert!(failure.to_string().contains("other accounts"), "{failure}");
+        fixture.assert_bundle("0.2.0");
+    }
+
+    #[test]
+    fn a_folder_others_can_write_above_the_program_folder_is_refused() {
+        let fixture = Fixture::new();
+        fixture.install_bundle("0.2.0");
+        let above = fixture.places.programs.parent().unwrap();
+        fs::create_dir_all(above).unwrap();
+        fs::set_permissions(above, fs::Permissions::from_mode(0o777)).unwrap();
         let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
         let failure = fixture.run(&release).unwrap_err();
         assert_eq!(failure.status(), status::FAILED, "{failure}");

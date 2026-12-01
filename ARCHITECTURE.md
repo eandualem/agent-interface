@@ -1523,8 +1523,10 @@ bundle and never signs it. In order, `install`:
 2. unpacks the bundle, and the launcher layout's program, into a new such
    folder, so a refused archive changes nothing more;
 3. copies the launcher layout's program to a temporary file beside its
-   destination, with mode 0755, after refusing a folder that another account
-   owns or can write in, runs it there with `--version` and refuses it
+   destination, with mode 0755, after making that folder writable by this
+   account alone if it is missing, and refusing it when another account owns
+   or can write in it or in a folder above it (other than a sticky one such
+   as `/tmp`), runs it there with `--version` and refuses it
    unless it reports the release's version, then opens the folders it will
    sync, so one that cannot be synced changes nothing;
 4. puts the texts in place;
