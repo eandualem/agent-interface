@@ -225,9 +225,10 @@ manifest cannot be downloaded, tries once more five seconds later, then
 finishes with only the app installed and says Agent Backbone was not
 installed.
 
-Agent Backbone keeps its data in its own PostgreSQL server, which comes with
-it and starts with its service; there is no database to install or set up.
-On Linux this needs glibc 2.36 or later.
+From 0.2.1, Agent Backbone keeps its data in its own PostgreSQL server, which
+comes with it and starts with its service; there is no database to install or
+set up. On Linux this needs glibc 2.36 or later. Agent Backbone 0.2.0 needed a
+PostgreSQL 16 server of your own; running the installer again updates it.
 
 Running the installer again updates Agent Backbone to its latest release. It never
 installs a version older than the one installed, also after `backbone
