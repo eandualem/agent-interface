@@ -745,7 +745,9 @@ fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<()
     write_texts(places, &texts)?;
     let (link, bundle) = (places.program(), places.bundle());
     let replaced = exists(&bundle)?.is_some();
-    let first = !replaced && exists(&link)?.is_none();
+    let first = !replaced
+        && exists(&link)?.is_none()
+        && (layout != Layout::Launcher || exists(&places.launcher_program())?.is_none());
     write_marker(places, version, layout)?;
     if let Some(program) = program
         && let Err(error) = program.persist(places.launcher_program())
@@ -763,10 +765,10 @@ fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<()
         if replaced {
             let _ = fs::rename(&aside, &bundle);
         }
-        if first {
-            if layout == Layout::Launcher {
-                let _ = fs::remove_file(places.launcher_program());
-            }
+        // The marker goes only with the program it owns.
+        if first
+            && (layout != Layout::Launcher || fs::remove_file(places.launcher_program()).is_ok())
+        {
             let _ = fs::remove_file(places.marker());
         }
         return Err(Failure::failed(error));
@@ -787,23 +789,65 @@ fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<()
     Ok(())
 }
 
-/// Refuses a Backbone folder whose program would be the link, lie inside
-/// the bundle, or not be written in the marker's lines.
+/// Refuses a Backbone folder whose program would be the link or lie under
+/// it, lie inside the bundle, or not be written in the marker's lines. The
+/// places are compared as the file system finds them: through links and
+/// `..`, and without regard to case, as macOS compares names by default.
 fn separate(places: &Places) -> Result<(), Failure> {
     let program = places.launcher_program();
     let lines = [places.program(), places.bundle(), program.clone()];
-    if program == places.program()
-        || program.starts_with(places.bundle())
-        || lines
-            .iter()
-            .any(|path| path.as_os_str().as_bytes().contains(&b'\n'))
-    {
-        return Err(Failure::failed(format_args!(
+    let refused = || {
+        Failure::failed(format_args!(
             "its program cannot go in {}; set BACKBONE_DIR to another folder",
             program.display()
-        )));
+        ))
+    };
+    if lines
+        .iter()
+        .any(|path| path.as_os_str().as_bytes().contains(&b'\n'))
+    {
+        return Err(refused());
+    }
+    let found = real(&places.programs)?.join("backbone");
+    let link = real(&places.bin)?.join("backbone");
+    let bundle = real(&places.applications)?.join(BUNDLE.to_lowercase());
+    if found.starts_with(&link) || found.starts_with(&bundle) {
+        return Err(refused());
     }
     Ok(())
+}
+
+/// `directory` as the file system finds it, in lower case: its nearest
+/// existing folder resolved, with the rest of its path, which must hold no
+/// `.` or `..`, after it.
+fn real(directory: &Path) -> Result<PathBuf, Failure> {
+    let mut rest = Vec::new();
+    let mut existing = directory;
+    let resolved = loop {
+        match fs::canonicalize(existing) {
+            Ok(resolved) => break resolved,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                match (existing.parent(), existing.components().next_back()) {
+                    (Some(parent), Some(std::path::Component::Normal(name))) => {
+                        rest.push(name);
+                        existing = parent;
+                    }
+                    _ => {
+                        return Err(Failure::failed(format_args!(
+                            "{} is not a plain path",
+                            directory.display()
+                        )));
+                    }
+                }
+            }
+            Err(error) => return Err(unreadable(existing, &error)),
+        }
+    };
+    let path = rest
+        .iter()
+        .rev()
+        .fold(resolved, |path, name| path.join(name));
+    Ok(PathBuf::from(path.to_string_lossy().to_lowercase()))
 }
 
 /// Copies the launcher layout's program from `unpacked` to a file beside
@@ -951,7 +995,7 @@ fn unpack_bundle(archive: &[u8], directory: &Path) -> Result<(Texts, Layout), Fa
             .and_then(|()| file.sync_all())
             .map_err(Failure::failed)?;
         program |= relative == program_path.as_bytes();
-        launcher |= relative == launcher_path.as_bytes() && mode & 0o111 != 0;
+        launcher |= relative == launcher_path.as_bytes() && mode & 0o100 != 0;
         beside_program |= beside;
     }
     let layout = match (program, beside_program, launcher) {
@@ -2285,7 +2329,7 @@ mod tests {
         let mut no_launcher = launcher_entries(&program);
         no_launcher.retain(|entry| entry.1 != launcher);
         let mut inert = no_launcher.clone();
-        inert.push((EntryType::Regular, launcher, 0o644, b"launcher"));
+        inert.push((EntryType::Regular, launcher, 0o655, b"launcher"));
         let mut old_and_beside = bundle_entries(&program);
         old_and_beside.push((EntryType::Regular, "backbone", 0o755, &program));
         for entries in [both, no_bundle, folder, no_launcher, inert, old_and_beside] {
@@ -2368,15 +2412,38 @@ mod tests {
 
     #[test]
     fn a_program_folder_on_the_link_or_in_the_bundle_is_refused() {
-        for programs in [".local/bin", "Applications/Agent Backbone.app/bin"] {
+        for programs in [
+            ".local/bin",
+            ".local/bin/backbone/bin",
+            ".LOCAL/Bin",
+            ".local/share/../bin",
+            "missing/../.local/bin",
+            "alias/bin",
+            "Applications/Agent Backbone.app/bin",
+            "Applications/agent backbone.app/Contents/bin",
+            "line\nbreak/bin",
+        ] {
             let mut fixture = Fixture::new();
-            fixture.places.programs = fixture.root.path().join("home").join(programs);
+            let home = fixture.root.path().join("home");
+            fs::create_dir_all(home.join(".local/share")).unwrap();
+            // A link to ~/.local.
+            symlink(home.join(".local"), home.join("alias")).unwrap();
+            fixture.places.programs = home.join(programs);
             let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
             let failure = fixture.run(&release).unwrap_err();
             assert_eq!(failure.status(), status::FAILED, "{programs}: {failure}");
-            assert!(failure.to_string().contains("BACKBONE_DIR"), "{failure}");
             assert_eq!(fixture.bin(), Vec::<String>::new(), "{programs}");
+            assert_eq!(fixture.applications(), Vec::<String>::new(), "{programs}");
             assert_eq!(fixture.share(), Vec::<String>::new(), "{programs}");
         }
+    }
+
+    #[test]
+    fn a_program_folder_moved_since_the_install_is_not_the_installer_s() {
+        let mut fixture = Fixture::new();
+        let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
+        assert_eq!(fixture.run(&release), Ok("0.2.1\n".into()));
+        fixture.places.programs = fixture.root.path().join("elsewhere/bin");
+        assert_eq!(fixture.run(&check(APPLE)), Err(Failure::Earlier));
     }
 }

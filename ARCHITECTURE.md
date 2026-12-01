@@ -1474,9 +1474,10 @@ once and by a plain relative path, and refuses links, other entry types,
 absolute paths, `.` or `..` components and anything else at the root. The
 archive holds either the program inside the bundle and no root `backbone`, or
 the root `backbone` with an executable `Contents/MacOS/AgentBackbone`, and
-nothing else is accepted. A Backbone folder that would put the program on the
+nothing else is accepted. A Backbone folder that would put the program on or under the
 link, inside the bundle, or on a path with a line break is refused before
-anything changes. Files keep the archive's permission
+anything changes; the places are compared as the file system resolves them,
+through links and `..`, and without regard to case. Files keep the archive's permission
 bits, without setuid, setgid or sticky bits, so the program stays executable
 and the bundle's signature holds; the installer never writes inside a placed
 bundle and never signs it. In order, `install`:
@@ -1493,15 +1494,15 @@ bundle and never signs it. In order, `install`:
 5. writes the marker;
 6. renames the launcher layout's program to `<Backbone folder>/bin/backbone`;
 7. renames a bundle already in place into that folder, and the new bundle to
-   `~/Applications/Agent Backbone.app`;
+   `~/Applications/Agent Backbone.app`; on a first install whose bundle cannot
+   be renamed into place, it removes the program it placed, then the marker;
 8. renames a new symbolic link to the program over `~/.local/bin/backbone`;
 9. with the launcher layout, when Backbone's login service is defined
    (`~/Library/LaunchAgents/dev.agent-backbone-rs.plist`), runs the new
    program's `backbone service install`, so the service runs through the new
    bundle: after an upgrade from a bundle that held the program, the service
    still names that program, which step 7 removed. If it fails, `install`
-   fails, and a rerun runs it again. On a first install whose bundle cannot
-   be renamed into place, the placed program is removed with the marker;
+   fails, and a rerun runs it again;
 10. removes the folder, and the previous bundle with it.
 
 The release key's signature of the manifest is the root of trust. The archive
@@ -1530,7 +1531,8 @@ the link leads to. The link's target must itself be a regular file: a second
 link is never followed. A marker of the Linux layout owns nothing on macOS, and
 the reverse. The
 installed version, against which an older release is refused, is the one
-the owned program reports for `--version`, run through the link on macOS; a
+the owned program reports for `--version`, run directly on macOS: the launcher
+layout's program once it is placed, else the link's target; a
 program the installer does not own is never run. The marker is written before
 the renames, so an interruption leaves either no program or an owned one. On
 macOS an owned link that is missing or leads to a missing program counts as no
