@@ -53,9 +53,10 @@ static SOFTWARE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// processor, which typing and clicks wait on, so motion stops app-wide:
 /// no scene or fades, and spinners hold still.
 pub(in crate::desktop) fn note_renderer(window: &Window, cx: &mut gpui::App) {
-    if window
-        .gpu_specs()
-        .is_some_and(|specs| specs.is_software_emulated)
+    if window.gpu_specs().is_some_and(|specs| {
+        specs.is_software_emulated
+            || software_named(&format!("{} {}", specs.device_name, specs.driver_name))
+    }) || under_wsl()
     {
         tracing::info!(
             event = "software_renderer",
@@ -64,6 +65,32 @@ pub(in crate::desktop) fn note_renderer(window: &Window, cx: &mut gpui::App) {
         SOFTWARE.store(true, std::sync::atomic::Ordering::Relaxed);
         cx.set_reduce_motion(true);
     }
+}
+
+/// A renderer named as one that draws on the processor, or through
+/// Direct3D on WSL, which Vulkan and OpenGL may not report as such.
+fn software_named(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [
+        "llvmpipe",
+        "lavapipe",
+        "softpipe",
+        "swiftshader",
+        "basic render",
+        "d3d12",
+        "dozen",
+    ]
+    .iter()
+    .any(|software| name.contains(software))
+}
+
+/// Windows' Linux, whose windows reach the screen through a remote
+/// display, so each frame costs far more than on a computer's own screen.
+fn under_wsl() -> bool {
+    cfg!(target_os = "linux")
+        && (std::env::var_os("WSL_DISTRO_NAME").is_some()
+            || std::fs::read_to_string("/proc/sys/kernel/osrelease")
+                .is_ok_and(|release| release.to_ascii_lowercase().contains("microsoft")))
 }
 
 /// The system asks for less motion, or the window is drawn in software: no
@@ -1127,6 +1154,20 @@ fn missing(probe: &Probe) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renderers_named_as_software_turn_motion_off() {
+        for name in [
+            "llvmpipe (LLVM 17.0.6, 256 bits) llvmpipe",
+            "D3D12 (Intel(R) UHD Graphics 620) Mesa",
+            "D3D12 (Microsoft Basic Render Driver) Mesa",
+            "Microsoft Direct3D12 (NVIDIA GeForce RTX 3060) Dozen",
+        ] {
+            assert!(software_named(name), "{name}");
+        }
+        assert!(!software_named("Apple M2 Pro Metal"));
+        assert!(!software_named("NVIDIA GeForce RTX 3060 NVIDIA"));
+    }
 
     #[test]
     fn a_failed_setup_shows_the_failed_profiles_reason() {
