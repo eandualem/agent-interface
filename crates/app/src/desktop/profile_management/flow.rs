@@ -260,7 +260,8 @@ impl Flow {
             let _ = this.update(cx, |flow, cx| {
                 match profile {
                     Ok(profile) => return flow.resume(profile, cx),
-                    Err(_) if gone => {}
+                    // Nothing waits on a profile that is gone.
+                    Err(_) if gone => flow.adopted = None,
                     Err(_) => {
                         flow.stalled = Some(Stalled::Lookup(id));
                         flow.error =

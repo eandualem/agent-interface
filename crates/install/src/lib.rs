@@ -37,7 +37,7 @@ use std::{
     io::{self, Read, Write},
     os::unix::{
         ffi::OsStrExt,
-        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
     process::{ExitCode, Stdio},
@@ -877,7 +877,12 @@ fn stage_program(
     unpacked: &Path,
     release: &Version,
 ) -> Result<tempfile::TempPath, Failure> {
-    fs::create_dir_all(&places.programs).map_err(Failure::failed)?;
+    // Made writable by this account alone, whatever the umask allows.
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o755)
+        .create(&places.programs)
+        .map_err(Failure::failed)?;
     let mut program = tempfile::Builder::new()
         .prefix(".backbone.")
         .tempfile_in(&places.programs)
