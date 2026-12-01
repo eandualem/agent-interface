@@ -2,7 +2,11 @@
 
 #![forbid(unsafe_code)]
 
-use std::{ffi::OsString, path::PathBuf, process::ExitCode};
+use std::{
+    ffi::{OsStr, OsString},
+    path::PathBuf,
+    process::ExitCode,
+};
 
 const USAGE: &str = "Usage: agent-interface [--data-dir PATH]\n       agent-interface [--data-dir PATH] --reconnect-shells-from FORMER_FOLDER\n       agent-interface [--data-dir PATH] artifact publish FILE.html --title TITLE [--author NAME]\n       agent-interface backbone-install COMMAND ...\n\nOpen saved workspaces, or publish a self-contained HTML artifact to the\nlibrary without opening a window. The installer runs backbone-install to\ninstall Agent Backbone.\n";
 
@@ -16,6 +20,9 @@ fn main() -> ExitCode {
     }
     match options(arguments) {
         Ok(Options::Open(directory)) => {
+            if let Some(environment) = person_environment(std::env::vars_os()) {
+                return reopen_as_person(environment);
+            }
             if let Err(error) = agent_interface_app::desktop::run(directory) {
                 eprintln!("agent-interface: {}", error.escape_debug());
                 return ExitCode::FAILURE;
@@ -59,6 +66,73 @@ fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+/// A window opened from an agent's shell would otherwise act as that agent:
+/// the `backbone` program, Git and GitHub would see its restricted identity
+/// and the agent's tmux server instead of the person's. Such a launch starts
+/// again without the agent's session. `BACKBONE_DIR` and `TMUX_TMPDIR` stay,
+/// so a private test instance keeps its own Backbone and tmux server. A
+/// launch from the person's own shell keeps its environment.
+fn person_environment(
+    environment: impl Iterator<Item = (OsString, OsString)>,
+) -> Option<Vec<(OsString, OsString)>> {
+    let environment: Vec<_> = environment.collect();
+    let from_agent = environment.iter().any(|(name, _)| backbone_session(name));
+    from_agent.then(|| {
+        environment
+            .into_iter()
+            .filter(|(name, _)| !agent_session(name))
+            .collect()
+    })
+}
+
+/// The same test decides whether to start again and what to drop, so the
+/// second start never finds a session to drop.
+fn backbone_session(name: &OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|name| name.starts_with("BACKBONE_") && name != "BACKBONE_DIR")
+}
+
+fn agent_session(name: &OsStr) -> bool {
+    if backbone_session(name) {
+        return true;
+    }
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    name.starts_with("GIT_CONFIG")
+        || name.starts_with("AGENT_BROWSER_")
+        || matches!(
+            name,
+            "TMUX"
+                | "TMUX_PANE"
+                | "GH_TOKEN"
+                | "GH_ENTERPRISE_TOKEN"
+                | "GITHUB_TOKEN"
+                | "GITHUB_ENTERPRISE_TOKEN"
+                | "GH_CONFIG_DIR"
+                | "GIT_ASKPASS"
+                | "SSH_AUTH_SOCK"
+                | "SSH_ASKPASS"
+                | "CLAUDE_CONFIG_DIR"
+                | "CODEX_HOME"
+        )
+}
+
+/// Replace this process with the same program and arguments in `environment`.
+fn reopen_as_person(environment: Vec<(OsString, OsString)>) -> ExitCode {
+    use std::os::unix::process::CommandExt;
+    let error = match std::env::current_exe() {
+        Ok(program) => std::process::Command::new(program)
+            .args(std::env::args_os().skip(1))
+            .env_clear()
+            .envs(environment)
+            .exec(),
+        Err(error) => error,
+    };
+    eprintln!("agent-interface: cannot start without the agent's session: {error}");
+    ExitCode::FAILURE
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -162,6 +236,55 @@ mod tests {
         }
         assert!(parse(&["--data-dir"]).is_err());
         assert!(parse(&["--unknown"]).is_err());
+    }
+
+    #[test]
+    fn a_window_drops_the_agent_session_it_was_opened_from() {
+        let variables = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| (OsString::from(name), OsString::from("value")))
+                .collect::<Vec<_>>()
+        };
+        let kept = ["BACKBONE_DIR", "TMUX_TMPDIR", "HOME", "PATH", "GIT_EDITOR"];
+        let dropped = [
+            "BACKBONE_AGENT",
+            "BACKBONE_SOCKET",
+            "BACKBONE_REGISTRATION_ID",
+            "BACKBONE_STATE_DIR",
+            "BACKBONE_PROFILE_ID",
+            "TMUX",
+            "TMUX_PANE",
+            "GH_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+            "GH_CONFIG_DIR",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_ASKPASS",
+            "SSH_AUTH_SOCK",
+            "SSH_ASKPASS",
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "AGENT_BROWSER_SOCKET_DIR",
+        ];
+        let from_agent = variables(&[&kept[..], &dropped[..]].concat());
+        let cleaned = person_environment(from_agent.into_iter());
+        assert_eq!(cleaned, Some(variables(&kept)));
+        // The second start keeps what it has.
+        assert_eq!(person_environment(cleaned.unwrap().into_iter()), None);
+        // Any one of the agent's Backbone variables is enough.
+        let socket_only = variables(&["BACKBONE_SOCKET", "HOME"]);
+        assert_eq!(
+            person_environment(socket_only.into_iter()),
+            Some(variables(&["HOME"]))
+        );
+        // The person's own shell, even inside tmux with a GitHub token.
+        let person = variables(&["BACKBONE_DIR", "TMUX", "GH_TOKEN", "HOME"]);
+        assert_eq!(person_environment(person.into_iter()), None);
     }
 
     #[test]

@@ -150,6 +150,21 @@ On macOS the desktop process raises the standard 256 open-file soft limit to
 at most 1,024, within its inherited hard limit. Each retained local terminal
 client needs two pipes even while hidden. Other starting limits are preserved.
 
+A window always acts as the person, even when opened from an agent's shell.
+When the desktop mode starts with any `BACKBONE_*` variable other than
+`BACKBONE_DIR`, it replaces itself with the same program and arguments
+without the agent's session: those `BACKBONE_*` variables, `TMUX`,
+`TMUX_PANE`, `GH_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_TOKEN`,
+`GITHUB_ENTERPRISE_TOKEN`, `GH_CONFIG_DIR`, `GIT_ASKPASS`, `GIT_CONFIG*`,
+`SSH_AUTH_SOCK`, `SSH_ASKPASS`, a profile's `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, and `AGENT_BROWSER_*`.
+Otherwise the `backbone` program, Git, `agent-browser` and the login-shell
+probe would see that agent's restricted identity and accounts, new shells
+would reach the agent's SSH keys, and attaching would use the agent's tmux
+server.
+`BACKBONE_DIR` and `TMUX_TMPDIR` stay, so a private test instance still uses
+its own Backbone and tmux server. A launch from the person's own shell, and
+the command-line modes, keep their environment.
+
 Before attaching, the app reads the selected session’s layout and then its
 window list in separate tmux queries, so output from a user's hooks cannot mix
 into the window records. It checks the server and session identity on both
