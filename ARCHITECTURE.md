@@ -1525,8 +1525,9 @@ bundle and never signs it. In order, `install`:
 3. copies the launcher layout's program to a temporary file beside its
    destination, with mode 0755, after making that folder writable by this
    account alone if it is missing, and refusing it when another account owns
-   or can write in it or in a folder above it (other than a sticky one such
-   as `/tmp`), runs it there with `--version` and refuses it
+   it or can write in it, when a folder above it is neither this account's
+   nor the system's or others can write in it (unless it is sticky, such as
+   `/tmp`), or when a link on the way is another account's, runs it there with `--version` and refuses it
    unless it reports the release's version, then opens the folders it will
    sync, so one that cannot be synced changes nothing;
 4. puts the texts in place;

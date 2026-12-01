@@ -869,6 +869,33 @@ fn real(directory: &Path) -> Result<PathBuf, Failure> {
     Ok(PathBuf::from(path.to_string_lossy().to_lowercase()))
 }
 
+/// The first place at or above `folder`, as named and as resolved, that
+/// another account could change or replace: `folder` itself unless it is
+/// this account's and no one else can write in it; above it, a folder
+/// neither this account's nor the system's, or one others can write in
+/// unless it is sticky (others then replace only their own entries); and a
+/// link another account owns.
+fn shared_folder(folder: &Path, own: u32) -> io::Result<Option<PathBuf>> {
+    let real = fs::canonicalize(folder)?;
+    for path in [folder, real.as_path()] {
+        for (depth, place) in path.ancestors().enumerate() {
+            let metadata = fs::symlink_metadata(place)?;
+            let owner_ok = metadata.uid() == own || (depth > 0 && metadata.uid() == 0);
+            let writable =
+                metadata.mode() & 0o022 != 0 && (depth == 0 || metadata.mode() & 0o1000 == 0);
+            let shared = if metadata.file_type().is_symlink() {
+                ![own, 0].contains(&metadata.uid())
+            } else {
+                !owner_ok || writable
+            };
+            if shared {
+                return Ok(Some(place.to_owned()));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Copies the launcher layout's program from `unpacked` to a file beside
 /// its destination, with mode 0755, and checks that it runs there and
 /// reports `release`.
@@ -890,22 +917,7 @@ fn stage_program(
     // Only this account may replace the program between its check and its
     // rename: the folder is its own, and no one else can write in it.
     let own = program.as_file().metadata().map_err(Failure::failed)?.uid();
-    let folder = fs::metadata(&places.programs).map_err(Failure::failed)?;
-    let mut shared =
-        (folder.uid() != own || folder.mode() & 0o022 != 0).then(|| places.programs.clone());
-    // Nor can they replace a folder above it; a sticky folder lets others
-    // replace only their own entries.
-    let real = fs::canonicalize(&places.programs).map_err(Failure::failed)?;
-    for above in real.ancestors().skip(1) {
-        if shared.is_some() {
-            break;
-        }
-        let metadata = fs::metadata(above).map_err(Failure::failed)?;
-        let writable = metadata.mode() & 0o022 != 0 && metadata.mode() & 0o1000 == 0;
-        if writable || ![own, 0].contains(&metadata.uid()) {
-            shared = Some(above.to_owned());
-        }
-    }
+    let shared = shared_folder(&places.programs, own).map_err(Failure::failed)?;
     if let Some(shared) = shared {
         return Err(Failure::failed(format_args!(
             "other accounts can change {}; make it yours alone or set BACKBONE_DIR to another folder",
@@ -2590,7 +2602,25 @@ mod tests {
         let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
         let failure = fixture.run(&release).unwrap_err();
         assert_eq!(failure.status(), status::FAILED, "{failure}");
-        assert!(failure.to_string().contains("other accounts"), "{failure}");
+        assert!(
+            failure
+                .to_string()
+                .contains(&format!("other accounts can change {};", above.display())),
+            "{failure}"
+        );
         fixture.assert_bundle("0.2.0");
+    }
+
+    #[test]
+    fn a_sticky_folder_above_the_program_folder_is_accepted() {
+        let fixture = Fixture::new();
+        fixture.install_bundle("0.2.0");
+        let above = fixture.places.programs.parent().unwrap();
+        fs::create_dir_all(above).unwrap();
+        fs::set_permissions(above, fs::Permissions::from_mode(0o1777)).unwrap();
+        let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
+        fixture.run(&release).unwrap();
+        let mode = fs::metadata(&fixture.places.programs).unwrap().mode();
+        assert_eq!(mode & 0o022, 0, "{mode:o}");
     }
 }
