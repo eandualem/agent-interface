@@ -1,12 +1,13 @@
-//! The Rust service's push stream: agent states and waits as they change,
-//! and a signal to read the roster again for everything else.
+//! The Rust service's push stream: agent states and waits, and the owner's
+//! presence, as they change, and a signal to read the roster again for
+//! everything else.
 
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use super::{Connection, Error};
+use super::{Connection, Error, presence::Presence};
 use crate::{Background, HeldQueue, Waiting, lenient, lenient_object, transport::local};
 
 /// The service writes a comment every 15 seconds while nothing else happens,
@@ -52,12 +53,14 @@ pub enum Change {
         /// one included; none from a service that does not send `queued`.
         queue: Option<(Option<HeldQueue>, u64)>,
     },
+    /// The owner's presence, chosen here or elsewhere, from `presence`.
+    Presence(Presence),
 }
 
 impl Connection {
     /// Follow this profile's push stream until `live` is false, calling
     /// `changed` with each frame that changes the roster: a state or wait to
-    /// apply to an agent, or [`Change::Read`] when the stream opens, a run or
+    /// apply to an agent, the owner's presence, or [`Change::Read`] when the stream opens, a run or
     /// an agent's own restart changes or the service says events were missed. A service that doesn't
     /// know a kind ignores it. No cursor is kept: a stream that is opened
     /// again starts with a read.
@@ -72,7 +75,7 @@ impl Connection {
         let mut frames = Frames::default();
         local::stream(
             self.socket.to_str().ok_or(Error::Invalid)?,
-            "/api/stream?kinds=agent.state,agent.changed,agent.restart,run.changed,resync",
+            "/api/stream?kinds=agent.state,agent.changed,agent.restart,run.changed,presence,resync",
             &self.identity.profile_id,
             None,
             QUIET,
@@ -188,6 +191,7 @@ fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
                 queue: waits.queued.map(|queued| (waits.held_queue, queued)),
             })
         }
+        b"presence" => Presence::read(data).map_or(Change::Read, Change::Presence),
         _ => return None,
     })
 }
@@ -362,6 +366,31 @@ mod tests {
         let line = [b"data: ".as_slice(), &[b'x'; 1024], b"\n"].concat();
         let (_, within) = read(&[&line.repeat(LINE_LIMIT / 1024 + 1)]);
         assert!(!within);
+    }
+
+    #[test]
+    fn the_services_presence_fixture_gives_the_presence() {
+        let step: serde_json::Value =
+            serde_json::from_str(include_str!("presence/fixtures/stream-presence.json")).unwrap();
+        let frame = format!(
+            "event: {}\ndata: {}\n\n",
+            step["event"].as_str().unwrap(),
+            step["data"]
+        );
+        let (changes, _) = read(&[
+            frame.as_bytes(),
+            b"event: presence\ndata: {\"state\":\"away\"}\n\n",
+        ]);
+        assert_eq!(
+            changes,
+            [
+                Change::Presence(Presence {
+                    state: super::super::presence::PresenceState::Reachable,
+                    set_at: Some("2026-11-28T22:15:00Z".into()),
+                }),
+                Change::Read,
+            ]
+        );
     }
 
     #[test]

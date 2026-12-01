@@ -828,6 +828,18 @@ struct Browser {
     name_click: Option<(String, bool)>,
     tab_menu: Option<TabMenu>,
     agent_menu: Option<AgentMenu>,
+    /// The presence picker: the workspace it was opened in and the
+    /// connection of the profile it sets.
+    presence_menu: Option<(String, agent_interface_roster::profiles::Connection)>,
+    /// Profiles whose presence choice is on its way; another choice for
+    /// one of them is ignored until its answer.
+    presence_writing: std::collections::HashSet<String>,
+    /// Whether the picker was open when the press on the pill began, so
+    /// that press closes it rather than opening it again.
+    presence_press_closes: bool,
+    /// Why a presence choice failed, with the workspace and profile it was
+    /// made for.
+    presence_notice: Option<status::PresenceNotice>,
     chooser: Option<Attaching>,
     // A failed proposed edit remains detached until its transaction succeeds.
     pending_save: Option<(Document, Layout)>,
@@ -1240,6 +1252,8 @@ impl Browser {
         self.name_click = None;
         self.tab_menu = None;
         self.agent_menu = None;
+        self.presence_menu = None;
+        self.presence_notice = None;
         self.expanded_agents.clear();
         self.collapsed_swarms.clear();
         self.agent_actions_in_flight.clear();
@@ -2359,6 +2373,7 @@ impl Browser {
         self.profile_change = None;
         self.tab_menu = None;
         self.agent_menu = None;
+        self.presence_menu = None;
         self.workspace_menu = false;
         self.icon_picker = false;
     }
@@ -2375,6 +2390,10 @@ impl Browser {
             || self.icon_picker
             || self.tab_menu.is_some()
             || self.agent_menu.is_some()
+            || self
+                .presence_menu
+                .as_ref()
+                .is_some_and(|(workspace, connection)| self.presence_shown(workspace, connection))
             || self.editing.is_some()
             || self.chooser.is_some()
             || self.jump.is_some()
@@ -4151,6 +4170,7 @@ impl Render for Browser {
                     }
                     if (browser.tab_menu.is_some()
                         || browser.agent_menu.is_some()
+                        || browser.presence_menu.is_some()
                         || browser.workspace_menu
                         || browser.icon_picker)
                         && key.key == "escape"
@@ -4258,6 +4278,7 @@ impl Render for Browser {
                         && browser.chooser.is_none()
                         && browser.tab_menu.is_none()
                         && browser.agent_menu.is_none()
+                        && browser.presence_menu.is_none()
                         && !browser.workspace_menu
                         && !browser.icon_picker
                         && browser

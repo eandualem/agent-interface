@@ -570,6 +570,17 @@ impl LiveAgents {
             .collect()
     }
 
+    /// The owner's presence on this profile; none from a service without
+    /// presence or while the roster is stale.
+    pub fn presence(&self) -> Option<agent_interface_roster::profiles::presence::Presence> {
+        let current = self.0.current.borrow();
+        current
+            .snapshot
+            .as_ref()
+            .filter(|snapshot| snapshot.error.is_none())
+            .and_then(|snapshot| snapshot.presence.clone())
+    }
+
     /// The profile's running and queued runs together, as `1 running · 2
     /// queued`; none when it has none or its roster is unavailable.
     pub fn background(&self) -> Option<gpui::SharedString> {
@@ -629,6 +640,7 @@ impl LiveAgents {
                 || !drawn_alike(old, &snapshot)
                 || old.swarms != snapshot.swarms
                 || old.machines_read != snapshot.machines_read
+                || old.presence != snapshot.presence
                 || old.error != snapshot.error
         });
         current.offline_tick = offline_tick;
@@ -1181,6 +1193,45 @@ mod tests {
         snapshot.observed_at = std::time::Instant::now().checked_sub(TOLERANCE);
         agents.update(snapshot);
         assert_eq!(agents.background(), None);
+    }
+
+    #[test]
+    fn presence_follows_the_stream_and_is_not_shown_from_a_stale_roster() {
+        use agent_interface_roster::profiles::{
+            Change,
+            presence::{Presence, PresenceState},
+        };
+        let agents = LiveAgents::default();
+        let mut snapshot = Snapshot::default();
+        snapshot.update(fixture("agents"));
+        // A service without presence shows no pill.
+        agents.update(snapshot.clone());
+        assert_eq!(agents.presence(), None);
+        // A choice made elsewhere arrives on the stream and redraws.
+        let dnd = Presence {
+            state: PresenceState::Dnd,
+            set_at: Some("2026-11-28T22:15:00Z".into()),
+        };
+        assert!(snapshot.apply(&Change::Presence(dnd.clone())));
+        assert!(agents.update(snapshot.clone()));
+        assert_eq!(agents.presence(), Some(dnd.clone()));
+        // An older change replayed over that newer read keeps the read.
+        let older = Presence {
+            state: PresenceState::Reachable,
+            set_at: Some("2026-11-28T22:00:00Z".into()),
+        };
+        assert!(!snapshot.apply(&Change::Presence(older)));
+        let unset = Presence {
+            state: PresenceState::Active,
+            set_at: None,
+        };
+        assert!(!snapshot.apply(&Change::Presence(unset)));
+        agents.update(snapshot.clone());
+        assert_eq!(agents.presence(), Some(dnd));
+        snapshot.unavailable();
+        snapshot.observed_at = std::time::Instant::now().checked_sub(TOLERANCE);
+        agents.update(snapshot);
+        assert_eq!(agents.presence(), None);
     }
 
     #[test]
