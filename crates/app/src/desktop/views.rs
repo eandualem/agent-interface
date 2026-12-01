@@ -608,7 +608,8 @@ impl ViewPane {
         // The Access view reads through its own pane, never the view source.
         if pane.view.kind == ViewKind::Access {
             let visible = pane.visible.clone();
-            let access = cx.new(|cx| access::Pane::new(connection, visible, window, cx));
+            let agents = pane.agents.clone();
+            let access = cx.new(|cx| access::Pane::new(connection, visible, agents, window, cx));
             pane._search
                 .push(cx.subscribe(&access, |_, _, watch: &WatchBrowser, cx| {
                     cx.emit(ViewEvent::WatchBrowser(watch.clone()))

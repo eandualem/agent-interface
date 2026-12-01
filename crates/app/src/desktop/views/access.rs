@@ -117,6 +117,8 @@ struct Notice {
 pub(super) struct Pane {
     connection: Connection,
     visible: Rc<Cell<bool>>,
+    /// The profile's agents as last observed, for which of them run.
+    agents: crate::desktop::agent_status::LiveAgents,
     /// The records last read; none before the first read.
     model: Option<model::Model>,
     /// When they were read, as HH:MM.
@@ -199,6 +201,7 @@ impl Pane {
     pub(super) fn new(
         connection: Connection,
         visible: Rc<Cell<bool>>,
+        agents: crate::desktop::agent_status::LiveAgents,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -293,6 +296,7 @@ impl Pane {
         Self {
             connection,
             visible,
+            agents,
             model: None,
             read_at: None,
             drawn_ages: None,
@@ -735,17 +739,18 @@ impl Pane {
         cx.notify();
     }
 
-    /// Show the requests, or the agents again.
-    fn toggle_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.shown = match self.shown {
-            Shown::Agents | Shown::Browsers => Shown::Requests,
-            Shown::Requests => Shown::Agents,
-        };
+    /// Show one of the pane's views, closing what was open in the last.
+    fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shown == shown {
+            return;
+        }
+        self.shown = shown;
         self.browsing.deleting = None;
         self.menu = None;
         self.noting = None;
         self.adding = None;
         self.leave_field(window, cx);
+        self.read(cx);
     }
 
     /// Keys while the pane is selected: Escape closes what is open or returns

@@ -229,6 +229,37 @@ pub(super) fn asks(pending: &[Request], name: &str) -> usize {
         .count()
 }
 
+/// `agents` in the order the list shows them: those with a waiting request
+/// first, then those `running`, then the rest, each part in the served
+/// order; with how many come before the rest, which the list never hides.
+pub(super) fn by_attention<'a>(
+    agents: &[&'a Agent],
+    pending: &[Request],
+    running: impl Fn(&str) -> bool,
+) -> (Vec<&'a Agent>, usize) {
+    let rank = |agent: &Agent| match (asks(pending, &agent.name) > 0, running(&agent.name)) {
+        (true, _) => 0,
+        (false, true) => 1,
+        (false, false) => 2,
+    };
+    let mut ordered = agents.to_vec();
+    ordered.sort_by_key(|agent| rank(agent));
+    let first = ordered.iter().filter(|agent| rank(agent) < 2).count();
+    (ordered, first)
+}
+
+/// The waiting requests `name` made for a browser, in the served order.
+pub(super) fn browser_asks<'a>(pending: &'a [Request], name: &str) -> Vec<&'a Request> {
+    pending
+        .iter()
+        .filter(|request| {
+            request.agent == name
+                && request.state == RequestState::Pending
+                && matches!(request.grant, Grant::Browser { .. })
+        })
+        .collect()
+}
+
 /// Waiting requests split into those on the owner and those on an agent,
 /// each in the served order.
 pub(super) fn waiting(pending: &[Request]) -> (Vec<&Request>, Vec<&Request>) {
@@ -744,6 +775,22 @@ mod tests {
             ]
         );
         assert_eq!(groups.swarm_agents(), 3);
+    }
+
+    #[test]
+    fn agents_asking_come_first_then_those_running_then_the_rest() {
+        let overview = overview();
+        let groups = groups(&overview, Filter::All);
+        let pending = requests("pending");
+        // tester asks; docs-site runs; builder does neither.
+        let (ordered, first) = by_attention(&groups.main, &pending, |name| name == "docs-site");
+        assert_eq!(names(&ordered), ["tester", "docs-site", "builder"]);
+        assert_eq!(first, 2);
+        let (ordered, first) = by_attention(&groups.main, &[], |_| false);
+        assert_eq!(names(&ordered), ["builder", "docs-site", "tester"]);
+        assert_eq!(first, 0);
+        assert_eq!(browser_asks(&pending, "tester").len(), 1);
+        assert!(browser_asks(&pending, "lead").is_empty());
     }
 
     #[test]
