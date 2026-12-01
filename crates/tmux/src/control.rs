@@ -130,19 +130,22 @@ impl Decoder {
             }
             return Ok(());
         }
-        let output = match line.strip_prefix(b"%extended-output ") {
-            // With `pause-after` set, tmux sends output as
-            // `%extended-output %PANE AGE ... : DATA`.
-            Some(rest) => {
-                let (pane, rest) = split_word(rest);
-                let data = rest
-                    .windows(3)
-                    .position(|separator| separator == b" : ")
-                    .map(|start| &rest[start + 3..])
-                    .ok_or(Error::Malformed("%extended-output without its data"))?;
-                Some((pane, data))
-            }
-            None => line.strip_prefix(b"%output ").map(split_word),
+        let output = match line.strip_prefix(b"%output ") {
+            Some(rest) => Some(split_word(rest)),
+            None => match line.strip_prefix(b"%extended-output ") {
+                // With `pause-after` set, tmux sends output as
+                // `%extended-output %PANE AGE ... : DATA`.
+                Some(rest) => {
+                    let (pane, rest) = split_word(rest);
+                    let data = rest
+                        .windows(3)
+                        .position(|separator| separator == b" : ")
+                        .map(|start| &rest[start + 3..])
+                        .ok_or(Error::Malformed("%extended-output without its data"))?;
+                    Some((pane, data))
+                }
+                None => None,
+            },
         };
         if let Some((pane, data)) = output {
             let pane = pane
@@ -150,10 +153,16 @@ impl Decoder {
                 .and_then(parse_number)
                 .and_then(|number| u32::try_from(number).ok())
                 .ok_or(Error::Malformed("%output without a pane"))?;
-            unescape(data, &mut self.output)?;
+            let data = match memchr::memchr(b'\\', data) {
+                None => data,
+                Some(first) => {
+                    unescape_from(data, first, &mut self.output)?;
+                    &self.output
+                }
+            };
             on_message(Message::Output {
                 pane: PaneId(pane),
-                data: &self.output,
+                data,
             });
         } else if let Some(rest) = line.strip_prefix(b"%begin ") {
             let (number, flags) = guard(rest).ok_or(Error::Malformed(
@@ -184,32 +193,54 @@ fn guard(rest: &[u8]) -> Option<(u64, u64)> {
 
 /// Splits off the first space-separated word.
 fn split_word(bytes: &[u8]) -> (&[u8], &[u8]) {
-    match bytes.iter().position(|&byte| byte == b' ') {
+    match memchr::memchr(b' ', bytes) {
         Some(space) => (&bytes[..space], &bytes[space + 1..]),
         None => (bytes, &[]),
     }
 }
 
 fn parse_number(digits: &[u8]) -> Option<u64> {
-    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+    if digits.is_empty() {
         return None;
     }
-    std::str::from_utf8(digits).ok()?.parse().ok()
+    let mut value = 0u64;
+    for &byte in digits {
+        let digit = byte.wrapping_sub(b'0');
+        if digit > 9 {
+            return None;
+        }
+        value = value.checked_mul(10)?.checked_add(u64::from(digit))?;
+    }
+    Some(value)
 }
 
-/// Replaces `out` with `escaped` with tmux's `\ooo` escapes decoded.
-fn unescape(escaped: &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
+#[inline(always)]
+fn decode_octal(bytes: &[u8], start: usize) -> Result<u8, Error> {
+    let Some(&[d0, d1, d2]) = bytes.get(start..start + 3) else {
+        return Err(Error::Malformed("a backslash without three octal digits"));
+    };
+    let a = d0.wrapping_sub(b'0');
+    let b = d1.wrapping_sub(b'0');
+    let c = d2.wrapping_sub(b'0');
+    if (a | b | c) > 7 {
+        return Err(Error::Malformed("a backslash without three octal digits"));
+    }
+    if a > 3 {
+        return Err(Error::Malformed("an escape above 255"));
+    }
+    Ok((a << 6) | (b << 3) | c)
+}
+
+/// Replaces `out` with `escaped` with tmux's `\ooo` escapes decoded, starting
+/// from the first backslash already located at `first`.
+fn unescape_from(escaped: &[u8], first: usize, out: &mut Vec<u8>) -> Result<(), Error> {
     out.clear();
-    let mut rest = escaped;
+    out.extend_from_slice(&escaped[..first]);
+    out.push(decode_octal(escaped, first + 1)?);
+    let mut rest = &escaped[first + 4..];
     while let Some(backslash) = memchr::memchr(b'\\', rest) {
         out.extend_from_slice(&rest[..backslash]);
-        let value = match rest.get(backslash + 1..backslash + 4) {
-            Some(&[a, b, c]) if [a, b, c].iter().all(|digit| (b'0'..=b'7').contains(digit)) => {
-                u32::from(a - b'0') << 6 | u32::from(b - b'0') << 3 | u32::from(c - b'0')
-            }
-            _ => return Err(Error::Malformed("a backslash without three octal digits")),
-        };
-        out.push(u8::try_from(value).map_err(|_| Error::Malformed("an escape above 255"))?);
+        out.push(decode_octal(rest, backslash + 1)?);
         rest = &rest[backslash + 4..];
     }
     out.extend_from_slice(rest);
@@ -342,6 +373,55 @@ mod tests {
             b"%begin 1700000000 12\n",
         ] {
             assert!(decode_in_pieces(line, line.len()).is_err(), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn literal_and_octal_boundary_escapes_preserve_exact_bytes_and_error_kinds() {
+        // Escape-free output records pass through directly across all chunk sizes.
+        let literal = b"%output %3 plain ascii\n%extended-output %4 0 : more plain\n";
+        for piece in [1, 7, 17, literal.len()] {
+            assert_eq!(
+                decode_in_pieces(literal, piece).unwrap(),
+                vec![
+                    Owned::Output(3, b"plain ascii".to_vec()),
+                    Owned::Output(4, b"more plain".to_vec()),
+                ]
+            );
+        }
+
+        // Boundary octals: 000, 015+012, 033, 134, 377 across 1-byte and full chunks.
+        let boundary = b"%output %3 \\000\\033\\015\\012\\134\\377\n";
+        for piece in [1, 3, boundary.len()] {
+            assert_eq!(
+                decode_in_pieces(boundary, piece).unwrap(),
+                vec![Owned::Output(
+                    3,
+                    vec![0x00, 0x1b, b'\r', b'\n', b'\\', 0xff]
+                )]
+            );
+        }
+
+        // Malformed digits (even when top digit >= 4, e.g. \489) stay distinct from >255 (\400, \777).
+        for malformed in [
+            &b"%output %3 \\\n"[..],
+            b"%output %3 \\0\n",
+            b"%output %3 \\01\n",
+            b"%output %3 \\08a\n",
+            b"%output %3 \\489\n",
+        ] {
+            assert_eq!(
+                decode_in_pieces(malformed, malformed.len()),
+                Err(Error::Malformed("a backslash without three octal digits")),
+                "{malformed:?}"
+            );
+        }
+        for overflow in [&b"%output %3 \\400\n"[..], b"%output %3 \\777\n"] {
+            assert_eq!(
+                decode_in_pieces(overflow, overflow.len()),
+                Err(Error::Malformed("an escape above 255")),
+                "{overflow:?}"
+            );
         }
     }
 }
