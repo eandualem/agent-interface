@@ -1475,12 +1475,14 @@ absolute paths, `.` or `..` components and anything else at the root. The
 archive holds either the program inside the bundle and no root `backbone`, or
 the root `backbone` with an owner-executable `Contents/MacOS/AgentBackbone`,
 `Contents/Info.plist` and `Contents/_CodeSignature/CodeResources`, and nothing
-else is accepted; bundle paths are matched without regard to case. A Backbone folder that would put the program on or under the
-link, inside the bundle or a `.agent-backbone.*` folder in `~/Applications`, or
-on a path with a line break is refused before anything changes; the places are compared as the file system resolves them,
-through links and `..`, and without regard to case. Files keep the archive's permission
-bits, without setuid, setgid or sticky bits, so the program stays executable
-and the bundle's signature holds; the installer never writes inside a placed
+else is accepted; bundle paths are matched without regard to case. A Backbone
+folder that would put the program on or under the link or the marker, inside
+the bundle or a `.agent-backbone.*` folder in `~/Applications`, or on a path
+with a line break is refused by the first check, before anything changes; the
+places are compared as the file system resolves them, through links and `..`,
+and without regard to case. Files keep the archive's permission bits, without
+setuid, setgid or sticky bits, so the program stays executable and the
+bundle's signature holds; the installer never writes inside a placed
 bundle and never signs it. In order, `install`:
 
 1. removes folders named `.agent-backbone.*` in `~/Applications`, which an

@@ -441,6 +441,7 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
             }
         }
         Layout::Bundle | Layout::Launcher => {
+            separate(places)?;
             let owned = marked(places)?;
             let bundle = exists(&places.bundle())?;
             if bundle.as_ref().is_some_and(|bundle| !bundle.is_dir()) {
@@ -796,8 +797,8 @@ fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<()
     Ok(())
 }
 
-/// Refuses a Backbone folder whose program would be the link or lie under
-/// it, lie inside the bundle or a folder [`sweep`] removes, or not be
+/// Refuses a Backbone folder whose program would be the link or the
+/// marker or lie under either, lie inside the bundle or a folder [`sweep`] removes, or not be
 /// written in the marker's lines. The
 /// places are compared as the file system finds them: through links and
 /// `..`, and without regard to case, as macOS compares names by default.
@@ -817,7 +818,8 @@ fn separate(places: &Places) -> Result<(), Failure> {
         return Err(refused());
     }
     let found = real(&places.programs)?.join("backbone");
-    let link = real(&places.bin)?.join("backbone");
+    let bin = real(&places.bin)?;
+    let (link, marker) = (bin.join("backbone"), bin.join(MARKER.to_lowercase()));
     let applications = real(&places.applications)?;
     let swept = found
         .strip_prefix(&applications)
@@ -825,6 +827,7 @@ fn separate(places: &Places) -> Result<(), Failure> {
         .and_then(|inside| inside.components().next())
         .is_some_and(|first| first.as_os_str().as_bytes().starts_with(STAGING.as_bytes()));
     if found.starts_with(&link)
+        || found.starts_with(&marker)
         || found.starts_with(applications.join(BUNDLE.to_lowercase()))
         || swept
     {
@@ -2481,6 +2484,7 @@ mod tests {
             "Applications/agent backbone.app/Contents/bin",
             "line\nbreak/bin",
             "Applications/.agent-backbone.data/bin",
+            ".local/bin/.agent-interface-backbone/bin",
         ] {
             let mut fixture = Fixture::new();
             let home = fixture.root.path().join("home");
@@ -2489,6 +2493,9 @@ mod tests {
             symlink(home.join(".local"), home.join("alias")).unwrap();
             fixture.places.programs = home.join(programs);
             let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
+            // Said by the first check, before anything is downloaded.
+            let failure = fixture.run(&check(APPLE)).unwrap_err();
+            assert_eq!(failure.status(), status::FAILED, "{programs}: {failure}");
             let failure = fixture.run(&release).unwrap_err();
             assert_eq!(failure.status(), status::FAILED, "{programs}: {failure}");
             assert_eq!(fixture.bin(), Vec::<String>::new(), "{programs}");
