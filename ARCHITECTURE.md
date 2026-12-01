@@ -306,12 +306,18 @@ laughs, looks around and winks into the icon, with the same keyframes as the
 website, then shrinks and rises to the top of the first-run column, where it
 stays while each screen's words change under it. Any key, a click or Skip jumps
 to its handoff, and a system that asks for reduced motion opens without it. So
-does a window drawn in software (gpui's `is_software_emulated`, such as
-lavapipe on WSL): every frame then costs the processor that typing and clicks
-wait on, so the app sets `App::set_reduce_motion`: first run has no scene
-or screen fades, and spinners drawn with gpui's animations hold still. The
-scene is a pure function of time, redrawn every frame, so tests check its beats
-and that its last frame is the app icon. Its clock starts on the second painted
+does a window drawn in software (gpui's `is_software_emulated`, or a renderer
+named as llvmpipe, lavapipe, Windows' Basic Render Driver or the like, which
+OpenGL may not report as software), and any window on WSL, or drawn through
+Direct3D 12 there, whose frames reach the screen through a remote display:
+every frame then costs the processor that typing and clicks wait on, so the
+app sets `App::set_reduce_motion`: first run has no
+scene or screen fades, and spinners drawn with gpui's animations hold still.
+The face's strokes are drawn as rows of round dots rather than paths, since
+each batch of paths costs a full-window pass every frame, multisampled where
+the adapter supports it. The scene is a
+pure function of time, redrawn every frame, so tests check its beats and that
+its last frame is the app icon. Its clock starts on the second painted
 frame, so a slow first frame cannot eat the laugh.
 
 Behind the scene, first run checks this computer. tmux uses the terminal pane's

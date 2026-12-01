@@ -76,6 +76,9 @@ pub fn show(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Result<(), S
     };
     PENDING.store(true, Ordering::Relaxed);
     cx.open_window(options, |window, cx| {
+        // The first window on a new computer: its spinner, too, holds still
+        // where each frame is costly.
+        super::onboarding::note_renderer(window, cx);
         cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
