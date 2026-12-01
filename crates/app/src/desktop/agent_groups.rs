@@ -19,6 +19,8 @@ pub(super) struct Review {
     pub effort: Option<String>,
     /// Running, rather than queued.
     pub running: bool,
+    /// A review, rather than another run with a view, such as research.
+    pub review: bool,
     /// The session showing its output, when the service named one.
     pub view: Option<String>,
 }
@@ -213,7 +215,13 @@ pub(super) fn tree(
         .flat_map(|swarm| folded(swarm))
         .map(|(name, _)| name)
         .collect();
-    let running = |started: &Started| started.reviews.iter().filter(|r| r.running).count();
+    let running = |started: &Started| {
+        started
+            .reviews
+            .iter()
+            .filter(|r| r.running && r.review)
+            .count()
+    };
     let mut groups: Vec<(Urgency, &str, Vec<Row>)> = Vec::new();
     for (name, state) in entries {
         if hidden.contains(name) {
@@ -502,6 +510,7 @@ mod tests {
             reviewer: reviewer.into(),
             effort: Some("high".into()),
             running,
+            review: true,
             view: None,
         }
     }

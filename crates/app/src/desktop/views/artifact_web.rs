@@ -8,17 +8,36 @@ thread_local! {
     static LIVE_VIEWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// A page's view, and whether it is parked: a parked view is not live.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-struct NativeView(Option<wry::WebView>);
+struct NativeView(Option<wry::WebView>, Parked);
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 impl NativeView {
-    fn new(view: wry::WebView) -> Self {
+    fn new(view: wry::WebView, parked: Parked) -> Self {
         #[cfg(target_os = "linux")]
         LIVE_VIEWS.with(|count| count.set(count.get() + 1));
-        Self(Some(view))
+        Self(Some(view), parked)
+    }
+
+    /// Hide or show it again for its parking.
+    fn park(&self, parked: bool) {
+        if self.1.get() != parked {
+            self.1.set(parked);
+            #[cfg(target_os = "linux")]
+            LIVE_VIEWS.with(|count| {
+                count.set(if parked {
+                    count.get() - 1
+                } else {
+                    count.get() + 1
+                })
+            });
+        }
     }
 }
+
+/// Whether a surface's page is parked, which its focus notifications read.
+type Parked = std::rc::Rc<std::cell::Cell<bool>>;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 impl std::ops::Deref for NativeView {
@@ -73,7 +92,9 @@ impl Drop for NativeView {
     fn drop(&mut self) {
         let _trap = LinuxXErrorTrap::new("document_teardown_x_error");
         drop(self.0.take());
-        LIVE_VIEWS.with(|count| count.set(count.get() - 1));
+        if !self.1.get() {
+            LIVE_VIEWS.with(|count| count.set(count.get() - 1));
+        }
     }
 }
 
@@ -96,7 +117,7 @@ pub(super) struct Surface {
     clipped: Option<bool>,
     occluded: bool,
     /// Hidden while its pane is not laid out; shown again when painted.
-    parked: bool,
+    parked: Parked,
     #[cfg(target_os = "linux")]
     failure: std::rc::Rc<std::cell::RefCell<Option<String>>>,
 }
@@ -130,7 +151,7 @@ impl Surface {
         }
         self.bounds = None;
         self.theme = None;
-        self.parked = false;
+        self.parked.set(false);
         #[cfg(target_os = "macos")]
         {
             self.rounded = None;
@@ -142,12 +163,12 @@ impl Surface {
     /// out; the next paint shows it again.
     pub fn park(&mut self) {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        if !self.parked
+        if !self.parked.get()
             && let Some(view) = &self.view
         {
             self.focus_parent();
             let _ = view.set_visible(false);
-            self.parked = true;
+            view.park(true);
         }
     }
 
@@ -158,7 +179,7 @@ impl Surface {
                 self.focus_parent();
             }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if !self.parked
+            if !self.parked.get()
                 && let Some(view) = &self.view
             {
                 let _ = view.set_visible(!occluded);
@@ -271,8 +292,9 @@ impl Surface {
                         .map_err(|error| error.to_string())?;
                 }
                 // In place again: show a parked page.
-                if std::mem::take(&mut self.parked) && !self.occluded {
+                if self.parked.get() && !self.occluded {
                     view.set_visible(true).map_err(|error| error.to_string())?;
+                    view.park(false);
                 }
             } else if !self.occluded
                 && bounds.size.width > gpui::px(0.)
@@ -319,7 +341,8 @@ impl Surface {
                     .with_download_started_handler(|_, _| false)
                     // The only bridge is a focus notification, never a command channel.
                     .with_initialization_script("document.addEventListener('pointerdown',()=>window.ipc.postMessage('focus'),true);")
-                    .with_ipc_handler(move |request| { if request.body() == "focus" { on_focus(); } })
+                    // A parked page's late notice must not take focus.
+                    .with_ipc_handler({ let parked = self.parked.clone(); move |request| { if request.body() == "focus" && !parked.get() { on_focus(); } } })
                     .with_initialization_script(&**theme)
                     .build_as_child(parent).map_err(|error| error.to_string())?;
                 #[cfg(target_os = "linux")]
@@ -341,7 +364,7 @@ impl Surface {
                 view.zoom(f64::from(zoom))
                     .map_err(|error| error.to_string())?;
                 self.zoom = zoom;
-                self.view = Some(NativeView::new(view));
+                self.view = Some(NativeView::new(view, self.parked.clone()));
             }
             #[cfg(target_os = "macos")]
             if let Some(view) = &self.view {

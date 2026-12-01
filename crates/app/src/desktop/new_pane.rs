@@ -1819,6 +1819,7 @@ mod tests {
             reviewer: reviewer.into(),
             effort: Some("high".into()),
             running: true,
+            review: true,
             view: view.map(str::to_owned),
         };
         match name {

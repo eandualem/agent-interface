@@ -294,6 +294,7 @@ fn review(run: &Run) -> super::agent_groups::Review {
             .unwrap_or_else(|| run.label.clone()),
         effort: review.and_then(|review| review.effort.clone()),
         running: run.state == "running",
+        review: run.kind == "review",
         view: run.view().map(str::to_owned),
     }
 }
@@ -1406,6 +1407,7 @@ mod tests {
                 reviewer: reviewer.into(),
                 effort: effort.map(str::to_owned),
                 running,
+                review: true,
                 view: None,
             };
         assert_eq!(
@@ -1473,6 +1475,7 @@ mod tests {
                 reviewer: "Research terminal sizing".into(),
                 effort: None,
                 running: true,
+                review: false,
                 view: Some("run-0193a1b2c3d47e5f8a9b0c1d2e3f4a65".into()),
             }]
         );

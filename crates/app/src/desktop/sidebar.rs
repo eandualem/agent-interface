@@ -1307,12 +1307,21 @@ impl Browser {
                                     self.agent_target(&agent)
                                         .is_some_and(|target| target.remote_profile.is_none())
                                 });
+                                // A row that opens a view is its run's, so a
+                                // press never carries over to another run.
+                                let id = match &view {
+                                    Some(session) => format!(
+                                        "run-{}/{session}",
+                                        swarm.as_deref().unwrap_or_default()
+                                    ),
+                                    None => format!(
+                                        "review-{}/{agent}/{index}",
+                                        swarm.as_deref().unwrap_or_default()
+                                    ),
+                                };
                                 let row = ui::text(
                                     div()
-                                        .id(SharedString::from(format!(
-                                            "review-{}/{agent}/{index}",
-                                            swarm.as_deref().unwrap_or_default()
-                                        )))
+                                        .id(SharedString::from(id))
                                         .flex()
                                         .flex_shrink_0()
                                         .items_center()
@@ -1339,10 +1348,11 @@ impl Browser {
                                         .child(effort)
                                     }),
                                 );
-                                match view {
-                                    Some(session) => row
+                                match view.zip(self.selected_navigation_origin()) {
+                                    Some((session, origin)) => row
                                         .on_click(cx.listener(move |browser, _, window, cx| {
                                             browser.open_run_view(
+                                                &origin,
                                                 &session,
                                                 &review.reviewer,
                                                 window,

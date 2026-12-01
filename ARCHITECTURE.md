@@ -1760,12 +1760,14 @@ Terminals and all navigation remain native GPUI rendering.
 
 GTK initializes on the main thread with the X11 backend. A foreground task
 services its events beside GPUI's loop, bounded to 64 iterations or 2 ms per
-turn. It wakes every 16 ms with live document views, otherwise every 250 ms.
+turn. It wakes every 16 ms with shown document views, otherwise every 250 ms;
+a view parked with its hidden pane does not count.
 Native GTK key events forward configured application shortcuts and the fixed
 window, library, settings and quit shortcuts to GPUI, while
 ordinary typing and text editing stay in WebKit; authored IPC cannot invoke
 those shortcuts. The child follows pane bounds, interface zoom, theme and overlay visibility;
-closing or hiding a document destroys its ephemeral view. Child placement uses
+a pane another tab or workspace hides parks its view, hidden with its scroll,
+until the pane is drawn again, and closing the document destroys it. Child placement uses
 physical pixels on Linux, and page zoom compensates for GPUI's fractional display
 scale versus GTK's integer scale. Teardown and queued GTK event dispatch trap
 GDK X errors: closing the GPUI parent can destroy its child XID before a queued

@@ -404,11 +404,9 @@ impl Conversation {
                 .expect("original record binding");
         if let Some((kind, id)) = item.conversation() {
             // Every revision of a document, in any pane, opens as its
-            // panel was last left.
+            // panel was last left: see `follow_panel`.
             if kind == Kind::Document {
-                let document = document_key(connection.identity(), &id);
-                conversation.open = panel_left_open(&document);
-                conversation.document = Some(document);
+                conversation.document = Some(document_key(connection.identity(), &id));
             }
             let origin = connection.identity().clone();
             let bound = match stored::Client::new(connection, &origin, kind, id) {
@@ -1263,6 +1261,24 @@ impl Conversation {
             let focus = self.field.read(cx).focus.clone();
             window.focus(&focus, cx);
             self.remember_panel();
+            cx.notify();
+        }
+    }
+
+    /// Open or close a document's panel as it was last left, as its reader
+    /// shows it; a draft and the thread stay as they are.
+    pub fn follow_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        let open = panel_left_open(document);
+        if open && !self.open {
+            self.toggle(window, cx);
+        } else if !open && self.open {
+            self.open = false;
+            if let Some(stored) = &mut self.stored {
+                stored.divider = None;
+            }
             cx.notify();
         }
     }
