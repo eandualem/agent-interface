@@ -983,6 +983,13 @@ impl Pane {
         if items.is_empty() {
             // Until the browsers are read, none listed does not mean none.
             if !model.browsers_read {
+                if asks.is_empty() {
+                    card = card.child(
+                        line(true)
+                            .text_color(c.muted)
+                            .child("The browsers have not been read yet."),
+                    );
+                }
                 let note = (!asks.is_empty()).then(|| match asks.len() {
                     1 => "1 request waits".to_owned(),
                     n => format!("{n} requests wait"),

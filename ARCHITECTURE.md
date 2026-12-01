@@ -562,7 +562,8 @@ stream on a worker of the pane's own while it lives. The pane applies each
 reply as Backbone returns it and reads again; it never changes anything ahead
 of Backbone's answer. Its main agents list puts agents with waiting requests first,
 then those the workspace's live roster shows running, so neither is folded
-away. Jump opens it through the same placement as Connections. Each Unix request owns a
+away. Jump opens it in the workspace's Access pane, a visible empty pane, or a
+new tab; unlike Connections it never splits beside a pane. Each Unix request owns a
 short-lived runtime and connection so timeouts cancel all associated work.
 Selection changes coalesce and cancel obsolete request chains. Views and
 empty-pane choosers hidden by an expanded pane pause their polling. So do they,

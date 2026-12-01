@@ -45,7 +45,9 @@ enum Place {
 
 /// Choose where the view `kind` opens: the workspace's pane of it, else
 /// the chooser's pane, else (unless `new_tab`) a visible empty pane, else
-/// beside the focused pane. A running terminal is never replaced.
+/// beside the focused pane; Access, a wide board too narrow beside a pane
+/// for its list and an agent's card, gets a new tab instead. A running
+/// terminal is never replaced.
 fn place(model: &Layout, kind: ViewKind, chooser: Option<&str>, new_tab: bool) -> Option<Place> {
     let space = model.workspace()?;
     if let Some((tab, leaf)) = existing_pane(space, kind) {
@@ -59,6 +61,7 @@ fn place(model: &Layout, kind: ViewKind, chooser: Option<&str>, new_tab: bool) -
     }
     Some(match visible_empty(model) {
         Some(leaf) => Place::Here(leaf.to_owned()),
+        None if kind == ViewKind::Access => Place::NewTab,
         None => Place::Beside,
     })
 }
@@ -320,9 +323,6 @@ impl Browser {
             Place::Here(pane) => {
                 return self.open_view(&pane, View::of(kind), window, cx);
             }
-            // Access is a wide board: beside a pane it would be too narrow
-            // for its list and an agent's card, so it gets a tab of its own.
-            Place::Beside if kind == ViewKind::Access => {}
             Place::Beside => {
                 // Split the focused pane as any view opened beside it is.
                 if let Some(pane) = self
@@ -374,6 +374,11 @@ mod tests {
         assert_eq!(
             place(&model, ViewKind::Connections, None, false),
             Some(Place::Beside)
+        );
+        // Access takes a tab of its own rather than a narrow split.
+        assert_eq!(
+            place(&model, ViewKind::Access, None, false),
+            Some(Place::NewTab)
         );
         assert_eq!(
             place(&model, ViewKind::Connections, None, true),
