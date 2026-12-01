@@ -1,6 +1,6 @@
 //! Start the native workspace and terminal window.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 use std::{
     ffi::{OsStr, OsString},
@@ -20,7 +20,9 @@ fn main() -> ExitCode {
     }
     match options(arguments) {
         Ok(Options::Open(directory)) => {
-            drop_agent_session();
+            if let Some(environment) = person_environment(std::env::vars_os()) {
+                return reopen_as_person(environment);
+            }
             if let Err(error) = agent_interface_app::desktop::run(directory) {
                 eprintln!("agent-interface: {}", error.escape_debug());
                 return ExitCode::FAILURE;
@@ -67,20 +69,25 @@ fn main() -> ExitCode {
 }
 
 /// A window opened from an agent's shell would otherwise act as that agent:
-/// Backbone, tmux, GitHub and Git would see its restricted identity instead of
-/// the person's, and so would every program and shell the window starts.
-/// `BACKBONE_DIR` stays, so a private test instance keeps its own Backbone.
-#[allow(unsafe_code)]
-fn drop_agent_session() {
-    let inherited: Vec<_> = std::env::vars_os()
-        .map(|(name, _)| name)
-        .filter(|name| agent_session(name))
-        .collect();
-    for name in inherited {
-        // SAFETY: `main` calls this before the desktop starts, while this is
-        // the only thread, so nothing reads the environment concurrently.
-        unsafe { std::env::remove_var(name) };
-    }
+/// the `backbone` program, Git and GitHub would see its restricted identity
+/// and the agent's tmux server instead of the person's. Such a launch starts
+/// again without the agent's session. `BACKBONE_DIR` and `TMUX_TMPDIR` stay,
+/// so a private test instance keeps its own Backbone and tmux server. A
+/// launch from the person's own shell keeps its environment.
+fn person_environment(
+    environment: impl Iterator<Item = (OsString, OsString)>,
+) -> Option<Vec<(OsString, OsString)>> {
+    let environment: Vec<_> = environment.collect();
+    let from_agent = environment.iter().any(|(name, _)| {
+        name.to_str()
+            .is_some_and(|name| name.starts_with("BACKBONE_") && name != "BACKBONE_DIR")
+    });
+    from_agent.then(|| {
+        environment
+            .into_iter()
+            .filter(|(name, _)| !agent_session(name))
+            .collect()
+    })
 }
 
 fn agent_session(name: &OsStr) -> bool {
@@ -95,9 +102,26 @@ fn agent_session(name: &OsStr) -> bool {
                 | "TMUX_PANE"
                 | "GH_TOKEN"
                 | "GH_ENTERPRISE_TOKEN"
+                | "GITHUB_TOKEN"
+                | "GITHUB_ENTERPRISE_TOKEN"
                 | "GH_CONFIG_DIR"
                 | "GIT_ASKPASS"
         )
+}
+
+/// Replace this process with the same program and arguments in `environment`.
+fn reopen_as_person(environment: Vec<(OsString, OsString)>) -> ExitCode {
+    use std::os::unix::process::CommandExt;
+    let error = match std::env::current_exe() {
+        Ok(program) => std::process::Command::new(program)
+            .args(std::env::args_os().skip(1))
+            .env_clear()
+            .envs(environment)
+            .exec(),
+        Err(error) => error,
+    };
+    eprintln!("agent-interface: cannot start without the agent's session: {error}");
+    ExitCode::FAILURE
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -205,7 +229,14 @@ mod tests {
 
     #[test]
     fn a_window_drops_the_agent_session_it_was_opened_from() {
-        for name in [
+        let variables = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| (OsString::from(name), OsString::from("value")))
+                .collect::<Vec<_>>()
+        };
+        let kept = ["BACKBONE_DIR", "TMUX_TMPDIR", "HOME", "PATH", "GIT_EDITOR"];
+        let dropped = [
             "BACKBONE_AGENT",
             "BACKBONE_SOCKET",
             "BACKBONE_REGISTRATION_ID",
@@ -213,17 +244,21 @@ mod tests {
             "TMUX",
             "TMUX_PANE",
             "GH_TOKEN",
+            "GITHUB_TOKEN",
             "GH_CONFIG_DIR",
             "GIT_CONFIG_COUNT",
             "GIT_CONFIG_KEY_0",
             "GIT_CONFIG_PARAMETERS",
             "GIT_ASKPASS",
-        ] {
-            assert!(agent_session(OsStr::new(name)), "{name}");
-        }
-        for name in ["BACKBONE_DIR", "TMUX_TMPDIR", "HOME", "PATH", "GIT_EDITOR"] {
-            assert!(!agent_session(OsStr::new(name)), "{name}");
-        }
+        ];
+        let from_agent = variables(&[&kept[..], &dropped[..]].concat());
+        assert_eq!(
+            person_environment(from_agent.into_iter()),
+            Some(variables(&kept))
+        );
+        // The person's own shell, even inside tmux with a GitHub token.
+        let person = variables(&["BACKBONE_DIR", "TMUX", "GH_TOKEN", "HOME"]);
+        assert_eq!(person_environment(person.into_iter()), None);
     }
 
     #[test]
