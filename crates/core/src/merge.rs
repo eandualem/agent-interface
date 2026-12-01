@@ -1,7 +1,7 @@
 //! Three-way merging of validated schema-v2 documents, without persistence.
 
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Concurrent edits cannot be combined without discarding one window's change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,23 +35,21 @@ pub fn merge_shared_layout(
     // A field-wise merge must never transplant a pane edit or tab transfer
     // into a concurrently changed provider binding. This runs again against
     // the transaction's latest document, not just the UI's earlier snapshot.
-    for original in base["workspaces"].as_array().ok_or(LayoutConflict)? {
+    let base_spaces = base["workspaces"].as_array().ok_or(LayoutConflict)?;
+    let mine_by_id = index_workspaces(mine["workspaces"].as_array().ok_or(LayoutConflict)?);
+    let latest_by_id = index_workspaces(latest["workspaces"].as_array().ok_or(LayoutConflict)?);
+    for original in base_spaces {
         let workspace = id(original)?;
-        let find = |value: &Value| -> Option<Value> {
-            value["workspaces"]
-                .as_array()?
-                .iter()
-                .find(|space| id(space).ok() == Some(workspace))
-                .cloned()
-        };
-        let (Some(local), Some(remote)) = (find(&mine), find(&latest)) else {
+        let (Some(&local), Some(&remote)) =
+            (mine_by_id.get(workspace), latest_by_id.get(workspace))
+        else {
             continue;
         };
-        let binding = |value: &Value| value.get("profile_id").cloned().unwrap_or(Value::Null);
-        if (binding(&remote) != binding(original)
-            && pane_contents(&local)? != pane_contents(original)?)
-            || (binding(&local) != binding(original)
-                && pane_contents(&remote)? != pane_contents(original)?)
+        let original_binding = profile_binding(original);
+        if (profile_binding(remote) != original_binding
+            && pane_contents(local)? != pane_contents(original)?)
+            || (profile_binding(local) != original_binding
+                && pane_contents(remote)? != pane_contents(original)?)
         {
             return Err(LayoutConflict);
         }
@@ -75,19 +73,28 @@ pub fn merge_shared_layout(
     Ok(merged)
 }
 
+fn index_workspaces(spaces: &[Value]) -> HashMap<&str, &Value> {
+    let mut by_id = HashMap::with_capacity(spaces.len());
+    for space in spaces {
+        if let Ok(workspace) = id(space) {
+            by_id.entry(workspace).or_insert(space);
+        }
+    }
+    by_id
+}
+
+fn profile_binding(space: &Value) -> &Value {
+    space.get("profile_id").unwrap_or(&Value::Null)
+}
+
 // Naming and ordering do not change I/O authority. Pane trees and tab identities
 // do; keep those associated with the binding under which the edit was prepared.
-fn pane_contents(space: &Value) -> Result<BTreeMap<String, Value>, LayoutConflict> {
+fn pane_contents(space: &Value) -> Result<BTreeMap<&str, &Value>, LayoutConflict> {
     space["tabs"]
         .as_array()
         .ok_or(LayoutConflict)?
         .iter()
-        .map(|tab| {
-            Ok((
-                id(tab)?.to_owned(),
-                tab.get("tree").cloned().ok_or(LayoutConflict)?,
-            ))
-        })
+        .map(|tab| Ok((id(tab)?, tab.get("tree").ok_or(LayoutConflict)?)))
         .collect()
 }
 
