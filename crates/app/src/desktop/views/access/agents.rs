@@ -72,7 +72,11 @@ impl Pane {
                     .text_color(c.muted)
                     .child(subtitle(profile)),
             )
-            .children(self.live_note())
+            // In a narrow pane the read time gives way before the tabs.
+            .children(
+                self.live_note()
+                    .map(|note| note.flex_shrink(1.0).min_w_0().overflow_hidden()),
+            )
             .when(!sheet, |el| el.child(self.tabs(cx)))
     }
 
@@ -98,7 +102,15 @@ impl Pane {
             .when(shown == Shown::Requests && waiting > 0, |el| {
                 el.text_color(c.accent_text)
             })
-            .on_click(cx.listener(move |pane, _, window, cx| pane.show(shown, window, cx)))
+            .on_click(cx.listener(move |pane, _, window, cx| {
+                // The tab lists every agent's requests, whichever one an
+                // agent card's Review chose.
+                if shown == Shown::Requests {
+                    pane.agent_filter = None;
+                    pane.card = None;
+                }
+                pane.show(shown, window, cx)
+            }))
         };
         ui::segments()
             .child(tab(Shown::Agents, "Agents", 0))
@@ -204,13 +216,9 @@ impl Pane {
         if !groups.main.is_empty() {
             list = list.child(heading("MAIN AGENTS", groups.main.len().to_string(), first));
             first = false;
-            let running = self.agents.active();
             let (main, asking_or_running) =
                 model::by_attention(&groups.main, &model.pending, |name| {
-                    running
-                        .as_ref()
-                        .and_then(|states| states.get(name))
-                        .is_some_and(|state| state.online())
+                    self.agents.get(name).online
                 });
             // Only agents that neither ask nor run are folded away, and never
             // while filtering or the chosen one.
@@ -937,6 +945,8 @@ impl Pane {
                     .on_click(cx.listener(move |pane, _, window, cx| {
                         pane.agent_filter = Some(name.clone());
                         pane.tab = super::requests::Tab::Waiting;
+                        // The keys act on a card of this agent's, once chosen.
+                        pane.card = None;
                         pane.show(Shown::Requests, window, cx);
                     })),
             };
@@ -946,7 +956,9 @@ impl Pane {
                     .child(ui::icon("clock", t.size.icon, c.accent_text))
                     .child(
                         div()
-                            .flex_shrink_0()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
                             .text_color(c.text)
                             .child(format!("asks to use {label}")),
                     )
@@ -962,25 +974,23 @@ impl Pane {
                         )
                         .child(request.reason.trim().to_owned()),
                     )
-                    .child(action),
+                    .child(action.flex_shrink_0()),
             );
         }
         if items.is_empty() {
-            if asks.is_empty() {
-                card = card.child(
-                    line(true)
-                        .pr(px(t.space.s12))
-                        .child(ui::icon("globe", t.size.icon, c.muted))
-                        .child(div().flex_1().text_color(c.muted).child("No browsers yet."))
-                        .child(
-                            ui::button("access-browser-first", "New browser", Button::Secondary)
-                                .h(px(t.size.icon_button))
-                                .on_click(cx.listener(|pane, _, window, cx| {
-                                    pane.start_new(None, window, cx);
-                                })),
-                        ),
-                );
-            }
+            card = card.child(
+                line(asks.is_empty())
+                    .pr(px(t.space.s12))
+                    .child(ui::icon("globe", t.size.icon, c.muted))
+                    .child(div().flex_1().text_color(c.muted).child("No browsers yet."))
+                    .child(
+                        ui::button("access-browser-first", "New browser", Button::Secondary)
+                            .h(px(t.size.icon_button))
+                            .on_click(cx.listener(|pane, _, window, cx| {
+                                pane.start_new(None, window, cx);
+                            })),
+                    ),
+            );
             let note = match asks.len() {
                 0 => "none yet".to_owned(),
                 1 => "1 request waits".to_owned(),

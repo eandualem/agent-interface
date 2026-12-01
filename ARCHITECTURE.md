@@ -560,7 +560,7 @@ to once and gives to agents through grants and ceilings naming them) on the
 `/api/browsers` routes, and follows their `browser.changed` events on the push
 stream on a worker of the pane's own while it lives. The pane applies each
 reply as Backbone returns it and reads again; it never changes anything ahead
-of Backbone's answer. Its agent list puts agents with waiting requests first,
+of Backbone's answer. Its main agents list puts agents with waiting requests first,
 then those the workspace's live roster shows running, so neither is folded
 away. Jump opens it through the same placement as Connections. Each Unix request owns a
 short-lived runtime and connection so timeouts cancel all associated work.

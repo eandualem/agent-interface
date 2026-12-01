@@ -506,13 +506,12 @@ and what it has asked for. Open it from Jump (type `access` or `browsers`) or
 in an empty pane under **Skills, usage, team…**. Tabs in its header switch
 between **Agents**, **Requests** (with how many wait) and **Browsers**.
 
-The agent list puts agents that are asking for something first, then those
-running, so an agent with a waiting request is never folded away under
-**Show N more agents**. Choose an agent to see and change its role, place,
+Under **MAIN AGENTS**, agents that are asking for something come first, then
+those running, so neither is folded away under **Show N more agents**. Choose an agent to see and change its role, place,
 confinement, GitHub repositories, browsers, folders and secrets. Its
 **BROWSERS** section lists the browser requests it is waiting on, with
-**Review**, or **Make it** when the browser asked for doesn't exist yet, and a
-switch for each named browser. A named browser is a Chrome profile of its
+**Review**, or **Make it** when the browser asked for doesn't exist yet on this
+computer, and a switch for each named browser. A named browser is a Chrome profile of its
 own that you sign in to once; an agent given it opens those sites signed in,
 in tabs of its own, and never sees a password. Make one under **Browsers**
 with **New browser**.
