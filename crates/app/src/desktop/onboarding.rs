@@ -53,15 +53,19 @@ static SOFTWARE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// processor, which typing and clicks wait on, so motion stops app-wide:
 /// no scene or fades, and spinners hold still.
 pub(in crate::desktop) fn note_renderer(window: &Window, cx: &mut gpui::App) {
-    if window.gpu_specs().is_some_and(|specs| {
+    let software = window.gpu_specs().is_some_and(|specs| {
         specs.is_software_emulated
             || software_named(&format!("{} {}", specs.device_name, specs.driver_name))
-    }) || under_wsl()
-    {
-        tracing::info!(
-            event = "software_renderer",
-            "Drawn in software: motion is off"
-        );
+    });
+    if software || under_wsl() {
+        if software {
+            tracing::info!(
+                event = "software_renderer",
+                "Drawn in software: motion is off"
+            );
+        } else {
+            tracing::info!(event = "wsl_renderer", "Drawn on WSL: motion is off");
+        }
         SOFTWARE.store(true, std::sync::atomic::Ordering::Relaxed);
         cx.set_reduce_motion(true);
     }
@@ -88,7 +92,7 @@ fn software_named(name: &str) -> bool {
 /// display, so each frame costs far more than on a computer's own screen.
 fn under_wsl() -> bool {
     cfg!(target_os = "linux")
-        && (std::env::var_os("WSL_DISTRO_NAME").is_some()
+        && (std::env::var_os("WSL_DISTRO_NAME").is_some_and(|name| !name.is_empty())
             || std::fs::read_to_string("/proc/sys/kernel/osrelease")
                 .is_ok_and(|release| release.to_ascii_lowercase().contains("microsoft")))
 }

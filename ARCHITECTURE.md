@@ -313,7 +313,8 @@ through a remote display: every frame then costs the processor that typing and
 clicks wait on, so the app sets `App::set_reduce_motion`: first run has no
 scene or screen fades, and spinners drawn with gpui's animations hold still.
 The face's strokes are drawn as rows of round dots rather than paths, since
-each path costs a full-window multisampled pass every frame. The scene is a
+each batch of paths costs a full-window pass every frame, multisampled where
+the adapter supports it. The scene is a
 pure function of time, redrawn every frame, so tests check its beats and that
 its last frame is the app icon. Its clock starts on the second painted
 frame, so a slow first frame cannot eat the laugh.
