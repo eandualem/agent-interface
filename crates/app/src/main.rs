@@ -113,6 +113,8 @@ fn agent_session(name: &OsStr) -> bool {
                 | "GITHUB_ENTERPRISE_TOKEN"
                 | "GH_CONFIG_DIR"
                 | "GIT_ASKPASS"
+                | "SSH_AUTH_SOCK"
+                | "SSH_ASKPASS"
                 | "CLAUDE_CONFIG_DIR"
                 | "CODEX_HOME"
         )
@@ -263,6 +265,8 @@ mod tests {
             "GIT_CONFIG_KEY_0",
             "GIT_CONFIG_PARAMETERS",
             "GIT_ASKPASS",
+            "SSH_AUTH_SOCK",
+            "SSH_ASKPASS",
             "CLAUDE_CONFIG_DIR",
             "CODEX_HOME",
             "AGENT_BROWSER_SOCKET_DIR",
