@@ -170,6 +170,22 @@ impl Browser {
             })
     }
 
+    /// Check a delayed run row's click against its original roster: its
+    /// agent is still on this machine.
+    pub(super) fn local_target_is_current(&self, origin: &Origin, name: &str) -> bool {
+        self.layout
+            .as_ref()
+            .and_then(|layout| {
+                layout
+                    .model()
+                    .workspaces
+                    .iter()
+                    .find(|space| space.id == origin.workspace)
+            })
+            .and_then(|space| self.agent_target_in(space, name))
+            .is_some_and(|now| &now.origin == origin && now.remote_profile.is_none())
+    }
+
     /// Resolve the original agent row without consulting the selected profile:
     /// its pane in the original workspace, else in another workspace on the
     /// same connection.

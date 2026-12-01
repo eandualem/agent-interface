@@ -1352,9 +1352,7 @@ impl Browser {
                                     Some((session, origin)) => row
                                         .on_click(cx.listener(move |browser, _, window, cx| {
                                             // Its agent may have moved since.
-                                            if !browser.agent_target(&agent).is_some_and(|target| {
-                                                target.remote_profile.is_none()
-                                            }) {
+                                            if !browser.local_target_is_current(&origin, &agent) {
                                                 return;
                                             }
                                             browser.open_run_view(

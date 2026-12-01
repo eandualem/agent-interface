@@ -158,7 +158,7 @@ impl Surface {
         {
             self.failure = Default::default();
         }
-        self.focus_parent();
+        self.release_focus();
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             self.view = None;
