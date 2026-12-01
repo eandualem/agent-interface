@@ -37,7 +37,7 @@ use std::{
     io::{self, Read, Write},
     os::unix::{
         ffi::OsStrExt,
-        fs::{OpenOptionsExt, PermissionsExt},
+        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
     process::{ExitCode, Stdio},
@@ -882,6 +882,16 @@ fn stage_program(
         .prefix(".backbone.")
         .tempfile_in(&places.programs)
         .map_err(Failure::failed)?;
+    // Only this account may replace the program between its check and its
+    // rename: the folder is its own, and no one else can write in it.
+    let folder = fs::metadata(&places.programs).map_err(Failure::failed)?;
+    let own = program.as_file().metadata().map_err(Failure::failed)?.uid();
+    if folder.uid() != own || folder.mode() & 0o022 != 0 {
+        return Err(Failure::failed(format_args!(
+            "other accounts can change {}; make it yours alone or set BACKBONE_DIR to another folder",
+            places.programs.display()
+        )));
+    }
     File::open(unpacked)
         .and_then(|mut unpacked| io::copy(&mut unpacked, program.as_file_mut()))
         .and_then(|_| {
@@ -2535,5 +2545,18 @@ mod tests {
         fs::remove_file(fixture.places.program()).unwrap();
         symlink(fixture.places.bundle_program(), fixture.places.program()).unwrap();
         assert_eq!(fixture.run(&check(APPLE)), Err(Failure::Earlier));
+    }
+
+    #[test]
+    fn a_program_folder_others_can_write_is_refused() {
+        let fixture = Fixture::new();
+        fixture.install_bundle("0.2.0");
+        fs::create_dir_all(&fixture.places.programs).unwrap();
+        fs::set_permissions(&fixture.places.programs, fs::Permissions::from_mode(0o777)).unwrap();
+        let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
+        let failure = fixture.run(&release).unwrap_err();
+        assert_eq!(failure.status(), status::FAILED, "{failure}");
+        assert!(failure.to_string().contains("other accounts"), "{failure}");
+        fixture.assert_bundle("0.2.0");
     }
 }
