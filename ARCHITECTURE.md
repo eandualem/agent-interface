@@ -1492,28 +1492,55 @@ from a temporary file in that directory, so nothing partial is ever in place.
 
 On macOS, a target ending in `-apple-darwin`, Backbone is a signed app bundle,
 so that macOS keeps one named Local Network permission for it across upgrades.
-The archive holds `Agent Backbone.app/` and the two texts. `install` accepts
-only the texts as regular files, and folders and regular files under
-`Agent Backbone.app/`, each once and by a plain relative path, and refuses
-links, other entry types, absolute paths, `.` or `..` components and anything
-else at the root.
-`Agent Backbone.app/Contents/MacOS/backbone` must be present. Files keep the
-archive's permission bits, without setuid, setgid or sticky bits, so the
-program stays executable and the bundle's signature holds; the installer never
-writes inside a placed bundle and never signs it. In order, `install`:
+The archive holds `Agent Backbone.app/` and the two texts, and comes in one of
+two layouts. Up to 0.2.1-rc.1 the program is inside the bundle, as
+`Agent Backbone.app/Contents/MacOS/backbone`. From 0.2.1 the bundle holds only
+a launcher, which never changes, so the permission survives every upgrade
+without a certificate; the program is `backbone` at the archive's root, goes
+in `bin` under Backbone's folder (`$BACKBONE_DIR`, else
+`$XDG_DATA_HOME/backbone`, else `~/.local/share/backbone`, each only when
+absolute, as Backbone finds it), and `backbone upgrade` later replaces only
+that program. `install` accepts only the texts and the root `backbone` as
+regular files, and folders and regular files under `Agent Backbone.app/`, each
+once and by a plain relative path, and refuses links, other entry types,
+absolute paths, `.` or `..` components and anything else at the root. The
+archive holds either the program inside the bundle and no root `backbone`, or
+the root `backbone` with an owner-executable `Contents/MacOS/AgentBackbone`,
+`Contents/Info.plist` and `Contents/_CodeSignature/CodeResources`, and nothing
+else is accepted; bundle paths are matched without regard to case. A Backbone
+folder that would put the program on or under the link or the marker, inside
+the bundle or a `.agent-backbone.*` folder in `~/Applications`, or on a path
+with a line break is refused by the first check, before anything changes; the
+places are compared as the file system resolves them, through links and `..`,
+and without regard to case. Files keep the archive's permission bits, without
+setuid, setgid or sticky bits, so the program stays executable and the
+bundle's signature holds; the installer never writes inside a placed
+bundle and never signs it. In order, `install`:
 
 1. removes folders named `.agent-backbone.*` in `~/Applications`, which an
    interrupted run left; links and files with that name are not its own and
    stay;
-2. unpacks the bundle into a new such folder, so a refused archive changes
-   nothing more;
-3. puts the texts in place;
-4. writes the marker;
-5. renames a bundle already in place into that folder, and the new bundle to
-   `~/Applications/Agent Backbone.app`;
-6. renames a new symbolic link to the bundle's program over
-   `~/.local/bin/backbone`;
-7. removes the folder, and the previous bundle with it.
+2. unpacks the bundle, and the launcher layout's program, into a new such
+   folder, so a refused archive changes nothing more;
+3. copies the launcher layout's program to a temporary file beside its
+   destination, with mode 0755, after refusing a folder that another account
+   owns or can write in, runs it there with `--version` and refuses it
+   unless it reports the release's version, then opens the folders it will
+   sync, so one that cannot be synced changes nothing;
+4. puts the texts in place;
+5. writes the marker, and syncs its folder;
+6. renames the launcher layout's program to `<Backbone folder>/bin/backbone`;
+7. renames a bundle already in place into that folder, and the new bundle to
+   `~/Applications/Agent Backbone.app`; on a first install whose bundle cannot
+   be renamed into place, it removes the program it placed, then the marker;
+8. renames a new symbolic link to the program over `~/.local/bin/backbone`;
+9. with the launcher layout, when Backbone's login service is defined
+   (`~/Library/LaunchAgents/dev.agent-backbone-rs.plist`), runs the new
+   program's `backbone service install`, so the service runs through the new
+   bundle: after an upgrade from a bundle that held the program, the service
+   still names that program, which step 7 removed. If it fails, `install`
+   fails, and a rerun runs it again;
+10. removes the folder, and the previous bundle with it.
 
 The release key's signature of the manifest is the root of trust. The archive
 is trusted only through the digest the signed manifest names, and nothing in
@@ -1528,12 +1555,21 @@ The installer replaces `~/.local/bin/backbone` only while its marker
 `~/.local/bin/.agent-interface-backbone` exists. The marker lies outside the
 app's installation, so app updates and rollbacks keep it, and `backbone
 upgrade` replacing the program or the bundle in place keeps it the
-installer's. On macOS the marker also names the link and the bundle, and the
-installer owns them while `~/.local/bin/backbone` is missing or a link to
-exactly `~/Applications/Agent Backbone.app/Contents/MacOS/backbone`, and the
-bundle, if present, is a folder. A marker of the other layout owns nothing. The
+installer's. On macOS the marker also names the link and the bundle, and with
+the launcher layout the program, and the installer owns them while
+`~/.local/bin/backbone` is missing or a link to exactly
+`~/Applications/Agent Backbone.app/Contents/MacOS/backbone` or the launcher
+layout's program, and the bundle, if present, is a folder. Either link is
+accepted with either macOS marker, since a launcher bundle replacing a bundle
+that held the program writes its marker before it moves the link. A file at
+the launcher layout's program path is the installer's only under the launcher
+layout's marker, and once it is there it is the installed version, whatever
+the link leads to. The link's target must itself be a regular file: a second
+link is never followed. A marker of the Linux layout owns nothing on macOS, and
+the reverse. The
 installed version, against which an older release is refused, is the one
-the owned program reports for `--version`, run through the link on macOS; a
+the owned program reports for `--version`, run directly on macOS: the launcher
+layout's program once it is placed, else the link's target; a
 program the installer does not own is never run. The marker is written before
 the renames, so an interruption leaves either no program or an owned one. On
 macOS an owned link that is missing or leads to a missing program counts as no
