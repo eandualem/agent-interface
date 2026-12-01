@@ -73,10 +73,12 @@ impl Pane {
                     .child(subtitle(profile)),
             )
             // In a narrow pane the read time gives way before the tabs.
-            .children(
-                self.live_note()
-                    .map(|note| note.flex_shrink(1.0).min_w_0().overflow_hidden()),
-            )
+            .children(self.live_note().map(|note| {
+                note.flex_shrink(1.0)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+            }))
             .when(!sheet, |el| el.child(self.tabs(cx)))
     }
 
@@ -108,6 +110,7 @@ impl Pane {
                 if shown == Shown::Requests {
                     pane.agent_filter = None;
                     pane.card = None;
+                    pane.tab = super::requests::Tab::Waiting;
                 }
                 pane.show(shown, window, cx)
             }))

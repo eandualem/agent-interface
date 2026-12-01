@@ -237,15 +237,26 @@ pub(super) fn by_attention<'a>(
     pending: &[Request],
     running: impl Fn(&str) -> bool,
 ) -> (Vec<&'a Agent>, usize) {
-    let rank = |agent: &Agent| match (asks(pending, &agent.name) > 0, running(&agent.name)) {
-        (true, _) => 0,
-        (false, true) => 1,
-        (false, false) => 2,
+    let asking = |name: &str| {
+        pending
+            .iter()
+            .any(|r| r.agent == name && r.state == RequestState::Pending)
     };
-    let mut ordered = agents.to_vec();
-    ordered.sort_by_key(|agent| rank(agent));
-    let first = ordered.iter().filter(|agent| rank(agent) < 2).count();
-    (ordered, first)
+    // Each rank is worked out once, so the sort sees one order.
+    let mut ranked: Vec<(u8, &'a Agent)> = agents
+        .iter()
+        .map(|agent| {
+            let rank = match (asking(&agent.name), running(&agent.name)) {
+                (true, _) => 0,
+                (false, true) => 1,
+                (false, false) => 2,
+            };
+            (rank, *agent)
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    let first = ranked.iter().filter(|(rank, _)| *rank < 2).count();
+    (ranked.into_iter().map(|(_, agent)| agent).collect(), first)
 }
 
 /// The waiting requests `name` made for a browser, in the served order.
@@ -787,6 +798,12 @@ mod tests {
         assert_eq!(names(&ordered), ["tester", "docs-site", "builder"]);
         assert_eq!(first, 2);
         let (ordered, first) = by_attention(&groups.main, &[], |_| false);
+        assert_eq!(names(&ordered), ["builder", "docs-site", "tester"]);
+        assert_eq!(first, 0);
+        // A request decided since it was read no longer counts.
+        let mut decided = pending.clone();
+        decided[0].state = RequestState::Approved;
+        let (ordered, first) = by_attention(&groups.main, &decided, |_| false);
         assert_eq!(names(&ordered), ["builder", "docs-site", "tester"]);
         assert_eq!(first, 0);
         assert_eq!(browser_asks(&pending, "tester").len(), 1);

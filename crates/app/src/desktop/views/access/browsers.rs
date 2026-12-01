@@ -190,6 +190,8 @@ impl Pane {
         self.browsing.deleting = None;
         self.shown = Shown::Browsers;
         self.menu = None;
+        self.adding = None;
+        self.noting = None;
         self.notice = None;
         let field = if name.is_empty() {
             self.name_field.read(cx).focus.clone()

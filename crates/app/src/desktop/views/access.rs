@@ -739,11 +739,9 @@ impl Pane {
         cx.notify();
     }
 
-    /// Show one of the pane's views, closing what was open in the last.
+    /// Show one of the pane's views, closing what was open in it or the
+    /// last; the view already shown is drawn again with what changed.
     fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shown == shown {
-            return;
-        }
         self.shown = shown;
         self.browsing.deleting = None;
         self.menu = None;
