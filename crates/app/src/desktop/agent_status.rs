@@ -744,36 +744,109 @@ pub(super) fn drawn_evidence(
     }
 }
 
-/// An agent's details, in `state`, as the views draw them, for telling
-/// whether a read changed anything shown.
-fn drawn_details<'a>(
-    details: &'a agent_interface_roster::AgentDetails,
-    state: Option<&String>,
-) -> std::borrow::Cow<'a, agent_interface_roster::AgentDetails> {
-    let state = state.map_or(AgentState::Unknown, |state| AgentState::from_runtime(state));
-    let (state_source, evidence) =
-        drawn_evidence(details.state_source.as_deref(), state, &details.evidence);
-    if details.state_source == state_source && details.evidence == evidence {
-        return std::borrow::Cow::Borrowed(details);
+/// Whether two agent details draw identically in their respective states,
+/// avoiding clones on the common non-stale and unchanged-evidence paths.
+fn drawn_details_alike(
+    a: &agent_interface_roster::AgentDetails,
+    a_state: Option<&String>,
+    b: &agent_interface_roster::AgentDetails,
+    b_state: Option<&String>,
+) -> bool {
+    let agent_interface_roster::AgentDetails {
+        registration_id: a_registration_id,
+        machine: a_machine,
+        online: a_online,
+        model: a_model,
+        model_source: a_model_source,
+        reason: a_reason,
+        state_source: a_state_source,
+        evidence: a_evidence,
+        current_issue: a_current_issue,
+        state_since: a_state_since,
+        waiting: a_waiting,
+        background: a_background,
+        dir: a_dir,
+        held_queue: a_held_queue,
+        queued: a_queued,
+        restart: a_restart,
+    } = a;
+    let agent_interface_roster::AgentDetails {
+        registration_id: b_registration_id,
+        machine: b_machine,
+        online: b_online,
+        model: b_model,
+        model_source: b_model_source,
+        reason: b_reason,
+        state_source: b_state_source,
+        evidence: b_evidence,
+        current_issue: b_current_issue,
+        state_since: b_state_since,
+        waiting: b_waiting,
+        background: b_background,
+        dir: b_dir,
+        held_queue: b_held_queue,
+        queued: b_queued,
+        restart: b_restart,
+    } = b;
+    if !(a_registration_id == b_registration_id
+        && a_machine == b_machine
+        && a_online == b_online
+        && a_model == b_model
+        && a_model_source == b_model_source
+        && a_reason == b_reason
+        && a_current_issue == b_current_issue
+        && a_state_since == b_state_since
+        && a_waiting == b_waiting
+        && a_background == b_background
+        && a_dir == b_dir
+        && a_held_queue == b_held_queue
+        && a_queued == b_queued
+        && a_restart == b_restart)
+    {
+        return false;
     }
-    let mut drawn = details.clone();
-    drawn.state_source = state_source;
-    drawn.evidence = evidence;
-    std::borrow::Cow::Owned(drawn)
+    let a_state = a_state.map_or(AgentState::Unknown, |state| AgentState::from_runtime(state));
+    let b_state = b_state.map_or(AgentState::Unknown, |state| AgentState::from_runtime(state));
+    let a_stale = draws_evidence(a_state_source.as_deref(), a_state);
+    let b_stale = draws_evidence(b_state_source.as_deref(), b_state);
+    if a_stale != b_stale {
+        return false;
+    }
+    if !a_stale {
+        return true;
+    }
+    a_evidence == b_evidence || stale_note(a_evidence) == stale_note(b_evidence)
 }
 
-/// A machine as the views draw it: when it was last seen shows only while
-/// it is offline, so a heartbeat while it is anything else changes nothing.
-fn drawn_machine(
-    machine: &agent_interface_roster::ProfileMachine,
-) -> std::borrow::Cow<'_, agent_interface_roster::ProfileMachine> {
-    if machine.last_seen.is_none() || machine.state == agent_interface_roster::MachineState::Offline
-    {
-        return std::borrow::Cow::Borrowed(machine);
-    }
-    let mut drawn = machine.clone();
-    drawn.last_seen = None;
-    std::borrow::Cow::Owned(drawn)
+/// Whether two machines draw identically: when a machine was last seen shows
+/// only while it is offline, so a heartbeat while online or unknown changes
+/// nothing.
+fn drawn_machine_alike(
+    a: &agent_interface_roster::ProfileMachine,
+    b: &agent_interface_roster::ProfileMachine,
+) -> bool {
+    let agent_interface_roster::ProfileMachine {
+        id: a_id,
+        name: a_name,
+        home: a_home,
+        state: a_state,
+        joined_at: a_joined_at,
+        last_seen: a_last_seen,
+    } = a;
+    let agent_interface_roster::ProfileMachine {
+        id: b_id,
+        name: b_name,
+        home: b_home,
+        state: b_state,
+        joined_at: b_joined_at,
+        last_seen: b_last_seen,
+    } = b;
+    a_id == b_id
+        && a_name == b_name
+        && a_home == b_home
+        && a_state == b_state
+        && a_joined_at == b_joined_at
+        && (*a_state != agent_interface_roster::MachineState::Offline || a_last_seen == b_last_seen)
 }
 
 /// Whether two roster reads draw the same agents and machines.
@@ -785,15 +858,14 @@ fn drawn_alike(old: &Snapshot, new: &Snapshot) -> bool {
             .zip(&new.details)
             .all(|((a_name, a), (b_name, b))| {
                 a_name == b_name
-                    && drawn_details(a, old.states.get(a_name))
-                        == drawn_details(b, new.states.get(b_name))
+                    && drawn_details_alike(a, old.states.get(a_name), b, new.states.get(b_name))
             })
         && old.machines.len() == new.machines.len()
         && old
             .machines
             .iter()
             .zip(&new.machines)
-            .all(|(a, b)| drawn_machine(a) == drawn_machine(b))
+            .all(|(a, b)| drawn_machine_alike(a, b))
 }
 
 /// Windows and their child views own sources. The registry only deduplicates
@@ -1655,5 +1727,259 @@ mod tests {
             br#"{"items":[{"name":"worker","state":"busy","state_source":"stale","evidence":["hook 9s ago"]}]}"#,
         );
         assert!(agents.update(snapshot));
+    }
+
+    fn reference_drawn_alike(old: &Snapshot, new: &Snapshot) -> bool {
+        fn norm_details<'a>(
+            details: &'a agent_interface_roster::AgentDetails,
+            state: Option<&String>,
+        ) -> std::borrow::Cow<'a, agent_interface_roster::AgentDetails> {
+            let state = state.map_or(AgentState::Unknown, |s| AgentState::from_runtime(s));
+            let (state_source, evidence) =
+                drawn_evidence(details.state_source.as_deref(), state, &details.evidence);
+            if details.state_source == state_source && details.evidence == evidence {
+                return std::borrow::Cow::Borrowed(details);
+            }
+            let mut drawn = details.clone();
+            drawn.state_source = state_source;
+            drawn.evidence = evidence;
+            std::borrow::Cow::Owned(drawn)
+        }
+        fn norm_machine(
+            machine: &agent_interface_roster::ProfileMachine,
+        ) -> std::borrow::Cow<'_, agent_interface_roster::ProfileMachine> {
+            if machine.last_seen.is_none()
+                || machine.state == agent_interface_roster::MachineState::Offline
+            {
+                return std::borrow::Cow::Borrowed(machine);
+            }
+            let mut drawn = machine.clone();
+            drawn.last_seen = None;
+            std::borrow::Cow::Owned(drawn)
+        }
+        old.details.len() == new.details.len()
+            && old
+                .details
+                .iter()
+                .zip(&new.details)
+                .all(|((a_name, a), (b_name, b))| {
+                    a_name == b_name
+                        && norm_details(a, old.states.get(a_name))
+                            == norm_details(b, new.states.get(b_name))
+                })
+            && old.machines.len() == new.machines.len()
+            && old
+                .machines
+                .iter()
+                .zip(&new.machines)
+                .all(|(a, b)| norm_machine(a) == norm_machine(b))
+    }
+
+    #[test]
+    fn borrowed_drawn_equality_matches_normalized_clone_for_every_field() {
+        use agent_interface_roster::{
+            AgentDetails, Background, HeldQueue, Machine, MachineState, ProfileMachine, Restart,
+            RestartResult, Waiting,
+        };
+
+        let base_details = || AgentDetails {
+            registration_id: Some("reg-1".into()),
+            machine: Some(Machine {
+                id: "m-1".into(),
+                name: "laptop".into(),
+            }),
+            online: Some(true),
+            model: Some("claude-opus".into()),
+            model_source: Some("runtime".into()),
+            reason: Some("waiting".into()),
+            state_source: Some("push".into()),
+            evidence: vec!["hook 3s ago".into()],
+            current_issue: Some(474),
+            state_since: Some(1234.0),
+            waiting: Some(Waiting {
+                on: "build".into(),
+                on_agent: Some("coder".into()),
+                reason: Some("lock".into()),
+                since: Some("2026-12-01T00:00:00Z".into()),
+            }),
+            background: Some(Background {
+                running: 1,
+                queued: 2,
+                processes: 3,
+            }),
+            dir: Some("/work".into()),
+            held_queue: Some(HeldQueue {
+                reason: Some("uncertain_delivery".into()),
+            }),
+            queued: 4,
+            restart: Some(Restart {
+                id: Some(7),
+                phase: Some("stopping".into()),
+                status: Some("running".into()),
+                resume: Some(true),
+                result: Some(RestartResult {
+                    reason: Some("ok".into()),
+                }),
+            }),
+        };
+
+        let base_machine = || ProfileMachine {
+            id: "m-1".into(),
+            name: "laptop".into(),
+            home: true,
+            state: MachineState::Online,
+            joined_at: Some("2026-11-01T00:00:00Z".into()),
+            last_seen: Some("2026-12-01T00:00:00Z".into()),
+        };
+
+        let make_snapshot =
+            |name: &str, state: Option<&str>, d: AgentDetails, m: ProfileMachine| {
+                let mut s = Snapshot::default();
+                if let Some(st) = state {
+                    s.states.insert(name.into(), st.into());
+                }
+                s.details.insert(name.into(), d);
+                s.machines.push(m);
+                s
+            };
+
+        let check = |label: &str, a: &Snapshot, b: &Snapshot| {
+            assert_eq!(
+                drawn_alike(a, b),
+                reference_drawn_alike(a, b),
+                "parity mismatch on {label}"
+            );
+            assert_eq!(
+                drawn_alike(b, a),
+                reference_drawn_alike(b, a),
+                "symmetry mismatch on {label}"
+            );
+        };
+
+        let base = make_snapshot("worker", Some("busy"), base_details(), base_machine());
+        check("identical", &base, &base);
+
+        type Mutation<T> = (&'static str, fn(&mut T));
+
+        // Single-field mutations on AgentDetails (all 16 fields).
+        let mutations: &[Mutation<AgentDetails>] = &[
+            ("registration_id", |d| {
+                d.registration_id = Some("reg-2".into())
+            }),
+            ("machine", |d| {
+                d.machine = Some(Machine {
+                    id: "m-2".into(),
+                    name: "box".into(),
+                })
+            }),
+            ("online", |d| d.online = Some(false)),
+            ("model", |d| d.model = Some("gpt".into())),
+            ("model_source", |d| d.model_source = Some("config".into())),
+            ("reason", |d| d.reason = Some("other".into())),
+            ("state_source_pull", |d| {
+                d.state_source = Some("pull".into())
+            }),
+            ("state_source_stale", |d| {
+                d.state_source = Some("stale".into())
+            }),
+            ("evidence_push", |d| {
+                d.evidence = vec!["hook 99s ago".into()]
+            }),
+            ("current_issue", |d| d.current_issue = Some(475)),
+            ("state_since", |d| d.state_since = Some(9999.0)),
+            ("waiting", |d| d.waiting = None),
+            ("background", |d| {
+                d.background = Some(Background {
+                    running: 2,
+                    queued: 2,
+                    processes: 3,
+                })
+            }),
+            ("dir", |d| d.dir = Some("/other".into())),
+            ("held_queue", |d| d.held_queue = None),
+            ("queued", |d| d.queued = 5),
+            ("restart", |d| d.restart = None),
+        ];
+        for &(label, mutate) in mutations {
+            let mut d = base_details();
+            mutate(&mut d);
+            let other = make_snapshot("worker", Some("busy"), d, base_machine());
+            check(label, &base, &other);
+        }
+
+        // Key mismatch and order change.
+        let renamed = make_snapshot("other", Some("busy"), base_details(), base_machine());
+        check("renamed_key", &base, &renamed);
+
+        // Stale evidence normalization cases (missing state -> Unknown, Offline ignores stale,
+        // different raw lines yielding identical vs different stale_note).
+        let mut stale_a = base_details();
+        stale_a.state_source = Some("stale".into());
+        stale_a.evidence = vec!["noise".into(), "report 5m ago".into()];
+        let mut stale_b = stale_a.clone();
+        stale_b.evidence = vec!["other noise".into(), "  report   5m ago \n".into()];
+        let mut stale_c = stale_a.clone();
+        stale_c.evidence = vec!["report 6m ago".into()];
+        let mut stale_empty = stale_a.clone();
+        stale_empty.evidence = vec![];
+
+        let sa_busy = make_snapshot("worker", Some("busy"), stale_a.clone(), base_machine());
+        let sb_busy = make_snapshot("worker", Some("busy"), stale_b.clone(), base_machine());
+        let sc_busy = make_snapshot("worker", Some("busy"), stale_c.clone(), base_machine());
+        let se_busy = make_snapshot("worker", Some("busy"), stale_empty.clone(), base_machine());
+        let sa_none = make_snapshot("worker", None, stale_a.clone(), base_machine());
+        let sa_off = make_snapshot("worker", Some("offline"), stale_a.clone(), base_machine());
+        let sc_off = make_snapshot("worker", Some("offline"), stale_c.clone(), base_machine());
+
+        assert!(drawn_alike(&sa_busy, &sb_busy));
+        check("stale_same_note", &sa_busy, &sb_busy);
+        assert!(!drawn_alike(&sa_busy, &sc_busy));
+        check("stale_diff_note", &sa_busy, &sc_busy);
+        assert!(!drawn_alike(&sa_busy, &se_busy));
+        check("stale_empty", &sa_busy, &se_busy);
+        assert!(drawn_alike(&sa_none, &sb_busy));
+        check("stale_missing_state", &sa_none, &sb_busy);
+        assert!(drawn_alike(&sa_off, &sc_off));
+        check("stale_offline_ignored", &sa_off, &sc_off);
+
+        // Single-field mutations on ProfileMachine (all 6 fields + Online/Unknown/Offline).
+        let machine_mutations: &[Mutation<ProfileMachine>] = &[
+            ("m_id", |m| m.id = "m-2".into()),
+            ("m_name", |m| m.name = "desktop".into()),
+            ("m_home", |m| m.home = false),
+            ("m_state_offline", |m| m.state = MachineState::Offline),
+            ("m_state_unknown", |m| m.state = MachineState::Unknown),
+            ("m_joined_at", |m| m.joined_at = None),
+            ("m_last_seen_online", |m| {
+                m.last_seen = Some("2026-12-01T00:05:00Z".into())
+            }),
+        ];
+        for &(label, mutate) in machine_mutations {
+            let mut m = base_machine();
+            mutate(&mut m);
+            let other = make_snapshot("worker", Some("busy"), base_details(), m);
+            check(label, &base, &other);
+        }
+
+        // Offline vs Unknown machine last_seen handling.
+        let mut m_off1 = base_machine();
+        m_off1.state = MachineState::Offline;
+        let mut m_off2 = m_off1.clone();
+        m_off2.last_seen = Some("2026-12-01T00:05:00Z".into());
+        let mut m_unk1 = base_machine();
+        m_unk1.state = MachineState::Unknown;
+        let mut m_unk2 = m_unk1.clone();
+        m_unk2.last_seen = Some("2026-12-01T00:05:00Z".into());
+
+        let s_off1 = make_snapshot("worker", Some("busy"), base_details(), m_off1);
+        let s_off2 = make_snapshot("worker", Some("busy"), base_details(), m_off2);
+        let s_unk1 = make_snapshot("worker", Some("busy"), base_details(), m_unk1);
+        let s_unk2 = make_snapshot("worker", Some("busy"), base_details(), m_unk2);
+        assert!(!drawn_alike(&s_off1, &s_off2));
+        check("offline_last_seen_diff", &s_off1, &s_off2);
+        assert!(drawn_alike(&s_unk1, &s_unk2));
+        check("unknown_last_seen_ignored", &s_unk1, &s_unk2);
+        assert!(!drawn_alike(&s_unk1, &s_off1));
+        check("unknown_to_offline", &s_unk1, &s_off1);
     }
 }
