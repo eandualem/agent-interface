@@ -89,14 +89,18 @@ fn provider(
                 .unwrap();
                 continue;
             }
-            // The swarm and services reads after each roster are answered without counting,
-            // and name the same profile as every request.
+            // The swarm, services and presence reads after each roster are
+            // answered without counting, and name the same profile as every
+            // request.
             let swarms = request.starts_with("get /api/swarms ");
             let services = request.starts_with("get /api/status/services ");
+            let presence = request.starts_with("get /api/presence ");
             let target = if swarms {
                 "/api/swarms"
             } else if services {
                 "/api/status/services"
+            } else if presence {
+                "/api/presence"
             } else if attempt == 0 {
                 "/api/profile"
             } else {
@@ -110,6 +114,14 @@ fn provider(
             }
             if services {
                 write!(stream, "HTTP/1.1 200 Fixture\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{{\"machines\":[]}}").unwrap();
+                continue;
+            }
+            if presence {
+                write!(
+                    stream,
+                    "HTTP/1.1 404 Fixture\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                )
+                .unwrap();
                 continue;
             }
             if attempt == 1
@@ -326,7 +338,7 @@ fn pushed_state_and_run_changes_read_the_roster_and_runs_at_once() {
             }
             let request = String::from_utf8(request).unwrap();
             if request.starts_with(
-                "GET /api/stream?kinds=agent.state,agent.changed,agent.restart,run.changed,resync ",
+                "GET /api/stream?kinds=agent.state,agent.changed,agent.restart,run.changed,presence,resync ",
             ) {
                 write!(
                     socket,
@@ -618,12 +630,14 @@ fn a_read_after_a_refusal_clears_it_and_shows_the_new_roster() {
     };
     let swarms = || Reply::ok("/api/swarms", json!({"items": []}));
     let services = || Reply::ok("/api/status/services", json!({"machines": []}));
+    let presence = || Reply::ok("/api/presence", json!({"state": "active", "set_at": null}));
     let (_directory, connection, server) = provider(
         "a",
         vec![
             roster("busy", "first"),
             swarms(),
             services(),
+            presence(),
             Reply {
                 status: 401,
                 ..Reply::ok("/api/agents", json!({}))
@@ -631,6 +645,7 @@ fn a_read_after_a_refusal_clears_it_and_shows_the_new_roster() {
             roster("waiting_for_human", "second"),
             swarms(),
             services(),
+            presence(),
         ],
     );
     let (wake, woken) = mpsc::channel();
@@ -691,6 +706,7 @@ fn machine_offline_and_recovery_updates_roster_live_without_restart() {
                     {"id": remote_id, "name": "build-linux", "home": false, "state": "online"}
                 ]}),
             ),
+            Reply::ok("/api/presence", json!({"state": "active", "set_at": null})),
             Reply::ok(
                 "/api/agents",
                 json!({"items": [{
@@ -708,6 +724,7 @@ fn machine_offline_and_recovery_updates_roster_live_without_restart() {
                      "last_seen": "2026-11-22T12:00:00Z"}
                 ]}),
             ),
+            Reply::ok("/api/presence", json!({"state": "active", "set_at": null})),
             Reply::ok(
                 "/api/agents",
                 json!({"items": [{
@@ -723,6 +740,7 @@ fn machine_offline_and_recovery_updates_roster_live_without_restart() {
                     {"id": remote_id, "name": "build-linux", "home": false, "state": "online"}
                 ]}),
             ),
+            Reply::ok("/api/presence", json!({"state": "active", "set_at": null})),
         ],
     );
     let (wake, woken) = mpsc::channel();
@@ -862,6 +880,9 @@ fn an_open_stream_slows_the_poll_and_its_end_reads_at_once() {
                 identity.to_string()
             } else if request.starts_with("GET /api/swarms ") {
                 json!({"items": []}).to_string()
+            } else if request.starts_with("GET /api/presence ") {
+                status = 404;
+                "{}".to_owned()
             } else if request.starts_with("GET /api/status/services ") {
                 if std::mem::take(&mut fail_machines) {
                     status = 503;
@@ -977,6 +998,8 @@ fn a_hidden_roster_reads_slowly_and_reads_at_once_when_shown() {
                 (200, json!({"items": []}).to_string())
             } else if request.starts_with("GET /api/status/services ") {
                 (200, json!({"machines": []}).to_string())
+            } else if request.starts_with("GET /api/presence ") {
+                (404, "{}".to_owned())
             } else {
                 // No push stream, so the roster is polled every two seconds.
                 (404, String::new())

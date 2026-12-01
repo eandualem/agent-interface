@@ -323,6 +323,9 @@ pub struct Snapshot {
     /// Whether `machines` came from a valid `GET /api/status/services` response
     /// carrying a `machines` array, so a machine missing from it is not in the profile.
     pub machines_read: bool,
+    /// The owner's presence from `GET /api/presence`; none when the service
+    /// has none or it could not be read.
+    pub presence: Option<profiles::presence::Presence>,
     /// A fixed diagnostic when cached states are stale; none after success.
     pub error: Option<&'static str>,
     /// Last successful response time, or none before any successful response.
@@ -375,12 +378,16 @@ impl Snapshot {
     }
 
     /// Apply a state (with its issue, when the frame says), wait or terminal
-    /// queue the push stream reported for one agent, as the next agents read
-    /// would show it. False, changing nothing, for
-    /// [`profiles::Change::Read`] or when no agent of that name has that
+    /// queue the push stream reported for one agent, or the owner's
+    /// presence, as the next read would show it. False, changing nothing,
+    /// for [`profiles::Change::Read`] or when no agent of that name has that
     /// registration. A state just reported is no longer stale.
     pub fn apply(&mut self, change: &profiles::Change) -> bool {
         use profiles::Change;
+        if let Change::Presence(presence) = change {
+            self.presence = Some(presence.clone());
+            return true;
+        }
         let (Change::State {
             agent,
             registration_id,
@@ -433,7 +440,7 @@ impl Snapshot {
                     details.queued = *queued;
                 }
             }
-            Change::Read => {}
+            Change::Read | Change::Presence(_) => {}
         }
         true
     }

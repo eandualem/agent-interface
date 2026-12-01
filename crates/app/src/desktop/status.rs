@@ -1,13 +1,45 @@
-//! The status row along the bottom of the window: where you are, the keys
-//! for the current mode, the agents toggle and the saved state.
+//! The status row along the bottom of the window: where you are and your
+//! presence there, the keys for the current mode, the agents toggle and the
+//! saved state.
 
-use gpui::{AnyElement, Context, IntoElement, Window, div, prelude::*, px};
+use agent_interface_roster::profiles::{AddError, presence::PresenceState};
+use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, px};
 
 use super::{
     Browser, components as ui,
     design::{colors, tokens},
     shortcuts::{self, Command},
+    workspace_profiles::Route,
 };
+
+/// A presence's name, and what it tells Agent Backbone, as the picker says it.
+fn presence_words(state: PresenceState) -> (&'static str, &'static str) {
+    match state {
+        PresenceState::Active => ("Active", "At the desk, in Agent Interface"),
+        PresenceState::Reachable => (
+            "Reachable",
+            "Away from the app, reachable through Telegram or another channel",
+        ),
+        PresenceState::Dnd => ("Do not disturb", "Unavailable: hold alerts and messages"),
+    }
+}
+
+/// A presence's mark: a green or amber dot, or a moon.
+fn presence_mark(state: PresenceState) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    let mark = div()
+        .w(px(t.size.icon))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center();
+    match state {
+        PresenceState::Active => mark.child(ui::dot(c.ok)),
+        PresenceState::Reachable => mark.child(ui::dot(c.accent)),
+        PresenceState::Dnd => mark.child(ui::icon("moon", t.size.icon - t.space.s4, c.muted)),
+    }
+    .into_any_element()
+}
 
 impl Browser {
     /// Show or hide the agents section; saved with the library.
@@ -101,6 +133,13 @@ impl Browser {
                 if let Some(runs) = self.active_agents().and_then(|agents| agents.background()) {
                     left = left.child(div().text_color(c.text_2).child(runs));
                 }
+                let presence = match self.workspace_profiles.route(space) {
+                    Route::Bound(connection) => self
+                        .active_agents()
+                        .and_then(|agents| agents.presence())
+                        .map(|presence| (presence.state, connection.clone())),
+                    _ => None,
+                };
                 match model.tab() {
                     Some(tab) => {
                         let panes = tab.tree.leaves();
@@ -127,6 +166,39 @@ impl Browser {
                             (shortcuts::label(Command::Jump), "jump"),
                         ];
                     }
+                }
+                // The profile's presence, which only the person sets.
+                if let Some((state, connection)) = presence {
+                    left = left.child(
+                        div()
+                            .id("presence")
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(t.space.s4))
+                            .ml(px(t.space.s6))
+                            .px(px(t.space.s6))
+                            .rounded(px(t.radius.menu_item))
+                            .cursor_pointer()
+                            .hover(|el| el.bg(colors().selected).text_color(colors().text))
+                            .child(presence_mark(state))
+                            .child(presence_words(state).0)
+                            .on_click(cx.listener(
+                                move |browser, event: &gpui::ClickEvent, window, cx| {
+                                    if browser.presence_menu.is_some() {
+                                        browser.close_menus();
+                                        cx.notify();
+                                    } else {
+                                        browser.open_presence_menu(
+                                            connection.clone(),
+                                            event.position(),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                },
+                            )),
+                    );
                 }
             }
         } else if !self.loading {
@@ -235,5 +307,106 @@ impl Browser {
         )
         .child(right)
         .into_any_element()
+    }
+
+    fn open_presence_menu(
+        &mut self,
+        connection: agent_interface_roster::profiles::Connection,
+        at: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_menus();
+        self.menu_at = Some(at);
+        self.presence_menu = Some(connection);
+        if let Some(focus) = &self.navigation {
+            window.focus(focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// The presence picker: the three states, each with what it means, the
+    /// current one checked.
+    pub(super) fn presence_options(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        let current = self
+            .active_agents()
+            .and_then(|agents| agents.presence())
+            .map(|presence| presence.state);
+        let mut menu = ui::menu().child(ui::menu_heading("PRESENCE"));
+        for state in PresenceState::ALL {
+            let (label, meaning) = presence_words(state);
+            menu = menu.child(
+                div()
+                    .id(SharedString::from(format!("presence-{label}")))
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s10))
+                    .px(px(t.space.s10))
+                    .py(px(t.space.s6))
+                    .rounded(px(t.radius.menu_item))
+                    .cursor_pointer()
+                    .hover(|el| el.bg(colors().selected))
+                    .child(presence_mark(state))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_color(c.text).child(label))
+                            .child(
+                                ui::text(div().text_color(c.muted), &t.text.meta).child(meaning),
+                            ),
+                    )
+                    .children(
+                        (current == Some(state)).then(|| ui::icon("check", t.size.icon, c.accent)),
+                    )
+                    .on_click(cx.listener(move |browser, _, _, cx| {
+                        browser.choose_presence(state, cx);
+                    })),
+            );
+        }
+        menu
+    }
+
+    /// Set the presence of the profile the open picker belongs to. The
+    /// stream brings the new state back to the pill; a refusal is said in
+    /// the bar until the next successful choice or move.
+    fn choose_presence(&mut self, state: PresenceState, cx: &mut Context<Self>) {
+        let Some(connection) = self.presence_menu.take() else {
+            return;
+        };
+        self.close_menus();
+        let work = cx
+            .background_executor()
+            .spawn(async move { connection.set_presence(state) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |browser, cx| {
+                const NOT_CHANGED: &str = "Presence not changed";
+                match result {
+                    Ok(_) => {
+                        if browser
+                            .save_notice
+                            .as_deref()
+                            .is_some_and(|notice| notice.starts_with(NOT_CHANGED))
+                        {
+                            browser.save_notice = None;
+                        }
+                    }
+                    Err(AddError::Refused(reason)) => {
+                        browser.save_notice = Some(format!("{NOT_CHANGED}: {reason}"));
+                    }
+                    Err(AddError::Connection(_)) => {
+                        browser.save_notice =
+                            Some(format!("{NOT_CHANGED}: Agent Backbone did not answer."));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 }

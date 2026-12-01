@@ -131,6 +131,16 @@ pane has an accent ring and the others are slightly dimmed. The status row
 names the workspace, tab and pane, shows the keys for the current mode and the
 saved state, and **agents shown** hides the agents section.
 
+In a workspace with a profile, the status row also shows your presence after
+the pane: **Active** (green dot) when you are at the desk, **Reachable** (amber
+dot) when you are away from the app but reachable through Telegram or another
+channel, or **Do not disturb** (moon) when you are unavailable. Click it to
+choose another. Presence belongs to the profile, so you can be Active in one
+profile and Do not disturb in another, and the row follows a change made
+elsewhere, such as with `backbone presence`. The app never guesses your
+presence from what you do, and what each state changes is up to Agent
+Backbone. Without an Agent Backbone that supports presence, it is not shown.
+
 Double-click a pane header to expand it, then double-click again or press Escape
 to restore the split layout. Expansion belongs to that tab: switching tabs leaves
 their own layouts unchanged, and returning restores the tab's previous view.

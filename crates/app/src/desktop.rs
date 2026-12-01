@@ -828,6 +828,8 @@ struct Browser {
     name_click: Option<(String, bool)>,
     tab_menu: Option<TabMenu>,
     agent_menu: Option<AgentMenu>,
+    /// The presence picker, with the connection of the profile it sets.
+    presence_menu: Option<agent_interface_roster::profiles::Connection>,
     chooser: Option<Attaching>,
     // A failed proposed edit remains detached until its transaction succeeds.
     pending_save: Option<(Document, Layout)>,
@@ -2359,6 +2361,7 @@ impl Browser {
         self.profile_change = None;
         self.tab_menu = None;
         self.agent_menu = None;
+        self.presence_menu = None;
         self.workspace_menu = false;
         self.icon_picker = false;
     }
@@ -2375,6 +2378,7 @@ impl Browser {
             || self.icon_picker
             || self.tab_menu.is_some()
             || self.agent_menu.is_some()
+            || self.presence_menu.is_some()
             || self.editing.is_some()
             || self.chooser.is_some()
             || self.jump.is_some()
@@ -4151,6 +4155,7 @@ impl Render for Browser {
                     }
                     if (browser.tab_menu.is_some()
                         || browser.agent_menu.is_some()
+                        || browser.presence_menu.is_some()
                         || browser.workspace_menu
                         || browser.icon_picker)
                         && key.key == "escape"
@@ -4258,6 +4263,7 @@ impl Render for Browser {
                         && browser.chooser.is_none()
                         && browser.tab_menu.is_none()
                         && browser.agent_menu.is_none()
+                        && browser.presence_menu.is_none()
                         && !browser.workspace_menu
                         && !browser.icon_picker
                         && browser

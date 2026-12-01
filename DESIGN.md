@@ -82,8 +82,11 @@ a similar one in a view.
   agent needs you has an `attention` border.
 - **Pane header**: what runs there, where, and the pane's number. Settings can
   show it always, only on hover (overlaid), or never.
-- **Status row** (`status.rs`): breadcrumb on the left, the current mode's keys
-  as keycaps in the centre, the agents toggle and the saved state on the right.
+- **Status row** (`status.rs`): breadcrumb on the left, then the profile's
+  presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
+  `muted` moon for Do not disturb) that opens a picker of the three with a
+  line on each; the current mode's keys as keycaps in the centre, the agents
+  toggle and the saved state on the right.
   A failed save shows its error with Retry saving and Discard.
 - **Popovers** (`frame.rs`): menus and Jump open where they were invoked, over
   everything, and close on Escape or a click outside.

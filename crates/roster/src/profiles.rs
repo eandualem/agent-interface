@@ -16,6 +16,7 @@ use serde::Deserialize;
 
 pub mod accounts;
 pub mod peers;
+pub mod presence;
 pub mod runs;
 pub mod runtime_catalog;
 pub mod runtime_context;
@@ -370,6 +371,13 @@ impl Connection {
             Ok(response) => successful(&response).is_ok().then_some(response),
         };
         snapshot.update_machines(services.as_ref().map(|response| response.body.as_slice()));
+        // An older service has no presence; one that can't be read is not
+        // shown either, and neither fails the roster.
+        snapshot.presence = match self.presence() {
+            Err(error @ (Error::BindingRequired | Error::BindingMismatch)) => return Err(error),
+            Err(_) => None,
+            Ok(presence) => presence,
+        };
         Ok(snapshot)
     }
 

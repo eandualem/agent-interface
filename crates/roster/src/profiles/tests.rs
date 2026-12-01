@@ -564,13 +564,14 @@ fn agent_list_reads_again_while_registrations_settle_but_not_forever() {
         (200, json!({"items": [], "total": 0})),
         (200, json!({"items": []})),
         (200, json!({"machines": []})),
+        (200, json!({"state": "active", "set_at": null})),
     ];
     replies.extend(std::iter::repeat_n(settling, 41));
     let server = serve(listener, replies);
     let connection = profile.connect().unwrap();
     assert!(connection.roster().is_ok());
     assert_eq!(connection.roster().err(), Some(Error::Refused(409)));
-    assert_eq!(server.join().unwrap().len(), 46);
+    assert_eq!(server.join().unwrap().len(), 47);
 }
 
 #[test]
@@ -581,6 +582,7 @@ fn bound_roster_preserves_typed_failures_and_decodes_success() {
         json!({"detail": {"code": "binding_required", "message": "Profile binding is required."}});
     let required_again = required.clone();
     let required_services = required.clone();
+    let required_presence = required.clone();
     let server = serve(
         listener,
         vec![
@@ -597,9 +599,15 @@ fn bound_roster_preserves_typed_failures_and_decodes_success() {
                 200,
                 json!({"machines": [{"id": "5f2c9e0d1b7a4e38", "name": "laptop", "home": true, "state": "online"}]}),
             ),
+            (
+                200,
+                json!({"state": "dnd", "set_at": "2026-11-28T22:15:00Z"}),
+            ),
             (200, json!({"items": []})),
-            // An unreadable swarm list and missing services leave the roster usable.
+            // An unreadable swarm list and missing services or presence leave
+            // the roster usable.
             (500, json!({})),
+            (404, json!({})),
             (404, json!({})),
             // A binding refused on the swarm read is still a refused binding.
             (200, json!({"items": []})),
@@ -608,6 +616,11 @@ fn bound_roster_preserves_typed_failures_and_decodes_success() {
             (200, json!({"items": []})),
             (200, json!({"items": []})),
             (409, required_services),
+            // And so is one refused on the presence read.
+            (200, json!({"items": []})),
+            (200, json!({"items": []})),
+            (200, json!({"machines": []})),
+            (409, required_presence),
         ],
     );
     let connection = profile.connect().unwrap();
@@ -621,17 +634,25 @@ fn bound_roster_preserves_typed_failures_and_decodes_success() {
     assert!(roster.machines_read);
     assert_eq!(roster.machines.len(), 1);
     assert_eq!(roster.machines[0].name, "laptop");
+    assert_eq!(
+        roster.presence.map(|presence| presence.state),
+        Some(presence::PresenceState::Dnd)
+    );
     let empty = connection.roster().unwrap();
     assert!(empty.states.is_empty() && empty.swarms.is_empty() && !empty.machines_read);
+    assert!(empty.presence.is_none());
+    assert_eq!(connection.roster().err(), Some(Error::BindingRequired));
     assert_eq!(connection.roster().err(), Some(Error::BindingRequired));
     assert_eq!(connection.roster().err(), Some(Error::BindingRequired));
     let requests = server.join().unwrap();
-    assert_eq!(requests.len(), 15);
+    assert_eq!(requests.len(), 21);
     for (index, request) in requests.iter().enumerate().skip(1) {
-        let path = if [5, 8, 11, 13].contains(&index) {
+        let path = if [5, 9, 13, 15, 18].contains(&index) {
             "/api/swarms"
-        } else if [6, 9, 14].contains(&index) {
+        } else if [6, 10, 16, 19].contains(&index) {
             "/api/status/services"
+        } else if [7, 11, 20].contains(&index) {
+            "/api/presence"
         } else {
             "/api/agents"
         };
@@ -976,6 +997,7 @@ fn rust_service_entries_list_and_connect_without_a_key() {
             (200, agents),
             (200, json!({"items": []})),
             (200, json!({"machines": []})),
+            (200, json!({"state": "active", "set_at": null})),
             (200, opened.clone()),
             (200, foreign),
             (200, restarted.clone()),
