@@ -1530,8 +1530,9 @@ bundle and never signs it. In order, `install`:
    folder, so a refused archive changes nothing more;
 3. copies the launcher layout's program to a temporary file beside its
    destination, with mode 0755, after making that folder, if missing,
-   writable by this account alone, and refusing it when another account
-   owns or can write in it, runs it there with `--version` and refuses it
+   with mode 0755 subject to the umask, and refusing it when another
+   account owns it or its group or other write bits are set (access control
+   lists are not checked), runs it there with `--version` and refuses it
    unless it reports the release's version, then opens the folders it will
    sync, so one that cannot be synced changes nothing;
 4. puts the texts in place;
