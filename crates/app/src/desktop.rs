@@ -837,6 +837,8 @@ struct Browser {
     /// Whether the picker was open when the press on the pill began, so
     /// that press closes it rather than opening it again.
     presence_press_closes: bool,
+    /// Why a presence choice failed, with the workspace it was made in.
+    presence_notice: Option<(String, String)>,
     chooser: Option<Attaching>,
     // A failed proposed edit remains detached until its transaction succeeds.
     pending_save: Option<(Document, Layout)>,
@@ -1250,6 +1252,7 @@ impl Browser {
         self.tab_menu = None;
         self.agent_menu = None;
         self.presence_menu = None;
+        self.presence_notice = None;
         self.expanded_agents.clear();
         self.collapsed_swarms.clear();
         self.agent_actions_in_flight.clear();

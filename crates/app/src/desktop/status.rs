@@ -245,10 +245,21 @@ impl Browser {
                     .on_click(cx.listener(|browser, _, _, cx| browser.toggle_agents(cx))),
             );
         }
+        let current = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+            .map(|space| space.id.as_str());
         let message = self
             .save_notice
             .clone()
-            .or_else(|| (!self.save_failed).then(|| self.error.clone()).flatten());
+            .or_else(|| (!self.save_failed).then(|| self.error.clone()).flatten())
+            .or_else(|| {
+                self.presence_notice
+                    .as_ref()
+                    .filter(|(workspace, _)| Some(workspace.as_str()) == current)
+                    .map(|(_, notice)| notice.clone())
+            });
         right = if self.save_failed {
             right
                 .child(
@@ -324,7 +335,9 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         self.close_menus();
-        self.menu_at = Some(at);
+        // Opened upward from the top of the status row, clear of the pill.
+        let top = window.viewport_size().height - px(tokens().size.status_row);
+        self.menu_at = Some(gpui::point(at.x, top));
         self.presence_menu = Some((workspace, connection));
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
@@ -394,11 +407,25 @@ impl Browser {
         }
     }
 
+    /// Whether `workspace` is shown, bound to the profile `connection`
+    /// connects to, and that profile has a presence to show.
+    pub(super) fn presence_shown(
+        &self,
+        workspace: &str,
+        connection: &agent_interface_roster::profiles::Connection,
+    ) -> bool {
+        self.presence_workspace(connection).as_deref() == Some(workspace)
+            && self
+                .active_agents()
+                .is_some_and(|agents| agents.presence().is_some())
+    }
+
     /// Set the presence of the profile the open picker belongs to, unless
-    /// the window has moved to another workspace or profile since it opened,
+    /// the window has moved to another workspace or profile since it
+    /// opened, the profile no longer has presence,
     /// or an earlier choice for that profile is still on its way. The stream brings the new
-    /// state back to the pill; a refusal is said in the bar while that
-    /// workspace is shown, until the next successful choice or move.
+    /// state back to the pill; a refusal is said in the bar whenever that
+    /// workspace is shown, until a choice there succeeds.
     fn choose_presence(&mut self, state: PresenceState, cx: &mut Context<Self>) {
         let Some((workspace, connection)) = self.presence_menu.take() else {
             return;
@@ -406,8 +433,7 @@ impl Browser {
         self.close_menus();
         cx.notify();
         let profile = connection.identity().profile_id.clone();
-        if self.presence_writing.contains(&profile)
-            || self.presence_workspace(&connection).as_deref() != Some(workspace.as_str())
+        if self.presence_writing.contains(&profile) || !self.presence_shown(&workspace, &connection)
         {
             return;
         }
@@ -419,28 +445,28 @@ impl Browser {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |browser, cx| {
-                const NOT_CHANGED: &str = "Presence not changed";
                 browser.presence_writing.remove(&profile);
-                // Said only while that workspace still shows that profile.
-                if browser.presence_workspace(&answered).as_deref() != Some(workspace.as_str()) {
-                    return;
-                }
                 match result {
                     Ok(_) => {
                         if browser
-                            .save_notice
-                            .as_deref()
-                            .is_some_and(|notice| notice.starts_with(NOT_CHANGED))
+                            .presence_notice
+                            .as_ref()
+                            .is_some_and(|(shown, _)| *shown == workspace)
                         {
-                            browser.save_notice = None;
+                            browser.presence_notice = None;
                         }
                     }
-                    Err(AddError::Refused(reason)) => {
-                        browser.save_notice = Some(format!("{NOT_CHANGED}: {reason}"));
-                    }
-                    Err(AddError::Connection(_)) => {
-                        browser.save_notice =
-                            Some(format!("{NOT_CHANGED}: Agent Backbone did not answer."));
+                    // Said only while that workspace still shows that profile.
+                    Err(_)
+                        if browser.presence_workspace(&answered).as_deref()
+                            != Some(workspace.as_str()) => {}
+                    Err(error) => {
+                        let why = match error {
+                            AddError::Refused(reason) => reason,
+                            AddError::Connection(_) => "Agent Backbone did not answer.".to_owned(),
+                        };
+                        browser.presence_notice =
+                            Some((workspace, format!("Presence not changed: {why}")));
                     }
                 }
                 cx.notify();

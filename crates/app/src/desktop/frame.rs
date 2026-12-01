@@ -242,6 +242,7 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let t = tokens();
+        let mut anchor = gpui::Anchor::TopLeft;
         let body = if let Some((picker, _)) = &self.profile_picker {
             div().child(picker.clone())
         } else if let Some(jump) = self.jump_popover(cx) {
@@ -253,11 +254,14 @@ impl Browser {
         } else if self.agent_menu.is_some() {
             self.agent_options(cx)
         } else if let Some((workspace, connection)) = &self.presence_menu {
-            // A picker whose workspace or profile is no longer shown closes.
-            if self.presence_workspace(connection).as_deref() != Some(workspace.as_str()) {
+            // A picker whose workspace, profile or presence is no longer
+            // shown closes.
+            if !self.presence_shown(workspace, connection) {
                 self.presence_menu = None;
                 return None;
             }
+            // It opens upward from the status row.
+            anchor = gpui::Anchor::BottomLeft;
             self.presence_options(cx)
         } else if self.workspace_menu {
             self.workspace_options(cx)
@@ -278,6 +282,7 @@ impl Browser {
         Some(
             gpui::deferred(
                 gpui::anchored()
+                    .anchor(anchor)
                     .position(at)
                     .snap_to_window_with_margin(px(t.space.s8))
                     .child(
