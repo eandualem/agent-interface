@@ -230,6 +230,36 @@ manifest cannot be downloaded, tries once more five seconds later, then
 finishes with only the app installed and says Agent Backbone was not
 installed.
 
+Agent Backbone keeps its data in PostgreSQL 16 or later, which it reaches over
+PostgreSQL's default local socket as your user, with no password; it creates
+its own databases. On Linux, when that isn't set up, the installer does it
+before installing Agent Backbone: it installs the distribution's PostgreSQL
+with `apt-get`, `dnf` or `zypper`, starts it at boot with
+`systemctl enable --now postgresql`, and gives your user a role that can
+create databases, asking for a password through sudo. This needs systemd,
+which Ubuntu under WSL turns on by default. The installer leaves PostgreSQL
+alone when `PGHOST` or `PGPORT` is set, and installs only a distribution
+package of PostgreSQL 16 or later: Ubuntu 24.04, Debian 13, Fedora 40 or
+newer. If PostgreSQL can't be set up, or on macOS it isn't usable, the
+installer says so and finishes; set PostgreSQL up yourself,
+then run the installer again. On Ubuntu that is:
+
+```sh
+sudo apt install postgresql
+sudo systemctl enable --now postgresql
+sudo -u postgres createuser --createdb "$USER"
+```
+
+If your role already exists, give it the right to create databases instead:
+
+```sh
+echo 'ALTER ROLE :"name" CREATEDB;' | sudo -u postgres psql -v name="$(id -un)"
+```
+
+On macOS, install PostgreSQL 16 or later so that it starts at login, listens
+on its default local socket, and lets your user sign in there without a
+password, then run the installer again.
+
 Running the installer again updates Agent Backbone to its latest release. It never
 installs a version older than the one installed, also after `backbone
 upgrade` updated it. If Agent Backbone's release is refused or can't be downloaded,
@@ -245,14 +275,20 @@ left in place, and finishes installing the app.
 
 With the service installed, open Agent Interface. It first asks you to accept
 its Terms of Service and Privacy Policy, which also cover Agent Backbone, then
-continues with onboarding. Onboarding
-creates your first profile, and offers to install Git, tmux or an agent tool
-when one is missing; each agent tool signs in inside its own terminal. Without
+continues with onboarding. Onboarding offers to install Git or tmux when one
+is missing, then asks you to name your first profile, with your Git name and
+email if you want to add them, and sets Agent Backbone up with that profile.
+On a computer that already has a profile, onboarding goes on with that one,
+whatever name you type. Then it starts your orchestrator in Claude Code, Codex
+or Antigravity CLI, offering to install Claude Code or Codex when it is
+missing; each agent tool signs in inside its own terminal. Without
 Agent Backbone, Agent Interface works as a native workspace for tmux: first run
 says **Agent Backbone isn't installed**, **Continue with terminals** opens the
 workspace, and **Check again** continues setup once it is installed. When Agent
-Backbone is installed but its service doesn't start, first run says **Agents
-can't start yet**, with **Try again** and the reason under **Details**.
+Backbone is installed but can't be set up, the profile step says why, with
+**Try again** and **Continue with terminals**. If first run was interrupted
+and the service doesn't start when it carries on, it says **Agents can't
+start yet**, with the same two choices and the reason under **Details**.
 
 The app finds the profiles Agent Backbone serves through its `backbone` command
 and connects to each over the private Unix socket the service reports. The

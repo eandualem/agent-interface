@@ -1221,7 +1221,7 @@ impl Browser {
                         );
                     }
                 }
-                Event::Creating(..) | Event::Forgotten => {}
+                Event::Creating(..) | Event::Forgotten | Event::Adopted(..) => {}
                 Event::Close => {
                     browser.profile_flow = None;
                     if let Some(focus) = &browser.navigation {
