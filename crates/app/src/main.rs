@@ -1,8 +1,12 @@
 //! Start the native workspace and terminal window.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
-use std::{ffi::OsString, path::PathBuf, process::ExitCode};
+use std::{
+    ffi::{OsStr, OsString},
+    path::PathBuf,
+    process::ExitCode,
+};
 
 const USAGE: &str = "Usage: agent-interface [--data-dir PATH]\n       agent-interface [--data-dir PATH] --reconnect-shells-from FORMER_FOLDER\n       agent-interface [--data-dir PATH] artifact publish FILE.html --title TITLE [--author NAME]\n       agent-interface backbone-install COMMAND ...\n\nOpen saved workspaces, or publish a self-contained HTML artifact to the\nlibrary without opening a window. The installer runs backbone-install to\ninstall Agent Backbone.\n";
 
@@ -16,6 +20,7 @@ fn main() -> ExitCode {
     }
     match options(arguments) {
         Ok(Options::Open(directory)) => {
+            drop_agent_session();
             if let Err(error) = agent_interface_app::desktop::run(directory) {
                 eprintln!("agent-interface: {}", error.escape_debug());
                 return ExitCode::FAILURE;
@@ -59,6 +64,40 @@ fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+/// A window opened from an agent's shell would otherwise act as that agent:
+/// Backbone, tmux, GitHub and Git would see its restricted identity instead of
+/// the person's, and so would every program and shell the window starts.
+/// `BACKBONE_DIR` stays, so a private test instance keeps its own Backbone.
+#[allow(unsafe_code)]
+fn drop_agent_session() {
+    let inherited: Vec<_> = std::env::vars_os()
+        .map(|(name, _)| name)
+        .filter(|name| agent_session(name))
+        .collect();
+    for name in inherited {
+        // SAFETY: `main` calls this before the desktop starts, while this is
+        // the only thread, so nothing reads the environment concurrently.
+        unsafe { std::env::remove_var(name) };
+    }
+}
+
+fn agent_session(name: &OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    (name.starts_with("BACKBONE_") && name != "BACKBONE_DIR")
+        || name.starts_with("GIT_CONFIG")
+        || matches!(
+            name,
+            "TMUX"
+                | "TMUX_PANE"
+                | "GH_TOKEN"
+                | "GH_ENTERPRISE_TOKEN"
+                | "GH_CONFIG_DIR"
+                | "GIT_ASKPASS"
+        )
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -162,6 +201,29 @@ mod tests {
         }
         assert!(parse(&["--data-dir"]).is_err());
         assert!(parse(&["--unknown"]).is_err());
+    }
+
+    #[test]
+    fn a_window_drops_the_agent_session_it_was_opened_from() {
+        for name in [
+            "BACKBONE_AGENT",
+            "BACKBONE_SOCKET",
+            "BACKBONE_REGISTRATION_ID",
+            "BACKBONE_STATE_DIR",
+            "TMUX",
+            "TMUX_PANE",
+            "GH_TOKEN",
+            "GH_CONFIG_DIR",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_ASKPASS",
+        ] {
+            assert!(agent_session(OsStr::new(name)), "{name}");
+        }
+        for name in ["BACKBONE_DIR", "TMUX_TMPDIR", "HOME", "PATH", "GIT_EDITOR"] {
+            assert!(!agent_session(OsStr::new(name)), "{name}");
+        }
     }
 
     #[test]
