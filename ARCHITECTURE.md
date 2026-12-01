@@ -305,7 +305,11 @@ It opens with a scene of about five seconds, played once: the app's face
 laughs, looks around and winks into the icon, with the same keyframes as the
 website, then shrinks and rises to the top of the first-run column, where it
 stays while each screen's words change under it. Any key, a click or Skip jumps
-to its handoff, and a system that asks for reduced motion opens without it. The
+to its handoff, and a system that asks for reduced motion opens without it. So
+does a window drawn in software (gpui's `is_software_emulated`, such as
+lavapipe on WSL): every frame then costs the processor that typing and clicks
+wait on, so the app sets `App::set_reduce_motion`: first run has no scene
+or screen fades, and spinners drawn with gpui's animations hold still. The
 scene is a pure function of time, redrawn every frame, so tests check its beats
 and that its last frame is the app icon. Its clock starts on the second painted
 frame, so a slow first frame cannot eat the laugh.
@@ -318,18 +322,22 @@ shells can supply PATH too. Standard installation directories, including
 OpenCode's `~/.opencode/bin`, are appended without overriding the shell's PATH
 order. The shell has an eight-second deadline; its output goes to a temporary
 file instead of a pipe, with positional reads limited to 256 KiB. Backbone
-counts as answering when the first profile it serves lists, shows, connects and
-returns its roster; these reads change nothing. The scene waits on the icon at its
+counts as answering when the first profile it serves (after setup, the one
+setup named) lists, shows, connects and returns its roster; these reads change
+nothing. The scene waits on the icon at its
 handoff until the check has answered, and the tagline then reads "Getting
 things ready…".
 
-The agent service is started without asking and is not named on screen
-unless the person opens Details, or no `backbone` command is installed. When it doesn't answer, first run runs Agent
-Backbone's own setup, `backbone setup --file REQUEST --jsonl` with a schema-3
-`initialize` request (`profile_name: Default`, `service: user` and the
-`core-v1` starter), which decides what the computer is: it keeps a profile the
-computer has (`existing_preserved`), or makes the first one and the login
-service (`initialized`), starting this installation's own login service. The
+Nothing is set up before the person names the first profile. Its Continue
+runs Agent Backbone's own setup, `backbone setup --file REQUEST --jsonl` with
+a schema-3 `initialize` request (`profile_name` as typed, `service: user` and
+the `core-v1` starter), which decides what the computer is: it keeps a profile
+the computer has (`existing_preserved`), or makes the first one with that name
+and the login service (`initialized`), starting this installation's own login
+service. First run goes on with the profile setup names in
+`data.profile.profile_id`, and never asks the service for another profile, as
+a second one needs Pro. The service is not named on screen unless the person
+opens Details, or no `backbone` command is installed. The
 app restarts no service itself: it can't tell safely whose a login service is,
 and setup starts this installation's. The request lives in memory for the run:
 after lost output, an answer its exit code contradicts, or `outcome_unknown` or
@@ -337,10 +345,23 @@ after lost output, an answer its exit code contradicts, or `outcome_unknown` or
 same ID, up to three sends. Any other answer is shown in setup's own words,
 such as how to start the service (`service_unavailable`, which names
 `backbone up --detach`) or PostgreSQL; when setup says the same request may
-follow, Try again sends it again, else a new one. The service is then given
-30 seconds to answer. If it still does not answer, "Agents can't start yet" offers Try again
-and Continue with terminals; Details holds the technical reason and where the
-service's log is. Without a `backbone` command nothing has failed: "Agent
+follow, Try again sends it again, else a new one; setup that never ran, such
+as a `backbone` that can't start, changed nothing, so Try again makes a new
+request. First run saves the profile setup named, with any Git name and
+email typed for it, before giving it 30 seconds to answer; Try again then
+waits for that profile again rather than sending setup another request. An
+older service that answers says to upgrade. A failure stays on the name screen, in
+setup's words, with Try again and Continue with terminals.
+
+A first run that closed partway carries on with what it saved: the profile
+setup named, with any Git name and email typed for it, or an earlier
+version's create request. When that profile doesn't answer then (another
+profile answering is not enough), first run runs the same `initialize`
+first, which keeps the profile, and waits for the saved one; if it still
+doesn't answer, "Agents can't start yet" offers Try again and Continue
+with terminals, and Details holds the technical reason and where the
+service's log is. An earlier version's request that the service refused for
+want of Pro goes on with the profile this computer has. Without a `backbone` command nothing has failed: "Agent
 Backbone isn't installed" offers Continue with terminals and Check again. tmux and Git, when missing, are one screen with one Install
 button. They install through the system's own installer: Apple's command line
 tools or Homebrew on macOS, and on Linux the package manager behind `pkexec`'s
@@ -356,11 +377,19 @@ The first profile's screens are New profile's `Flow` in first-run mode
 selected so typing replaces it, and no way back, since there is nothing to go
 back to. Under the name, a line shows the Git name and email the profile's
 agents will commit as: this computer's own (`git config --global`), never
-another profile's. With both set and unchanged, the app sets them inside the
-new profile once it is running, as it does with a typed pair. Change opens two
-fields; left empty, the profile starts with none. Continue creates the profile, which the
-service serves at once, and runs the authenticated selection, as New profile
-does. Profile requests
+another profile's. First run asks for none: on a computer without both, the
+line reads "Git name and email, optional", and Add opens two fields. Once the
+profile runs, the app sets the computer's pair, or a typed one, inside a
+profile with its own accounts; a profile on the machine user's accounts
+commits with this computer's settings, so a typed pair fills only the ones
+the computer lacks. The computer's settings are read with the files they
+include, and one that can't be read is never written; the write finishes
+before the profile is bound. A profile setup kept keeps its own Git settings
+unless a pair was typed. Continue runs setup (above) and the authenticated selection on
+the profile setup named, as New profile does with the one it creates; no
+second profile is asked for, as that needs Pro. New profile shows the
+computer's pair with Change, and opens the fields when the computer has no
+pair. Profile requests
 keep their journal in the library folder, so creation makes that folder (0700,
 as the library does) when first run reaches it before the window's library
 has. The workspace window then binds the library's untouched starting
@@ -370,7 +399,10 @@ more), as soon as its library has loaded.
 The orchestrator's screen (`profile_management/choices.rs` in guide mode) has its
 name, the tool it runs in and Start. Each tool card says whether that tool is
 signed in in the profile, will ask for sign-in when it starts, or needs installing.
-Install uses the tool's official installer and the login shell's PATH. The first choice is a signed-in tool, else an installed one.
+Only the tools setup starts an orchestrator in are shown: Claude Code, Codex
+and Antigravity CLI. Install, for Claude Code and Codex, uses the tool's
+official installer and the login shell's PATH; OpenCode, which setup can't
+start, is not offered. The first choice is a signed-in tool, else an installed one.
 Folder, instructions, model, greeting and orchestrator sit under More options; the
 orchestrator switch starts on for a profile's first agent. The
 orchestrator starts as `orchestrator`, working in `~/Agents/orchestrator`, which setup creates
@@ -1460,28 +1492,55 @@ from a temporary file in that directory, so nothing partial is ever in place.
 
 On macOS, a target ending in `-apple-darwin`, Backbone is a signed app bundle,
 so that macOS keeps one named Local Network permission for it across upgrades.
-The archive holds `Agent Backbone.app/` and the two texts. `install` accepts
-only the texts as regular files, and folders and regular files under
-`Agent Backbone.app/`, each once and by a plain relative path, and refuses
-links, other entry types, absolute paths, `.` or `..` components and anything
-else at the root.
-`Agent Backbone.app/Contents/MacOS/backbone` must be present. Files keep the
-archive's permission bits, without setuid, setgid or sticky bits, so the
-program stays executable and the bundle's signature holds; the installer never
-writes inside a placed bundle and never signs it. In order, `install`:
+The archive holds `Agent Backbone.app/` and the two texts, and comes in one of
+two layouts. Up to 0.2.1-rc.1 the program is inside the bundle, as
+`Agent Backbone.app/Contents/MacOS/backbone`. From 0.2.1 the bundle holds only
+a launcher, which never changes, so the permission survives every upgrade
+without a certificate; the program is `backbone` at the archive's root, goes
+in `bin` under Backbone's folder (`$BACKBONE_DIR`, else
+`$XDG_DATA_HOME/backbone`, else `~/.local/share/backbone`, each only when
+absolute, as Backbone finds it), and `backbone upgrade` later replaces only
+that program. `install` accepts only the texts and the root `backbone` as
+regular files, and folders and regular files under `Agent Backbone.app/`, each
+once and by a plain relative path, and refuses links, other entry types,
+absolute paths, `.` or `..` components and anything else at the root. The
+archive holds either the program inside the bundle and no root `backbone`, or
+the root `backbone` with an owner-executable `Contents/MacOS/AgentBackbone`,
+`Contents/Info.plist` and `Contents/_CodeSignature/CodeResources`, and nothing
+else is accepted; bundle paths are matched without regard to case. A Backbone
+folder that would put the program on or under the link or the marker, inside
+the bundle or a `.agent-backbone.*` folder in `~/Applications`, or on a path
+with a line break is refused by the first check, before anything changes; the
+places are compared as the file system resolves them, through links and `..`,
+and without regard to case. Files keep the archive's permission bits, without
+setuid, setgid or sticky bits, so the program stays executable and the
+bundle's signature holds; the installer never writes inside a placed
+bundle and never signs it. In order, `install`:
 
 1. removes folders named `.agent-backbone.*` in `~/Applications`, which an
    interrupted run left; links and files with that name are not its own and
    stay;
-2. unpacks the bundle into a new such folder, so a refused archive changes
-   nothing more;
-3. puts the texts in place;
-4. writes the marker;
-5. renames a bundle already in place into that folder, and the new bundle to
-   `~/Applications/Agent Backbone.app`;
-6. renames a new symbolic link to the bundle's program over
-   `~/.local/bin/backbone`;
-7. removes the folder, and the previous bundle with it.
+2. unpacks the bundle, and the launcher layout's program, into a new such
+   folder, so a refused archive changes nothing more;
+3. copies the launcher layout's program to a temporary file beside its
+   destination, with mode 0755, after refusing a folder that another account
+   owns or can write in, runs it there with `--version` and refuses it
+   unless it reports the release's version, then opens the folders it will
+   sync, so one that cannot be synced changes nothing;
+4. puts the texts in place;
+5. writes the marker, and syncs its folder;
+6. renames the launcher layout's program to `<Backbone folder>/bin/backbone`;
+7. renames a bundle already in place into that folder, and the new bundle to
+   `~/Applications/Agent Backbone.app`; on a first install whose bundle cannot
+   be renamed into place, it removes the program it placed, then the marker;
+8. renames a new symbolic link to the program over `~/.local/bin/backbone`;
+9. with the launcher layout, when Backbone's login service is defined
+   (`~/Library/LaunchAgents/dev.agent-backbone-rs.plist`), runs the new
+   program's `backbone service install`, so the service runs through the new
+   bundle: after an upgrade from a bundle that held the program, the service
+   still names that program, which step 7 removed. If it fails, `install`
+   fails, and a rerun runs it again;
+10. removes the folder, and the previous bundle with it.
 
 The release key's signature of the manifest is the root of trust. The archive
 is trusted only through the digest the signed manifest names, and nothing in
@@ -1496,12 +1555,21 @@ The installer replaces `~/.local/bin/backbone` only while its marker
 `~/.local/bin/.agent-interface-backbone` exists. The marker lies outside the
 app's installation, so app updates and rollbacks keep it, and `backbone
 upgrade` replacing the program or the bundle in place keeps it the
-installer's. On macOS the marker also names the link and the bundle, and the
-installer owns them while `~/.local/bin/backbone` is missing or a link to
-exactly `~/Applications/Agent Backbone.app/Contents/MacOS/backbone`, and the
-bundle, if present, is a folder. A marker of the other layout owns nothing. The
+installer's. On macOS the marker also names the link and the bundle, and with
+the launcher layout the program, and the installer owns them while
+`~/.local/bin/backbone` is missing or a link to exactly
+`~/Applications/Agent Backbone.app/Contents/MacOS/backbone` or the launcher
+layout's program, and the bundle, if present, is a folder. Either link is
+accepted with either macOS marker, since a launcher bundle replacing a bundle
+that held the program writes its marker before it moves the link. A file at
+the launcher layout's program path is the installer's only under the launcher
+layout's marker, and once it is there it is the installed version, whatever
+the link leads to. The link's target must itself be a regular file: a second
+link is never followed. A marker of the Linux layout owns nothing on macOS, and
+the reverse. The
 installed version, against which an older release is refused, is the one
-the owned program reports for `--version`, run through the link on macOS; a
+the owned program reports for `--version`, run directly on macOS: the launcher
+layout's program once it is placed, else the link's target; a
 program the installer does not own is never run. The marker is written before
 the renames, so an interruption leaves either no program or an owned one. On
 macOS an owned link that is missing or leads to a missing program counts as no

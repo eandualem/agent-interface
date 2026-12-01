@@ -123,15 +123,28 @@ pub fn initialize_backbone(
     backbone: &Path,
     path_env: &str,
     request: &mut Option<String>,
-) -> Result<(), String> {
+    profile_name: &str,
+) -> Result<Option<FirstProfile>, String> {
+    // A request kept from an earlier click reached setup then.
+    let reached = request.is_some();
     let request_id = request
         .get_or_insert_with(|| uuid::Uuid::now_v7().simple().to_string())
         .clone();
-    let stopped = initialize(backbone, path_env, &request_id).err();
-    if !stopped.as_ref().is_some_and(|stopped| stopped.again) {
+    let result = initialize(backbone, path_env, &request_id, profile_name, reached);
+    if !result.as_ref().is_err_and(|stopped| stopped.again) {
         *request = None;
     }
-    stopped.map_or(Ok(()), |stopped| Err(stopped.said))
+    result.map_err(|stopped| stopped.said)
+}
+
+/// The profile setup made or kept, as its result names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FirstProfile {
+    /// `data.profile.profile_id`.
+    pub id: String,
+    /// The computer had it already (`existing_preserved`): its own settings
+    /// stay as they are.
+    pub kept: bool,
 }
 
 /// Why `initialize` stopped, and whether the same request may follow it.
@@ -140,13 +153,14 @@ struct Stopped {
     again: bool,
 }
 
-/// The `initialize` request first run sends, under `request_id`.
-fn initialize_request(request_id: &str) -> serde_json::Value {
+/// The `initialize` request first run sends, under `request_id`, for the
+/// profile the person named.
+fn initialize_request(request_id: &str, profile_name: &str) -> serde_json::Value {
     serde_json::json!({
         "schema_version": 3,
         "request_id": request_id,
         "action": "initialize",
-        "profile_name": "Default",
+        "profile_name": profile_name,
         "service": "user",
         "starter_profile": "core-v1",
     })
@@ -156,14 +170,29 @@ fn initialize_request(request_id: &str) -> serde_json::Value {
 /// request is made once: after lost output or an outcome not known, it is
 /// sent again as it was, up to [`SENDS`] times. Any other answer stops it,
 /// in setup's own words.
-fn initialize(backbone: &Path, path_env: &str, request_id: &str) -> Result<(), Stopped> {
-    let request = initialize_request(request_id).to_string();
+/// The profile setup made or kept, as `data.profile` names it.
+fn initialize(
+    backbone: &Path,
+    path_env: &str,
+    request_id: &str,
+    profile_name: &str,
+    mut reached: bool,
+) -> Result<Option<FirstProfile>, Stopped> {
+    let request = initialize_request(request_id, profile_name).to_string();
     let deadline = Instant::now() + SETUP_LIMIT;
     let mut last = None;
+    // Whether setup ran with this request: until it has, a failure here is
+    // known to have changed nothing, and Try again makes a new request.
     for _ in 0..SENDS {
-        // What came of a send that failed or ran out of time isn't known.
-        let sent = send(backbone, path_env, &request, request_id, deadline)
-            .map_err(|said| Stopped { said, again: true })?;
+        // What came of a send that ran out of time isn't known.
+        let sent =
+            send(backbone, path_env, &request, request_id, deadline).map_err(|(said, ran)| {
+                Stopped {
+                    said,
+                    again: reached || ran,
+                }
+            })?;
+        reached = true;
         let Some(answer) = sent else {
             // No readable answer: the same request finds out what came of it.
             continue;
@@ -174,7 +203,12 @@ fn initialize(backbone: &Path, path_env: &str, request_id: &str) -> Result<(), S
             answer.code.as_str(),
             answer.retry.as_str(),
         ) {
-            ("completed", "initialized" | "existing_preserved", _) => return Ok(()),
+            ("completed", "initialized" | "existing_preserved", _) => {
+                return Ok(answer.profile.map(|id| FirstProfile {
+                    id,
+                    kept: answer.code == "existing_preserved",
+                }));
+            }
             // Sent, with what came of it not known, or stopped before it
             // changed anything: the same request again.
             (_, "outcome_unknown" | "setup_failed", "same_request") => {}
@@ -201,6 +235,8 @@ struct Answer {
     code: String,
     message: String,
     retry: String,
+    /// `data.profile.profile_id`, when the answer names a profile.
+    profile: Option<String>,
 }
 
 impl Answer {
@@ -234,20 +270,22 @@ impl Answer {
 }
 
 /// Send `request` with `backbone setup --file F --jsonl` and read its
-/// answer. `None` when what it printed is not one.
+/// answer. `None` when what it printed is not one. A failure says whether
+/// setup ran.
 fn send(
     backbone: &Path,
     path_env: &str,
     request: &str,
     request_id: &str,
     deadline: Instant,
-) -> Result<Option<Answer>, String> {
+) -> Result<Option<Answer>, (String, bool)> {
+    let local = |said: &str| (said.to_owned(), false);
     let mut file = tempfile::NamedTempFile::new()
-        .map_err(|_| "Setup could not create a temporary file.".to_owned())?;
+        .map_err(|_| local("Setup could not create a temporary file."))?;
     std::io::Write::write_all(&mut file, request.as_bytes())
-        .map_err(|_| "Setup could not write its request.".to_owned())?;
+        .map_err(|_| local("Setup could not write its request."))?;
     let output =
-        tempfile::tempfile().map_err(|_| "Setup could not create a temporary file.".to_owned())?;
+        tempfile::tempfile().map_err(|_| local("Setup could not create a temporary file."))?;
     let mut child = Command::new(backbone)
         .args(["setup", "--file"])
         .arg(file.path())
@@ -257,11 +295,16 @@ fn send(
         .stdout(
             output
                 .try_clone()
-                .map_err(|_| "Setup could not create a temporary file.".to_owned())?,
+                .map_err(|_| local("Setup could not create a temporary file."))?,
         )
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|error| format!("Agent Backbone's setup could not start: {error}."))?;
+        .map_err(|error| {
+            (
+                format!("Agent Backbone's setup could not start: {error}."),
+                false,
+            )
+        })?;
     let exit = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status.code(),
@@ -269,7 +312,10 @@ fn send(
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("Agent Backbone's setup took too long and was stopped.".into());
+                return Err((
+                    "Agent Backbone's setup took too long and was stopped.".into(),
+                    true,
+                ));
             }
         }
     };
@@ -365,6 +411,13 @@ fn answer(printed: &str, request_id: &str) -> Option<Answer> {
                     code: done.code,
                     message: done.message,
                     retry: done.retry,
+                    profile: done
+                        .data
+                        .get("profile")
+                        .and_then(|profile| profile.get("profile_id"))
+                        .and_then(Value::as_str)
+                        .filter(|id| token(id))
+                        .map(str::to_owned),
                 });
             }
             _ => return None,
@@ -489,8 +542,48 @@ mod tests {
     const ID: &str = "019a8f3e7c2b7d4e9a1f2b3c4d5e6f70";
 
     #[test]
+    fn initialize_names_the_profile_and_reads_the_one_setup_made_or_kept() {
+        assert_eq!(initialize_request(ID, "Work")["profile_name"], "Work");
+        let mut result = fixture("result");
+        result["data"]["profile"] = serde_json::json!({"profile_id": "0583415dee05"});
+        let printed = format!("{}\n{result}\n", fixture("step"));
+        assert_eq!(
+            answer(&printed, ID).unwrap().profile.as_deref(),
+            Some("0583415dee05")
+        );
+        let printed = format!("{}\n{}\n", fixture("step"), fixture("result"));
+        assert_eq!(answer(&printed, ID).unwrap().profile, None);
+        // An ID that is no ID names no profile.
+        let mut result = fixture("result");
+        result["data"]["profile"] = serde_json::json!({"profile_id": ""});
+        let printed = format!("{}\n{result}\n", fixture("step"));
+        assert_eq!(answer(&printed, ID).unwrap().profile, None);
+    }
+
+    #[test]
+    fn setup_says_whether_it_kept_the_profile() {
+        for (code, kept) in [("initialized", false), ("existing_preserved", true)] {
+            let (directory, backbone) = fake(&[Some(("completed", code, "none"))]);
+            let script = std::fs::read_to_string(directory.path().join("answer-1")).unwrap();
+            let named = script.replace(
+                "\"profile\":null",
+                "\"profile\":{\"profile_id\":\"0583415dee05\"}",
+            );
+            std::fs::write(directory.path().join("answer-1"), named).unwrap();
+            assert_eq!(
+                initialize_backbone(&backbone, "/usr/bin:/bin", &mut Some(ID.into()), "Personal"),
+                Ok(Some(FirstProfile {
+                    id: "0583415dee05".into(),
+                    kept
+                })),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
     fn initialize_is_the_services_request_and_reads_its_events() {
-        assert_eq!(initialize_request(ID), fixture("request"));
+        assert_eq!(initialize_request(ID, "Default"), fixture("request"));
         let printed = format!("{}\n{}\n", fixture("step"), fixture("result"));
         let read = answer(&printed, ID).unwrap();
         assert_eq!(
@@ -683,6 +776,7 @@ mod tests {
             code: code.into(),
             message: String::new(),
             retry: "none".into(),
+            profile: None,
         };
         for (status, code, exit) in [
             ("completed", "initialized", 0),
@@ -702,7 +796,7 @@ mod tests {
 
     /// First run's setup of this computer, under the request `request` holds.
     fn run(backbone: &Path, request: &mut Option<String>) -> Result<(), String> {
-        initialize_backbone(backbone, "/usr/bin:/bin", request)
+        initialize_backbone(backbone, "/usr/bin:/bin", request, "Default").map(|_| ())
     }
 
     #[test]
@@ -771,6 +865,14 @@ mod tests {
         );
         assert_eq!(sent(&directory).len(), 3);
         assert_eq!(request.as_deref(), Some(ID));
+        // Then setup that can't start keeps that request for the next Try.
+        assert!(run(Path::new("/nonexistent/backbone"), &mut request).is_err());
+        assert_eq!(request.as_deref(), Some(ID));
+        // Setup that never ran with a new request changed nothing: Try again
+        // makes a new one.
+        let mut request = None;
+        assert!(run(Path::new("/nonexistent/backbone"), &mut request).is_err());
+        assert_eq!(request, None);
     }
 
     /// First run's `initialize` against a real Agent Backbone service: the
@@ -843,7 +945,7 @@ mod tests {
             .find(|candidate| candidate.is_file())
             .expect("backbone on PATH");
         let request_id = uuid::Uuid::now_v7().simple().to_string();
-        let mut request = initialize_request(&request_id);
+        let mut request = initialize_request(&request_id, "Default");
         request["service"] = "none".into();
         println!("backbone: {}", backbone.display());
         println!("request: {request}");
@@ -865,12 +967,13 @@ mod tests {
         // What first run waits for after that answer, for as long and in the
         // same order, with the trial's `backbone` where first run asks the
         // login shell for it.
+        let id = answer.profile.clone().expect("setup named a profile");
         let client = crate::profiles::Client::new(backbone, path_env.into()).unwrap();
         let deadline = Instant::now() + super::super::SERVICE_WAIT;
         let mut answered = false;
         while !answered && Instant::now() < deadline {
-            let answers = super::super::probe::answers(Some(client.clone()));
-            println!("the Default profile: {answers:?}");
+            let answers = super::super::probe::answers(Some(client.clone()), Some(&id));
+            println!("the profile setup named: {answers:?}");
             answered = answers == super::super::probe::Backbone::Running;
             if !answered {
                 std::thread::sleep(super::super::SERVICE_POLL);

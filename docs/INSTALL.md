@@ -211,9 +211,14 @@ and the app's [diagnostic logging](GUIDE.md#find-work-and-change-appearance).
 Once the app is installed, the installer also installs Agent Backbone, the
 service that runs your agents. On Linux it installs the `backbone` program as
 `~/.local/bin/backbone`. On macOS it installs the app bundle
-`~/Applications/Agent Backbone.app`, and makes `~/.local/bin/backbone` a
-symbolic link to the program inside, so the `backbone` command and the service
-are one program. On both, it puts Agent Backbone's licence, `LICENSE`, and the
+`~/Applications/Agent Backbone.app`, which starts Agent Backbone's service and
+keeps its Local Network permission, puts the `backbone` program in
+`${XDG_DATA_HOME:-~/.local/share}/backbone/bin` (or `$BACKBONE_DIR/bin` when you set
+`BACKBONE_DIR`; both are used only when they are absolute paths), and makes
+`~/.local/bin/backbone` a symbolic link to it, so the `backbone` command and the
+service are one program. Agent Backbone releases before 0.2.1 kept the program
+inside the bundle; the installer moves it out and, if Agent Backbone's service
+is set up, sets it up again so it runs through the new bundle. On both, it puts Agent Backbone's licence, `LICENSE`, and the
 licences of the software it includes, `THIRD-PARTY-NOTICES`, in
 `${XDG_DATA_HOME:-~/.local/share}/agent-backbone`. The installer downloads the
 latest Agent Backbone release's manifest and its signature, and the newly installed
@@ -246,14 +251,20 @@ left in place, and finishes installing the app.
 
 With the service installed, open Agent Interface. It first asks you to accept
 its Terms of Service and Privacy Policy, which also cover Agent Backbone, then
-continues with onboarding. Onboarding
-creates your first profile, and offers to install Git, tmux or an agent tool
-when one is missing; each agent tool signs in inside its own terminal. Without
+continues with onboarding. Onboarding offers to install Git or tmux when one
+is missing, then asks you to name your first profile, with your Git name and
+email if you want to add them, and sets Agent Backbone up with that profile.
+On a computer that already has a profile, onboarding goes on with that one,
+whatever name you type. Then it starts your orchestrator in Claude Code, Codex
+or Antigravity CLI, offering to install Claude Code or Codex when it is
+missing; each agent tool signs in inside its own terminal. Without
 Agent Backbone, Agent Interface works as a native workspace for tmux: first run
 says **Agent Backbone isn't installed**, **Continue with terminals** opens the
 workspace, and **Check again** continues setup once it is installed. When Agent
-Backbone is installed but its service doesn't start, first run says **Agents
-can't start yet**, with **Try again** and the reason under **Details**.
+Backbone is installed but can't be set up, the profile step says why, with
+**Try again** and **Continue with terminals**. If first run was interrupted
+and the service doesn't start when it carries on, it says **Agents can't
+start yet**, with the same two choices and the reason under **Details**.
 
 The app finds the profiles Agent Backbone serves through its `backbone` command
 and connects to each over the private Unix socket the service reports. The
@@ -339,7 +350,8 @@ sandbox configuration.
 
 These commands leave your data and terminal sessions intact, and leave Agent
 Backbone installed. If you remove Agent Backbone's `~/.local/bin/backbone` yourself,
-and on macOS its bundle `~/Applications/Agent Backbone.app`, also remove the
+and on macOS its bundle `~/Applications/Agent Backbone.app` and the program
+the link leads to, also remove the
 installer's marker beside the program, `~/.local/bin/.agent-interface-backbone`,
 and the two licence files. Remove only those files: the folder that holds them
 can also hold an earlier Agent Backbone's data.

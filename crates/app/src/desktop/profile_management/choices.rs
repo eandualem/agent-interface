@@ -1188,6 +1188,13 @@ fn first_choice(catalog: &Catalog, setup: bool) -> Option<String> {
         .or_else(|| ready().next())
         .map(|r| r.id.clone())
 }
+/// The tools a guide shows a card for: those setup starts a first agent in.
+fn guide_tools(catalog: &Catalog) -> impl Iterator<Item = &Runtime> {
+    catalog
+        .items()
+        .iter()
+        .filter(|r| SETUP_RUNTIMES.contains(&r.id.as_str()))
+}
 /// What a guide's tool card says, and the action it offers.
 fn guide_card(
     runtime: &Runtime,
@@ -1877,11 +1884,7 @@ impl Form {
             State::Ready { catalog, .. } => {
                 let mut grid = div().w_full().grid().grid_cols(2).gap(px(t.space.s8));
                 let mut shown = 0;
-                for runtime in catalog
-                    .items()
-                    .iter()
-                    .filter(|r| SETUP_RUNTIMES.contains(&r.id.as_str()))
-                {
+                for runtime in guide_tools(catalog) {
                     let signed_in = self
                         .accounts
                         .get(&runtime.id)
