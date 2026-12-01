@@ -575,20 +575,30 @@ impl Flow {
         cx.notify();
     }
 
-    /// First run: wait for the profile setup named, then go on with it.
+    /// First run: wait for the profile setup named, then go on with it. A
+    /// profile removed meanwhile is forgotten, so Continue sets up again.
     fn wait_first(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(setup) = self.first_run_setup.clone() else {
             return;
         };
-        let waited = id.clone();
+        let (waited, client) = (id.clone(), self.client.clone());
         let work = cx
             .background_executor()
-            .spawn(async move { (setup.ready)(&waited) });
+            .spawn(async move { wait_for_first(&setup.ready, &client, &waited) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |flow, cx| match result {
                 Ok(()) => flow.resume_saved(id, cx),
-                Err(reason) => flow.first_failed(reason, cx),
+                Err((_, true)) => {
+                    flow.adopted = None;
+                    flow.busy = false;
+                    flow.stalled = None;
+                    flow.error = Some(
+                        "The profile made before was removed. Continue to make it again.".into(),
+                    );
+                    cx.notify();
+                }
+                Err((reason, false)) => flow.first_failed(reason, cx),
             });
         })
         .detach();
@@ -1571,9 +1581,40 @@ impl Render for Flow {
     }
 }
 
+/// Waits with `ready` for the first profile `id`. When it doesn't answer,
+/// also says whether a list without it shows it removed.
+fn wait_for_first(ready: &Ready, client: &Client, id: &str) -> Result<(), (String, bool)> {
+    ready(id).map_err(|reason| {
+        let gone = client
+            .list(&|| true)
+            .is_ok_and(|items| items.iter().all(|item| item.profile_id != id));
+        (reason, gone)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_first_profile_removed_during_the_wait_is_reported_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let client = provider(&root);
+        let failing: Ready = std::sync::Arc::new(|_| Err("It didn't answer.".into()));
+        let answering: Ready = std::sync::Arc::new(|_| Ok(()));
+        assert_eq!(wait_for_first(&answering, &client, "0a1b2c3d4e5f"), Ok(()));
+        // The list can't be read: only the wait is tried again.
+        assert_eq!(
+            wait_for_first(&failing, &client, "0a1b2c3d4e5f"),
+            Err(("It didn't answer.".into(), false))
+        );
+        std::fs::write(root.join("reply"), r#"{"profiles": []}"#).unwrap();
+        assert_eq!(
+            wait_for_first(&failing, &client, "0a1b2c3d4e5f"),
+            Err(("It didn't answer.".into(), true))
+        );
+    }
 
     /// A stand-in for the service's `profiles create` in `root`: it counts
     /// each call and prints `reply`, and its outcome is unknown until there is
