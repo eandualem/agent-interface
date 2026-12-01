@@ -24,6 +24,8 @@ pub(super) struct Model {
     pub decided: Option<Vec<Request>>,
     /// The named browsers, as last read or changed.
     pub browsers: Browsers,
+    /// Whether they have been read once, so an empty list means none.
+    pub browsers_read: bool,
     /// Each browser's newest session, by its ID, read while an agent's
     /// detail shows the browsers; a browser never used has none.
     pub newest: std::collections::HashMap<String, Session>,

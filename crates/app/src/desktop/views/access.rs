@@ -405,6 +405,7 @@ impl Pane {
                         changed |= replace(&mut model.pending, pending.items);
                         if let Some(browsers) = browsers {
                             changed |= replace(&mut model.browsers, browsers);
+                            changed |= replace(&mut model.browsers_read, true);
                         }
                         changed |= pane.browsing.read(detail);
                         pane.keep_new();
@@ -532,12 +533,16 @@ impl Pane {
             return;
         }
         let groups = model::groups(&model.overview, model::Filter::All);
+        // Main agents in the list's own order, those asking first.
+        let (main, _) = model::by_attention(&groups.main, &model.pending, |name| {
+            self.agents.get(name).online
+        });
         self.newest_due = true;
         self.selected = groups
             .orchestrators
             .iter()
             .chain(&groups.coordinators)
-            .chain(&groups.main)
+            .chain(&main)
             .chain(groups.swarms.iter().flat_map(|swarm| &swarm.members))
             .next()
             .map(|agent| agent.name.clone());

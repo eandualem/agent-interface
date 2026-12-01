@@ -932,9 +932,9 @@ impl Pane {
                 .unwrap_or_else(|| "a browser".into());
             // A browser asked for on this machine that is not there yet is
             // made from here, as the requests view makes it.
-            let missing = browser
-                .clone()
-                .filter(|_| named.is_none() && self.on_this_machine(machine.as_ref()));
+            let missing = browser.clone().filter(|_| {
+                model.browsers_read && named.is_none() && self.on_this_machine(machine.as_ref())
+            });
             let key = SharedString::from(format!("access-browser-ask-{}", request.id));
             let name = agent.name.clone();
             let action = match missing {
@@ -981,6 +981,14 @@ impl Pane {
             );
         }
         if items.is_empty() {
+            // Until the browsers are read, none listed does not mean none.
+            if !model.browsers_read {
+                let note = (!asks.is_empty()).then(|| match asks.len() {
+                    1 => "1 request waits".to_owned(),
+                    n => format!("{n} requests wait"),
+                });
+                return section("BROWSERS", note, card);
+            }
             card = card.child(
                 line(asks.is_empty())
                     .pr(px(t.space.s12))

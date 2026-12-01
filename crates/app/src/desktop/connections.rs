@@ -320,6 +320,9 @@ impl Browser {
             Place::Here(pane) => {
                 return self.open_view(&pane, View::of(kind), window, cx);
             }
+            // Access is a wide board: beside a pane it would be too narrow
+            // for its list and an agent's card, so it gets a tab of its own.
+            Place::Beside if kind == ViewKind::Access => {}
             Place::Beside => {
                 // Split the focused pane as any view opened beside it is.
                 if let Some(pane) = self
@@ -496,6 +499,28 @@ mod tests {
         assert_eq!(
             existing_pane(model.workspace().unwrap(), ViewKind::Connections),
             Some((tab.as_str(), pane.as_str()))
+        );
+        // Each view finds only its own pane.
+        assert_eq!(
+            existing_pane(model.workspace().unwrap(), ViewKind::Access),
+            None
+        );
+        assert!(add_view_tab(&mut model, ViewKind::Access));
+        let access = (
+            model.tab().unwrap().id.clone(),
+            model.pane().unwrap().id.clone(),
+        );
+        assert_eq!(
+            existing_pane(model.workspace().unwrap(), ViewKind::Connections),
+            Some((tab.as_str(), pane.as_str()))
+        );
+        assert_eq!(
+            place(&model, ViewKind::Access, None, false),
+            Some(Place::Existing(access.0.clone(), access.1.clone()))
+        );
+        assert_eq!(
+            place(&model, ViewKind::Connections, None, false),
+            Some(Place::Existing(tab.clone(), pane.clone()))
         );
         model.add_workspace("Other".into());
         assert_eq!(

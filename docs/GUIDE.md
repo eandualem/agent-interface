@@ -503,7 +503,9 @@ Agent Backbone release.
 
 **Access** shows what each agent in a profile may reach, who it answers to,
 and what it has asked for. Open it from Jump (type `access` or `browsers`) or
-in an empty pane under **Skills, usage, team…**. Tabs in its header switch
+in an empty pane under **Skills, usage, team…**. Jump shows the workspace's
+Access pane if it has one, else takes an empty pane in the current tab, else
+opens a new tab, as Access needs the room. Tabs in its header switch
 between **Agents**, **Requests** (with how many wait) and **Browsers**.
 
 Under **MAIN AGENTS**, agents that are asking for something come first, then
