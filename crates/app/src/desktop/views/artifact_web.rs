@@ -126,6 +126,7 @@ impl Surface {
     pub fn focus(&self) {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if !self.occluded
+            && !self.parked.get()
             && let Some(view) = &self.view
         {
             let _ = view.focus();

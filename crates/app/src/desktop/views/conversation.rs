@@ -1265,22 +1265,33 @@ impl Conversation {
         }
     }
 
-    /// Open or close a document's panel as it was last left, as its reader
-    /// shows it; a draft and the thread stay as they are.
-    pub fn follow_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Open or close a document's panel as it was last left, before its
+    /// reader shows it; a draft and the thread stay as they are. It leaves
+    /// keyboard focus where it is: the reader may be in a pane not in use.
+    pub fn follow_panel(&mut self, cx: &mut Context<Self>) {
         let Some(document) = &self.document else {
             return;
         };
         let open = panel_left_open(document);
-        if open && !self.open {
-            self.toggle(window, cx);
-        } else if !open && self.open {
-            self.open = false;
-            if let Some(stored) = &mut self.stored {
-                stored.divider = None;
-            }
-            cx.notify();
+        if open == self.open {
+            return;
         }
+        self.open = open;
+        self.return_focus = None;
+        if let Some(stored) = &mut self.stored {
+            stored.divider = open
+                .then(|| {
+                    stored
+                        .page
+                        .as_ref()
+                        .map(|page| page.read_through.unwrap_or_default())
+                })
+                .flatten();
+        }
+        if open {
+            self.scroll = ScrollHandle::new();
+        }
+        cx.notify();
     }
 
     /// Note whether this document's panel is open, for its other panels.

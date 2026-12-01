@@ -1539,10 +1539,10 @@ impl ViewPane {
             for (conversation, active) in [(previous, false), (self.conversation.clone(), true)] {
                 if let Some(conversation) = conversation {
                     conversation.update(cx, |conversation, cx| {
-                        conversation.set_active(active, cx);
                         if active {
-                            conversation.follow_panel(window, cx);
+                            conversation.follow_panel(cx);
                         }
+                        conversation.set_active(active, cx);
                     });
                 }
             }

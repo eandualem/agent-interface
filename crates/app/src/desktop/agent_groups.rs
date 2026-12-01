@@ -732,6 +732,55 @@ mod tests {
     }
 
     #[test]
+    fn other_runs_sit_under_their_agent_without_counting_as_reviews() {
+        let entries = listed(&[("lead", AgentState::Working), ("coder", AgentState::Idle)]);
+        let swarms = [swarm("build", "lead", &["coder"])];
+        let research = Review {
+            review: false,
+            ..review("Research sizing", true)
+        };
+        let started = |_: &str| Started {
+            reviews: vec![research.clone()],
+            browser: None,
+        };
+        let open = tree(
+            &entries,
+            &swarms,
+            started,
+            |_| None,
+            &HashSet::from(["lead".to_owned()]),
+            &HashSet::new(),
+        );
+        assert_eq!(
+            names(&open),
+            [
+                "lead",
+                "lead:Research sizing",
+                "[build]",
+                "  coder",
+                "coder:Research sizing"
+            ]
+        );
+        // Neither its own nor its folded member's research counts as a review.
+        let folded = tree(
+            &entries,
+            &swarms,
+            started,
+            |_| None,
+            &HashSet::new(),
+            &HashSet::new(),
+        );
+        assert!(matches!(
+            &folded[0],
+            Row::Agent {
+                counts: Counts { reviews: 0, .. },
+                children: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn every_running_swarm_of_an_agent_lists_under_it_as_the_service_sends_them() {
         // The shape of a live `/api/swarms` and `/api/agents`: one idle agent
         // that started three swarms of four idle members each, an ended

@@ -121,8 +121,8 @@ browser by its page's site, and its swarms with their members, each member
 shown by its name without the swarm's. Beside the name, counts of running reviews, swarm
 members and browsers stay in view while the agent is folded. Click the arrow
 to list what is under the agent; a swarm has its own arrow for its members.
-Click a run under an agent on this machine to watch its output read-only in a
-new tab, or in the pane already showing it.
+Click a run that has a view, under an agent on this machine, to watch its
+output read-only in a new tab, or in the pane already showing it.
 Click a swarm to show it in a tab named after it: the
 agent that started it on the left and its members tiled on the right.
 The tab closes by itself when the swarm finishes, unless you renamed it or
