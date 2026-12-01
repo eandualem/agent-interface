@@ -50,6 +50,8 @@ pub(in crate::desktop) enum Event {
     /// First run's setup made or kept this profile, to bind with the Git
     /// name and email typed for it.
     Adopted(String, Option<(String, String)>),
+    /// The profile carried on with is gone: nothing carries on with it.
+    Gone(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -260,7 +262,11 @@ impl Flow {
             let _ = this.update(cx, |flow, cx| {
                 match profile {
                     Ok(profile) => return flow.resume(profile, cx),
-                    Err(_) if gone => {}
+                    // Nothing waits on a profile that is gone.
+                    Err(_) if gone => {
+                        flow.adopted = None;
+                        cx.emit(Event::Gone(id));
+                    }
                     Err(_) => {
                         flow.stalled = Some(Stalled::Lookup(id));
                         flow.error =
@@ -591,6 +597,7 @@ impl Flow {
                 Ok(()) => flow.resume_saved(id, cx),
                 Err((_, true)) => {
                     flow.adopted = None;
+                    cx.emit(Event::Gone(id));
                     flow.busy = false;
                     flow.stalled = None;
                     flow.error = Some(

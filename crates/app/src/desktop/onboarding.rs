@@ -474,6 +474,16 @@ impl Onboarding {
             }
             // Nothing brings the forgotten request back after a restart.
             flow::Event::Forgotten => remember(forget_request),
+            // A restart doesn't carry on with a profile that is gone.
+            flow::Event::Gone(id) => {
+                let id = id.clone();
+                remember(|settings| {
+                    if settings.setup_profile.as_ref() == Some(&id) {
+                        settings.setup_profile = None;
+                        settings.setup_identity = None;
+                    }
+                });
+            }
             flow::Event::Close => {}
         });
         if let Some(id) = self.resume.take() {
