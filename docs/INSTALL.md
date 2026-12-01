@@ -214,10 +214,11 @@ service that runs your agents. On Linux it installs the `backbone` program as
 `~/Applications/Agent Backbone.app`, which starts Agent Backbone's service and
 keeps its Local Network permission, puts the `backbone` program in
 `${XDG_DATA_HOME:-~/.local/share}/backbone/bin` (or `$BACKBONE_DIR/bin` when you set
-`BACKBONE_DIR`), and makes `~/.local/bin/backbone` a symbolic link to it, so the
-`backbone` command and the service are one program. Agent Backbone releases
-before 0.2.1 kept the program inside the bundle; the installer moves it out and
-has the service set up again. On both, it puts Agent Backbone's licence, `LICENSE`, and the
+`BACKBONE_DIR` to an absolute path; a relative one is ignored), and makes
+`~/.local/bin/backbone` a symbolic link to it, so the `backbone` command and the
+service are one program. Agent Backbone releases before 0.2.1 kept the program
+inside the bundle; the installer moves it out and, if Agent Backbone's service
+is set up, sets it up again so it runs through the new bundle. On both, it puts Agent Backbone's licence, `LICENSE`, and the
 licences of the software it includes, `THIRD-PARTY-NOTICES`, in
 `${XDG_DATA_HOME:-~/.local/share}/agent-backbone`. The installer downloads the
 latest Agent Backbone release's manifest and its signature, and the newly installed
