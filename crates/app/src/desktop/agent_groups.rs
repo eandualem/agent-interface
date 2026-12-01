@@ -19,6 +19,8 @@ pub(super) struct Review {
     pub effort: Option<String>,
     /// Running, rather than queued.
     pub running: bool,
+    /// A review, rather than another run with a view, such as research.
+    pub review: bool,
     /// The session showing its output, when the service named one.
     pub view: Option<String>,
 }
@@ -213,7 +215,13 @@ pub(super) fn tree(
         .flat_map(|swarm| folded(swarm))
         .map(|(name, _)| name)
         .collect();
-    let running = |started: &Started| started.reviews.iter().filter(|r| r.running).count();
+    let running = |started: &Started| {
+        started
+            .reviews
+            .iter()
+            .filter(|r| r.running && r.review)
+            .count()
+    };
     let mut groups: Vec<(Urgency, &str, Vec<Row>)> = Vec::new();
     for (name, state) in entries {
         if hidden.contains(name) {
@@ -502,6 +510,7 @@ mod tests {
             reviewer: reviewer.into(),
             effort: Some("high".into()),
             running,
+            review: true,
             view: None,
         }
     }
@@ -717,6 +726,55 @@ mod tests {
             &swarm_folded[4],
             Row::Swarm {
                 expanded: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn other_runs_sit_under_their_agent_without_counting_as_reviews() {
+        let entries = listed(&[("lead", AgentState::Working), ("coder", AgentState::Idle)]);
+        let swarms = [swarm("build", "lead", &["coder"])];
+        let research = Review {
+            review: false,
+            ..review("Research sizing", true)
+        };
+        let started = |_: &str| Started {
+            reviews: vec![research.clone()],
+            browser: None,
+        };
+        let open = tree(
+            &entries,
+            &swarms,
+            started,
+            |_| None,
+            &HashSet::from(["lead".to_owned()]),
+            &HashSet::new(),
+        );
+        assert_eq!(
+            names(&open),
+            [
+                "lead",
+                "lead:Research sizing",
+                "[build]",
+                "  coder",
+                "coder:Research sizing"
+            ]
+        );
+        // Neither its own nor its folded member's research counts as a review.
+        let folded = tree(
+            &entries,
+            &swarms,
+            started,
+            |_| None,
+            &HashSet::new(),
+            &HashSet::new(),
+        );
+        assert!(matches!(
+            &folded[0],
+            Row::Agent {
+                counts: Counts { reviews: 0, .. },
+                children: true,
                 ..
             }
         ));

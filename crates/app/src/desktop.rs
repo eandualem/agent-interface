@@ -698,6 +698,27 @@ fn close_pane_proposal(
     proposed.close_pane().then_some((base, proposed))
 }
 
+/// `label` as a tab's name: what the library rejects, such as control
+/// characters and other spaces, becomes a plain space; empty, "Run".
+fn tab_name(label: &str) -> String {
+    use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+    let words: Vec<String> = label
+        .split(|ch: char| {
+            matches!(
+                ch.general_category_group(),
+                GeneralCategoryGroup::Other | GeneralCategoryGroup::Separator
+            )
+        })
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if words.is_empty() {
+        "Run".into()
+    } else {
+        words.join(" ")
+    }
+}
+
 fn saved_view(layout: &Layout, id: &str, view: &View) -> bool {
     layout.workspaces.iter().any(|workspace| {
         workspace.tabs.iter().any(|tab| {
@@ -1299,6 +1320,53 @@ impl Browser {
             }
         } else {
             self.save_notice = Some("The original agent destination is unavailable.".into());
+        }
+        self.close_menus();
+        if let Some(focus) = &self.navigation {
+            window.focus(focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// Show a run's view, a session on the tmux server of the profile of
+    /// `origin`, the workspace its row was drawn in: the pane already showing
+    /// it, else a new tab there named after `name`.
+    fn open_run_view(
+        &mut self,
+        origin: &navigation_origin::Origin,
+        session: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = navigation_origin::AgentTarget {
+            origin: origin.clone(),
+            name: session.to_owned(),
+            remote_profile: None,
+        };
+        if self.select_agent_target(&target) {
+            self.save_notice = None;
+        } else if !self.saving
+            && !self.save_failed
+            && self.select_workspace_origin(origin)
+            && let Some(layout) = &self.layout
+            && let Some(space) = layout.model().workspace()
+            && let workspace_profiles::Route::Bound(connection) =
+                self.workspace_profiles.route(space)
+        {
+            let (base, mut proposed) = layout.save_snapshot();
+            if proposed.add_tab(Some(tab_name(name)), "/".into(), true)
+                && proposed.attach(Some(Attachment {
+                    session: session.to_owned(),
+                    remote_profile: None,
+                    source_socket: connection.tmux_socket().to_str().map(str::to_owned),
+                }))
+            {
+                self.creation_from = Some(Selection::capture(layout.model()));
+                self.save_edit((base, proposed), window, cx);
+            }
+        } else {
+            self.save_notice = Some("The run's view is unavailable.".into());
         }
         self.close_menus();
         if let Some(focus) = &self.navigation {
@@ -3599,7 +3667,10 @@ impl Render for Browser {
             shown
                 .iter()
                 .any(|(leaf, view)| leaf == id && &pane.view == view)
-                || (pane.has_conversations()
+                // A hidden saved pane keeps where it was, such as an open
+                // document, its scroll and its chat. Access is read afresh:
+                // a hidden one would keep its browser stream open.
+                || (pane.view.kind != agent_interface_core::ViewKind::Access
                     && self
                         .layout
                         .as_ref()
@@ -3747,10 +3818,18 @@ impl Render for Browser {
                             views::ViewEvent::Focus => {
                                 // Page IPC is asynchronous: a click notification can
                                 // arrive after a native overlay has taken focus.
+                                // Only a pane drawn now: not one an expanded
+                                // pane hides, nor in a hidden window.
                                 if !browser.web_content_occluded()
+                                    && !browser.window_hidden
                                     && let Some(layout) = &mut browser.layout
+                                    && (!layout.model().focus_mode()
+                                        || layout
+                                            .model()
+                                            .tab()
+                                            .is_some_and(|tab| tab.focus == leaf))
+                                    && layout.model_mut().choose_pane(&leaf)
                                 {
-                                    layout.model_mut().choose_pane(&leaf);
                                     // GPUI also handles key equivalents forwarded by
                                     // child webviews. Leave any terminal's dispatch
                                     // path without changing AppKit's first responder.
@@ -4498,6 +4577,13 @@ fn navigate_key(model: &mut agent_interface_core::Layout, key: &gpui::Keystroke)
 mod tests {
     use super::*;
     use agent_interface_store::{Document, Error, Store};
+
+    #[test]
+    fn a_runs_label_becomes_a_name_the_library_keeps() {
+        assert_eq!(tab_name("Research\u{a0}sizing\tnow"), "Research sizing now");
+        assert_eq!(tab_name("gpt-example"), "gpt-example");
+        assert_eq!(tab_name("\u{200b} \n"), "Run");
+    }
 
     #[test]
     fn saved_reader_survives_tab_navigation_but_not_detach() {

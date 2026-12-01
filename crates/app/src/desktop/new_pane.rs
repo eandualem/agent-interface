@@ -1663,9 +1663,10 @@ impl NewPane {
             .children(symbol)
             .children(label.map(filling))
             .child(meta(
-                match &review.effort {
-                    Some(effort) => format!("review · {effort}"),
-                    None => "review".to_owned(),
+                match (&review.effort, review.review) {
+                    (_, false) => "run".to_owned(),
+                    (Some(effort), true) => format!("review · {effort}"),
+                    (None, true) => "review".to_owned(),
                 },
                 c.muted,
             ))
@@ -1819,6 +1820,7 @@ mod tests {
             reviewer: reviewer.into(),
             effort: Some("high".into()),
             running: true,
+            review: true,
             view: view.map(str::to_owned),
         };
         match name {

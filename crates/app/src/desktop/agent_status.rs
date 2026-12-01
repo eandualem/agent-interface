@@ -154,10 +154,11 @@ pub(super) fn stale_note(evidence: &[String]) -> Option<String> {
 }
 
 /// An agent's active runs, as the agents panel shows them: its reviews
-/// under it. An agent with other runs only has none.
+/// and the other runs that have a view under it. An agent with other runs
+/// only, none with a view, has none.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Activity {
-    /// Each active review.
+    /// Each active review, and each other run with a view.
     pub reviews: Vec<super::agent_groups::Review>,
 }
 
@@ -293,6 +294,7 @@ fn review(run: &Run) -> super::agent_groups::Review {
             .unwrap_or_else(|| run.label.clone()),
         effort: review.and_then(|review| review.effort.clone()),
         running: run.state == "running",
+        review: run.kind == "review",
         view: run.view().map(str::to_owned),
     }
 }
@@ -311,7 +313,8 @@ fn activity(runs: &Runs) -> HashMap<String, Rc<Activity>> {
         .map(|(agent, runs)| {
             let reviews = runs
                 .into_iter()
-                .filter(|run| run.kind == "review")
+                // Other runs show only when they can be watched.
+                .filter(|run| run.kind == "review" || run.view().is_some())
                 .map(review)
                 .collect();
             (agent.to_owned(), Rc::new(Activity { reviews }))
@@ -1404,6 +1407,7 @@ mod tests {
                 reviewer: reviewer.into(),
                 effort: effort.map(str::to_owned),
                 running,
+                review: true,
                 view: None,
             };
         assert_eq!(
@@ -1444,6 +1448,37 @@ mod tests {
         update.runs.active.push(review);
         agents.update_bound(update);
         assert_eq!(agents.offline_with_reviews(), ["worker"]);
+    }
+
+    #[test]
+    fn other_runs_show_under_their_agent_only_with_a_view() {
+        let listed: serde_json::Value = serde_json::from_slice(fixture("runs")).unwrap();
+        let runs: Vec<Run> = serde_json::from_str(&listed["items"].to_string()).unwrap();
+        // The worker's build has no view; its research run has one.
+        let mut research = runs[1].clone();
+        research.run_id = "0193a1b2c3d47e5f8a9b0c1d2e3f4a65".into();
+        research.kind = "other".into();
+        research.label = "Research terminal sizing".into();
+        research.state = "running".into();
+        research.session = Some(format!("run-{}", research.run_id));
+        let profile = origin("a", "1");
+        let agents = LiveAgents(Rc::new(Source {
+            origin: Some(profile.clone()),
+            ..Source::default()
+        }));
+        let mut update = observation(&profile, "busy");
+        update.runs.active = vec![runs[1].clone(), research];
+        agents.update_bound(update);
+        assert_eq!(
+            agents.activity("worker").unwrap().reviews,
+            [super::super::agent_groups::Review {
+                reviewer: "Research terminal sizing".into(),
+                effort: None,
+                running: true,
+                review: false,
+                view: Some("run-0193a1b2c3d47e5f8a9b0c1d2e3f4a65".into()),
+            }]
+        );
     }
 
     #[test]

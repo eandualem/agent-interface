@@ -780,3 +780,60 @@ fn an_agent_goes_to_the_current_tab_showing_it_else_the_first() {
     assert_eq!(tab(&browser), first);
     assert!(!browser.select_agent_target(&target("absent")));
 }
+
+#[test]
+fn an_agent_shown_in_another_workspace_of_the_profile_goes_there() {
+    let (_a_dir, a, a_server) = provider("a", vec![]);
+    let (_b_dir, b, b_server) = provider("b", vec![]);
+    a_server.join().unwrap();
+    b_server.join().unwrap();
+    let path = std::path::Path::new("layouts.db");
+    let base = Document::parse(
+        r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[],"selected":""}],"selected":"000000000001","focus":false}"#.into(),
+        path,
+    )
+    .unwrap();
+    let mut model = Layout::initial("/".into());
+    assert!(model.attach(Some(Attachment {
+        remote_profile: None,
+        session: "reviewer".into(),
+        source_socket: None,
+    })));
+    let shown = model.selected.clone();
+    let pane = model.pane().unwrap().id.clone();
+    model.add_workspace("Same profile".into());
+    let same = model.selected.clone();
+    model.add_workspace("Other profile".into());
+    let other = model.selected.clone();
+    let mut browser = Browser {
+        layout: Some(WindowLayout::new(base.with_model(&model, path).unwrap())),
+        ..Browser::default()
+    };
+    for space in &mut browser.layout.as_mut().unwrap().model_mut().workspaces {
+        let connection = if space.id == other { &b } else { &a };
+        space.profile_id = Some(connection.identity().profile_id.clone());
+        browser.workspace_profiles.bind(space, connection.clone());
+    }
+    let target = |browser: &Browser, workspace: &str| AgentTarget {
+        remote_profile: None,
+        origin: browser.navigation_origin(workspace).unwrap(),
+        name: "reviewer".into(),
+    };
+    let from_same = target(&browser, &same);
+    assert!(browser.select_agent_target(&from_same));
+    assert_eq!(selected(&browser), shown);
+    assert_eq!(
+        &browser.layout.as_ref().unwrap().model().pane().unwrap().id,
+        &pane
+    );
+    // Another profile's workspace does not reach this profile's pane.
+    browser
+        .layout
+        .as_mut()
+        .unwrap()
+        .model_mut()
+        .choose_workspace(&other);
+    let from_other = target(&browser, &other);
+    assert!(!browser.select_agent_target(&from_other));
+    assert_eq!(selected(&browser), other);
+}

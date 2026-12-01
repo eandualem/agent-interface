@@ -115,6 +115,8 @@ pub(super) struct Conversation {
     /// The document surface, which takes focus back when the panel closes.
     surface: Option<Rc<RefCell<super::artifact_web::Surface>>>,
     open: bool,
+    /// The document whose panels share whether they are open, by its origin.
+    document: Option<String>,
     /// A key asked to open or close the panel; done when it next renders.
     toggle_requested: bool,
     messages: Vec<Message>,
@@ -326,6 +328,32 @@ enum Redelivery {
     Note(String),
 }
 
+thread_local! {
+    /// The documents whose conversation panel was last left open, by origin.
+    static PANELS: RefCell<std::collections::HashSet<String>> = RefCell::default();
+}
+
+/// A document on its origin, whatever the revision.
+fn document_key(origin: &agent_interface_roster::profiles::Identity, document: &str) -> String {
+    format!("{}\n{document}", super::seen::origin_key(origin))
+}
+
+/// Whether the document's conversation panel was last left open.
+fn panel_left_open(document: &str) -> bool {
+    PANELS.with(|panels| panels.borrow().contains(document))
+}
+
+fn leave_panel(document: &str, open: bool) {
+    PANELS.with(|panels| {
+        let mut panels = panels.borrow_mut();
+        if open {
+            panels.insert(document.to_owned());
+        } else {
+            panels.remove(document);
+        }
+    });
+}
+
 /// How many lines of the person's own message show before it is cut short.
 const OWN_LINES: usize = 6;
 /// How many characters fit one of those lines in the narrowest card.
@@ -375,6 +403,11 @@ impl Conversation {
             feedback::Client::new(connection.clone(), connection.identity(), item.clone())
                 .expect("original record binding");
         if let Some((kind, id)) = item.conversation() {
+            // Every revision of a document, in any pane, opens as its
+            // panel was last left: see `follow_panel`.
+            if kind == Kind::Document {
+                conversation.document = Some(document_key(connection.identity(), &id));
+            }
             let origin = connection.identity().clone();
             let bound = match stored::Client::new(connection, &origin, kind, id) {
                 Ok(client) => client,
@@ -708,6 +741,7 @@ impl Conversation {
             field,
             surface: None,
             open: false,
+            document: None,
             toggle_requested: false,
             messages: Vec::new(),
             scroll: ScrollHandle::new(),
@@ -1226,12 +1260,50 @@ impl Conversation {
             self.refresh(cx);
             let focus = self.field.read(cx).focus.clone();
             window.focus(&focus, cx);
+            self.remember_panel();
             cx.notify();
+        }
+    }
+
+    /// Open or close a document's panel as it was last left, before its
+    /// reader shows it; a draft and the thread stay as they are. It leaves
+    /// keyboard focus where it is: the reader may be in a pane not in use.
+    pub fn follow_panel(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        let open = panel_left_open(document);
+        if open == self.open {
+            return;
+        }
+        self.open = open;
+        self.return_focus = None;
+        if let Some(stored) = &mut self.stored {
+            stored.divider = open
+                .then(|| {
+                    stored
+                        .page
+                        .as_ref()
+                        .map(|page| page.read_through.unwrap_or_default())
+                })
+                .flatten();
+        }
+        if open {
+            self.scroll = ScrollHandle::new();
+        }
+        cx.notify();
+    }
+
+    /// Note whether this document's panel is open, for its other panels.
+    fn remember_panel(&self) {
+        if let Some(document) = &self.document {
+            leave_panel(document, self.open);
         }
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
+        self.remember_panel();
         if let Some(stored) = &mut self.stored {
             stored.divider = None;
         }
@@ -2517,6 +2589,39 @@ mod tests {
             "entries": entries, "older": older, "newer": null
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_documents_panel_opens_as_it_was_left_in_every_revision() {
+        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
+        server.join().unwrap();
+        let revision = |id: u64| {
+            super::super::documents::item(agent_interface_roster::views::DocumentMetadata {
+                id,
+                document_id: "a".repeat(32),
+                author_id: "b".repeat(32),
+                author_name: "worker".into(),
+                agent_name: None,
+                title: "Title".into(),
+                created_at: "2026-11-19T00:00:00Z".into(),
+                content_bytes: 0,
+                content_sha256: format!("{id:0>64}"),
+                supersedes_id: None,
+                superseded_by: None,
+            })
+        };
+        let key = |item: ReportItem| {
+            let (kind, id) = item.conversation().unwrap();
+            assert_eq!(kind, Kind::Document);
+            document_key(connection.identity(), &id)
+        };
+        let (first, newer) = (key(revision(1)), key(revision(2)));
+        assert_eq!(first, newer);
+        assert!(!panel_left_open(&newer));
+        leave_panel(&first, true);
+        assert!(panel_left_open(&newer));
+        leave_panel(&newer, false);
+        assert!(!panel_left_open(&first));
     }
 
     #[test]

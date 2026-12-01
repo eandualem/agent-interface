@@ -1140,9 +1140,12 @@ panel meets only the card's outer bottom corner and handles that one; only a
 view that meets neither bottom corner, such as one above a footer, stays
 square. The tradeoff on Linux is a strip of the pane's surface colour under a
 page that paints its own background.
-The view is hidden while native overlays or pane dragging need that space. Closing the document or
-hiding its pane releases the web view, so reopening starts a fresh document
-runtime. Native terminals, menus and report views do not use WebKit.
+The view is hidden while native overlays or pane dragging need that space. A
+view pane lives while its pane is saved in the layout, except Access, whose
+browser stream would stay open: when another tab or workspace hides it, its
+web view is hidden and kept, with its scroll, and shown again in place. The tradeoff is one idle web view per hidden open
+document. Closing the document or its pane releases the web view, so
+reopening starts a fresh document runtime. Native terminals, menus and report views do not use WebKit.
 WebKit's platform processes belong to the renderer; the app adds no daemon.
 Linux uses WebKitGTK on X11, with XWayland on Wayland desktops and WSLg;
 the integration and event loop are described below.
@@ -1757,12 +1760,14 @@ Terminals and all navigation remain native GPUI rendering.
 
 GTK initializes on the main thread with the X11 backend. A foreground task
 services its events beside GPUI's loop, bounded to 64 iterations or 2 ms per
-turn. It wakes every 16 ms with live document views, otherwise every 250 ms.
+turn. It wakes every 16 ms with shown document views, otherwise every 250 ms;
+a view parked with its hidden pane does not count.
 Native GTK key events forward configured application shortcuts and the fixed
 window, library, settings and quit shortcuts to GPUI, while
 ordinary typing and text editing stay in WebKit; authored IPC cannot invoke
 those shortcuts. The child follows pane bounds, interface zoom, theme and overlay visibility;
-closing or hiding a document destroys its ephemeral view. Child placement uses
+a pane another tab or workspace hides parks its view, hidden with its scroll,
+until the pane is drawn again, and closing the document destroys it. Child placement uses
 physical pixels on Linux, and page zoom compensates for GPUI's fractional display
 scale versus GTK's integer scale. Teardown and queued GTK event dispatch trap
 GDK X errors: closing the GPUI parent can destroy its child XID before a queued
