@@ -78,10 +78,7 @@ fn person_environment(
     environment: impl Iterator<Item = (OsString, OsString)>,
 ) -> Option<Vec<(OsString, OsString)>> {
     let environment: Vec<_> = environment.collect();
-    let from_agent = environment.iter().any(|(name, _)| {
-        name.to_str()
-            .is_some_and(|name| name.starts_with("BACKBONE_") && name != "BACKBONE_DIR")
-    });
+    let from_agent = environment.iter().any(|(name, _)| backbone_session(name));
     from_agent.then(|| {
         environment
             .into_iter()
@@ -90,12 +87,22 @@ fn person_environment(
     })
 }
 
+/// The same test decides whether to start again and what to drop, so the
+/// second start never finds a session to drop.
+fn backbone_session(name: &OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|name| name.starts_with("BACKBONE_") && name != "BACKBONE_DIR")
+}
+
 fn agent_session(name: &OsStr) -> bool {
+    if backbone_session(name) {
+        return true;
+    }
     let Some(name) = name.to_str() else {
         return false;
     };
-    (name.starts_with("BACKBONE_") && name != "BACKBONE_DIR")
-        || name.starts_with("GIT_CONFIG")
+    name.starts_with("GIT_CONFIG")
+        || name.starts_with("AGENT_BROWSER_")
         || matches!(
             name,
             "TMUX"
@@ -106,6 +113,8 @@ fn agent_session(name: &OsStr) -> bool {
                 | "GITHUB_ENTERPRISE_TOKEN"
                 | "GH_CONFIG_DIR"
                 | "GIT_ASKPASS"
+                | "CLAUDE_CONFIG_DIR"
+                | "CODEX_HOME"
         )
 }
 
@@ -241,20 +250,33 @@ mod tests {
             "BACKBONE_SOCKET",
             "BACKBONE_REGISTRATION_ID",
             "BACKBONE_STATE_DIR",
+            "BACKBONE_PROFILE_ID",
             "TMUX",
             "TMUX_PANE",
             "GH_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
             "GITHUB_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
             "GH_CONFIG_DIR",
+            "GIT_CONFIG_GLOBAL",
             "GIT_CONFIG_COUNT",
             "GIT_CONFIG_KEY_0",
             "GIT_CONFIG_PARAMETERS",
             "GIT_ASKPASS",
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "AGENT_BROWSER_SOCKET_DIR",
         ];
         let from_agent = variables(&[&kept[..], &dropped[..]].concat());
+        let cleaned = person_environment(from_agent.into_iter());
+        assert_eq!(cleaned, Some(variables(&kept)));
+        // The second start keeps what it has.
+        assert_eq!(person_environment(cleaned.unwrap().into_iter()), None);
+        // Any one of the agent's Backbone variables is enough.
+        let socket_only = variables(&["BACKBONE_SOCKET", "HOME"]);
         assert_eq!(
-            person_environment(from_agent.into_iter()),
-            Some(variables(&kept))
+            person_environment(socket_only.into_iter()),
+            Some(variables(&["HOME"]))
         );
         // The person's own shell, even inside tmux with a GitHub token.
         let person = variables(&["BACKBONE_DIR", "TMUX", "GH_TOKEN", "HOME"]);

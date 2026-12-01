@@ -155,9 +155,11 @@ When the desktop mode starts with any `BACKBONE_*` variable other than
 `BACKBONE_DIR`, it replaces itself with the same program and arguments
 without the agent's session: those `BACKBONE_*` variables, `TMUX`,
 `TMUX_PANE`, `GH_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_TOKEN`,
-`GITHUB_ENTERPRISE_TOKEN`, `GH_CONFIG_DIR`, `GIT_ASKPASS` and `GIT_CONFIG*`.
-Otherwise the `backbone` program, Git and the login-shell probe would see that
-agent's restricted identity, and attaching would use the agent's tmux server.
+`GITHUB_ENTERPRISE_TOKEN`, `GH_CONFIG_DIR`, `GIT_ASKPASS`, `GIT_CONFIG*`, a
+profile's `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, and `AGENT_BROWSER_*`.
+Otherwise the `backbone` program, Git, `agent-browser` and the login-shell
+probe would see that agent's restricted identity and accounts, and attaching
+would use the agent's tmux server.
 `BACKBONE_DIR` and `TMUX_TMPDIR` stay, so a private test instance still uses
 its own Backbone and tmux server. A launch from the person's own shell, and
 the command-line modes, keep their environment.
