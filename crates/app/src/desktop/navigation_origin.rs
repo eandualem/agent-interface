@@ -170,7 +170,9 @@ impl Browser {
             })
     }
 
-    /// Resolve the original agent row without consulting the selected profile.
+    /// Resolve the original agent row without consulting the selected profile:
+    /// its pane in the original workspace, else in another workspace on the
+    /// same connection.
     pub(super) fn select_agent_target(&mut self, target: &AgentTarget) -> bool {
         if self.navigation_origin(&target.origin.workspace).as_ref() != Some(&target.origin) {
             return false;
@@ -179,14 +181,38 @@ impl Browser {
             return false;
         };
         let model = layout.model();
-        let Some(space) = model
+        let mut spaces: Vec<_> = model
             .workspaces
             .iter()
-            .find(|s| s.id == target.origin.workspace)
-        else {
+            .filter(|space| {
+                space.id == target.origin.workspace
+                    || self.navigation_origin(&space.id).is_some_and(|origin| {
+                        origin.connection.is_some()
+                            && Origin {
+                                workspace: target.origin.workspace.clone(),
+                                ..origin
+                            } == target.origin
+                    })
+            })
+            .collect();
+        spaces.sort_by_key(|space| space.id != target.origin.workspace);
+        let destination = spaces
+            .into_iter()
+            .find_map(|space| self.agent_pane_in(space, target));
+        let Some((workspace, tab, pane)) = destination else {
             return false;
         };
-        let destination = match self.workspace_profiles.route(space) {
+        let model = self.layout.as_mut().unwrap().model_mut();
+        model.choose_workspace(&workspace) && model.choose_tab(&tab) && model.choose_pane(&pane)
+    }
+
+    /// The agent's pane in `space`, in its selected tab first.
+    fn agent_pane_in(
+        &self,
+        space: &agent_interface_core::Workspace,
+        target: &AgentTarget,
+    ) -> Option<(String, String, String)> {
+        match self.workspace_profiles.route(space) {
             Route::Bound(connection) => {
                 let mut tabs: Vec<_> = space.tabs.iter().collect();
                 tabs.sort_by_key(|tab| tab.id != space.selected);
@@ -208,12 +234,7 @@ impl Browser {
             }
             // A workspace without a profile has no agents.
             Route::Standalone | Route::Unavailable => None,
-        };
-        let Some((workspace, tab, pane)) = destination else {
-            return false;
-        };
-        let model = self.layout.as_mut().unwrap().model_mut();
-        model.choose_workspace(&workspace) && model.choose_tab(&tab) && model.choose_pane(&pane)
+        }
     }
 
     /// A stale Jump row cannot select a replacement workspace or pane.

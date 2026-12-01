@@ -1300,29 +1300,59 @@ impl Browser {
                                 swarm,
                                 index,
                                 review,
-                            } => ui::text(
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "review-{}/{agent}/{index}",
-                                        swarm.as_deref().unwrap_or_default()
-                                    )))
-                                    .flex()
-                                    .flex_shrink_0()
-                                    .items_center()
-                                    .gap(px(t.space.s10))
-                                    .h(px(t.size.row))
-                                    .px(px(t.space.s10))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap(),
-                                &t.text.row,
-                            )
-                            .children(symbol)
-                            .children(label)
-                            .children(review.effort.map(|effort| {
-                                ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
-                                    .child(effort)
-                            }))
-                            .into_any_element(),
+                            } => {
+                                // A run's view is on the tmux server of its
+                                // agent's machine: only a local one opens here.
+                                let view = review.view.clone().filter(|_| {
+                                    self.agent_target(&agent)
+                                        .is_some_and(|target| target.remote_profile.is_none())
+                                });
+                                let row = ui::text(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "review-{}/{agent}/{index}",
+                                            swarm.as_deref().unwrap_or_default()
+                                        )))
+                                        .flex()
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .gap(px(t.space.s10))
+                                        .h(px(t.size.row))
+                                        .px(px(t.space.s10))
+                                        .overflow_hidden()
+                                        .whitespace_nowrap(),
+                                    &t.text.row,
+                                )
+                                .when(view.is_some(), |el| {
+                                    el.rounded(px(t.radius.row))
+                                        .cursor_pointer()
+                                        .hover(|el| el.bg(colors().hover))
+                                })
+                                .children(symbol)
+                                .children(label)
+                                .children(
+                                    review.effort.clone().map(|effort| {
+                                        ui::text(
+                                            div().flex_shrink_0().text_color(c.muted),
+                                            &t.text.meta,
+                                        )
+                                        .child(effort)
+                                    }),
+                                );
+                                match view {
+                                    Some(session) => row
+                                        .on_click(cx.listener(move |browser, _, window, cx| {
+                                            browser.open_run_view(
+                                                &session,
+                                                &review.reviewer,
+                                                window,
+                                                cx,
+                                            );
+                                        }))
+                                        .into_any_element(),
+                                    None => row.into_any_element(),
+                                }
+                            }
                             agent_groups::Row::Browser { agent, swarm, .. } => ui::row(
                                 SharedString::from(format!(
                                     "browser-{}/{agent}",

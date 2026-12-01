@@ -1307,6 +1307,51 @@ impl Browser {
         cx.notify();
     }
 
+    /// Show a run's view, a session on the selected profile's tmux server:
+    /// the pane already showing it, else a new tab named `name`.
+    fn open_run_view(
+        &mut self,
+        session: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(origin) = self.selected_navigation_origin() else {
+            return;
+        };
+        let target = navigation_origin::AgentTarget {
+            origin,
+            name: session.to_owned(),
+            remote_profile: None,
+        };
+        if self.select_agent_target(&target) {
+            self.save_notice = None;
+        } else if !self.saving
+            && !self.save_failed
+            && let Some(layout) = &self.layout
+            && let Some(space) = layout.model().workspace()
+            && let workspace_profiles::Route::Bound(connection) =
+                self.workspace_profiles.route(space)
+        {
+            let (base, mut proposed) = layout.save_snapshot();
+            if proposed.add_tab(Some(name.to_owned()), "/".into(), true)
+                && proposed.attach(Some(Attachment {
+                    session: session.to_owned(),
+                    remote_profile: None,
+                    source_socket: connection.tmux_socket().to_str().map(str::to_owned),
+                }))
+            {
+                self.creation_from = Some(Selection::capture(layout.model()));
+                self.save_edit((base, proposed), window, cx);
+            }
+        }
+        self.close_menus();
+        if let Some(focus) = &self.navigation {
+            window.focus(focus, cx);
+        }
+        cx.notify();
+    }
+
     fn start_reader(&mut self, cx: &mut Context<Self>) {
         let directory = self.directory.clone();
         let (wake, mut woken) = mpsc::unbounded();
