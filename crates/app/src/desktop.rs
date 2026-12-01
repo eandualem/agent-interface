@@ -831,8 +831,12 @@ struct Browser {
     /// The presence picker: the workspace it was opened in and the
     /// connection of the profile it sets.
     presence_menu: Option<(String, agent_interface_roster::profiles::Connection)>,
-    /// A presence choice is on its way, so another waits for its answer.
-    presence_writing: bool,
+    /// Profiles whose presence choice is on its way; another choice for
+    /// one of them is ignored until its answer.
+    presence_writing: std::collections::HashSet<String>,
+    /// Whether the picker was open when the press on the pill began, so
+    /// that press closes it rather than opening it again.
+    presence_press_closes: bool,
     chooser: Option<Attaching>,
     // A failed proposed edit remains detached until its transaction succeeds.
     pending_save: Option<(Document, Layout)>,

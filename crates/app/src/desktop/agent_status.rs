@@ -570,8 +570,6 @@ impl LiveAgents {
             .collect()
     }
 
-    /// The profile's running and queued runs together, as `1 running · 2
-    /// queued`; none when it has none or its roster is unavailable.
     /// The owner's presence on this profile; none from a service without
     /// presence or while the roster is stale.
     pub fn presence(&self) -> Option<agent_interface_roster::profiles::presence::Presence> {
@@ -583,6 +581,8 @@ impl LiveAgents {
             .and_then(|snapshot| snapshot.presence.clone())
     }
 
+    /// The profile's running and queued runs together, as `1 running · 2
+    /// queued`; none when it has none or its roster is unavailable.
     pub fn background(&self) -> Option<gpui::SharedString> {
         self.0.current.borrow().background.clone()
     }
@@ -1221,6 +1221,11 @@ mod tests {
             set_at: Some("2026-11-28T22:00:00Z".into()),
         };
         assert!(!snapshot.apply(&Change::Presence(older)));
+        let unset = Presence {
+            state: PresenceState::Active,
+            set_at: None,
+        };
+        assert!(!snapshot.apply(&Change::Presence(unset)));
         agents.update(snapshot.clone());
         assert_eq!(agents.presence(), Some(dnd));
         snapshot.unavailable();

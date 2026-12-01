@@ -589,7 +589,7 @@ held and waiting deliveries) is applied to the agent with that name and
 registration and published at once, before any read; a state just reported is
 no longer stale. A `presence` event (the owner's presence, chosen in the app
 or elsewhere) replaces the roster's presence the same way, unless its `set_at`
-is older than the presence held, so a change replayed over a newer read keeps
+is older than the presence held or missing while the held one has one, so a change replayed over a newer read keeps
 the read. A `current_issue`
 of `null` means the agent works on no issue. An older service sends no `current_issue`, so its new state also asks
 for a read behind it, which corrects the row's issue number. The opening
@@ -738,7 +738,7 @@ between blocked and waiting for a person. Each connection-owned roster worker re
 immediately and then two seconds after each completed request, or 15 seconds
 after the start of a good one while the push stream is open, or 15 seconds
 after each while no navigation window is visible. After a good
-roster it also reads the owner's presence (`GET /api/presence`, waiting at most two seconds; a service without it, or a presence that can't be read, hides the status row's presence pill without failing the roster, while a refused binding fails it as on every read), the running swarms and the profile's machines (`GET /api/status/services`), which only arrange agents in the
+roster it also reads the running swarms and the profile's machines (`GET /api/status/services`), then the owner's presence (`GET /api/presence`, waiting at most two seconds; a service without it, or a presence that can't be read, hides the status row's presence pill without failing the roster, while a refused binding fails it as on every read). Swarms and machines only arrange agents in the
 navigation panel and Team view (swarms fold under their initiator; machines are a tag in the panel and groups in Team): a failed swarm read clears swarm folding and a failed machine-status read clears machine reachability (`status unknown`) without marking agent
 states stale; remote agents still carrying `machine` from `/api/agents` keep their machine tag. Machine IDs are compared in full against the connected profile's local machine ID; names are display-only. The panel lists every agent in one tree (`agent_groups::tree`, a pure function of the roster, swarms and runs): an agent on another machine carries a tag with that machine's name, which reads `name · offline` when the machine is offline or not in the profile, with its last-seen age on hover; an offline agent, on this machine or another, keeps a row only while its active reviews or swarms need one, and on another machine it is a dimmed row sorted last unless something under it lifts it, and an agent's active review runs, its browser and its swarms with their members fold under it. The panel and Team view surface stale `state_source` observations with their evidence, and offer Start, Stop and Restart directly through the profile service, reporting the service's refusal reason when a machine cannot be reached. Each window remembers the swarms it has seen running; when a
 readable list stops naming one, it closes the tabs still named after that swarm

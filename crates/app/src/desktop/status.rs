@@ -183,9 +183,14 @@ impl Browser {
                             .hover(|el| el.bg(colors().selected).text_color(colors().text))
                             .child(presence_mark(state))
                             .child(presence_words(state).0)
+                            // The open picker closes on any press outside it,
+                            // before this click arrives: remember it was open.
+                            .capture_any_mouse_down(cx.listener(|browser, _, _, _| {
+                                browser.presence_press_closes = browser.presence_menu.is_some();
+                            }))
                             .on_click(cx.listener(
                                 move |browser, event: &gpui::ClickEvent, window, cx| {
-                                    if browser.presence_menu.is_some() {
+                                    if std::mem::take(&mut browser.presence_press_closes) {
                                         browser.close_menus();
                                         cx.notify();
                                     } else {
@@ -374,7 +379,7 @@ impl Browser {
 
     /// The workspace shown now, when it is bound to the profile `connection`
     /// connects to.
-    fn presence_workspace(
+    pub(super) fn presence_workspace(
         &self,
         connection: &agent_interface_roster::profiles::Connection,
     ) -> Option<String> {
@@ -391,7 +396,7 @@ impl Browser {
 
     /// Set the presence of the profile the open picker belongs to, unless
     /// the window has moved to another workspace or profile since it opened,
-    /// or an earlier choice is still on its way. The stream brings the new
+    /// or an earlier choice for that profile is still on its way. The stream brings the new
     /// state back to the pill; a refusal is said in the bar while that
     /// workspace is shown, until the next successful choice or move.
     fn choose_presence(&mut self, state: PresenceState, cx: &mut Context<Self>) {
@@ -400,12 +405,14 @@ impl Browser {
         };
         self.close_menus();
         cx.notify();
-        if self.presence_writing
+        let profile = connection.identity().profile_id.clone();
+        if self.presence_writing.contains(&profile)
             || self.presence_workspace(&connection).as_deref() != Some(workspace.as_str())
         {
             return;
         }
-        self.presence_writing = true;
+        self.presence_writing.insert(profile.clone());
+        let answered = connection.clone();
         let work = cx
             .background_executor()
             .spawn(async move { connection.set_presence(state) });
@@ -413,12 +420,11 @@ impl Browser {
             let result = work.await;
             let _ = this.update(cx, |browser, cx| {
                 const NOT_CHANGED: &str = "Presence not changed";
-                browser.presence_writing = false;
-                let here = browser
-                    .layout
-                    .as_ref()
-                    .and_then(|layout| layout.model().workspace())
-                    .is_some_and(|space| space.id == workspace);
+                browser.presence_writing.remove(&profile);
+                // Said only while that workspace still shows that profile.
+                if browser.presence_workspace(&answered).as_deref() != Some(workspace.as_str()) {
+                    return;
+                }
                 match result {
                     Ok(_) => {
                         if browser
@@ -429,7 +435,6 @@ impl Browser {
                             browser.save_notice = None;
                         }
                     }
-                    Err(_) if !here => {}
                     Err(AddError::Refused(reason)) => {
                         browser.save_notice = Some(format!("{NOT_CHANGED}: {reason}"));
                     }

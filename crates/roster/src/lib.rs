@@ -388,12 +388,15 @@ impl Snapshot {
             // A change replayed over a newer read keeps the read: the
             // service writes `set_at` in one RFC 3339 form, so its text
             // orders by time.
-            if let (Some(held), Some(pushed)) = (
-                self.presence
-                    .as_ref()
-                    .and_then(|held| held.set_at.as_deref()),
-                presence.set_at.as_deref(),
-            ) && pushed < held
+            // A presence never chosen is older than any chosen one.
+            if let Some(held) = self
+                .presence
+                .as_ref()
+                .and_then(|held| held.set_at.as_deref())
+                && presence
+                    .set_at
+                    .as_deref()
+                    .is_none_or(|pushed| pushed < held)
             {
                 return false;
             }

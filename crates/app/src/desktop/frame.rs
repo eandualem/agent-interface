@@ -252,7 +252,12 @@ impl Browser {
             self.tab_options(cx)
         } else if self.agent_menu.is_some() {
             self.agent_options(cx)
-        } else if self.presence_menu.is_some() {
+        } else if let Some((workspace, connection)) = &self.presence_menu {
+            // A picker whose workspace or profile is no longer shown closes.
+            if self.presence_workspace(connection).as_deref() != Some(workspace.as_str()) {
+                self.presence_menu = None;
+                return None;
+            }
             self.presence_options(cx)
         } else if self.workspace_menu {
             self.workspace_options(cx)
