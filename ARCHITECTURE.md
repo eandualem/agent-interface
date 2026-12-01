@@ -1140,9 +1140,12 @@ panel meets only the card's outer bottom corner and handles that one; only a
 view that meets neither bottom corner, such as one above a footer, stays
 square. The tradeoff on Linux is a strip of the pane's surface colour under a
 page that paints its own background.
-The view is hidden while native overlays or pane dragging need that space. Closing the document or
-hiding its pane releases the web view, so reopening starts a fresh document
-runtime. Native terminals, menus and report views do not use WebKit.
+The view is hidden while native overlays or pane dragging need that space. A
+view pane lives while its pane is saved in the layout: when another tab or
+workspace hides it, its web view is hidden and kept, with its scroll, and
+shown again in place. The tradeoff is one idle web view per hidden open
+document. Closing the document or its pane releases the web view, so
+reopening starts a fresh document runtime. Native terminals, menus and report views do not use WebKit.
 WebKit's platform processes belong to the renderer; the app adds no daemon.
 Linux uses WebKitGTK on X11, with XWayland on Wayland desktops and WSLg;
 the integration and event loop are described below.

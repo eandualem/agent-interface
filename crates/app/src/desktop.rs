@@ -3644,11 +3644,12 @@ impl Render for Browser {
             shown
                 .iter()
                 .any(|(leaf, view)| leaf == id && &pane.view == view)
-                || (pane.has_conversations()
-                    && self
-                        .layout
-                        .as_ref()
-                        .is_some_and(|layout| saved_view(layout.model(), id, &pane.view)))
+                // A hidden saved pane keeps where it was, such as an open
+                // document, its scroll and its chat.
+                || self
+                    .layout
+                    .as_ref()
+                    .is_some_and(|layout| saved_view(layout.model(), id, &pane.view))
         });
         for (id, view) in shown.clone() {
             let connections = view.kind == agent_interface_core::ViewKind::Connections;

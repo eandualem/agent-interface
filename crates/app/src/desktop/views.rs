@@ -1,7 +1,7 @@
 //! Native information views and local HTML artifacts shown beside terminals.
 //!
-//! A [`ViewPane`] exists while its pane is shown, and a hidden saved pane
-//! keeps it while it holds conversations or Sheets. It polls its data on an
+//! A [`ViewPane`] exists while its pane is saved in the layout, shown or
+//! not, so it keeps what it shows while hidden. It polls its data on an
 //! I/O worker only while visible (`source::Source`). Each view draws its
 //! data in its own module from the shared pieces in `components`, following
 //! the design boards. Every view stays inside its pane: choosing a skill or a
@@ -285,14 +285,6 @@ pub(super) struct ViewPane {
 impl EventEmitter<ViewEvent> for ViewPane {}
 
 impl ViewPane {
-    /// Keep drafts, threads and in-flight delivery while this saved pane is hidden.
-    pub fn has_conversations(&self) -> bool {
-        !self.conversations.is_empty()
-            || self.sheets.is_some()
-            || self.interactions.is_some()
-            || self.connections.is_some()
-    }
-
     /// Native child views must repaint when an overlay stops occluding them.
     pub fn paints_webview(&self) -> bool {
         self.artifacts.is_some() || documents::selected(self).is_some()
@@ -300,12 +292,13 @@ impl ViewPane {
 
     /// Whether the pane can be seen; true when it just became visible, for
     /// [`Self::wake`]. Hidden with `dispose`, as when the layout no longer
-    /// shows it, its native pages go too; hidden with the window, it only
-    /// pauses and keeps them, with their scroll and controls.
+    /// shows it, its document page is hidden too, keeping its scroll, and
+    /// its other native pages go; hidden with the window, it only pauses and
+    /// keeps them, with their scroll and controls.
     pub fn set_visible(&self, visible: bool, dispose: bool, cx: &gpui::App) -> bool {
         let appeared = show_source(&self.visible, self.source.as_ref(), visible, self.feeds());
         if !visible && dispose {
-            self.documents.surface.borrow_mut().clear();
+            self.documents.surface.borrow_mut().park();
         }
         if let Some(artifacts) = &self.artifacts {
             artifacts.read(cx).set_visible(visible, dispose);

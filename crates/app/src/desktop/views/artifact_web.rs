@@ -95,6 +95,8 @@ pub(super) struct Surface {
     #[cfg(target_os = "macos")]
     clipped: Option<bool>,
     occluded: bool,
+    /// Hidden while its pane is not laid out; shown again when painted.
+    parked: bool,
     #[cfg(target_os = "linux")]
     failure: std::rc::Rc<std::cell::RefCell<Option<String>>>,
 }
@@ -128,10 +130,24 @@ impl Surface {
         }
         self.bounds = None;
         self.theme = None;
+        self.parked = false;
         #[cfg(target_os = "macos")]
         {
             self.rounded = None;
             self.clipped = None;
+        }
+    }
+
+    /// Hide the page, keeping it with its scroll, while its pane is not laid
+    /// out; the next paint shows it again.
+    pub fn park(&mut self) {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if !self.parked
+            && let Some(view) = &self.view
+        {
+            self.focus_parent();
+            let _ = view.set_visible(false);
+            self.parked = true;
         }
     }
 
@@ -142,7 +158,9 @@ impl Surface {
                 self.focus_parent();
             }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if let Some(view) = &self.view {
+            if !self.parked
+                && let Some(view) = &self.view
+            {
                 let _ = view.set_visible(!occluded);
             }
         }
@@ -251,6 +269,10 @@ impl Surface {
                         .map_err(|error| error.to_string())?;
                     view.evaluate_script(theme)
                         .map_err(|error| error.to_string())?;
+                }
+                // In place again: show a parked page.
+                if std::mem::take(&mut self.parked) && !self.occluded {
+                    view.set_visible(true).map_err(|error| error.to_string())?;
                 }
             } else if !self.occluded
                 && bounds.size.width > gpui::px(0.)
