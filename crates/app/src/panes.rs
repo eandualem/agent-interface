@@ -316,7 +316,10 @@ struct LivePane {
 
 impl LivePane {
     fn restored(snapshot: Snapshot, scrollback: usize) -> Result<Self, String> {
-        let mut restore = crate::restore::restore(&snapshot);
+        let size = (snapshot.state.width, snapshot.state.height);
+        let offset = (snapshot.state.left, snapshot.state.top);
+        let extended_keys_csi_u = snapshot.state.modes.extended_keys_csi_u.unwrap_or(false);
+        let mut restore = crate::restore::into_restore(snapshot);
         let captured = restore.cursor.0 >= restore.width;
         let expects_character_start = restore.pending.is_empty();
         if captured {
@@ -325,10 +328,10 @@ impl LivePane {
             restore.pending.clear();
         }
         let mut terminal = Terminal::restored(&restore, scrollback).map_err(|e| e.to_string())?;
-        terminal.set_extended_keys_csi_u(snapshot.state.modes.extended_keys_csi_u.unwrap_or(false));
+        terminal.set_extended_keys_csi_u(extended_keys_csi_u);
         Ok(Self {
-            size: (snapshot.state.width, snapshot.state.height),
-            offset: (snapshot.state.left, snapshot.state.top),
+            size,
+            offset,
             terminal,
             captured,
             needs_capture: false,
