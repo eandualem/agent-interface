@@ -79,7 +79,7 @@ impl Probe {
             backbone: Backbone::NotSetUp,
         };
         // The same executable and PATH a second login shell would find.
-        probe.backbone = answers(probe.client());
+        probe.backbone = answers(probe.client(), None);
         probe
     }
 
@@ -236,11 +236,11 @@ fn path_lookup(path_env: &str, home: Option<&Path>) -> (Vec<(&'static str, PathB
     (found, path_env)
 }
 
-/// Whether the first profile Agent Backbone serves answers, read through its
-/// verified connection with a client already found, so the login shell is
-/// not asked again. First run makes the Default profile. Blocks for a
-/// moment; call off the UI thread.
-pub fn answers(client: Option<crate::profiles::Client>) -> Backbone {
+/// Whether `profile`, else the first profile Agent Backbone serves, answers,
+/// read through its verified connection with a client already found, so the
+/// login shell is not asked again. Blocks for a moment; call off the UI
+/// thread.
+pub fn answers(client: Option<crate::profiles::Client>, profile: Option<&str>) -> Backbone {
     use agent_interface_roster::profiles::State;
     const UNANSWERED: &str = "The first serving profile is not answering";
     let live = || true;
@@ -251,7 +251,9 @@ pub fn answers(client: Option<crate::profiles::Client>) -> Backbone {
         Ok(items) => items,
         Err(_) => return Backbone::Unreachable("Agent Backbone did not list its profiles"),
     };
-    let Some(served) = items.iter().find(|item| item.state == State::Ready) else {
+    let Some(served) = items.iter().find(|item| {
+        item.state == State::Ready && profile.is_none_or(|profile| item.profile_id == profile)
+    }) else {
         return Backbone::NotSetUp;
     };
     let connected = client
@@ -504,12 +506,46 @@ mod tests {
         let client = stub(&root, &listed.to_string(), &shown.to_string());
         // Its socket isn't there, so it doesn't answer, and the next is not asked.
         assert_eq!(
-            answers(Some(client)),
+            answers(Some(client), None),
             Backbone::Unreachable("The first serving profile is not answering")
         );
         assert_eq!(
             std::fs::read_to_string(root.join("calls")).unwrap(),
             "profiles list --json\nprofiles show --json -- 0a1b2c3d4e5f\n"
+        );
+    }
+
+    #[test]
+    fn a_named_profile_is_the_one_probed() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let entry = |id: &str| {
+            serde_json::json!({"state": "serving", "protocol_version": 2, "profile_id": id,
+                "display_name": id, "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+                "machine": {"id": "5f2c9e0d1b7a4e38"}, "socket": root.join(format!("{id}.sock")),
+                "tmux_socket": root.join("tmux.sock"), "credential_reference": {"type": "socket"}})
+        };
+        let failed = serde_json::json!({"state": "failed", "profile_id": "0a1b2c3d4e5e",
+            "code": "start_failed", "reason": "It did not start."});
+        let listed =
+            serde_json::json!({"profiles": [entry("0a1b2c3d4e5f"), entry("0a1b2c3d4e60"), failed]});
+        let client = stub(
+            &root,
+            &listed.to_string(),
+            &entry("0a1b2c3d4e60").to_string(),
+        );
+        assert_eq!(
+            answers(Some(client.clone()), Some("0a1b2c3d4e60")),
+            Backbone::Unreachable("The first serving profile is not answering")
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("calls")).unwrap(),
+            "profiles list --json\nprofiles show --json -- 0a1b2c3d4e60\n"
+        );
+        // Named but not served: not set up yet, whatever else is served.
+        assert_eq!(
+            answers(Some(client), Some("0a1b2c3d4e5e")),
+            Backbone::NotSetUp
         );
     }
 }

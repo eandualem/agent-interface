@@ -46,17 +46,83 @@ pub fn first_run(preferences: &Settings) -> bool {
     !preferences.setup_done
 }
 
-/// The system asks for less motion: no scene, and screens change at once.
-/// Read once, the first time it is asked.
+/// The window is drawn by a software renderer, such as lavapipe on WSL.
+static SOFTWARE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Note whether `window` is drawn in software. Each frame then costs the
+/// processor, which typing and clicks wait on, so motion stops app-wide:
+/// no scene or fades, and spinners hold still.
+pub(in crate::desktop) fn note_renderer(window: &Window, cx: &mut gpui::App) {
+    let name = window.gpu_specs().map(|specs| {
+        (
+            specs.is_software_emulated,
+            format!("{} {}", specs.device_name, specs.driver_name),
+        )
+    });
+    let software = name
+        .as_ref()
+        .is_some_and(|(emulated, name)| *emulated || software_named(name));
+    let wsl = under_wsl() || name.is_some_and(|(_, name)| wsl_named(&name));
+    if software || wsl {
+        if software {
+            tracing::info!(
+                event = "software_renderer",
+                "Drawn in software: motion is off"
+            );
+        } else {
+            tracing::info!(event = "wsl_renderer", "Drawn on WSL: motion is off");
+        }
+        SOFTWARE.store(true, std::sync::atomic::Ordering::Relaxed);
+        cx.set_reduce_motion(true);
+    }
+}
+
+/// A renderer named as one that draws on the processor, which Vulkan and
+/// OpenGL may not report as such.
+fn software_named(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [
+        "llvmpipe",
+        "lavapipe",
+        "softpipe",
+        "swiftshader",
+        "basic render",
+    ]
+    .iter()
+    .any(|software| name.contains(software))
+}
+
+/// A renderer on Linux that draws through Windows' Direct3D 12, as on WSL.
+fn wsl_named(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    cfg!(target_os = "linux")
+        && ["d3d12", "direct3d12", "dozen"]
+            .iter()
+            .any(|bridge| name.contains(bridge))
+}
+
+/// Windows' Linux, whose windows reach the screen through a remote
+/// display, so each frame costs far more than on a computer's own screen.
+fn under_wsl() -> bool {
+    cfg!(target_os = "linux")
+        && (std::env::var_os("WSL_DISTRO_NAME").is_some_and(|name| !name.is_empty())
+            || std::fs::read_to_string("/proc/sys/kernel/osrelease")
+                .is_ok_and(|release| release.to_ascii_lowercase().contains("microsoft")))
+}
+
+/// The system asks for less motion, or the window is drawn in software: no
+/// scene, and screens change at once. The system's choice is read once,
+/// the first time it is asked.
 pub(in crate::desktop) fn reduce_motion() -> bool {
     static REDUCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *REDUCE.get_or_init(|| {
-        cfg!(target_os = "macos")
-            && std::process::Command::new("/usr/bin/defaults")
-                .args(["read", "com.apple.universalaccess", "reduceMotion"])
-                .output()
-                .is_ok_and(|output| output.stdout.trim_ascii() == b"1")
-    })
+    SOFTWARE.load(std::sync::atomic::Ordering::Relaxed)
+        || *REDUCE.get_or_init(|| {
+            cfg!(target_os = "macos")
+                && std::process::Command::new("/usr/bin/defaults")
+                    .args(["read", "com.apple.universalaccess", "reduceMotion"])
+                    .output()
+                    .is_ok_and(|output| output.stdout.trim_ascii() == b"1")
+        })
 }
 
 /// Apply a settings change everywhere and save it.
@@ -105,7 +171,7 @@ enum Stage {
 #[derive(Clone, PartialEq, Eq)]
 enum Service {
     Checking,
-    /// The app is starting or setting it up.
+    /// The app is starting it, for a first run that closed partway.
     Starting,
     Ready,
     /// It couldn't, and why, in technical words for Details.
@@ -144,9 +210,12 @@ pub(in crate::desktop) struct Onboarding {
     resume: Option<String>,
     /// The request making it, when the app closed before it was made.
     resume_request: Option<(String, Option<(String, String)>)>,
-    /// The service was set up once; only Try again repeats it.
+    /// The Git name and email typed for the profile made before.
+    resume_identity: Option<(String, String)>,
+    /// The service was started once for a first run carried on with; only
+    /// Try again repeats it.
     repaired: bool,
-    /// This run's setup request, while setup says the same request may
+    /// That start's setup request, while setup says the same request may
     /// follow: Try again sends it again. It is kept in memory only.
     setup_request: Option<String>,
     /// The guide's pane asked for, and why it didn't open if it didn't.
@@ -163,6 +232,7 @@ impl Onboarding {
             .setup_request
             .clone()
             .map(|key| (key, preferences.setup_identity.clone()));
+        let resume_identity = resume.as_ref().and(preferences.setup_identity.clone());
         // A profile made before is carried on with straight away, no scene.
         let intro = !preferences.intro_seen
             && resume.is_none()
@@ -191,6 +261,7 @@ impl Onboarding {
             leaving: None,
             resume,
             resume_request,
+            resume_identity,
             repaired: false,
             setup_request: None,
             opening: None,
@@ -284,22 +355,34 @@ impl Onboarding {
         cx.notify();
     }
 
-    /// Start the agent service without asking, with Agent Backbone's own
-    /// setup, which keeps what this computer has or sets it up.
+    /// Go on to the first profile once Agent Backbone is here and nothing is
+    /// missing. Its setup runs when the person names that profile, and keeps
+    /// a profile this computer already has. A first run that closed partway
+    /// carries on with what it made, so a service that doesn't answer is
+    /// started first, with Agent Backbone's own setup.
     fn start_service(&mut self, cx: &mut Context<Self>) {
         let Some(probe) = self.probe.clone() else {
             return;
         };
-        if matches!(probe.backbone, Backbone::Running) {
-            self.service = Service::Ready;
-            if self.flow.is_none() {
-                self.pending_flow = probe.client();
-            }
+        if probe.path("backbone").is_none() {
+            self.service =
+                Service::Failed("Agent Backbone isn't installed on this computer.".into());
             return;
         }
         // Starting an older service again would not change its version.
         if let Backbone::Outdated(reason) = &probe.backbone {
             self.service = Service::Failed(reason.clone());
+            return;
+        }
+        let resuming = self.resume.is_some() || self.resume_request.is_some();
+        // Once the profile carried on with answers, it is ready.
+        if !resuming || self.service == Service::Ready {
+            self.service = Service::Ready;
+            // The flow takes the computer as it is once nothing is missing.
+            if self.flow.is_none() && missing(&probe).is_empty() {
+                self.pending_flow = probe.client();
+            }
+            cx.notify();
             return;
         }
         // Repair runs once; if the service still doesn't answer, say so.
@@ -317,7 +400,24 @@ impl Onboarding {
         let mut request = self.setup_request.take();
         let saved = self.resume.clone();
         let work = cx.background_executor().spawn(async move {
-            let result = start(&probe, &mut request, saved.as_deref());
+            let saved = saved.as_deref();
+            let result = match saved {
+                // The profile carried on with answers, whatever else does.
+                Some(id) if probe::answers(probe.client(), Some(id)) == Backbone::Running => Ok(()),
+                None if probe.backbone == Backbone::Running => Ok(()),
+                // Gone from a service that lists profiles: first run carries
+                // on without it, and asks for the profile again.
+                Some(id) if gone(&probe, id) => Ok(()),
+                // The computer has its first profile, which setup keeps;
+                // then the one carried on with must answer, unless setup
+                // says it is gone.
+                _ => set_up(&probe, &mut request, saved, flow::FIRST_NAME).and_then(|first| {
+                    match saved {
+                        Some(id) if id != first.id && gone(&probe, id) => Ok(()),
+                        _ => ready(&probe, saved, saved.unwrap_or(&first.id)),
+                    }
+                }),
+            };
             (result, request)
         });
         cx.spawn(async move |view, cx| {
@@ -327,7 +427,7 @@ impl Onboarding {
                 match result {
                     Ok(()) => {
                         view.service = Service::Ready;
-                        view.check(cx);
+                        view.start_service(cx);
                     }
                     Err(reason) => {
                         // The reason may be the service's own words, which stay out of the log.
@@ -344,9 +444,30 @@ impl Onboarding {
     /// Make the first profile's flow, or carry on with the one made before.
     fn make_flow(&mut self, client: Client, window: &mut Window, cx: &mut Context<Self>) {
         let directory = self.directory.clone();
+        let setup = self.probe.clone().map(|probe| {
+            let saved = self.resume.clone();
+            // This run's request and the name it was for, while setup says the
+            // same request may follow: Try again sends it again. Kept in memory.
+            let request = std::sync::Mutex::new((None::<String>, String::new()));
+            let (asked, waited) = ((probe.clone(), saved.clone()), (probe, saved));
+            flow::FirstRunSetup {
+                set_up: std::sync::Arc::new(move |name: &str| {
+                    let mut request = request
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if request.1 != name {
+                        *request = (None, name.to_owned());
+                    }
+                    set_up(&asked.0, &mut request.0, asked.1.as_deref(), name)
+                }),
+                ready: std::sync::Arc::new(move |id: &str| {
+                    ready(&waited.0, waited.1.as_deref(), id)
+                }),
+            }
+        });
         let flow = cx.new(|cx| {
             let mut flow = Flow::new(client.clone(), directory, String::new(), None, window, cx);
-            flow.for_first_run(cx);
+            flow.for_first_run(setup, cx);
             flow
         });
         // During the scene, keys skip it; the name field takes them after.
@@ -356,6 +477,15 @@ impl Onboarding {
             window.focus(&flow.read(cx).focus_handle(cx), cx);
         }
         let events = cx.subscribe_in(&flow, window, move |view, _, event, _, cx| match event {
+            // Setup made or kept it: carry on with it after a restart.
+            flow::Event::Adopted(id, typed) => {
+                let (id, typed) = (id.clone(), typed.clone());
+                remember(|settings| {
+                    settings.setup_profile = Some(id);
+                    settings.setup_request = None;
+                    settings.setup_identity = typed;
+                });
+            }
             flow::Event::Bind(selected) => {
                 let id = selected.item().profile_id.clone();
                 remember(|settings| {
@@ -388,10 +518,24 @@ impl Onboarding {
             }
             // Nothing brings the forgotten request back after a restart.
             flow::Event::Forgotten => remember(forget_request),
+            // A restart doesn't carry on with a profile that is gone.
+            flow::Event::Gone(id) => {
+                let id = id.clone();
+                remember(|settings| {
+                    if settings.setup_profile.as_ref() == Some(&id) {
+                        settings.setup_profile = None;
+                        settings.setup_identity = None;
+                    }
+                });
+            }
             flow::Event::Close => {}
         });
         if let Some(id) = self.resume.take() {
-            flow.update(cx, |flow, cx| flow.resume_saved(id, cx));
+            let typed = self.resume_identity.take();
+            flow.update(cx, |flow, cx| {
+                flow.carry_identity(typed, cx);
+                flow.resume_saved(id, cx)
+            });
         } else if let Some((key, typed)) = self.resume_request.take() {
             flow.update(cx, |flow, cx| flow.resume_request(key, typed, cx));
         }
@@ -941,46 +1085,73 @@ fn forget_request(settings: &mut Settings) {
     settings.setup_identity = None;
 }
 
-/// Start the agent service, or set it up, and wait for it to answer.
-/// Setup decides what this computer is: it keeps a profile it has, or makes
-/// the first one and starts this installation's service. `request` is this
+/// Set this computer up with a first profile named `name`, or keep the one
+/// it has, and return that profile, not yet waited for ([`ready`]). Setup
+/// decides what this computer is: it keeps a profile it has, or makes the
+/// first one and starts this installation's service. `request` is this
 /// run's setup request, kept for Try again while setup says it may follow.
-/// When nothing answers, the service's own failure of `saved`, the first
-/// profile made before, is shown, or with nothing saved the first failed
-/// profile's. Blocks; runs off the UI thread.
-fn start(probe: &Probe, request: &mut Option<String>, saved: Option<&str>) -> Result<(), String> {
+/// On failure, the service's own failure of `saved`, the first profile made
+/// before, is shown, or with nothing saved the first failed profile's.
+/// Blocks; runs off the UI thread.
+fn set_up(
+    probe: &Probe,
+    request: &mut Option<String>,
+    saved: Option<&str>,
+    name: &str,
+) -> Result<install::FirstProfile, String> {
     let Some(backbone) = probe.path("backbone") else {
         return Err("Agent Backbone isn't installed on this computer.".into());
     };
     // A failed profile's own reason goes before setup's or the wait's.
     let failure =
         |otherwise: String| probe::saved_failure(probe.client(), saved).unwrap_or(otherwise);
-    install::initialize_backbone(backbone, &probe.path_env, request).map_err(failure)?;
-    answered().ok_or_else(|| {
-        failure(format!(
-            "Agent Backbone was set up but did not answer (waited {} s). Its log is service.log in Agent Backbone's directory.",
-            SERVICE_WAIT.as_secs()
-        ))
+    install::initialize_backbone(backbone, &probe.path_env, request, name)
+        .map_err(failure)?
+        .ok_or_else(|| "Agent Backbone's setup didn't say which profile it set up.".to_owned())
+}
+
+/// Whether the service lists its profiles, without `id`. Blocks.
+fn gone(probe: &Probe, id: &str) -> bool {
+    probe.client().is_some_and(|client| {
+        client
+            .list(&|| true)
+            .is_ok_and(|items| items.iter().all(|item| item.profile_id != id))
     })
 }
 
-/// Wait for the agent service to answer, for up to [`SERVICE_WAIT`]. An
-/// older service answers too; the check that follows says so.
-fn answered() -> Option<()> {
+/// Wait until the profile `id` answers, or say why it doesn't. Blocks; runs
+/// off the UI thread.
+fn ready(probe: &Probe, saved: Option<&str>, id: &str) -> Result<(), String> {
+    // The profile's own reason, then the saved one's when that is another.
+    let failure = |otherwise: String| {
+        probe::saved_failure(probe.client(), Some(id))
+            .or_else(|| {
+                saved
+                    .filter(|saved| *saved != id)
+                    .and_then(|saved| probe::saved_failure(probe.client(), Some(saved)))
+            })
+            .unwrap_or(otherwise)
+    };
+    match answered(probe, id) {
+        Some(Backbone::Running) => Ok(()),
+        // An older service answers too, and can't run this app's agents.
+        Some(Backbone::Outdated(reason)) => Err(reason),
+        _ => Err(failure(format!(
+            "Agent Backbone was set up but did not answer (waited {} s). Its log is service.log in Agent Backbone's directory.",
+            SERVICE_WAIT.as_secs()
+        ))),
+    }
+}
+
+/// Wait for the profile `id` to answer, for up to [`SERVICE_WAIT`], asked
+/// with the client the first profile is bound with.
+fn answered(probe: &Probe, id: &str) -> Option<Backbone> {
     let deadline = Instant::now() + SERVICE_WAIT;
-    // Ask the login shell where Backbone is once, not on every attempt.
-    let mut client = None;
     while Instant::now() < deadline {
-        if client.is_none() {
-            client = probe::profile_client();
+        match probe::answers(probe.client(), Some(id)) {
+            answer @ (Backbone::Running | Backbone::Outdated(_)) => return Some(answer),
+            _ => std::thread::sleep(SERVICE_POLL),
         }
-        if matches!(
-            probe::answers(client.clone()),
-            Backbone::Running | Backbone::Outdated(_)
-        ) {
-            return Some(());
-        }
-        std::thread::sleep(SERVICE_POLL);
     }
     None
 }
@@ -1000,6 +1171,28 @@ fn missing(probe: &Probe) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renderers_named_as_software_turn_motion_off() {
+        for name in [
+            "llvmpipe (LLVM 17.0.6, 256 bits) llvmpipe",
+            "D3D12 (Microsoft Basic Render Driver) Mesa",
+        ] {
+            assert!(software_named(name), "{name}");
+        }
+        for name in [
+            "Apple M2 Pro Metal",
+            "NVIDIA GeForce RTX 3060 NVIDIA",
+            "D3D12 (Intel(R) UHD Graphics 620) Mesa",
+        ] {
+            assert!(!software_named(name), "{name}");
+        }
+        assert_eq!(
+            wsl_named("Microsoft Direct3D12 (NVIDIA GeForce RTX 3060) Dozen"),
+            cfg!(target_os = "linux")
+        );
+        assert!(!wsl_named("NVIDIA GeForce RTX 3060 NVIDIA"));
+    }
 
     #[test]
     fn a_failed_setup_shows_the_failed_profiles_reason() {
@@ -1028,7 +1221,7 @@ mod tests {
         std::fs::set_permissions(&backbone, std::fs::Permissions::from_mode(0o700)).unwrap();
         let probe = Probe::with_backbone(backbone, "/usr/bin:/bin".into());
         assert_eq!(
-            start(&probe, &mut None, Some("0a1b2c3d4e5f")),
+            set_up(&probe, &mut None, Some("0a1b2c3d4e5f"), "Default").map(|_| ()),
             Err("Its folder is not readable.".into())
         );
     }

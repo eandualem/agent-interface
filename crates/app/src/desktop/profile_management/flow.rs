@@ -17,7 +17,7 @@ use crate::{
     },
 };
 use agent_interface_roster::profiles::{
-    Connection, Profile,
+    Accounts, Connection, Profile,
     operations::{Prepared, Receipt, Status},
 };
 use gpui::{
@@ -31,7 +31,7 @@ use std::{
 };
 
 /// The name a first profile starts with; the person can change it.
-const FIRST_NAME: &str = "Personal";
+pub(in crate::desktop) const FIRST_NAME: &str = "Personal";
 
 pub(in crate::desktop) enum Event {
     /// The new profile is ready: bind the workspace to it.
@@ -47,6 +47,11 @@ pub(in crate::desktop) enum Event {
     Creating(String, Option<(String, String)>),
     /// The saved request that could not be read was forgotten.
     Forgotten,
+    /// First run's setup made or kept this profile, to bind with the Git
+    /// name and email typed for it.
+    Adopted(String, Option<(String, String)>),
+    /// The profile carried on with is gone: nothing carries on with it.
+    Gone(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -109,6 +114,24 @@ pub(in crate::desktop) struct Parts {
     pub body: AnyElement,
 }
 
+/// First run's setup of this computer for the profile named: the profile it
+/// made or kept, or why it couldn't.
+type SetUp =
+    std::sync::Arc<dyn Fn(&str) -> Result<onboarding::install::FirstProfile, String> + Send + Sync>;
+
+/// First run's setup of this computer. Each blocks, and runs off the UI
+/// thread.
+#[derive(Clone)]
+pub(in crate::desktop) struct FirstRunSetup {
+    /// Set it up for the profile named.
+    pub set_up: SetUp,
+    /// Wait until that profile answers, or say why it doesn't.
+    pub ready: Ready,
+}
+
+/// First run's wait for the profile setup named.
+type Ready = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
 pub(in crate::desktop) struct Flow {
     client: Client,
     directory: Option<PathBuf>,
@@ -137,6 +160,10 @@ pub(in crate::desktop) struct Flow {
     pub focus: FocusHandle,
     /// This is the person's first profile, made as the app is set up.
     first: bool,
+    /// First run's setup, which makes or keeps the first profile.
+    first_run_setup: Option<FirstRunSetup>,
+    /// The profile first run's setup named, while it is waited for.
+    adopted: Option<String>,
     /// What the profile's agents commit as, fixed when Continue was pressed.
     chosen: Option<Identity>,
     /// The screen last drawn, and when it arrived, for its fade.
@@ -196,6 +223,8 @@ impl Flow {
             ticket: Ticket::default(),
             focus: cx.focus_handle(),
             first: false,
+            first_run_setup: None,
+            adopted: None,
             chosen: None,
             arrived: None,
         }
@@ -203,8 +232,11 @@ impl Flow {
 
     /// Make this the person's first profile: it says so, suggests a name
     /// ready to type over, and has nothing to go back to.
-    pub fn for_first_run(&mut self, cx: &mut Context<Self>) {
+    /// First run: `setup` sets this computer up with the profile named, or
+    /// keeps the one it has, rather than the service making another.
+    pub fn for_first_run(&mut self, setup: Option<FirstRunSetup>, cx: &mut Context<Self>) {
         self.first = true;
+        self.first_run_setup = setup;
         self.name.update(cx, |field, cx| {
             field.set_value(FIRST_NAME, cx);
             field.select_all(cx);
@@ -230,7 +262,11 @@ impl Flow {
             let _ = this.update(cx, |flow, cx| {
                 match profile {
                     Ok(profile) => return flow.resume(profile, cx),
-                    Err(_) if gone => {}
+                    // Nothing waits on a profile that is gone.
+                    Err(_) if gone => {
+                        flow.adopted = None;
+                        cx.emit(Event::Gone(id));
+                    }
                     Err(_) => {
                         flow.stalled = Some(Stalled::Lookup(id));
                         flow.error =
@@ -256,6 +292,17 @@ impl Flow {
     ) {
         // The request's own Git choice: typed values are set once it is made,
         // and stay in the fields if it has to be made again.
+        self.carry_identity(typed, cx);
+        self.stalled = Some(Stalled::Unconfirmed(key));
+        self.error = Some(
+            "Setup closed while the profile was being made. Try the same request again.".into(),
+        );
+        cx.notify();
+    }
+
+    /// The Git choice saved with a first profile made or asked for before the
+    /// app last closed: the name and email typed then, else none.
+    pub fn carry_identity(&mut self, typed: Option<(String, String)>, cx: &mut Context<Self>) {
         self.chosen = Some(match typed {
             Some((name, email)) => {
                 self.git
@@ -269,11 +316,6 @@ impl Flow {
             }
             None => Identity::None,
         });
-        self.stalled = Some(Stalled::Unconfirmed(key));
-        self.error = Some(
-            "Setup closed while the profile was being made. Try the same request again.".into(),
-        );
-        cx.notify();
     }
 
     /// Carry on with a first profile made before the app last closed: connect
@@ -297,8 +339,9 @@ impl Flow {
         self.connect(cx);
     }
 
-    /// This computer's Git name and email are known. With neither set, the
-    /// fields open, since there is nothing to copy.
+    /// This computer's Git name and email are known. Without both, New profile
+    /// opens the fields, since there is nothing to copy; first run keeps them
+    /// folded, as they are optional.
     fn found_identity(&mut self, computer: (String, String), cx: &mut Context<Self>) {
         let (name, email) = computer.clone();
         // A recovered request's typed values stay in the fields.
@@ -310,7 +353,7 @@ impl Flow {
                 .email
                 .update(cx, |field, cx| field.set_value(&email, cx));
         }
-        if name.is_empty() || email.is_empty() {
+        if (name.is_empty() || email.is_empty()) && !self.first {
             self.git.open = true;
         }
         self.git.computer = Some(computer);
@@ -378,6 +421,17 @@ impl Flow {
             let key = key.clone();
             return self.forget_saved(key, cx);
         }
+        // Setup named the profile, and waiting for it failed: only the wait
+        // is tried again, under the choice already saved with it.
+        if !self.busy
+            && matches!(self.stalled, Some(Stalled::Failed))
+            && let Some(id) = self.adopted.clone()
+        {
+            self.stalled = None;
+            self.error = None;
+            self.busy = true;
+            return self.wait_first(id, cx);
+        }
         if !self.busy
             && let Some(Stalled::Lookup(id)) = &self.stalled
         {
@@ -396,6 +450,15 @@ impl Flow {
         let display = self.name.read(cx).value().trim().to_owned();
         if display.is_empty() {
             return;
+        }
+        // First run sets the computer up with the profile named, and goes on
+        // with the profile setup made or kept.
+        if self.first_run_setup.is_some()
+            && self.profile.is_none()
+            && matches!(self.stalled, None | Some(Stalled::Failed))
+        {
+            self.chosen = Some(self.identity(cx));
+            return self.set_up_first(display, cx);
         }
         let resume = self.stalled.take();
         let request = uuid::Uuid::now_v7().simple().to_string();
@@ -456,6 +519,14 @@ impl Flow {
                         flow.profile = Some(made.profile);
                         flow.connect(cx);
                     }
+                    // A first run that closed while asking the service for its
+                    // profile, before setup made it, goes on with the profile
+                    // this computer has, keeping the request's Git choice.
+                    Err((Stalled::NeedsPro, ..)) if flow.first_run_setup.is_some() => {
+                        flow.busy = false;
+                        let display = flow.name.read(cx).value().trim().to_owned();
+                        return flow.set_up_first(display, cx);
+                    }
                     Err((stalled, profile, message)) => {
                         flow.busy = false;
                         if let Some(profile) = profile {
@@ -469,6 +540,83 @@ impl Flow {
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    /// First run: set this computer up with the profile `display`, or keep
+    /// the one it has, then go on with that profile under the Git choice
+    /// already made. A profile it had keeps its own Git settings unless a
+    /// name and email were typed for it.
+    fn set_up_first(&mut self, display: String, cx: &mut Context<Self>) {
+        let Some(setup) = self.first_run_setup.clone() else {
+            return;
+        };
+        self.stalled = None;
+        self.error = None;
+        self.busy = true;
+        let set_up = setup.set_up;
+        let work = cx
+            .background_executor()
+            .spawn(async move { set_up(&display) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |flow, cx| match result {
+                Ok(first) => {
+                    if first.kept && flow.chosen == Some(Identity::Computer) {
+                        flow.chosen = Some(Identity::None);
+                    }
+                    let typed = match &flow.chosen {
+                        Some(Identity::Typed(name, email)) => Some((name.clone(), email.clone())),
+                        _ => None,
+                    };
+                    // Saved before the wait, so a restart carries on with it.
+                    cx.emit(Event::Adopted(first.id.clone(), typed));
+                    flow.adopted = Some(first.id.clone());
+                    flow.wait_first(first.id, cx);
+                }
+                Err(reason) => flow.first_failed(reason, cx),
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// First run: wait for the profile setup named, then go on with it. A
+    /// profile removed meanwhile is forgotten, so Continue sets up again.
+    fn wait_first(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(setup) = self.first_run_setup.clone() else {
+            return;
+        };
+        let (waited, client) = (id.clone(), self.client.clone());
+        let work = cx
+            .background_executor()
+            .spawn(async move { wait_for_first(&setup.ready, &client, &waited) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |flow, cx| match result {
+                Ok(()) => flow.resume_saved(id, cx),
+                Err((_, true)) => {
+                    flow.adopted = None;
+                    cx.emit(Event::Gone(id));
+                    flow.busy = false;
+                    flow.stalled = None;
+                    flow.error = Some(
+                        "The profile made before was removed. Continue to make it again.".into(),
+                    );
+                    cx.notify();
+                }
+                Err((reason, false)) => flow.first_failed(reason, cx),
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// First run's setup stopped: say why, with Try again.
+    fn first_failed(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.busy = false;
+        self.stalled = Some(Stalled::Failed);
+        self.error = Some(reason.into());
         cx.notify();
     }
 
@@ -533,6 +681,7 @@ impl Flow {
                 match result {
                     Ok(selected) => {
                         let connection = selected.connection().clone();
+                        let typed = matches!(identity, Identity::Typed(..));
                         let chosen = match identity {
                             Identity::Typed(name, email) => Some((name, email)),
                             // The service copies nothing, so a profile with its
@@ -540,13 +689,29 @@ impl Flow {
                             Identity::Computer => flow.git.computer.clone(),
                             Identity::None => None,
                         };
-                        if let Some((name, email)) = chosen {
-                            set_identity(connection.clone(), name, email, cx);
+                        // A profile on this computer's accounts commits with its
+                        // Git settings, so typed values fill the ones it lacks.
+                        // Written before the profile is bound, which forgets
+                        // the saved choice, and before its agents can start.
+                        if let (true, Some(values), Accounts::MachineUser) =
+                            (typed, &chosen, selected.item().accounts)
+                        {
+                            flow.busy = true;
+                            let values = values.clone();
+                            let work = cx
+                                .background_executor()
+                                .spawn(async move { fill_computer_identity(values) });
+                            cx.spawn(async move |this, cx| {
+                                work.await;
+                                let _ = this.update(cx, |flow, cx| {
+                                    flow.busy = false;
+                                    flow.bound(selected, connection, chosen, cx);
+                                });
+                            })
+                            .detach();
+                            return;
                         }
-                        flow.connection = Some(connection);
-                        cx.emit(Event::Bind(Box::new(selected)));
-                        flow.screen = Screen::Guide;
-                        flow.guide(cx);
+                        flow.bound(selected, connection, chosen, cx);
                     }
                     Err(error) => {
                         flow.stalled = Some(Stalled::NotStarted);
@@ -557,6 +722,25 @@ impl Flow {
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    /// The profile is verified: set its Git choice, hand it to the
+    /// workspace, then go on to its guide.
+    fn bound(
+        &mut self,
+        selected: Selected,
+        connection: Connection,
+        chosen: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((name, email)) = chosen {
+            set_identity(connection.clone(), name, email, cx);
+        }
+        self.connection = Some(connection);
+        cx.emit(Event::Bind(Box::new(selected)));
+        self.screen = Screen::Guide;
+        self.guide(cx);
         cx.notify();
     }
 
@@ -740,6 +924,7 @@ impl Flow {
             );
         // What its agents commit as: this computer's own, which can change.
         let locked = self.busy
+            || self.adopted.is_some()
             || matches!(
                 self.stalled,
                 Some(Stalled::Unconfirmed(_) | Stalled::NotStarted | Stalled::Lookup(_))
@@ -812,6 +997,37 @@ impl Flow {
                     )))
                 })
                 .into_any_element()
+        } else if self.first
+            && sent.is_none()
+            && self
+                .git
+                .computer
+                .as_ref()
+                .is_some_and(|(name, email)| name.is_empty() || email.is_empty())
+        {
+            // A computer without a Git name and email: first run asks for
+            // none, and offers to add them.
+            ui::text(
+                div()
+                    .pt(px(t.space.s12))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(t.space.s8))
+                    .text_color(c.muted),
+                &t.text.meta,
+            )
+            .child("Git name and email, optional")
+            .when(!locked, |el| {
+                el.child(ui::text_action("git-add", "Add").on_click(cx.listener(
+                    |flow, _, window, cx| {
+                        flow.git.open = true;
+                        window.focus(&flow.git.name.read(cx).focus.clone(), cx);
+                        cx.notify();
+                    },
+                )))
+            })
+            .into_any_element()
         } else if let Some((name, email)) = sent.as_ref().or(self.git.computer.as_ref()) {
             ui::text(
                 div()
@@ -843,7 +1059,9 @@ impl Flow {
                         )
                     }),
             )
-            .when(!locked, |el| {
+            // The first profile commits as this computer does; its settings
+            // change later, inside the profile or with Git itself.
+            .when(!locked && !self.first, |el| {
                 el.child(
                     ui::text_action("git-change", "Change").on_click(cx.listener(
                         |flow, _, window, cx| {
@@ -895,6 +1113,18 @@ impl Flow {
                     ),
                 )
             })
+            // First run whose setup failed: the terminals work without it.
+            .when(
+                self.first && !self.busy && matches!(self.stalled, Some(Stalled::Failed)),
+                |el| {
+                    el.child(
+                        div().pt(px(t.space.s12)).flex().justify_center().child(
+                            ui::text_action("terminals-only", "Continue with terminals")
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Terminal))),
+                        ),
+                    )
+                },
+            )
     }
 
     /// Return and esc on the name screen: continue, and for New profile, cancel.
@@ -919,6 +1149,7 @@ impl Flow {
     /// is pending: shown as they are, not as fields.
     fn sent(&self) -> Option<(String, String)> {
         let pending = self.busy
+            || self.adopted.is_some()
             || matches!(
                 self.stalled,
                 Some(Stalled::Unconfirmed(_) | Stalled::NotStarted | Stalled::Lookup(_))
@@ -1002,22 +1233,37 @@ impl Flow {
     }
 }
 
-/// This computer's own Git name and email, either empty when unset.
+/// This computer's own Git name and email, either empty when unset or not
+/// read.
 fn computer_identity() -> (String, String) {
     let path = onboarding::probe::login_path();
-    let read = |key: &str| {
-        std::process::Command::new("git")
-            .env("PATH", &path)
-            .args(["config", "--global", "--get", key])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-            .unwrap_or_default()
-    };
+    let read = |key| global_value(git(&path), key).unwrap_or_default();
     (read("user.name"), read("user.email"))
+}
+
+/// Git, found on `path`, the login shell's, as a terminal finds it.
+fn git(path: &str) -> std::process::Command {
+    let mut git = std::process::Command::new("git");
+    git.env("PATH", path);
+    git
+}
+
+/// `key` in this computer's own Git settings, files they include among
+/// them, with `git` the command to ask: empty when it is not set, `None`
+/// when it couldn't be read.
+fn global_value(mut git: std::process::Command, key: &str) -> Option<String> {
+    let output = git
+        .args(["config", "--global", "--includes", "--get", key])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    match output.status.code() {
+        Some(0) => Some(String::from_utf8_lossy(&output.stdout).trim().to_owned()),
+        // Git's own answer for a key that isn't set.
+        Some(1) => Some(String::new()),
+        _ => None,
+    }
 }
 
 /// Set a Git name and email typed for a new profile inside it: a shell in
@@ -1035,6 +1281,43 @@ fn set_identity(connection: Connection, name: String, email: String, cx: &mut Co
             }
         })
         .detach();
+}
+
+/// Give this computer's own Git settings the typed name and email it lacks,
+/// for a profile that uses this computer's accounts: its agents commit with
+/// these settings, and a profile shell can't change them. Values already
+/// set stay, read as the values are written. Best effort: a failure is
+/// logged. Blocks; runs off the UI thread.
+fn fill_computer_identity(typed: (String, String)) {
+    let path = onboarding::probe::login_path();
+    for (key, value) in missing_identity(typed, |key| global_value(git(&path), key)) {
+        let written = git(&path)
+            .args(["config", "--global", "--", key, &value])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !written {
+            tracing::warn!(
+                event = "computer_git_identity_failed",
+                key,
+                "Git identity not set"
+            );
+        }
+    }
+}
+
+/// The Git settings a typed pair adds to this computer's, as `read` reads
+/// them: the ones it lacks. One that can't be read is left alone.
+fn missing_identity(
+    typed: (String, String),
+    read: impl Fn(&str) -> Option<String>,
+) -> Vec<(&'static str, String)> {
+    [("user.name", typed.0), ("user.email", typed.1)]
+        .into_iter()
+        .filter(|(key, value)| !value.is_empty() && read(key).is_some_and(|set| set.is_empty()))
+        .collect()
 }
 
 fn typed_identity(connection: &Connection, name: &str, email: &str) -> Result<(), String> {
@@ -1305,9 +1588,40 @@ impl Render for Flow {
     }
 }
 
+/// Waits with `ready` for the first profile `id`. When it doesn't answer,
+/// also says whether a list without it shows it removed.
+fn wait_for_first(ready: &Ready, client: &Client, id: &str) -> Result<(), (String, bool)> {
+    ready(id).map_err(|reason| {
+        let gone = client
+            .list(&|| true)
+            .is_ok_and(|items| items.iter().all(|item| item.profile_id != id));
+        (reason, gone)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_first_profile_removed_during_the_wait_is_reported_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let client = provider(&root);
+        let failing: Ready = std::sync::Arc::new(|_| Err("It didn't answer.".into()));
+        let answering: Ready = std::sync::Arc::new(|_| Ok(()));
+        assert_eq!(wait_for_first(&answering, &client, "0a1b2c3d4e5f"), Ok(()));
+        // The list can't be read: only the wait is tried again.
+        assert_eq!(
+            wait_for_first(&failing, &client, "0a1b2c3d4e5f"),
+            Err(("It didn't answer.".into(), false))
+        );
+        std::fs::write(root.join("reply"), r#"{"profiles": []}"#).unwrap();
+        assert_eq!(
+            wait_for_first(&failing, &client, "0a1b2c3d4e5f"),
+            Err(("It didn't answer.".into(), true))
+        );
+    }
 
     /// A stand-in for the service's `profiles create` in `root`: it counts
     /// each call and prints `reply`, and its outcome is unknown until there is
@@ -1570,6 +1884,60 @@ mod tests {
         // Already finished: its saved receipt, with no command at all.
         assert!(recover(&controller, &key, &|| true).is_ok_and(|saved| saved == receipt));
         assert_eq!(calls(), "create\n");
+    }
+
+    #[test]
+    fn a_typed_pair_fills_only_what_the_computer_lacks() {
+        let typed = || ("Sam".to_owned(), "sam@example.com".to_owned());
+        let computer = |name: &'static str, email: Option<&'static str>| {
+            move |key: &str| match key {
+                "user.name" => Some(name.to_owned()),
+                _ => email.map(str::to_owned),
+            }
+        };
+        assert_eq!(
+            missing_identity(typed(), computer("", Some(""))),
+            [
+                ("user.name", "Sam".to_owned()),
+                ("user.email", "sam@example.com".to_owned())
+            ]
+        );
+        assert_eq!(
+            missing_identity(typed(), computer("Kim", Some(""))),
+            [("user.email", "sam@example.com".to_owned())]
+        );
+        assert!(missing_identity(typed(), computer("Kim", Some("kim@example.com"))).is_empty());
+        // An email that couldn't be read is not written over.
+        assert!(missing_identity(typed(), computer("Kim", None)).is_empty());
+        assert!(
+            missing_identity((String::new(), String::new()), computer("", Some(""))).is_empty()
+        );
+    }
+
+    #[test]
+    fn an_included_git_setting_counts_as_set() {
+        let home = tempfile::tempdir().unwrap();
+        let included = home.path().join("identity.gitconfig");
+        std::fs::write(&included, "[user]\n\temail = kim@example.com\n").unwrap();
+        let config = home.path().join("gitconfig");
+        std::fs::write(
+            &config,
+            format!("[include]\n\tpath = {}\n", included.display()),
+        )
+        .unwrap();
+        let isolated = || {
+            let mut git = std::process::Command::new("git");
+            git.env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path())
+                .env("GIT_CONFIG_GLOBAL", &config)
+                .env("GIT_CONFIG_NOSYSTEM", "1");
+            git
+        };
+        assert_eq!(
+            global_value(isolated(), "user.email").as_deref(),
+            Some("kim@example.com")
+        );
+        assert_eq!(global_value(isolated(), "user.name").as_deref(), Some(""));
     }
 
     #[test]

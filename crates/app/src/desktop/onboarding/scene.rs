@@ -13,7 +13,7 @@ use std::{
 };
 
 use gpui::{
-    Bounds, BoxShadow, Corners, Div, PathBuilder, Pixels, Point, Rgba, Window, canvas, div, fill,
+    Bounds, BoxShadow, Corners, Div, Pixels, Point, Rgba, Window, canvas, div, fill,
     linear_color_stop, linear_gradient, point, prelude::*, px, size,
 };
 
@@ -339,11 +339,24 @@ fn dot(window: &mut Window, center: Point<Pixels>, width: f32, color: Rgba) {
 }
 
 fn segment(window: &mut Window, from: Point<Pixels>, to: Point<Pixels>, width: f32, color: Rgba) {
-    let mut path = PathBuilder::stroke(px(width));
-    path.move_to(from);
-    path.line_to(to);
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
+    stroke(window, |t| from + (to - from) * t, width, color);
+}
+
+/// A stroke `width` wide with round ends along `at`, from `at(0.0)` to
+/// `at(1.0)`, drawn as round dots close enough to read as one line. A path
+/// would cost a full-window multisampled pass each frame, which a software
+/// renderer can't keep up with.
+fn stroke(window: &mut Window, at: impl Fn(f32) -> Point<Pixels>, width: f32, color: Rgba) {
+    // The line's length, from a few chords, sets how many dots it needs.
+    let length: f32 = (1..=8)
+        .map(|i| {
+            let (a, b) = (at((i - 1) as f32 / 8.0), at(i as f32 / 8.0));
+            f32::from(a.x - b.x).hypot(f32::from(a.y - b.y))
+        })
+        .sum();
+    let steps = (length / (width / 6.0).max(0.25)).ceil().max(1.0) as usize;
+    for i in 0..=steps {
+        dot(window, at(i as f32 / steps as f32), width, color);
     }
 }
 
@@ -365,9 +378,6 @@ fn paint_face(tile: Bounds<Pixels>, face: &Face, window: &mut Window) {
     let [top, middle, bottom] = face.left.map(|p| at(p, face.look));
     segment(window, top, middle, width, color);
     segment(window, middle, bottom, width, color);
-    for center in [top, middle, bottom] {
-        dot(window, center, width, color);
-    }
     let eye = eye_bounds(tile, face);
     let radius = px(EYE[4] * scale);
     window.paint_drop_shadows(eye, Corners::all(radius), &[glow(scale)]);
@@ -375,14 +385,11 @@ fn paint_face(tile: Bounds<Pixels>, face: &Face, window: &mut Window) {
     // The mouth, a quadratic curve with round ends.
     let width = STROKE * scale;
     let [start, control, end] = face.mouth.map(|p| at(p, 0.0));
-    let mut path = PathBuilder::stroke(px(width));
-    path.move_to(start);
-    path.curve_to(end, control);
-    if let Ok(path) = path.build() {
-        window.paint_path(path, c.mark_glyph);
-    }
-    dot(window, start, width, c.mark_glyph);
-    dot(window, end, width, c.mark_glyph);
+    let curve = |t: f32| {
+        let u = 1.0 - t;
+        start * (u * u) + control * (2.0 * u * t) + end * (t * t)
+    };
+    stroke(window, curve, width, c.mark_glyph);
 }
 
 /// The cursor eye's glow, as the icon draws it.
