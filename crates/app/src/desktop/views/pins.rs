@@ -9,13 +9,14 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write,
     sync::{LazyLock, Mutex},
 };
 
 use agent_interface_roster::{profiles::Identity, views::DocumentMetadata};
 use serde::{Deserialize, Serialize};
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 struct Pins {
     /// Pinned documents by profile and document ID.
     documents: BTreeMap<String, DocumentMetadata>,
@@ -36,7 +37,10 @@ fn lock() -> std::sync::MutexGuard<'static, Pins> {
 
 fn save() {
     static WRITE: Mutex<()> = Mutex::new(());
-    super::seen::save_beside_settings("pins.json", &WRITE, || serde_json::to_vec(&*lock()));
+    super::seen::save_beside_settings("pins.json", &WRITE, || {
+        let snapshot = lock().clone();
+        serde_json::to_vec(&snapshot)
+    });
 }
 
 /// Told when a pin is added or removed, so the lists that show pins,
@@ -55,6 +59,7 @@ fn key(origin: &Identity, id: &str) -> String {
 }
 
 impl Pins {
+    #[cfg(test)]
     fn document(&self, origin: &Identity, document_id: &str) -> bool {
         self.documents.contains_key(&key(origin, document_id))
     }
@@ -103,6 +108,7 @@ impl Pins {
         true
     }
 
+    #[cfg(test)]
     fn sheet(&self, origin: &Identity, sheet_id: &str) -> bool {
         self.sheets.contains(&key(origin, sheet_id))
     }
@@ -118,9 +124,45 @@ impl Pins {
     }
 }
 
-/// Whether the document `document_id` from `origin` is pinned.
-pub(super) fn document(origin: &Identity, document_id: &str) -> bool {
-    lock().document(origin, document_id)
+/// Scoped batch lookup against [`Pins`] for one precomputed profile origin key.
+pub(super) struct Lookup<'a> {
+    pins: &'a Pins,
+    origin: &'a str,
+    key: String,
+}
+
+impl<'a> Lookup<'a> {
+    fn new(pins: &'a Pins, origin: &'a str) -> Self {
+        Self {
+            pins,
+            origin,
+            key: String::with_capacity(origin.len() + 64),
+        }
+    }
+
+    fn fill_key(&mut self, id: impl std::fmt::Display) {
+        self.key.clear();
+        let _ = write!(&mut self.key, "{}|{id}", self.origin);
+    }
+
+    /// Whether the document `document_id` is pinned under this origin.
+    pub(super) fn document(&mut self, document_id: &str) -> bool {
+        self.fill_key(document_id);
+        self.pins.documents.contains_key(&self.key)
+    }
+
+    /// Whether the workbook `sheet_id` is pinned under this origin.
+    pub(super) fn sheet(&mut self, sheet_id: impl std::fmt::Display) -> bool {
+        self.fill_key(sheet_id);
+        self.pins.sheets.contains(&self.key)
+    }
+}
+
+/// Run a short batch of pin lookups under one lock of [`Pins`].
+pub(super) fn lookup<R>(origin_key: &str, f: impl FnOnce(&mut Lookup<'_>) -> R) -> R {
+    let guard = lock();
+    let mut lookup = Lookup::new(&guard, origin_key);
+    f(&mut lookup)
 }
 
 /// The pinned documents from `origin`, as last read.
@@ -147,11 +189,6 @@ pub(super) fn forget_document(origin: &Identity, document_id: &str, cx: &mut gpu
     if lock().documents.remove(&key(origin, document_id)).is_some() {
         changed(cx);
     }
-}
-
-/// Whether the workbook `sheet_id` from `origin` is pinned.
-pub(super) fn sheet(origin: &Identity, sheet_id: &str) -> bool {
-    lock().sheet(origin, sheet_id)
 }
 
 /// Pin or unpin a workbook.
@@ -216,6 +253,16 @@ mod tests {
         assert_eq!(restored.documents(&a), vec![metadata(9, &"d".repeat(32))]);
         assert!(restored.documents(&b).is_empty());
         assert!(restored.sheet(&a, "sheet-1"));
+        let a_key = super::super::seen::origin_key(&a);
+        let b_key = super::super::seen::origin_key(&b);
+        let mut a_lookup = Lookup::new(&restored, &a_key);
+        assert!(a_lookup.document(&"d".repeat(32)));
+        assert!(!a_lookup.document(&"e".repeat(32)));
+        assert!(a_lookup.sheet("sheet-1"));
+        assert!(!a_lookup.sheet("sheet-2"));
+        let mut b_lookup = Lookup::new(&restored, &b_key);
+        assert!(!b_lookup.document(&"d".repeat(32)));
+        assert!(!b_lookup.sheet("sheet-1"));
         // Unpinning removes it.
         assert!(!pins.toggle_document(&a, &metadata(9, &"d".repeat(32))));
         assert!(pins.documents(&a).is_empty());

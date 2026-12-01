@@ -228,12 +228,12 @@ pub(super) fn when(created_at: &str) -> String {
     }
 }
 
+type DayGroup<'a> = (Option<Local>, Vec<(&'a ReportItem, bool)>);
+
 /// Records grouped by their local day, newest first as the feed gives them.
-fn by_day<'a>(
-    items: impl Iterator<Item = &'a ReportItem>,
-) -> Vec<(Option<Local>, Vec<&'a ReportItem>)> {
-    let mut days: Vec<(Option<Local>, Vec<&ReportItem>)> = Vec::new();
-    for item in items {
+fn by_day<'a>(items: impl Iterator<Item = (&'a ReportItem, bool)>) -> Vec<DayGroup<'a>> {
+    let mut days: Vec<DayGroup<'a>> = Vec::new();
+    for (item, seen) in items {
         let local = epoch_seconds(&item.created_at).and_then(Local::at);
         match days.last_mut() {
             Some((day, items))
@@ -243,9 +243,9 @@ fn by_day<'a>(
                     _ => false,
                 } =>
             {
-                items.push(item)
+                items.push((item, seen))
             }
-            _ => days.push((local, vec![item])),
+            _ => days.push((local, vec![(item, seen)])),
         }
     }
     days
@@ -618,10 +618,14 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
         return reader(pane, page, item, cx);
     }
     let listed = listed(pane, page);
+    let origin_key = pane
+        .connection
+        .as_ref()
+        .map(|connection| seen::origin_key(connection.identity()));
     let mut column = div();
-    let rows = |items: &[&ReportItem], cx: &mut Context<ViewPane>| {
+    let rows = |items: &[(&ReportItem, bool)], cx: &mut Context<ViewPane>| {
         let mut card = ui::group_card();
-        for (index, item) in items.iter().enumerate() {
+        for (index, (item, seen_revision)) in items.iter().enumerate() {
             let open = (*item).clone();
             let ago = since(epoch_seconds(&item.created_at));
             let id = SharedString::from(format!("report-{}", item.id));
@@ -638,10 +642,7 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
                     ui::record_row(
                         id,
                         index == 0,
-                        !pane
-                            .connection
-                            .as_ref()
-                            .is_some_and(|connection| seen::is_seen(item, connection.identity())),
+                        !*seen_revision,
                         mark(item, &pane.agents).unwrap_or_else(|| div()),
                         item.author.clone(),
                         line(summary),
@@ -657,10 +658,7 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
                 } => ui::question_row(
                     id,
                     index == 0,
-                    !pane
-                        .connection
-                        .as_ref()
-                        .is_some_and(|connection| seen::is_seen(item, connection.identity())),
+                    !*seen_revision,
                     item.author.clone(),
                     line(question),
                     line(answer),
@@ -688,25 +686,50 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
             if listed.is_empty() {
                 column = column.child(ui::group_note("Nothing is waiting on you on this page."));
             } else {
-                column = column.child(rows(&listed, cx));
+                let seen_flags: Vec<bool> = match origin_key.as_deref() {
+                    Some(origin) => seen::lookup(origin, |seen| {
+                        listed.iter().map(|item| seen.item(item).0).collect()
+                    }),
+                    None => vec![false; listed.len()],
+                };
+                let items: Vec<_> = listed.iter().copied().zip(seen_flags).collect();
+                column = column.child(rows(&items, cx));
             }
         }
         ReportQuery::Documents(ref before, ref author) => {
-            let origin = pane
-                .connection
-                .as_ref()
-                .map(|connection| connection.identity());
-            let pinned = |metadata: &DocumentMetadata| {
-                origin.is_some_and(|origin| pins::document(origin, &metadata.document_id))
+            let (listed_pinned, unlisted_pinned) = match origin_key.as_deref() {
+                Some(origin) => pins::lookup(origin, |pins| {
+                    let listed_pinned: Vec<bool> = listed
+                        .iter()
+                        .map(|item| document(item).is_some_and(|m| pins.document(&m.document_id)))
+                        .collect();
+                    let unlisted_pinned: Vec<bool> = if before.is_none() {
+                        pane.reports
+                            .pinned
+                            .iter()
+                            .map(|metadata| pins.document(&metadata.document_id))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    (listed_pinned, unlisted_pinned)
+                }),
+                None => (vec![false; listed.len()], Vec::new()),
             };
             // Pinned documents lead the first page, wherever they are in
             // date order, and are left out of its date groups. Older pages
             // show them in place.
             let unlisted: Vec<ReportItem> = if before.is_none() {
+                let listed_ids: std::collections::HashSet<&str> = listed
+                    .iter()
+                    .filter_map(|item| document(item).map(|m| m.document_id.as_str()))
+                    .collect();
                 pane.reports
                     .pinned
                     .iter()
-                    .filter(|metadata| pinned(metadata))
+                    .zip(unlisted_pinned)
+                    .filter(|(_, is_pinned)| *is_pinned)
+                    .map(|(metadata, _)| metadata)
                     .filter(|metadata| author.as_ref().is_none_or(|a| *a == metadata.author_id))
                     .filter(|metadata| {
                         pane.reports
@@ -714,26 +737,42 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
                             .as_ref()
                             .is_none_or(|agent| metadata.agent_name.as_ref() == Some(agent))
                     })
-                    .filter(|metadata| {
-                        !listed.iter().any(|item| {
-                            document(item).is_some_and(|m| m.document_id == metadata.document_id)
-                        })
-                    })
+                    .filter(|metadata| !listed_ids.contains(metadata.document_id.as_str()))
                     .map(|metadata| super::documents::item(metadata.clone()))
                     .collect()
             } else {
                 Vec::new()
             };
-            let (mut top, dated): (Vec<&ReportItem>, Vec<&ReportItem>) = listed
+            let (listed_seen, unlisted_seen) = match origin_key.as_deref() {
+                Some(origin) => seen::lookup(origin, |seen| {
+                    let listed_seen: Vec<(bool, bool)> =
+                        listed.iter().map(|item| seen.item(item)).collect();
+                    let unlisted_seen: Vec<(bool, bool)> =
+                        unlisted.iter().map(|item| seen.item(item)).collect();
+                    (listed_seen, unlisted_seen)
+                }),
+                None => (
+                    vec![(false, false); listed.len()],
+                    vec![(false, false); unlisted.len()],
+                ),
+            };
+            let (mut top, dated): (Vec<(&ReportItem, bool, bool, bool)>, Vec<_>) = listed
                 .iter()
-                .partition(|item| before.is_none() && document(item).is_some_and(pinned));
-            top.extend(unlisted.iter());
-            top.sort_by_key(|item| std::cmp::Reverse(item.id));
+                .copied()
+                .zip(listed_pinned)
+                .zip(listed_seen)
+                .map(|((item, is_pinned), (seen_revision, known_thing))| {
+                    (item, is_pinned, seen_revision, known_thing)
+                })
+                .partition(|(_, is_pinned, _, _)| before.is_none() && *is_pinned);
+            top.extend(unlisted.iter().zip(unlisted_seen).map(
+                |(item, (seen_revision, known_thing))| (item, true, seen_revision, known_thing),
+            ));
+            top.sort_by_key(|(item, ..)| std::cmp::Reverse(item.id));
             let now = agent_interface_roster::views::now() as f64;
-            let (recent, earlier): (Vec<&ReportItem>, Vec<&ReportItem>) =
-                dated.iter().partition(|item| {
-                    epoch_seconds(&item.created_at).is_some_and(|at| now - at < 7.0 * 86_400.0)
-                });
+            let (recent, earlier): (Vec<_>, Vec<_>) = dated.into_iter().partition(|(item, ..)| {
+                epoch_seconds(&item.created_at).is_some_and(|at| now - at < 7.0 * 86_400.0)
+            });
             for (name, note, items) in [
                 ("Pinned", "kept at the top until you unpin them", top),
                 ("This week", "latest revision of each document", recent),
@@ -756,32 +795,21 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
                     note,
                 ));
                 let mut shelf = ui::shelf();
-                for item in items {
+                for (item, is_pinned, seen_revision, known_thing) in items {
                     let ReportContent::Document(metadata) = &item.content else {
                         continue;
                     };
                     let open = item.clone();
                     let mut tags = Vec::new();
-                    if !pane
-                        .connection
-                        .as_ref()
-                        .is_some_and(|connection| seen::is_seen(item, connection.identity()))
-                    {
-                        let label =
-                            if pane.connection.as_ref().is_some_and(|connection| {
-                                seen::is_update(item, connection.identity())
-                            }) {
-                                "updated"
-                            } else {
-                                "new"
-                            };
+                    if !seen_revision {
+                        let label = if known_thing { "updated" } else { "new" };
                         tags.push(ui::tag(label, ui::Tone::Tag).into_any_element());
                     }
                     let pin = metadata.clone();
                     tags.push(
                         ui::pin_button(
                             SharedString::from(format!("document-pin-{}", item.id)),
-                            pinned(metadata),
+                            is_pinned,
                         )
                         .on_click(cx.listener(move |pane, _, _, cx| {
                             cx.stop_propagation();
@@ -818,7 +846,13 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
             } else {
                 ("update", "updates")
             };
-            for (day, items) in by_day(listed.iter().copied()) {
+            let seen_flags: Vec<bool> = match origin_key.as_deref() {
+                Some(origin) => seen::lookup(origin, |seen| {
+                    listed.iter().map(|item| seen.item(item).0).collect()
+                }),
+                None => vec![false; listed.len()],
+            };
+            for (day, items) in by_day(listed.iter().copied().zip(seen_flags)) {
                 column = column
                     .child(day_label(day, items.len(), plural(items.len(), one, many)))
                     .child(rows(&items, cx));
