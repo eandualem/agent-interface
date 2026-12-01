@@ -295,13 +295,14 @@ with tempfile.TemporaryDirectory(prefix="agents-smoke-", dir="/tmp") as director
                 time.sleep(0.5)
                 command("import", "-window", window, str(OUTPUT / f"{name}.png"))
 
-            # Folded: one list, no machine sections, the offline agent on
-            # another machine last, nothing under lead shown.
+            # Folded: one list, no machine sections, no row for the offline
+            # agent on another machine with nothing under it, nothing under
+            # lead shown.
             heading = wait_for(lambda: find("AGENTS"), "the agents section")
             wait_for(lambda: find("lead"), "lead's row")
-            away = wait_for(lambda: find("away"), "the offline agent on another machine")
-            quiet = wait_for(lambda: find("quiet"), "an idle agent here")
-            assert int(away["top"]) > int(quiet["top"]), "the offline remote agent is not sorted last"
+            wait_for(lambda: find("quiet"), "an idle agent here")
+            wait_for(lambda: find("tester"), "an agent on another machine")
+            assert not find("away"), "an offline agent on another machine is still listed"
             assert not find("online"), "a machine section header is still drawn"
             assert not find("gemini-4-neon") and not find("coordinator"), "a folded agent shows its children"
             capture("tree-folded")
@@ -401,7 +402,7 @@ with tempfile.TemporaryDirectory(prefix="agents-smoke-", dir="/tmp") as director
             wait_for(attached, "Enter attaching the swarm member here")
             capture("new-pane-attached")
             (OUTPUT / "result.json").write_text(json.dumps(dict(checks=[
-                "one list across three machines", "offline remote agent last", "folded hides children",
+                "one list across machines", "offline remote agent hidden", "folded hides children",
                 "chevron opens reviews, browser host and short member names", "chevron folds again",
                 "connection row opens Connections beside the focused pane",
                 "new pane: right arrow opens an agent to its swarm members",
