@@ -4,6 +4,7 @@
 //! /api/runs/{run_id}` reads one run, ended or not. An older service has
 //! neither route. Nothing here starts, cancels or retries a run.
 
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -223,11 +224,8 @@ impl Book {
         };
         self.listed_at = Some(roster.observed_at.unwrap_or(now));
         self.runs.stale = false;
-        let runs = std::mem::replace(&mut self.runs.active, listed)
-            .into_iter()
-            .filter(|run| self.runs.active.iter().all(|now| now.run_id != run.run_id))
-            .take(LOOKUPS)
-            .collect();
+        let previous = std::mem::replace(&mut self.runs.active, listed);
+        let runs = departed_runs(previous, &self.runs.active);
         Gone {
             runs,
             deadline: Some(deadline),
@@ -389,6 +387,35 @@ impl Connection {
         }
         Ok(run)
     }
+}
+
+/// Below this active-run count, a linear scan avoids allocating and hashing a
+/// lookup set on the common small-list path.
+const LINEAR_DIFF_LIMIT: usize = 16;
+
+fn departed_runs(previous: Vec<Run>, current: &[Run]) -> Vec<Run> {
+    if previous.is_empty() {
+        return Vec::new();
+    }
+    if current.is_empty() {
+        return previous.into_iter().take(LOOKUPS).collect();
+    }
+    if previous.len() <= LINEAR_DIFF_LIMIT || current.len() <= LINEAR_DIFF_LIMIT {
+        return previous
+            .into_iter()
+            .filter(|run| current.iter().all(|now| now.run_id != run.run_id))
+            .take(LOOKUPS)
+            .collect();
+    }
+    let mut active = HashSet::with_capacity(current.len());
+    for run in current {
+        active.insert(run.run_id.as_str());
+    }
+    previous
+        .into_iter()
+        .filter(|run| !active.contains(run.run_id.as_str()))
+        .take(LOOKUPS)
+        .collect()
 }
 
 #[cfg(test)]

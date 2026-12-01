@@ -561,3 +561,47 @@ fn the_oldest_ended_views_are_read_again_first() {
     let requests = server.join().unwrap();
     assert!(requests[1].starts_with(&format!("GET /api/runs/{} ", runs[8].run_id)));
 }
+
+#[test]
+fn departed_runs_matches_order_and_cap_across_small_and_large_lists() {
+    let make_run = |i: usize| Run {
+        run_id: format!("{i:032x}"),
+        agent_id: None,
+        agent: None,
+        kind: "test".into(),
+        label: "r".into(),
+        state: "running".into(),
+        waiting_on: None,
+        queued_at: None,
+        started_at: None,
+        finished_at: None,
+        exit_code: None,
+        progress: None,
+        session: None,
+        review: None,
+    };
+    let linear_oracle = |previous: &[Run], current: &[Run]| -> Vec<String> {
+        previous
+            .iter()
+            .filter(|run| current.iter().all(|now| now.run_id != run.run_id))
+            .take(LOOKUPS)
+            .map(|run| run.run_id.clone())
+            .collect()
+    };
+
+    for n in [0usize, 8, LINEAR_DIFF_LIMIT, LINEAR_DIFF_LIMIT + 1, 128] {
+        let base: Vec<Run> = (0..n).map(make_run).collect();
+        let reversed: Vec<Run> = base.iter().rev().cloned().collect();
+        for current in [
+            base.as_slice(),
+            reversed.as_slice(),
+            &[][..],
+            &base[n.min(12)..],
+            &base[..n.saturating_sub(12)],
+        ] {
+            let expected = linear_oracle(&base, current);
+            let actual = ids(&departed_runs(base.clone(), current));
+            assert_eq!(actual, expected, "n={n}, current_len={}", current.len());
+        }
+    }
+}
