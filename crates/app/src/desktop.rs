@@ -837,8 +837,9 @@ struct Browser {
     /// Whether the picker was open when the press on the pill began, so
     /// that press closes it rather than opening it again.
     presence_press_closes: bool,
-    /// Why a presence choice failed, with the workspace it was made in.
-    presence_notice: Option<(String, String)>,
+    /// Why a presence choice failed, with the workspace and profile it was
+    /// made for.
+    presence_notice: Option<status::PresenceNotice>,
     chooser: Option<Attaching>,
     // A failed proposed edit remains detached until its transaction succeeds.
     pending_save: Option<(Document, Layout)>,
@@ -2389,7 +2390,10 @@ impl Browser {
             || self.icon_picker
             || self.tab_menu.is_some()
             || self.agent_menu.is_some()
-            || self.presence_menu.is_some()
+            || self
+                .presence_menu
+                .as_ref()
+                .is_some_and(|(workspace, connection)| self.presence_shown(workspace, connection))
             || self.editing.is_some()
             || self.chooser.is_some()
             || self.jump.is_some()

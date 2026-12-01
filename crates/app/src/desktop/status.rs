@@ -12,6 +12,13 @@ use super::{
     workspace_profiles::Route,
 };
 
+/// Why a presence choice failed, shown while its workspace shows its profile.
+pub(super) struct PresenceNotice {
+    workspace: String,
+    profile: String,
+    text: String,
+}
+
 /// A presence's name, and what it tells Agent Backbone, as the picker says it.
 fn presence_words(state: PresenceState) -> (&'static str, &'static str) {
     match state {
@@ -245,11 +252,6 @@ impl Browser {
                     .on_click(cx.listener(|browser, _, _, cx| browser.toggle_agents(cx))),
             );
         }
-        let current = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().workspace())
-            .map(|space| space.id.as_str());
         let message = self
             .save_notice
             .clone()
@@ -257,8 +259,8 @@ impl Browser {
             .or_else(|| {
                 self.presence_notice
                     .as_ref()
-                    .filter(|(workspace, _)| Some(workspace.as_str()) == current)
-                    .map(|(_, notice)| notice.clone())
+                    .filter(|notice| self.presence_notice_shown(notice))
+                    .map(|notice| notice.text.clone())
             });
         right = if self.save_failed {
             right
@@ -335,6 +337,8 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         self.close_menus();
+        // Choosing again says anew whether it worked.
+        self.presence_notice = None;
         // Opened upward from the top of the status row, clear of the pill.
         let top = window.viewport_size().height - px(tokens().size.status_row);
         self.menu_at = Some(gpui::point(at.x, top));
@@ -407,6 +411,22 @@ impl Browser {
         }
     }
 
+    /// Whether `notice`'s workspace is shown, bound to its profile.
+    fn presence_notice_shown(&self, notice: &PresenceNotice) -> bool {
+        let Some(space) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+        else {
+            return false;
+        };
+        space.id == notice.workspace
+            && matches!(
+                self.workspace_profiles.route(space),
+                Route::Bound(current) if current.identity().profile_id == notice.profile
+            )
+    }
+
     /// Whether `workspace` is shown, bound to the profile `connection`
     /// connects to, and that profile has a presence to show.
     pub(super) fn presence_shown(
@@ -448,11 +468,9 @@ impl Browser {
                 browser.presence_writing.remove(&profile);
                 match result {
                     Ok(_) => {
-                        if browser
-                            .presence_notice
-                            .as_ref()
-                            .is_some_and(|(shown, _)| *shown == workspace)
-                        {
+                        if browser.presence_notice.as_ref().is_some_and(|notice| {
+                            notice.workspace == workspace && notice.profile == profile
+                        }) {
                             browser.presence_notice = None;
                         }
                     }
@@ -465,8 +483,11 @@ impl Browser {
                             AddError::Refused(reason) => reason,
                             AddError::Connection(_) => "Agent Backbone did not answer.".to_owned(),
                         };
-                        browser.presence_notice =
-                            Some((workspace, format!("Presence not changed: {why}")));
+                        browser.presence_notice = Some(PresenceNotice {
+                            workspace,
+                            profile,
+                            text: format!("Presence not changed: {why}"),
+                        });
                     }
                 }
                 cx.notify();

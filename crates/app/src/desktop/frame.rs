@@ -258,6 +258,7 @@ impl Browser {
             // shown closes.
             if !self.presence_shown(workspace, connection) {
                 self.presence_menu = None;
+                cx.notify();
                 return None;
             }
             // It opens upward from the status row.
