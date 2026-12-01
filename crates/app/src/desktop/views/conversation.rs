@@ -2060,6 +2060,7 @@ impl Conversation {
                 }),
             )
             .track_scroll(&self.scroll)
+            .w_full()
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
