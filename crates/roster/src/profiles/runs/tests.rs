@@ -656,3 +656,24 @@ fn ended_runs_kept_from_an_earlier_start_are_read_back_by_their_ids() {
         );
     }
 }
+
+#[test]
+fn runs_read_back_share_a_rounds_eight_lookups() {
+    let gone = (
+        404,
+        json!({"detail": {"code": "not_found", "message": "No run."}}),
+    );
+    let (connection, server) = served(vec![gone; 10]);
+    let idle = roster(br#"{"items":[{"name":"worker","state":"idle","background":{"running":0,"queued":0,"processes":0}}]}"#);
+    let kept: Vec<String> = (0..10)
+        .map(|n| format!("0193a1b2c3d47e5f8a9b0c1d2e3f4b{n:02}"))
+        .collect();
+    let mut book = Book::recalling(kept.clone());
+    follow(&mut book, &connection, &idle);
+    // Eight in this round; the other two wait for the next.
+    assert_eq!(book.finished_ids(), kept[8..]);
+    follow(&mut book, &connection, &idle);
+    assert!(book.finished_ids().is_empty());
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 11);
+}

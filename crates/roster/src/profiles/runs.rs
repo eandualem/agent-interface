@@ -351,59 +351,75 @@ impl Book {
     /// before the deadline or while `live`, is forgotten. Then read again the
     /// ended runs whose views are due. Runs on an I/O worker.
     pub fn settle(&mut self, connection: &Connection, gone: Gone, live: &dyn Fn() -> bool) {
-        self.settle_gone(connection, gone, live);
-        self.recall(connection, live);
+        // Runs read back share the round's lookups and its deadline.
+        let deadline = gone.deadline.unwrap_or_else(|| Instant::now() + LOOKING);
+        let asked = self.settle_gone(connection, gone, live);
+        self.recall(connection, deadline, LOOKUPS.saturating_sub(asked), live);
         self.review_views(connection, Instant::now(), live);
     }
 
-    /// Read back, as many as a round of lookups reads, the ended runs an
-    /// earlier start kept. One the service no longer knows, or that is
-    /// active, is dropped; one that can't be read now is tried again later,
-    /// unless the service has no runs.
-    fn recall(&mut self, connection: &Connection, live: &dyn Fn() -> bool) {
+    /// Read back, at most `lookups` of them by `deadline`, the ended runs an
+    /// earlier start kept. One the service no longer knows, that doesn't
+    /// decode or that is active is dropped; one that can't be read now goes
+    /// to the back, to be tried again after the next roster read, unless the
+    /// service has no runs.
+    fn recall(
+        &mut self,
+        connection: &Connection,
+        deadline: Instant,
+        lookups: usize,
+        live: &dyn Fn() -> bool,
+    ) {
         if self.unserved {
             self.recalled.clear();
         }
-        let deadline = Instant::now() + LOOKING;
         let mut ended = Vec::new();
-        let mut asked = 0;
-        while asked < self.recalled.len() && asked < LOOKUPS {
+        let mut retry = Vec::new();
+        for _ in 0..lookups {
             let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() || !live() {
+            if self.recalled.is_empty() || left.is_zero() || !live() {
                 break;
             }
-            match connection.run_within(&self.recalled[asked], left.min(WAIT)) {
+            let id = self.recalled.remove(0);
+            match connection.run_within(&id, left.min(WAIT)) {
                 Ok(run) => {
                     if !matches!(run.state.as_str(), "queued" | "running") {
                         ended.push(run);
                     }
-                    self.recalled.remove(asked);
                 }
                 Err(Error::Unsupported) => {
                     self.recalled.clear();
+                    retry.clear();
                     break;
                 }
-                Err(Error::Refused(404) | Error::Invalid) => {
-                    self.recalled.remove(asked);
-                }
-                Err(_) => asked += 1,
+                Err(Error::Refused(404) | Error::Invalid) => {}
+                Err(_) => retry.push(id),
             }
         }
+        self.recalled.append(&mut retry);
         if !ended.is_empty() {
             self.keep_ended(ended);
         }
     }
 
-    fn settle_gone(&mut self, connection: &Connection, gone: Gone, live: &dyn Fn() -> bool) {
+    /// Returns how many runs it asked for.
+    fn settle_gone(
+        &mut self,
+        connection: &Connection,
+        gone: Gone,
+        live: &dyn Fn() -> bool,
+    ) -> usize {
         let Some(deadline) = gone.deadline else {
-            return;
+            return 0;
         };
         let mut ended = Vec::new();
+        let mut asked = 0;
         for run in gone.runs {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() || !live() {
                 break;
             }
+            asked += 1;
             let Ok(run) = connection.run_within(&run.run_id, left.min(WAIT)) else {
                 continue;
             };
@@ -412,6 +428,7 @@ impl Book {
             }
         }
         self.keep_ended(ended);
+        asked
     }
 
     /// Keep `ended` with the ended runs already kept, newest first, at most
