@@ -26,6 +26,7 @@ use std::{
 mod accounts;
 mod choices;
 pub(super) mod flow;
+mod machines;
 mod secrets;
 mod setup;
 mod sign_in;
@@ -114,6 +115,8 @@ pub(super) struct Management {
     sign_in: Option<(gpui::Entity<sign_in::Pane>, gpui::Subscription)>,
     /// The secrets of a profile on the Rust service.
     secrets: Option<gpui::Entity<secrets::Section>>,
+    /// The profile's machines, and adding one.
+    machines: Option<gpui::Entity<machines::Section>>,
     /// The CLI sign-ins of a profile on the Rust service.
     logins: Option<(gpui::Entity<accounts::Section>, gpui::Subscription)>,
     controller: Option<Arc<Controller>>,
@@ -145,6 +148,7 @@ impl Management {
             choices: None,
             sign_in: None,
             secrets: None,
+            machines: None,
             logins: None,
             controller: None,
             page: Page::Loading,
@@ -242,6 +246,8 @@ impl Management {
         let pane = cx.new(|_| sign_in::Pane::new(profile.clone()));
         let subscription = cx.subscribe(&pane, |_, _, open: &Open, cx| cx.emit(open.clone()));
         self.sign_in = Some((pane, subscription));
+        let machines = profile.clone();
+        self.machines = Some(cx.new(|cx| machines::Section::new(machines, cx)));
         let profile = profile.clone();
         self.secrets = Some(cx.new(|cx| secrets::Section::new(profile, cx)));
     }
@@ -873,6 +879,9 @@ impl Render for Management {
                     body = body.child(pane.clone());
                 }
                 if let Some(section) = &self.secrets {
+                    body = body.child(section.clone());
+                }
+                if let Some(section) = &self.machines {
                     body = body.child(section.clone());
                 }
                 if ready {

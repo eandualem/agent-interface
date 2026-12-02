@@ -2156,8 +2156,21 @@ cancellations' first attempt. The confirmation itself is checked once more the
 moment its request would go out, so a cancellation during the read sends
 nothing; after a broken stream, the page asks again once it follows the stream
 anew, since a service that restarted reports nothing about a join it forgot. The join keeps no record
-across restarts: one left behind lapses at its deadline. Joining by a code the
-owner issued is not offered yet.
+across restarts: one left behind lapses at its deadline. A join code typed on
+the page starts the same request with `{"by":"code","code":…}` instead; the
+code approves the join, so it has no number to confirm.
+
+### Adding a machine
+
+A served profile's page in Settings › Profiles has a Machines section
+(`crates/app/src/desktop/profile_management/machines.rs`). It lists `GET
+/api/profile/machines` and shares the profile through the roster crate's
+`profiles::sharing` module: `POST /api/profile/join-window` opens the profile
+for joining by number on the local network, and `POST
+/api/profile/join-codes` issues a code, usable once; both last 15 minutes,
+take an empty body and a request ID, and answer only the operator. A share
+whose reply was lost keeps its request ID, so pressing it again repeats it;
+a refusal shows Backbone's reason, such as a want of Pro.
 
 ### Approving join requests
 

@@ -263,3 +263,13 @@ fn pro_for_a_second_profile_says_this_machine_needs_it() {
         matches!(stage, Ok(Stage::Ended { note, .. }) if note.contains("serves a profile already"))
     );
 }
+
+#[test]
+fn a_code_is_entered_only_before_a_join_starts() {
+    assert!(code_allowed(&Stage::Looking));
+    assert!(code_allowed(&Stage::Found(Vec::new())));
+    assert!(code_allowed(&Stage::LookFailed("no".into())));
+    assert!(!code_allowed(&Stage::Joining {
+        name: "Team".into()
+    }));
+}
