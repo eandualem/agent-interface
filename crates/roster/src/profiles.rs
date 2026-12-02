@@ -68,6 +68,10 @@ pub enum Error {
     Outdated(ReportedVersion),
     /// The service reported no version this app can read.
     VersionUnknown,
+    /// The earlier Agent Backbone, which speaks protocol 1, listed the
+    /// profiles. Its `backbone upgrade` doesn't reach protocol 2: it is
+    /// replaced instead.
+    Earlier,
 }
 
 /// The lowest Agent Backbone version this app works with, compared with the

@@ -284,8 +284,10 @@ that installation yourself if you want to replace it.
 
 Agent Interface 0.3.0 installed an earlier Agent Backbone, which this version
 can't work with. The installer leaves it in place, says an earlier Agent
-Backbone was found and doesn't install the current one. Remove it, then run the
-install command again. Removing it stops the agents it runs:
+Backbone was found and doesn't install the current one, and the app says the
+same when it finds it, rather than offering setup. Its `backbone upgrade`
+updates only the earlier Agent Backbone. Remove it, then run the install
+command again. Removing it stops the agents it runs:
 
 ```sh
 backbone down                     # only if you started it with "backbone up --detach"
