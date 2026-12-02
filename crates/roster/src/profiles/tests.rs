@@ -892,6 +892,31 @@ fn served_entry(socket: &str) -> Value {
 }
 
 #[test]
+fn the_earlier_agent_backbones_list_is_told_apart() {
+    let earlier = json!({"schema_version": 1, "items": [{"profile_id": "default",
+        "display_name": "Default", "kind": "legacy_default", "state": "ready"}]});
+    assert_eq!(
+        list(&serde_json::to_vec(&earlier).unwrap()).err(),
+        Some(Error::Earlier)
+    );
+    assert_eq!(
+        list(&serde_json::to_vec(&json!({"schema_version": 1, "items": []})).unwrap()).err(),
+        Some(Error::Earlier)
+    );
+    for other in [
+        json!({"items": []}),
+        json!({"schema_version": 1}),
+        json!({}),
+    ] {
+        assert_eq!(
+            list(&serde_json::to_vec(&other).unwrap()).err(),
+            Some(Error::Invalid),
+            "{other}"
+        );
+    }
+}
+
+#[test]
 fn rust_service_entries_list_and_connect_without_a_key() {
     let (_directory, listener, socket) = crate::transport::tests::local_listener();
     let entry = served_entry(&socket);

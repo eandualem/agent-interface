@@ -22,7 +22,9 @@ const RETRY_REFUSED_MAX: u32 = 240;
 pub(super) fn failure(error: Error) -> String {
     match error {
         Error::Unavailable | Error::Refused(500..=599) => NOT_ANSWERING.into(),
-        Error::Unsupported | Error::Outdated(_) | Error::VersionUnknown => UNSUPPORTED.into(),
+        Error::Unsupported | Error::Outdated(_) | Error::VersionUnknown | Error::Earlier => {
+            UNSUPPORTED.into()
+        }
         Error::Refused(404) => "That request or connection no longer exists.".into(),
         Error::BindingRequired | Error::BindingMismatch | Error::RegistrationChanged => {
             "This workspace no longer matches its profile. Open the workspace again.".into()

@@ -249,6 +249,13 @@ pub fn answers(client: Option<crate::profiles::Client>, profile: Option<&str>) -
     };
     let items = match client.list(&live) {
         Ok(items) => items,
+        Err(
+            error @ crate::profiles::Error::Profile(
+                agent_interface_roster::profiles::Error::Earlier,
+            ),
+        ) => {
+            return Backbone::Outdated(super::super::profile_picker::message(&error).into());
+        }
         Err(_) => return Backbone::Unreachable("Agent Backbone did not list its profiles"),
     };
     let Some(served) = items.iter().find(|item| {
@@ -486,6 +493,30 @@ mod tests {
         let client = stub(&root, &listed.to_string(), &failed.to_string());
         assert_eq!(saved_failure(Some(client), None), None);
         assert_eq!(saved_failure(None, Some("0a1b2c3d4e5f")), None);
+    }
+
+    #[test]
+    fn the_earlier_agent_backbone_is_told_apart_from_one_that_does_not_answer() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        // What the earlier Agent Backbone's `profiles list --json` writes.
+        let listed = serde_json::json!({"schema_version": 1, "items": [{"profile_id": "default",
+            "display_name": "Default", "kind": "legacy_default", "state": "ready"}]});
+        let client = stub(&root, &listed.to_string(), "{}");
+        let Backbone::Outdated(reason) = answers(Some(client), None) else {
+            panic!("the earlier Agent Backbone isn't said to need replacing");
+        };
+        assert!(reason.contains("earlier Agent Backbone"), "{reason}");
+        assert!(
+            reason.contains("Upgrading from Agent Interface 0.3.0"),
+            "{reason}"
+        );
+        // Anything else this app can't read still doesn't answer.
+        let client = stub(&root, r#"{"items": 1}"#, "{}");
+        assert_eq!(
+            answers(Some(client), None),
+            Backbone::Unreachable("Agent Backbone did not list its profiles")
+        );
     }
 
     #[test]
