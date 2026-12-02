@@ -50,7 +50,9 @@ impl Connection {
             added(&response)?;
         }
         successful(&response)?;
-        Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
+        // A reply that can't be read leaves the outcome unknown, as a lost
+        // one does: a repeat under the same key reads it again.
+        Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Unavailable)?)
     }
 }
 

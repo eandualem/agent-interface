@@ -228,6 +228,7 @@ impl Pane {
     /// Start the join `request` to the profile called `name`.
     fn begin(&mut self, request: Request, name: SharedString, cx: &mut Context<Self>) {
         self.generation += 1;
+        self.code = None;
         // A flag of its own, so a page that gave up an earlier join can
         // confirm this one, and that join's workers still see false.
         self.confirmable.store(false, Ordering::Release);
@@ -244,7 +245,8 @@ impl Pane {
         if self.code.is_some() || self.join_live() {
             return;
         }
-        let field = cx.new(|cx| NameField::bare("", window, cx));
+        // A code is at most 256 characters, as `backbone setup` takes it.
+        let field = cx.new(|cx| NameField::bare("", window, cx).with_limit(CODE_LIMIT));
         window.focus(&field.read(cx).focus.clone(), cx);
         let events = cx.subscribe(&field, |pane, _, event, cx| match event {
             NameEvent::Save => pane.start_code(cx),
@@ -803,6 +805,9 @@ impl Render for Pane {
         page
     }
 }
+
+/// The longest join code `backbone setup` takes.
+const CODE_LIMIT: usize = 256;
 
 /// Whether a join code may be entered: before any join starts.
 fn code_allowed(stage: &Stage) -> bool {

@@ -438,13 +438,6 @@ minutes. Then, on this machine, choose **Settings → Profiles → Join a profil
 It lists the profiles open for joining on the local network; **Look again**
 searches again.
 
-On another network, use a join code instead. On a machine of the profile,
-choose **Get a join code** under **Machines** and copy the code; it works once,
-for 15 minutes. On this machine, choose **Join with a code** on the **Join a
-profile** page, enter the code and choose **Join**. The code approves the join,
-so there is no number to compare. The **Machines** section also lists the
-profile's machines, which is home and whether each is online.
-
 Choose the profile. Both machines then show the same six-digit number. Check
 that a machine of the profile shows this number for this machine, then choose
 **The numbers match**. The owner approves the request on a machine of the
@@ -470,6 +463,14 @@ unless the app was out of touch with Agent Backbone at the time.
 The oldest two requests show at a time, with a count of the rest. Agent
 Backbone shows join requests only to an app you opened yourself, not one
 started from an agent's terminal; such an app says so instead.
+
+On another network, use a join code instead. On a machine of the profile,
+choose **Get a join code** under **Machines** and copy the code; it works once,
+for 15 minutes, and also opens the profile for joining on that machine's
+network for as long. On this machine, choose **Join with a code** on the **Join
+a profile** page, enter the code and choose **Join**. The code approves the
+join, so there is no number to compare. The **Machines** section also lists
+the profile's machines, which is home and whether each is online.
 
 ## Watch and use an agent's browser
 

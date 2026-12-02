@@ -7,6 +7,8 @@ use agent_interface_roster::{
     MachineState, ProfileMachine,
     profiles::{AddError, Connection, Error, Profile, sharing},
 };
+use std::collections::HashMap;
+
 use gpui::{ClipboardItem, Context, SharedString, Window, div, prelude::*, px};
 
 const NOT_ANSWERING: &str = "Agent Backbone isn\u{2019}t answering. Try again.";
@@ -18,7 +20,7 @@ enum List {
 }
 
 /// How the profile was shared.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Way {
     Window,
     Code,
@@ -34,8 +36,8 @@ pub(super) struct Section {
     connection: Option<Connection>,
     list: List,
     shared: Option<Shared>,
-    /// A share whose reply was lost, under the request ID a repeat reuses.
-    lost: Option<(Way, String)>,
+    /// Each share whose reply was lost, under the request ID a repeat reuses.
+    lost: HashMap<Way, String>,
     busy: bool,
     copied: bool,
     note: Option<String>,
@@ -77,7 +79,7 @@ impl Section {
             connection: None,
             list: List::Loading,
             shared: None,
-            lost: None,
+            lost: HashMap::new(),
             busy: false,
             copied: false,
             note: None,
@@ -93,10 +95,11 @@ impl Section {
         let Some(connection) = self.connection.clone() else {
             return;
         };
-        let key = match &self.lost {
-            Some((lost, key)) if *lost == way => key.clone(),
-            _ => uuid::Uuid::now_v7().simple().to_string(),
-        };
+        let key = self
+            .lost
+            .get(&way)
+            .cloned()
+            .unwrap_or_else(|| uuid::Uuid::now_v7().simple().to_string());
         self.busy = true;
         self.note = None;
         cx.notify();
@@ -120,7 +123,8 @@ impl Section {
             let result = work.await;
             let _ = this.update(cx, |section, cx| {
                 section.busy = false;
-                section.lost = None;
+                // Only this share's outcome is now known.
+                section.lost.remove(&way);
                 match result {
                     Ok(shared) => {
                         section.shared = Some(shared);
@@ -128,7 +132,7 @@ impl Section {
                     }
                     Err(error) => {
                         if lost(&error) {
-                            section.lost = Some((way, key));
+                            section.lost.insert(way, key);
                         }
                         section.note = Some(failure(error));
                     }
@@ -161,6 +165,11 @@ fn failure(error: AddError) -> String {
         }
         AddError::Connection(_) => "The reply wasn\u{2019}t valid.".into(),
     }
+}
+
+/// Whether a deadline the service gave has passed.
+fn lapsed(at: &str) -> bool {
+    chrono::DateTime::parse_from_rfc3339(at).is_ok_and(|at| at <= chrono::Utc::now())
 }
 
 /// A time the service gave, on this machine's clock.
@@ -202,18 +211,41 @@ impl Render for Section {
             ));
         let machines = match &self.list {
             List::Loading => return body.child(ui::group_note("Reading machines…")),
-            List::Unavailable(why) => return body.child(ui::group_note(why.clone())),
-            List::Shown(machines) => machines,
+            List::Unavailable(why) => {
+                body = body.child(ui::group_note(why.clone()));
+                &[][..]
+            }
+            List::Shown(machines) => machines.as_slice(),
         };
+        // Sharing needs only the connection, not the list.
+        if self.connection.is_none() {
+            return body;
+        }
         let mut card = ui::group_card();
         for (index, machine) in machines.iter().enumerate() {
-            card = card.child(ui::group_row(
-                SharedString::from(format!("profile-machine-{}", machine.id)),
-                index == 0,
-                None,
-                machine.name.clone(),
-                standing(machine),
-            ));
+            // The status keeps its room; a long name gives way.
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s10))
+                    .min_h(px(t.size.group_row))
+                    .px(px(t.space.s14))
+                    .when(index > 0, |row| {
+                        row.border_t(px(t.size.hairline)).border_color(c.line)
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_color(c.text)
+                            .child(machine.name.clone()),
+                    )
+                    .child(meta(standing(machine).into()).flex_shrink_0()),
+            );
         }
         if !machines.is_empty() {
             body = body.child(card);
@@ -236,9 +268,14 @@ impl Render for Section {
         match &self.shared {
             Some(Shared::Window { until }) => {
                 body = body.child(ui::info_card().child(format!(
-                    "Open for joining until {}. On the new machine, choose Settings › Profiles › Join a profile. Approve its request in the sidebar once the numbers match.",
+                    "Open for joining until {}. On the new machine, choose Settings › Profiles › Join a profile, then approve its request in the sidebar once the numbers match.",
                     clock(until)
                 )))
+            }
+            Some(Shared::Code { until, .. }) if lapsed(until) => {
+                body = body.child(
+                    ui::info_card().child("That join code lapsed. Get a new one if you need it."),
+                )
             }
             Some(Shared::Code { code, until }) => {
                 let copy = code.clone();
@@ -266,7 +303,7 @@ impl Render for Section {
                                 ),
                         )
                         .child(format!(
-                            "Usable once, until {}. On the new machine, choose Settings › Profiles › Join a profile and enter the code.",
+                            "Usable once, until {}. On the new machine, choose Settings › Profiles › Join a profile › Join with a code. Until then the profile is also open for joining on this network.",
                             clock(until)
                         )),
                 )
@@ -293,6 +330,13 @@ mod tests {
             joined_at: None,
             last_seen: last_seen.map(Into::into),
         }
+    }
+
+    #[test]
+    fn a_code_past_its_deadline_has_lapsed() {
+        assert!(lapsed("2020-01-01T00:00:00Z"));
+        assert!(!lapsed("2999-01-01T00:00:00Z"));
+        assert!(!lapsed("soon"));
     }
 
     #[test]

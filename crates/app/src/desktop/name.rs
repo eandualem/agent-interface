@@ -30,6 +30,8 @@ pub(super) struct Text {
     pub(super) feedback: bool,
     /// A chat message: Enter sends and Shift+Enter starts a new line.
     chat: bool,
+    /// The most characters a one-line field takes, when not the usual 80.
+    limit: Option<usize>,
 }
 
 /// What Enter does in a field.
@@ -126,7 +128,7 @@ impl Text {
             .take(if self.feedback {
                 usize::MAX
             } else {
-                80usize.saturating_sub(remaining)
+                self.limit.unwrap_or(80).saturating_sub(remaining)
             })
             .collect();
         let end = range.start + inserted.len();
@@ -264,6 +266,12 @@ impl NameField {
         field.bare = true;
         field.set_value(value, cx);
         field
+    }
+
+    /// The same field taking up to `limit` characters instead of 80.
+    pub fn with_limit(mut self, limit: usize) -> Self {
+        self.text.limit = Some(limit);
+        self
     }
 
     /// A filter drawn without a frame, for a caller's own search frame.
@@ -963,6 +971,16 @@ mod tests {
         assert_eq!(text.value, "prefix日");
         assert_eq!(text.cursor, text.value.len());
         assert!(text.marked.is_none());
+    }
+
+    #[test]
+    fn a_field_with_its_own_limit_takes_that_many_characters() {
+        let mut text = Text {
+            limit: Some(256),
+            ..Text::default()
+        };
+        text.replace(None, &"a".repeat(300), false);
+        assert_eq!(text.value.len(), 256);
     }
 
     #[test]
