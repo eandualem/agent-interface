@@ -2130,11 +2130,21 @@ confirmation names the number's exchange, so one shown before the service
 restarted can't confirm a newer exchange; a refused confirmation
 (`not_awaiting_confirmation`) asks setup again for the number it has now.
 
-While a join waits for a person, the page follows `join.progress` and asks setup
-again when the join's step changes; if the stream can't be followed it asks
-again every five seconds. Leaving the page cancels a join that hasn't ended. The
-join keeps no record of its own across restarts: one left behind lapses at its
-deadline. Joining by a code the owner issued is not offered yet.
+While a join waits for a person, the page follows `join.progress` on a thread
+of its own and asks setup again when the join's step or exchange changes. A
+change that arrives while a request runs is kept and asked about once it ends.
+A broken stream asks once and is followed again after a growing wait, up to 30
+seconds; with no service folder to follow, the page asks every five seconds.
+Every update a worker sends carries the search or join it belongs to, so a
+result of one the page has left changes nothing.
+
+Cancel, and Back while a join is in progress, record that the person gave the
+join up: every later ask is `cancel_join_profile` until it is answered, and
+Back leaves once it is, unless the join completed first, which the page then
+shows. A page closed another way, by another Settings tab or the window, sends
+the cancellation from a thread of its own a few times. The join keeps no record
+across restarts: one left behind lapses at its deadline. Joining by a code the
+owner issued is not offered yet.
 
 ### Verified profile selection
 

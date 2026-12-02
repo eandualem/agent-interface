@@ -26,12 +26,12 @@ fn stub(answer: &str, exit: i32) -> (tempfile::TempDir, Client) {
     (dir, client)
 }
 
-fn result(action: &str, status: &str, code: &str, data: serde_json::Value) -> String {
+fn result(action: &str, status: &str, code: &str, retry: &str, data: serde_json::Value) -> String {
     json!({
         "schema_version": 3, "request_id": JOIN, "seq": 3, "type": "result",
         "action": action, "status": status, "code": code, "message": "",
         "data": data, "completed_steps": ["preflight", "service"],
-        "retry": "same_request",
+        "retry": retry,
     })
     .to_string()
 }
@@ -55,6 +55,7 @@ fn a_join_waits_for_its_number_with_exit_three() {
         "join_profile",
         "action_required",
         "confirmation_required",
+        "same_request",
         pending,
     );
     let (dir, client) = stub(&line, 3);
@@ -75,7 +76,8 @@ fn an_exit_that_contradicts_the_result_is_not_trusted() {
         "join_profile",
         "completed",
         "joined",
-        json!({"profile": null}),
+        "none",
+        json!({"backbone_dir": "/b", "profile": null, "service_state": "running", "health": "ok"}),
     );
     let (_dir, client) = stub(&line, 1);
     assert!(matches!(
@@ -87,7 +89,13 @@ fn an_exit_that_contradicts_the_result_is_not_trusted() {
 #[test]
 fn the_cancellation_sends_the_same_request_id() {
     let data = json!({"cancelled_request_id": JOIN, "can_start_new_request": true});
-    let line = result("cancel_join_profile", "completed", "join_cancelled", data);
+    let line = result(
+        "cancel_join_profile",
+        "completed",
+        "join_cancelled",
+        "new_request",
+        data,
+    );
     let (dir, client) = stub(&line, 0);
     let event = join(&client)
         .run(Action::Cancel, &|| true, &mut |_| {})

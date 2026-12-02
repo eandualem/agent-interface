@@ -32,11 +32,15 @@ fn ended(stage: Result<Stage, SharedString>) -> (String, bool) {
 #[test]
 fn a_number_is_confirmed_first_then_waits_for_the_owner() {
     assert!(matches!(
-        after(event(Some(Outcome::ConfirmNumber(pending())), None), "Team"),
+        after(event(Some(Outcome::ConfirmNumber(pending())), None), "Team", false),
         Ok(Stage::Confirm(p)) if p.number == "042137"
     ));
     assert!(matches!(
-        after(event(Some(Outcome::AwaitApproval(pending())), None), "Team"),
+        after(
+            event(Some(Outcome::AwaitApproval(pending())), None),
+            "Team",
+            false
+        ),
         Ok(Stage::Waiting(_))
     ));
 }
@@ -59,7 +63,7 @@ fn every_ending_says_how_the_join_ended() {
     ];
     for (outcome, title, joined) in cases {
         assert_eq!(
-            ended(after(event(Some(outcome), None), "Team")),
+            ended(after(event(Some(outcome), None), "Team", false)),
             (title.into(), joined)
         );
     }
@@ -70,9 +74,33 @@ fn any_other_result_keeps_the_stage_and_says_what_setup_said() {
     assert_eq!(
         after(
             event(Some(Outcome::Other), Some("the service is starting")),
-            "Team"
+            "Team",
+            false
         )
         .err(),
         Some("the service is starting".into())
     );
+}
+
+#[test]
+fn a_result_that_rules_out_a_retry_ends_the_join_but_a_cancellation_keeps_asking() {
+    let mut final_result = event(Some(Outcome::Other), Some("only the operator can do this"));
+    final_result.retry = Some("none".into());
+    assert_eq!(
+        ended(after(final_result.clone(), "Team", false)),
+        ("Couldn't join".into(), false)
+    );
+    assert!(after(final_result, "Team", true).is_err());
+}
+
+#[test]
+fn joined_without_serving_here_does_not_promise_agents_here() {
+    let Ok(Stage::Ended { note, .. }) = after(
+        event(Some(Outcome::Joined { served: false }), None),
+        "Team",
+        false,
+    ) else {
+        panic!("not an ending");
+    };
+    assert!(!note.contains("agents"));
 }

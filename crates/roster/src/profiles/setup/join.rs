@@ -66,6 +66,8 @@ pub struct Announced {
 /// request ID, which is the join's ID.
 pub struct Request {
     request_id: String,
+    /// The profile a join by number names, which its number must be for.
+    profile_id: Option<String>,
     first: Vec<u8>,
     cancel: Option<Vec<u8>>,
     action: Action,
@@ -80,6 +82,7 @@ impl Request {
         let body = json!({"schema_version":SCHEMA_VERSION,"request_id":request_id,"action":"discover_profiles","service":"user"});
         Ok(Self {
             request_id: request_id.into(),
+            profile_id: None,
             first: serde_json::to_vec(&body).map_err(|_| Error::Invalid)?,
             cancel: None,
             action: Action::Discover,
@@ -110,6 +113,10 @@ impl Request {
         }
         Ok(Self {
             request_id: request_id.into(),
+            profile_id: match start {
+                Start::Number { profile_id, .. } => Some(profile_id.clone()),
+                Start::Code { .. } => None,
+            },
             first,
             cancel: Some(cancel),
             action: Action::Join,
@@ -134,6 +141,7 @@ impl Request {
     pub fn stream(&self, action: Action) -> Stream {
         Stream {
             request_id: self.request_id.clone(),
+            profile_id: self.profile_id.clone(),
             action,
             sequence: 0,
             total: 0,
@@ -213,6 +221,7 @@ pub struct Event {
 #[derive(Deserialize)]
 struct PendingData {
     join_id: String,
+    profile_id: String,
     profile_name: String,
     number: String,
     exchange: String,
@@ -224,15 +233,27 @@ struct DiscoveredData {
     profiles: Vec<Announced>,
 }
 
+/// The profile a denied or lapsed join was for.
+#[derive(Deserialize)]
+struct EndedData {
+    #[allow(dead_code)]
+    profile_id: String,
+    #[allow(dead_code)]
+    profile_name: String,
+}
+
 #[derive(Deserialize)]
 struct FailedData {
     reason: String,
 }
 
+/// What a join's success reports: the Backbone folder and the profile it
+/// serves here, which is null when this machine joined without serving it.
 #[derive(Deserialize)]
 struct JoinedData {
-    #[serde(default)]
-    profile: Option<Value>,
+    #[allow(dead_code)]
+    backbone_dir: String,
+    profile: Value,
 }
 
 #[derive(Deserialize)]
@@ -245,6 +266,7 @@ struct CancelledData {
 /// malformed, foreign or contradictory line poisons the run.
 pub struct Stream {
     request_id: String,
+    profile_id: Option<String>,
     action: Action,
     sequence: u64,
     total: usize,
@@ -331,7 +353,8 @@ impl Stream {
                 {
                     return Err(Error::Invalid);
                 }
-                event.outcome = Some(self.outcome(bytes, &result.status, &result.code)?);
+                event.outcome =
+                    Some(self.outcome(bytes, &result.status, &result.code, &result.retry)?);
                 event.status = result.status;
                 event.message = Some(one_line(&result.message)).filter(|line| !line.is_empty());
                 event.code = Some(result.code);
@@ -344,9 +367,36 @@ impl Stream {
         Ok(event)
     }
 
-    /// What a result with `status` and `code` says; its `data` is read as
-    /// that code defines it.
-    fn outcome(&self, bytes: &[u8], status: &str, code: &str) -> Result<Outcome, Error> {
+    /// What a result with `status`, `code` and `retry` says; its `data` is
+    /// read as that code defines it. A known code with a status or retry it
+    /// never has, or without its data, poisons the run.
+    fn outcome(
+        &self,
+        bytes: &[u8],
+        status: &str,
+        code: &str,
+        retry: &str,
+    ) -> Result<Outcome, Error> {
+        // The status and retry each known code comes with, by action.
+        let expected: Option<(&str, &str)> = match (self.action, code) {
+            (Action::Discover, "discovered") => Some(("completed", "same_request")),
+            (Action::Join, "confirmation_required" | "approval_required") => {
+                Some(("action_required", "same_request"))
+            }
+            (Action::Join | Action::Cancel, "joined") => Some(("completed", "none")),
+            (Action::Join | Action::Cancel, "join_denied" | "join_expired" | "join_failed") => {
+                Some(("failed", "new_request"))
+            }
+            (Action::Join, "join_cancelled") => Some(("failed", "new_request")),
+            (Action::Cancel, "join_cancelled") => Some(("completed", "new_request")),
+            (Action::Join, "pro_required") => Some(("failed", "none")),
+            _ => None,
+        };
+        match expected {
+            Some(pair) if pair != (status, retry) => return Err(Error::Invalid),
+            Some(_) => {}
+            None => return Ok(Outcome::Other),
+        }
         fn data<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, Error> {
             serde_json::from_slice::<DataWire<T>>(bytes)
                 .map(|wire| wire.data)
@@ -355,6 +405,10 @@ impl Stream {
         let pending = |bytes: &[u8]| -> Result<Pending, Error> {
             let data: PendingData = data(bytes)?;
             if data.join_id != self.request_id
+                || self
+                    .profile_id
+                    .as_ref()
+                    .is_some_and(|chosen| *chosen != data.profile_id)
                 || data.number.len() != 6
                 || !data.number.bytes().all(|byte| byte.is_ascii_digit())
                 || !hex(&data.exchange, 32)
@@ -370,8 +424,8 @@ impl Stream {
                 expires_at: data.expires_at,
             })
         };
-        Ok(match (self.action, status, code) {
-            (Action::Discover, "completed", "discovered") => {
+        Ok(match code {
+            "discovered" => {
                 let found: DiscoveredData = data(bytes)?;
                 let mut profiles = Vec::new();
                 for profile in found.profiles {
@@ -385,21 +439,26 @@ impl Stream {
                 }
                 Outcome::Discovered(profiles)
             }
-            (Action::Join, "action_required", "confirmation_required") => {
-                Outcome::ConfirmNumber(pending(bytes)?)
-            }
-            (Action::Join, "action_required", "approval_required") => {
-                Outcome::AwaitApproval(pending(bytes)?)
-            }
-            (Action::Join | Action::Cancel, "completed", "joined") => {
+            "confirmation_required" => Outcome::ConfirmNumber(pending(bytes)?),
+            "approval_required" => Outcome::AwaitApproval(pending(bytes)?),
+            "joined" => {
                 let joined: JoinedData = data(bytes)?;
+                if !joined.profile.is_null() && !joined.profile.is_object() {
+                    return Err(Error::Invalid);
+                }
                 Outcome::Joined {
-                    served: joined.profile.is_some_and(|profile| !profile.is_null()),
+                    served: joined.profile.is_object(),
                 }
             }
-            (Action::Join | Action::Cancel, _, "join_denied") => Outcome::Denied,
-            (Action::Join | Action::Cancel, _, "join_expired") => Outcome::Expired,
-            (Action::Join | Action::Cancel, _, "join_failed") => {
+            "join_denied" => {
+                data::<EndedData>(bytes)?;
+                Outcome::Denied
+            }
+            "join_expired" => {
+                data::<EndedData>(bytes)?;
+                Outcome::Expired
+            }
+            "join_failed" => {
                 let failed: FailedData = data(bytes)?;
                 if !token(&failed.reason) {
                     return Err(Error::Invalid);
@@ -412,7 +471,7 @@ impl Stream {
                     }
                 }
             }
-            (Action::Join | Action::Cancel, _, "join_cancelled") => {
+            "join_cancelled" => {
                 let cancelled: CancelledData = data(bytes)?;
                 // Only an answer about this very join confirms it.
                 if cancelled.cancelled_request_id != self.request_id
@@ -422,7 +481,7 @@ impl Stream {
                 }
                 Outcome::Cancelled
             }
-            (Action::Join, _, "pro_required") => Outcome::ProRequired,
+            "pro_required" => Outcome::ProRequired,
             _ => Outcome::Other,
         })
     }

@@ -247,7 +247,7 @@ fn reads_each_answer_to_a_cancellation() {
             "completed",
             "joined",
             "none",
-            json!({"profile": null}),
+            json!({"backbone_dir": "/b", "profile": null, "service_state": "running", "health": "ok"}),
             Outcome::Joined { served: false },
         ),
         (
@@ -304,4 +304,57 @@ fn a_result_of_another_action_or_request_poisons_the_run() {
         "\"request_id\":\"019a8f3e7c2b7d4e9a1f2b3c4d5e6f00\"",
     );
     assert!(outcome(&request, Action::Join, other_request.as_bytes()).is_err());
+}
+
+#[test]
+fn a_known_code_with_the_wrong_status_retry_or_data_poisons_the_run() {
+    let request = by_number();
+    let profile = json!({"profile_id": "1a2b3c4d5e6f", "profile_name": "Team"});
+    for (status, code, retry, data) in [
+        ("completed", "join_denied", "new_request", profile.clone()),
+        ("failed", "join_denied", "same_request", profile),
+        ("failed", "join_denied", "new_request", json!({})),
+        ("completed", "joined", "none", json!({})),
+        (
+            "completed",
+            "joined",
+            "none",
+            json!({"backbone_dir": "/b", "profile": "x"}),
+        ),
+        (
+            "failed",
+            "joined",
+            "none",
+            json!({"backbone_dir": "/b", "profile": null}),
+        ),
+        (
+            "completed",
+            "pro_required",
+            "none",
+            json!({"feature": "machines"}),
+        ),
+    ] {
+        assert!(
+            outcome(
+                &request,
+                Action::Join,
+                &result("join_profile", status, code, retry, data)
+            )
+            .is_err(),
+            "{status} {code} {retry}"
+        );
+    }
+}
+
+#[test]
+fn a_number_for_another_profile_poisons_the_run() {
+    let request = Request::join(
+        JOIN,
+        &Start::Number {
+            profile_id: "0a0b0c0d0e0f".into(),
+            home: HOME.into(),
+        },
+    )
+    .unwrap();
+    assert!(outcome(&request, Action::Join, &line(CONFIRMATION)).is_err());
 }

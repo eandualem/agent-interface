@@ -23,16 +23,20 @@ use std::{
     time::Duration,
 };
 
-/// How often a join that waits for the owner is asked again when this
-/// machine's push stream can't be followed.
+/// How often a join is asked again when this machine's service can't be
+/// found to follow it.
 const ASK_AGAIN: Duration = Duration::from_secs(5);
+/// The longest wait before following the service's push stream again.
+const RECONNECT: Duration = Duration::from_secs(30);
+/// How many times a page that closed tries to give its join up.
+const ABANDON_TRIES: u32 = 6;
 
 enum Stage {
     /// Looking for profiles open for joining.
     Looking,
     Found(Vec<Announced>),
     LookFailed(SharedString),
-    /// A join request is running; `name` is the profile's.
+    /// The join has no number yet; `name` is the profile's.
     Joining {
         name: SharedString,
     },
@@ -63,29 +67,53 @@ pub(super) struct Pane {
     join: Option<Arc<Join>>,
     /// A note under the current stage, such as a refused confirmation.
     note: Option<SharedString>,
+    /// A request or confirmation is running.
     busy: bool,
+    /// Counts the searches and joins this page started; a worker's update
+    /// for an earlier one changes nothing.
+    generation: u64,
+    /// The join changed while a request ran: ask again once it ends.
+    changed: bool,
+    /// The person gave the join up: every ask is the cancellation until it
+    /// is answered.
+    cancelling: bool,
+    /// Leave once the cancellation is answered, as Back asked.
+    leaving: bool,
     /// False once the join being followed ends or is left.
     following: Arc<AtomicBool>,
     /// False once the page closes: workers stop.
     live: Arc<AtomicBool>,
-    sender: mpsc::UnboundedSender<Update>,
+    sender: mpsc::UnboundedSender<(u64, Update)>,
     pub focus: FocusHandle,
 }
 
 impl EventEmitter<Back> for Pane {}
 
 impl Drop for Pane {
+    /// A page closed with a join in progress, by another Settings tab or the
+    /// window closing, gives it up, so nothing joins unseen.
     fn drop(&mut self) {
+        self.following.store(false, Ordering::Release);
         self.live.store(false, Ordering::Release);
+        if self.join_live()
+            && let Some(join) = self.join.clone()
+        {
+            std::thread::spawn(move || abandon(&join));
+        }
     }
 }
 
 impl Pane {
     pub fn new(client: Client, cx: &mut Context<Self>) -> Self {
-        let (sender, mut receiver) = mpsc::unbounded();
+        let (sender, mut receiver) = mpsc::unbounded::<(u64, Update)>();
         cx.spawn(async move |this, cx| {
-            while let Some(update) = receiver.next().await {
-                if this.update(cx, |pane, cx| pane.apply(update, cx)).is_err() {
+            while let Some((generation, update)) = receiver.next().await {
+                let applied = this.update(cx, |pane, cx| {
+                    if generation == pane.generation {
+                        pane.apply(update, cx);
+                    }
+                });
+                if applied.is_err() {
                     break;
                 }
             }
@@ -97,6 +125,10 @@ impl Pane {
             join: None,
             note: None,
             busy: false,
+            generation: 0,
+            changed: false,
+            cancelling: false,
+            leaving: false,
             following: Arc::new(AtomicBool::new(false)),
             live: Arc::new(AtomicBool::new(true)),
             sender,
@@ -106,25 +138,40 @@ impl Pane {
         pane
     }
 
+    /// Whether a join was started and hasn't ended.
+    fn join_live(&self) -> bool {
+        self.join.is_some() && !matches!(self.stage, Stage::Ended { .. })
+    }
+
     fn look(&mut self, cx: &mut Context<Self>) {
+        if self.join_live() {
+            return;
+        }
+        self.generation += 1;
         self.following.store(false, Ordering::Release);
         self.stage = Stage::Looking;
         self.join = None;
         self.note = None;
+        (self.busy, self.changed, self.cancelling) = (false, false, false);
         let (client, live, sender) = (self.client.clone(), self.live.clone(), self.sender.clone());
+        let generation = self.generation;
         cx.background_executor()
             .spawn(async move {
                 let id = uuid::Uuid::now_v7().simple().to_string();
                 let found = client
                     .discover(&id, &|| live.load(Ordering::Acquire))
                     .map_err(|_| SharedString::from("Couldn't look for profiles on this network."));
-                let _ = sender.unbounded_send(Update::Looked(found));
+                let _ = sender.unbounded_send((generation, Update::Looked(found)));
             })
             .detach();
         cx.notify();
     }
 
     fn start(&mut self, profile: &Announced, cx: &mut Context<Self>) {
+        // Only from the list on show, once.
+        if !matches!(self.stage, Stage::Found(_)) || self.join.is_some() {
+            return;
+        }
         let id = uuid::Uuid::now_v7().simple().to_string();
         let start = Start::Number {
             profile_id: profile.profile_id.clone(),
@@ -135,37 +182,51 @@ impl Pane {
             cx.notify();
             return;
         };
+        self.generation += 1;
         self.join = Some(Arc::new(Join::new(&self.client, request)));
         self.stage = Stage::Joining {
             name: profile.profile_name.clone().into(),
         };
-        self.run(Action::Join, cx);
-        self.follow(cx);
+        self.note = None;
+        self.ask(cx);
+        self.follow();
     }
 
-    /// Send the join, or its cancellation, once.
-    fn run(&mut self, action: Action, cx: &mut Context<Self>) {
+    /// Send the join once, or its cancellation once the person gave it up;
+    /// while a request runs, ask again when it ends.
+    fn ask(&mut self, cx: &mut Context<Self>) {
         let Some(join) = self.join.clone() else {
             return;
         };
+        if self.busy {
+            self.changed = true;
+            return;
+        }
+        let action = if self.cancelling {
+            Action::Cancel
+        } else {
+            Action::Join
+        };
         self.busy = true;
-        self.note = None;
-        let (live, sender) = (self.live.clone(), self.sender.clone());
+        self.changed = false;
+        let (live, sender, generation) = (self.live.clone(), self.sender.clone(), self.generation);
         cx.background_executor()
             .spawn(async move {
                 let ran = join
                     .run(action, &|| live.load(Ordering::Acquire), &mut |_| {})
                     .map(Box::new)
                     .map_err(|_| SharedString::from("Couldn't reach Agent Backbone on this Mac."));
-                let _ = sender.unbounded_send(Update::Ran(ran));
+                let _ = sender.unbounded_send((generation, Update::Ran(ran)));
             })
             .detach();
         cx.notify();
     }
 
-    /// Follow the join on this machine's service, so a step the owner takes
-    /// shows at once; without the stream, ask again on a timer.
-    fn follow(&mut self, cx: &mut Context<Self>) {
+    /// Follow the join on this machine's service on a thread of its own, so a
+    /// step the owner takes shows at once. A broken stream is followed again
+    /// after a growing wait, and asks once meanwhile; with no service to
+    /// follow, the join is asked again on a timer.
+    fn follow(&mut self) {
         let Some(join) = self.join.clone() else {
             return;
         };
@@ -176,33 +237,37 @@ impl Pane {
             self.following.clone(),
             self.sender.clone(),
         );
-        let machine = join.machine();
-        cx.background_executor()
-            .spawn(async move {
-                let id = join.join_id().to_owned();
-                let following = || live.load(Ordering::Acquire) && mine.load(Ordering::Acquire);
-                let mut last: Option<Step> = None;
-                let followed = machine.as_ref().map(|machine: &Machine| {
-                    machine.watch(&following, &mut |progress| {
-                        if progress.join_id == id && last.as_ref() != Some(&progress.step) {
-                            last = Some(progress.step.clone());
-                            let _ = sender.unbounded_send(Update::Changed);
-                        }
-                    })
-                });
-                if !matches!(followed, Some(Ok(()))) {
-                    while following() {
-                        std::thread::sleep(ASK_AGAIN);
-                        if sender.unbounded_send(Update::Changed).is_err() {
-                            break;
-                        }
+        let generation = self.generation;
+        std::thread::spawn(move || {
+            let following = || live.load(Ordering::Acquire) && mine.load(Ordering::Acquire);
+            let changed = || sender.unbounded_send((generation, Update::Changed)).is_ok();
+            let id = join.join_id().to_owned();
+            let Some(machine) = join.machine() else {
+                while wait(ASK_AGAIN, &following) && changed() {}
+                return;
+            };
+            let mut last: Option<(Step, Option<String>)> = None;
+            let mut backoff = Duration::from_secs(1);
+            while following() {
+                let _ = machine.watch(&following, &mut |progress| {
+                    let seen = Some((progress.step.clone(), progress.exchange.clone()));
+                    if progress.join_id == id && last != seen {
+                        last = seen;
+                        changed();
                     }
+                });
+                if !following() || !changed() || !wait(backoff, &following) {
+                    break;
                 }
-            })
-            .detach();
+                backoff = (backoff * 2).min(RECONNECT);
+            }
+        });
     }
 
     fn confirm(&mut self, pending: &Pending, cx: &mut Context<Self>) {
+        if self.busy || self.cancelling {
+            return;
+        }
         let Some(machine) = self.join.as_ref().and_then(|join| join.machine()) else {
             self.note = Some("Couldn't find Agent Backbone on this Mac.".into());
             cx.notify();
@@ -210,16 +275,41 @@ impl Pane {
         };
         self.busy = true;
         self.note = None;
-        let (join_id, exchange) = (pending.join_id.clone(), pending.exchange.clone());
-        let sender = self.sender.clone();
+        let shown = pending.clone();
+        let (sender, generation) = (self.sender.clone(), self.generation);
         cx.background_executor()
             .spawn(async move {
-                let id = uuid::Uuid::now_v7().simple().to_string();
-                let confirmed = machine.confirm(&join_id, &exchange, &id).map(|_| ());
-                let _ = sender.unbounded_send(Update::Confirmed(confirmed));
+                let _ = sender
+                    .unbounded_send((generation, Update::Confirmed(confirm(&machine, &shown))));
             })
             .detach();
         cx.notify();
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        if !self.join_live() {
+            return;
+        }
+        self.cancelling = true;
+        self.note = Some("Cancelling…".into());
+        self.ask(cx);
+    }
+
+    fn back(&mut self, cx: &mut Context<Self>) {
+        // A join in progress is given up first; the page leaves once
+        // Agent Backbone answers.
+        if self.join_live() {
+            self.leaving = true;
+            self.cancel(cx);
+        } else {
+            self.leave(cx);
+        }
+    }
+
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        self.following.store(false, Ordering::Release);
+        self.live.store(false, Ordering::Release);
+        cx.emit(Back);
     }
 
     fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
@@ -238,15 +328,26 @@ impl Pane {
                     Ok(event) => self.settle(*event),
                     Err(message) => self.note = Some(message),
                 }
+                if !self.join_live() {
+                    self.following.store(false, Ordering::Release);
+                    self.changed = false;
+                    // Back leaves once the join is given up, but stays to
+                    // show a join that completed first.
+                    if self.leaving && !matches!(self.stage, Stage::Ended { joined: true, .. }) {
+                        self.leave(cx);
+                        return;
+                    }
+                    self.leaving = false;
+                } else if self.changed {
+                    self.ask(cx);
+                }
             }
             Update::Confirmed(confirmed) => {
                 self.busy = false;
                 match confirmed {
                     // Ask the join where it stands now: waiting for the owner,
                     // or a new number when this one was replaced.
-                    Ok(()) | Err(joining::Error::NotAwaitingConfirmation) => {
-                        self.run(Action::Join, cx)
-                    }
+                    Ok(()) | Err(joining::Error::NotAwaitingConfirmation) => self.ask(cx),
                     Err(joining::Error::Forbidden) => {
                         self.note = Some(
                             "Agent Backbone takes this only from Agent Interface opened as usual, not from an agent's terminal."
@@ -255,10 +356,15 @@ impl Pane {
                     }
                     Err(_) => self.note = Some("Couldn't confirm. Try again.".into()),
                 }
+                if self.busy {
+                    // `ask` is running.
+                } else if self.changed {
+                    self.ask(cx);
+                }
             }
             Update::Changed => {
-                if !self.busy && matches!(self.stage, Stage::Confirm(_) | Stage::Waiting(_)) {
-                    self.run(Action::Join, cx);
+                if self.join_live() {
+                    self.ask(cx);
                 }
             }
         }
@@ -267,15 +373,16 @@ impl Pane {
 
     /// Move to what a result says.
     fn settle(&mut self, event: Event) {
-        self.settle_stage(event);
-        if matches!(self.stage, Stage::Ended { .. }) {
-            self.following.store(false, Ordering::Release);
-        }
-    }
-
-    fn settle_stage(&mut self, event: Event) {
-        match after(event, &self.profile_name()) {
-            Ok(stage) => self.stage = stage,
+        match after(event, &self.profile_name(), self.cancelling) {
+            Ok(stage) => {
+                if !matches!(stage, Stage::Ended { .. }) && self.cancelling {
+                    // Still in progress: the cancellation is asked again.
+                    self.changed = true;
+                } else {
+                    self.note = None;
+                }
+                self.stage = stage;
+            }
             Err(note) => self.note = Some(note),
         }
     }
@@ -287,26 +394,49 @@ impl Pane {
             _ => "the profile".into(),
         }
     }
+}
 
-    fn back(&mut self, cx: &mut Context<Self>) {
-        // Leaving gives a join in progress up, so nothing lingers unseen. The
-        // cancellation outlives the page; setup bounds how long it runs.
-        if let Some(join) = self.join.clone()
-            && matches!(
-                self.stage,
-                Stage::Joining { .. } | Stage::Confirm(_) | Stage::Waiting(_)
-            )
-        {
-            cx.background_executor()
-                .spawn(async move {
-                    let _ = join.run(Action::Cancel, &|| true, &mut |_| {});
-                })
-                .detach();
-        }
-        self.following.store(false, Ordering::Release);
-        self.live.store(false, Ordering::Release);
-        cx.emit(Back);
+/// Confirm `shown` only while this machine's service still waits for that
+/// very number of that exchange; otherwise ask the join again.
+fn confirm(machine: &Machine, shown: &Pending) -> Result<(), joining::Error> {
+    let progress = machine.progress(&shown.join_id)?;
+    if progress.step != Step::AwaitingConfirmation
+        || progress.number.as_deref() != Some(&shown.number)
+        || progress.exchange.as_deref() != Some(&shown.exchange)
+    {
+        return Err(joining::Error::NotAwaitingConfirmation);
     }
+    let id = uuid::Uuid::now_v7().simple().to_string();
+    machine
+        .confirm(&shown.join_id, &shown.exchange, &id)
+        .map(|_| ())
+}
+
+/// Give `join` up for a page that closed: send the cancellation until it is
+/// answered, a few times at most.
+fn abandon(join: &Join) {
+    for _ in 0..ABANDON_TRIES {
+        if let Ok(event) = join.run(Action::Cancel, &|| true, &mut |_| {})
+            && !matches!(event.outcome, Some(Outcome::Other) | None)
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// Wait `period` while `going`; false when it stopped.
+fn wait(period: Duration, going: &dyn Fn() -> bool) -> bool {
+    let step = Duration::from_millis(250);
+    let mut waited = Duration::ZERO;
+    while waited < period {
+        if !going() {
+            return false;
+        }
+        std::thread::sleep(step);
+        waited += step;
+    }
+    going()
 }
 
 impl Render for Pane {
@@ -375,12 +505,27 @@ impl Render for Pane {
                 );
             }
             Stage::Joining { name } => {
-                page = page
-                    .child(ui::group_title(
-                        format!("Joining {name}"),
-                        "Asking its home for a number.",
-                    ))
-                    .child(ui::group_note("Working…"))
+                page = page.child(ui::group_title(
+                    format!("Joining {name}"),
+                    "Asking its home for a number.",
+                ));
+                page = if self.busy {
+                    page.child(ui::group_note("Working…"))
+                } else {
+                    page.child(
+                        div()
+                            .flex()
+                            .gap(px(t.space.s8))
+                            .child(
+                                ui::button("join-retry", "Try again", ui::Button::Secondary)
+                                    .on_click(cx.listener(|pane, _, _, cx| pane.ask(cx))),
+                            )
+                            .child(
+                                ui::button("join-cancel", "Cancel", ui::Button::Secondary)
+                                    .on_click(cx.listener(|pane, _, _, cx| pane.cancel(cx))),
+                            ),
+                    )
+                };
             }
             Stage::Confirm(pending) => {
                 let confirm = pending.clone();
@@ -409,7 +554,7 @@ impl Render for Pane {
                                 ui::button("join-cancel", "Cancel", ui::Button::Secondary)
                                     .on_click(cx.listener(|pane, _, _, cx| {
                                         if !pane.busy {
-                                            pane.run(Action::Cancel, cx)
+                                            pane.cancel(cx)
                                         }
                                     })),
                             ),
@@ -430,7 +575,7 @@ impl Render for Pane {
                             ui::button("join-cancel", "Cancel", ui::Button::Secondary).on_click(
                                 cx.listener(|pane, _, _, cx| {
                                     if !pane.busy {
-                                        pane.run(Action::Cancel, cx)
+                                        pane.cancel(cx)
                                     }
                                 }),
                             ),
@@ -461,9 +606,10 @@ impl Render for Pane {
 }
 
 /// The stage a result leads to, or, for a result that ends nothing, the
-/// note to show while the stage stays: the same request can then be sent
-/// again when its retry allows.
-fn after(event: Event, name: &str) -> Result<Stage, SharedString> {
+/// note to show while the stage stays: the same request is then sent again.
+/// A result that can't be retried ends the join, unless it answers a
+/// cancellation, which is asked again.
+fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedString> {
     let ended = |title: &str, note: String, joined: bool| {
         Ok(Stage::Ended {
             title: SharedString::from(title.to_owned()),
@@ -474,9 +620,14 @@ fn after(event: Event, name: &str) -> Result<Stage, SharedString> {
     match event.outcome {
         Some(Outcome::ConfirmNumber(pending)) => Ok(Stage::Confirm(pending)),
         Some(Outcome::AwaitApproval(pending)) => Ok(Stage::Waiting(pending)),
-        Some(Outcome::Joined { .. }) => ended(
+        Some(Outcome::Joined { served: true }) => ended(
             "Joined",
             format!("This Mac is now a machine of {name}. Its agents can work here."),
+            true,
+        ),
+        Some(Outcome::Joined { served: false }) => ended(
+            "Joined",
+            format!("This Mac is now a machine of {name}."),
             true,
         ),
         Some(Outcome::Denied) => ended(
@@ -508,10 +659,18 @@ fn after(event: Event, name: &str) -> Result<Stage, SharedString> {
             },
             false,
         ),
-        _ => Err(event
-            .message
-            .unwrap_or_else(|| "Agent Backbone couldn't go on.".into())
-            .into()),
+        _ => {
+            let message = event
+                .message
+                .unwrap_or_else(|| "Agent Backbone couldn't go on.".into());
+            if cancelling {
+                Err(format!("Not cancelled yet: {message}").into())
+            } else if event.retry.as_deref() == Some("same_request") {
+                Err(message.into())
+            } else {
+                ended("Couldn't join", message, false)
+            }
+        }
     }
 }
 
