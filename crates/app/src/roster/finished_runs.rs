@@ -95,14 +95,18 @@ fn save_to(directory: &Path, profile_id: &str, ids: &[String], known: &[String])
         .recursive(true)
         .mode(0o700)
         .create(directory)?;
-    // One save for the profile at a time, so none loses another's.
+    // One save for the profile at a time, so none loses another's; while
+    // another holds it, this save waits for the next roster read.
     let lock = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(directory.join(format!(".{profile_id}.lock")))?;
-    lock.lock()?;
+    lock.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::Error(error) => error,
+        std::fs::TryLockError::WouldBlock => io::Error::from(io::ErrorKind::WouldBlock),
+    })?;
     let mut kept = ids.to_vec();
     for id in load_from(directory, profile_id) {
         if !known.contains(&id) && !kept.contains(&id) {
@@ -139,6 +143,20 @@ fn save_to(directory: &Path, profile_id: &str, ids: &[String], known: &[String])
 mod tests {
     use super::*;
 
+    /// `save_to`, tried again while the lock is busy: a process another
+    /// test starts can hold it for a moment.
+    fn save(state: &Path, ids: &[String], known: &[String]) {
+        for _ in 0..200 {
+            match save_to(state, "0a1b2c3d4e5f", ids, known) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                saved => return saved.unwrap(),
+            }
+        }
+        panic!("the lock stayed busy");
+    }
+
     #[test]
     fn kept_ids_come_back_for_their_profile_only() {
         let directory = tempfile::tempdir().unwrap();
@@ -148,11 +166,11 @@ mod tests {
             "0193a1b2c3d47e5f8a9b0c1d2e3f4a61".to_owned(),
         ];
         assert!(load_from(&state, "0a1b2c3d4e5f").is_empty());
-        save_to(&state, "0a1b2c3d4e5f", &ids, &ids).unwrap();
+        save(&state, &ids, &ids);
         assert_eq!(load_from(&state, "0a1b2c3d4e5f"), ids);
         assert!(load_from(&state, "0a1b2c3d4e60").is_empty());
         // A later save replaces what was kept.
-        save_to(&state, "0a1b2c3d4e5f", &ids[1..], &ids).unwrap();
+        save(&state, &ids[1..], &ids);
         assert_eq!(load_from(&state, "0a1b2c3d4e5f"), ids[1..]);
         // Only a plain file name is used.
         assert!(save_to(&state, "../elsewhere", &ids, &[]).is_err());
@@ -190,20 +208,20 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let state = directory.path().join("finished-runs");
         let id = |n: u8| format!("0193a1b2c3d47e5f8a9b0c1d2e3f4a{n:02}");
-        save_to(&state, "0a1b2c3d4e5f", &[id(1)], &[]).unwrap();
+        save(&state, &[id(1)], &[]);
         // Both windows loaded the one run; one keeps a new run, the other
         // drops the old one.
-        save_to(&state, "0a1b2c3d4e5f", &[id(2), id(1)], &[id(1), id(2)]).unwrap();
-        save_to(&state, "0a1b2c3d4e5f", &[id(3)], &[id(1), id(3)]).unwrap();
+        save(&state, &[id(2), id(1)], &[id(1), id(2)]);
+        save(&state, &[id(3)], &[id(1), id(3)]);
         assert_eq!(load_from(&state, "0a1b2c3d4e5f"), [id(3), id(2)]);
         // The other window's run stays through this one's later saves too.
-        save_to(
-            &state,
-            "0a1b2c3d4e5f",
-            &[id(4), id(3)],
-            &[id(1), id(3), id(4)],
-        )
-        .unwrap();
+        save(&state, &[id(4), id(3)], &[id(1), id(3), id(4)]);
+        assert_eq!(load_from(&state, "0a1b2c3d4e5f"), [id(4), id(3), id(2)]);
+        // While another save holds the lock, this one waits for a later read.
+        let held = std::fs::File::open(state.join(".0a1b2c3d4e5f.lock")).unwrap();
+        held.lock().unwrap();
+        assert!(save_to(&state, "0a1b2c3d4e5f", &[id(5)], &[id(5)]).is_err());
+        drop(held);
         assert_eq!(load_from(&state, "0a1b2c3d4e5f"), [id(4), id(3), id(2)]);
     }
 }

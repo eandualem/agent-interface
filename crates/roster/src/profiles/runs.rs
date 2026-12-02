@@ -373,7 +373,7 @@ impl Book {
         } else {
             self.recall(connection, deadline, LOOKUPS.saturating_sub(asked), live)
         };
-        // Views wait for a round with no runs read back.
+        // Views wait for a round in which no run was read back.
         if recalled == 0 {
             self.review_views(connection, Instant::now(), live);
         }
@@ -383,7 +383,7 @@ impl Book {
     /// earlier start kept. One the service no longer knows, that doesn't
     /// decode or that is active is dropped; one that can't be read now goes
     /// to the back, to be tried again after the next roster read, unless the
-    /// service has no runs. Returns how many it asked for.
+    /// service has no runs. Returns how many it read back.
     fn recall(
         &mut self,
         connection: &Connection,
@@ -396,16 +396,16 @@ impl Book {
         }
         let mut ended = Vec::new();
         let mut retry = Vec::new();
-        let mut asked = 0;
+        let mut read = 0;
         for _ in 0..lookups {
             let left = deadline.saturating_duration_since(Instant::now());
             if self.recalled.is_empty() || left.is_zero() || !live() {
                 break;
             }
             let id = self.recalled.remove(0);
-            asked += 1;
             match connection.run_within(&id, left.min(WAIT)) {
                 Ok(run) => {
+                    read += 1;
                     if !matches!(run.state.as_str(), "queued" | "running") {
                         ended.push(run);
                     }
@@ -423,7 +423,7 @@ impl Book {
         if !ended.is_empty() {
             self.keep_ended(ended);
         }
-        asked
+        read
     }
 
     /// Returns how many runs it asked for.
