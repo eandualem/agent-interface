@@ -1274,6 +1274,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    #[ignore = "manual parity check against live macOS defaults database"]
     fn macos_reduce_motion_native_query_matches_defaults() {
         let native = query_system_reduce_motion();
         let defaults = std::process::Command::new("/usr/bin/defaults")

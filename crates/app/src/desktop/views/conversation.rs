@@ -475,6 +475,17 @@ fn poll_interval(shown: bool, open: bool, supported: Option<bool>) -> Option<Dur
     Some(if open { OPEN_POLL } else { CLOSED_POLL })
 }
 
+/// Time until the next poll tick given the cadence and how long ago the last
+/// read started. If an off-cycle read landed less than `due` ago, sleep only
+/// the remaining time rather than a full second interval; if a read is already
+/// due (or none has run yet), sleep `due` after requesting it.
+fn next_poll_wait(due: Duration, elapsed: Option<Duration>) -> Duration {
+    match elapsed {
+        Some(elapsed) if elapsed < due => due.saturating_sub(elapsed),
+        _ => due,
+    }
+}
+
 /// A recorded artifact link, already bound to the provider which supplied it.
 pub(super) struct ReferenceTarget {
     pub connection: Connection,
@@ -999,14 +1010,15 @@ impl Conversation {
     /// or revealing restarts the timer immediately.
     fn poll(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
         let due = self.poll_interval()?;
-        let stored = self.stored.as_ref()?;
-        if stored.read_at.is_none_or(|at| at.elapsed() >= due) {
+        let elapsed = self.stored.as_ref()?.read_at.map(|at| at.elapsed());
+        let sleep = next_poll_wait(due, elapsed);
+        if elapsed.is_none_or(|elapsed| elapsed >= due) {
             self.refresh(cx);
         }
         if let Some(painted) = self.painted {
             self.mark_read(painted, cx);
         }
-        Some(due)
+        Some(sleep)
     }
 
     /// The person can see this conversation's pill or panel.
@@ -1157,10 +1169,10 @@ impl Conversation {
         cx.spawn(async move |this, cx| {
             let result = worker.await;
             let _ = this.update(cx, |conversation, cx| {
+                let shown = conversation.shown();
                 let Some(stored) = conversation.stored.as_mut() else {
                     return;
                 };
-                stored.reading = false;
                 if let Err(error @ stored::Error::Connection(_)) = &result {
                     conversation.read_error = Some(*error);
                 }
@@ -1173,8 +1185,12 @@ impl Conversation {
                     stored.earlier = entries;
                     stored.earlier_cursor = page.older;
                 }
-                if conversation.shown() {
+                let follow_up = stored.finish_refresh(shown);
+                if shown {
                     cx.notify();
+                }
+                if follow_up {
+                    conversation.refresh(cx);
                 }
             });
         })
@@ -3236,5 +3252,31 @@ mod tests {
         assert!(!stored.pending_refresh);
 
         server.join().unwrap();
+    }
+
+    #[test]
+    fn next_poll_wait_sleeps_only_remaining_time_after_off_cycle_read() {
+        // Closed conversation (25s cadence) with an off-cycle read 10s ago sleeps only
+        // the remaining 15s instead of another full 25s.
+        assert_eq!(
+            next_poll_wait(CLOSED_POLL, Some(Duration::from_secs(10))),
+            Duration::from_secs(15)
+        );
+        // Replay read 2s before the next tick sleeps only 2s until the 25s mark.
+        assert_eq!(
+            next_poll_wait(CLOSED_POLL, Some(Duration::from_secs(23))),
+            Duration::from_secs(2)
+        );
+        // Once due or overdue (or before any read), sleep a full cadence (never zero-spin).
+        assert_eq!(next_poll_wait(CLOSED_POLL, Some(CLOSED_POLL)), CLOSED_POLL);
+        assert_eq!(
+            next_poll_wait(CLOSED_POLL, Some(CLOSED_POLL + Duration::from_secs(5))),
+            CLOSED_POLL
+        );
+        assert_eq!(next_poll_wait(CLOSED_POLL, None), CLOSED_POLL);
+        assert_eq!(
+            next_poll_wait(OPEN_POLL, Some(Duration::from_secs(3))),
+            Duration::from_secs(2)
+        );
     }
 }

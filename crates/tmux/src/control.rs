@@ -67,7 +67,8 @@ pub enum Error {
 pub struct Decoder {
     /// The start of a line whose end has not arrived yet.
     partial: Vec<u8>,
-    /// The unescaped data of the current `%output` line.
+    /// Scratch buffer for unescaped bytes of escaped `%output` and
+    /// `%extended-output` lines (literal lines borrow the input slice directly).
     output: Vec<u8>,
     /// The reply being read: its command number and the rest of its
     /// `%begin` line, which the closing guard line repeats.

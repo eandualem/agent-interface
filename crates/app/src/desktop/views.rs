@@ -546,7 +546,6 @@ impl ViewPane {
                     && pane.shown == Shown::Records
                     && pane.reports.open.is_none()
                 {
-                    documents::check_pins(pane, cx);
                     cx.notify();
                 }
             }));

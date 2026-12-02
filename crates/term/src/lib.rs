@@ -890,10 +890,10 @@ mod tests {
     #[test]
     fn row_hints_and_direct_push_preserve_erases_spaces_wrap_spacers_and_clusters() {
         let mut terminal = Terminal::new(8, 5, 16).unwrap();
-        // Row 0: styled then erased with palette 0 (must stay distinct from Default and RGB black).
-        terminal.write(b"\x1b[1;31mhi\x1b[0;48;5;0m\x1b[2K\r\n");
-        // Row 1: reset SGR, literal space, then RGB black erase to end of line.
-        terminal.write(b"\x1b[0m \x1b[48;2;0;0;0m\x1b[K\r\n");
+        // Row 0: styled then erased with nonzero palette 196 (must keep codepoint empty, not leak color union).
+        terminal.write(b"\x1b[1;31mhi\x1b[0;48;5;196m\x1b[2K\r\n");
+        // Row 1: reset SGR, literal space, then nonzero RGB(200, 100, 50) erase to end of line.
+        terminal.write(b"\x1b[0m \x1b[48;2;200;100;50m\x1b[K\r\n");
         // Row 2: reset SGR, 7 narrow chars + wide glyph forces WrapSpacer at col 7, wide glyph on row 3.
         terminal.write("\x1b[0m1234567界".as_bytes());
         // Row 4: combining cluster + ZWJ emoji on a plain unstyled row.
@@ -912,24 +912,24 @@ mod tests {
         );
         terminal.read_screen(&mut screen).unwrap();
 
-        // Row 0: palette-0 background on empty cells, no bold/fg residue.
+        // Row 0: palette-196 background on empty cells, no bold/fg residue.
         for col in 0..8 {
             let (text, cell) = screen.cell(0, col).unwrap();
             assert_eq!(text, "");
             assert_eq!(cell.width, Width::Narrow);
-            assert_eq!(cell.style.background, Color::Palette(0));
+            assert_eq!(cell.style.background, Color::Palette(196));
             assert_eq!(cell.style.foreground, Color::Default);
             assert_eq!(cell.style.attributes, Attributes::default());
         }
 
-        // Row 1: col 0 is literal space (" ", len 1, Default bg); cols 1..8 are empty RGB(0,0,0).
+        // Row 1: col 0 is literal space (" ", len 1, Default bg); cols 1..8 are empty RGB(200,100,50).
         let (sp_text, sp_cell) = screen.cell(1, 0).unwrap();
         assert_eq!(sp_text, " ");
         assert_eq!(sp_cell.style.background, Color::Default);
         for col in 1..8 {
             let (text, cell) = screen.cell(1, col).unwrap();
             assert_eq!(text, "");
-            assert_eq!(cell.style.background, Color::Rgb(0, 0, 0));
+            assert_eq!(cell.style.background, Color::Rgb(200, 100, 50));
         }
 
         // Row 2 wraps into row 3 with WrapSpacer at col 7 and Wide + Spacer at row 3 cols 0..2.

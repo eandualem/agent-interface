@@ -4194,4 +4194,92 @@ mod tests {
         }
         assert!(panes.prunes() > prunes_before);
     }
+
+    #[test]
+    fn published_layout_uses_hashmap_path_above_128_terminals() {
+        let missing = PaneId(1050);
+        let mut panes_rects = Vec::new();
+        let mut terminals = Vec::new();
+        for i in 0u32..140 {
+            let id = PaneId(1000 + i);
+            let left = (i as u16 % 14) * 10;
+            let top = (i as u16 / 14) * 5;
+            panes_rects.push(layout::Pane {
+                id,
+                left,
+                top,
+                cols: 10,
+                rows: 5,
+            });
+            if id != missing {
+                terminals.push((
+                    id,
+                    LivePane {
+                        terminal: Terminal::new(10, 5, 0).unwrap(),
+                        size: (10, 5),
+                        offset: (left, top),
+                        captured: false,
+                        needs_capture: false,
+                        recovery_deadline: None,
+                        expects_character_start: false,
+                        held: None,
+                    },
+                ));
+            }
+        }
+        // Reverse terminals relative to layout order and add extra hidden terminals so
+        // terminals.len() > 128 exercises the HashMap lookup branch in published_layout.
+        terminals.reverse();
+        for hidden_id in [PaneId(9001), PaneId(9002)] {
+            terminals.push((
+                hidden_id,
+                LivePane {
+                    terminal: Terminal::new(10, 5, 0).unwrap(),
+                    size: (10, 5),
+                    offset: (0, 0),
+                    captured: false,
+                    needs_capture: true,
+                    recovery_deadline: None,
+                    expects_character_start: false,
+                    held: None,
+                },
+            ));
+        }
+        assert!(terminals.len() > 128);
+        let window = WindowState {
+            layout: layout::Change {
+                window: 0,
+                panes: panes_rects,
+            },
+            terminals,
+            generation: 0,
+            geometry_changed: false,
+            idle_resize: false,
+            hidden: false,
+            settle_at: None,
+            inputs: Vec::new(),
+            reads: Vec::new(),
+            reported: None,
+        };
+        let layout_out = published_layout(&window);
+        assert_eq!(layout_out.len(), 139);
+        assert!(
+            layout_out
+                .iter()
+                .all(|p| p.id != missing && p.id != PaneId(9001) && p.id != PaneId(9002))
+        );
+        // Verify exact layout order and geometry for every returned pane.
+        let expected_ids: Vec<PaneId> = (0u32..140)
+            .map(|i| PaneId(1000 + i))
+            .filter(|id| *id != missing)
+            .collect();
+        let actual_ids: Vec<PaneId> = layout_out.iter().map(|p| p.id).collect();
+        assert_eq!(actual_ids, expected_ids);
+        for pane in &layout_out {
+            let i = pane.id.0 - 1000;
+            assert_eq!(pane.left, (i as u16 % 14) * 10);
+            assert_eq!(pane.top, (i as u16 / 14) * 5);
+            assert_eq!((pane.cols, pane.rows), (10, 5));
+        }
+    }
 }
