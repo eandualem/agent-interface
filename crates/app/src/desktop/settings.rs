@@ -535,9 +535,21 @@ fn path_from(
 
 /// Read the saved settings, or the defaults.
 pub fn load() -> Settings {
-    path()
-        .and_then(|path| load_from(&path).ok())
-        .unwrap_or_default()
+    let Some(path) = path() else {
+        return Settings::default();
+    };
+    load_preferences(&path)
+}
+
+pub(super) fn load_preferences(path: &Path) -> Settings {
+    let mut settings = load_from(path).unwrap_or_default();
+    if !super::terms::accepted(&settings)
+        && let Some(receipt) = super::earlier_folders::acceptance(path)
+        && receipt.0 == super::terms::VERSION
+    {
+        settings.terms = Some(receipt);
+    }
+    settings
 }
 
 const MAX_SETTINGS_BYTES: usize = 64 * 1024;
