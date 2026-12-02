@@ -111,6 +111,14 @@ const GIT_WAIT: Duration = Duration::from_secs(8);
 /// How often an open Document checks for a newer revision while it can be seen.
 const NEWER_EVERY: Duration = Duration::from_secs(3);
 
+/// Fallback cadence for rechecking unlisted pinned documents when neither pins
+/// nor the Documents list changed.
+const PIN_REFRESH: Duration = Duration::from_secs(30);
+
+fn pins_due(dirty: bool, checked_at: Option<Instant>, now: Instant) -> bool {
+    dirty || checked_at.is_none_or(|at| now.saturating_duration_since(at) >= PIN_REFRESH)
+}
+
 /// The revision after the one read: its known correction, or else a newer
 /// revision the check found.
 fn next_revision(metadata: &DocumentMetadata, newest: Option<u64>) -> Option<u64> {
@@ -121,13 +129,18 @@ fn next_revision(metadata: &DocumentMetadata, newest: Option<u64>) -> Option<u64
 
 /// While `document_id` is open, check its metadata-only history for a newer
 /// revision every [`NEWER_EVERY`] the pane can be seen. Its HTML is read
-/// only when the person opens that revision.
-fn watch(pane: &mut ViewPane, document_id: &str, cx: &mut Context<ViewPane>) {
-    if pane
-        .documents
-        .watching
-        .as_ref()
-        .is_some_and(|(watched, _)| watched == document_id)
+/// only when the person opens that revision. Hidden panes pause their watch
+/// timer and resume via [`wake`].
+fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Context<ViewPane>) {
+    if !pane.visible.get() {
+        return;
+    }
+    if !immediate
+        && pane
+            .documents
+            .watching
+            .as_ref()
+            .is_some_and(|(watched, _)| watched == document_id)
     {
         return;
     }
@@ -136,13 +149,23 @@ fn watch(pane: &mut ViewPane, document_id: &str, cx: &mut Context<ViewPane>) {
     };
     let watched = document_id.to_owned();
     let task = cx.spawn(async move |pane, cx| {
+        let mut first = immediate;
         loop {
-            cx.background_executor().timer(NEWER_EVERY).await;
-            let Ok(visible) = pane.update(cx, |pane, _| pane.visible.get()) else {
+            if !first {
+                cx.background_executor().timer(NEWER_EVERY).await;
+            }
+            first = false;
+            let Ok(visible) = pane.update(cx, |pane, _| {
+                if !pane.visible.get() {
+                    pane.documents.watching = None;
+                    return false;
+                }
+                true
+            }) else {
                 return;
             };
             if !visible {
-                continue;
+                return;
             }
             let (c, id) = (connection.clone(), watched.clone());
             let read = cx
@@ -176,11 +199,31 @@ fn watch(pane: &mut ViewPane, document_id: &str, cx: &mut Context<ViewPane>) {
     pane.documents.watching = Some((document_id.to_owned(), task));
 }
 
+/// Resume document revision watching and refresh pinned documents immediately
+/// when a hidden pane becomes visible again.
+pub(super) fn wake(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    if !pane.visible.get() {
+        return;
+    }
+    pane.reports.pins_dirty = true;
+    if let Some(document_id) = pane
+        .documents
+        .loaded
+        .as_ref()
+        .map(|doc| doc.metadata.document_id.clone())
+    {
+        watch(pane, &document_id, true, cx);
+    }
+    if pane.shown == super::Shown::Records && pane.reports.open.is_none() {
+        check_pins(pane, cx);
+    }
+}
+
 /// Load `document` and, when it is a revision not yet served, make its page
 /// on a thread of its own once Git has been read for its pointers, or serve
 /// it as stored after [`GIT_WAIT`].
 pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut Context<ViewPane>) {
-    watch(pane, &document.metadata.document_id, cx);
+    watch(pane, &document.metadata.document_id, false, cx);
     if let Some(connection) = &pane.connection {
         super::pins::keep_document(connection.identity(), &document.metadata, true);
     }
@@ -259,6 +302,12 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     {
         return;
     }
+    let now = Instant::now();
+    if !pins_due(pane.reports.pins_dirty, pane.reports.pins_checked_at, now) {
+        return;
+    }
+    pane.reports.pins_dirty = false;
+    pane.reports.pins_checked_at = Some(now);
     let origin = connection.identity().clone();
     let mut listed = std::collections::HashSet::new();
     for item in &page.items {
@@ -660,5 +709,23 @@ mod tests {
         assert!(until.passed() && state.serving.is_none());
         assert!(!state.finish(revision(&one), "late".into()));
         assert_eq!(state.page(), None);
+    }
+
+    #[test]
+    fn pins_due_runs_on_initial_dirty_wake_or_fallback_interval() {
+        let now = Instant::now();
+        // Initial read (never checked) is always due.
+        assert!(pins_due(false, None, now));
+        // Clean check within fallback window is skipped.
+        assert!(!pins_due(false, Some(now), now + Duration::from_secs(5)));
+        assert!(!pins_due(
+            false,
+            Some(now),
+            now + PIN_REFRESH - Duration::from_millis(1)
+        ));
+        // Dirty flag (pin toggle, list change, or return to visibility wake) triggers immediately.
+        assert!(pins_due(true, Some(now), now));
+        // Fallback cadence triggers once PIN_REFRESH elapses.
+        assert!(pins_due(false, Some(now), now + PIN_REFRESH));
     }
 }

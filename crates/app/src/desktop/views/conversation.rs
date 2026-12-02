@@ -433,6 +433,13 @@ const OWN_LINE_CHARS: usize = 32;
 const OPEN_POLL: Duration = Duration::from_secs(5);
 const CLOSED_POLL: Duration = Duration::from_secs(25);
 
+fn poll_interval(shown: bool, open: bool, supported: Option<bool>) -> Option<Duration> {
+    if !shown || supported == Some(false) {
+        return None;
+    }
+    Some(if open { OPEN_POLL } else { CLOSED_POLL })
+}
+
 /// A recorded artifact link, already bound to the provider which supplied it.
 pub(super) struct ReferenceTarget {
     pub connection: Connection,
@@ -699,10 +706,19 @@ impl Conversation {
     }
 
     fn start_polling(&mut self, cx: &mut Context<Self>) {
+        if self.poll_interval().is_none() {
+            self._poll = None;
+            return;
+        }
         self._poll = Some(cx.spawn(async move |this, cx| {
             loop {
-                let Ok(Some(wait)) = this.update(cx, |conversation, cx| conversation.poll(cx))
-                else {
+                let Ok(Some(wait)) = this.update(cx, |conversation, cx| {
+                    let wait = conversation.poll(cx);
+                    if wait.is_none() {
+                        conversation._poll = None;
+                    }
+                    wait
+                }) else {
                     break;
                 };
                 cx.background_executor().timer(wait).await;
@@ -923,33 +939,35 @@ impl Conversation {
     }
 
     /// Read at once if the person can see this conversation, as its pane
-    /// asks when it shows again.
+    /// asks when it shows again, and restart its poll timer if it paused
+    /// while hidden.
     pub fn read_now(&mut self, cx: &mut Context<Self>) {
         if self.shown() {
             self.refresh(cx);
+            self.start_polling(cx);
         }
     }
 
+    fn poll_interval(&self) -> Option<Duration> {
+        let supported = self.stored.as_ref()?.supported;
+        poll_interval(self.shown(), self.open, supported)
+    }
+
     /// Read again if shown, and say when to look next; `None` stops polling
-    /// while the conversation is inactive, until it is activated again, and
-    /// once Backbone turns out to keep no conversations.
-    /// It wakes at the open rate, so opening the panel speeds it up at once.
+    /// while the conversation is inactive or hidden, until it is shown again,
+    /// and once Backbone turns out to keep no conversations.
+    /// Sleeps `OPEN_POLL` while open and `CLOSED_POLL` while closed; opening
+    /// or revealing restarts the timer immediately.
     fn poll(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
-        if !self.active {
-            return None;
-        }
+        let due = self.poll_interval()?;
         let stored = self.stored.as_ref()?;
-        if stored.supported == Some(false) {
-            return None;
-        }
-        let due = if self.open { OPEN_POLL } else { CLOSED_POLL };
-        if self.shown() && stored.read_at.is_none_or(|at| at.elapsed() >= due) {
+        if stored.read_at.is_none_or(|at| at.elapsed() >= due) {
             self.refresh(cx);
         }
         if let Some(painted) = self.painted {
             self.mark_read(painted, cx);
         }
-        Some(OPEN_POLL)
+        Some(due)
     }
 
     /// The person can see this conversation's pill or panel.
@@ -1331,6 +1349,7 @@ impl Conversation {
             }
             self.scroll = ScrollHandle::new();
             self.refresh(cx);
+            self.start_polling(cx);
             let focus = self.field.read(cx).focus.clone();
             window.focus(&focus, cx);
             self.remember_panel();
@@ -1363,6 +1382,12 @@ impl Conversation {
         }
         if open {
             self.scroll = ScrollHandle::new();
+            if self.shown() {
+                self.refresh(cx);
+            }
+        }
+        if self.shown() {
+            self.start_polling(cx);
         }
         cx.notify();
     }
@@ -3012,5 +3037,21 @@ mod tests {
             expired,
             now
         ));
+    }
+
+    #[test]
+    fn poll_interval_pauses_while_hidden_and_slows_when_closed() {
+        // Hidden or inactive conversations pause polling completely until woken.
+        assert_eq!(poll_interval(false, true, Some(true)), None);
+        assert_eq!(poll_interval(false, false, Some(true)), None);
+        assert_eq!(poll_interval(false, true, None), None);
+        // Unsupported conversations never poll even when shown.
+        assert_eq!(poll_interval(true, true, Some(false)), None);
+        assert_eq!(poll_interval(true, false, Some(false)), None);
+        // Shown + closed sleeps CLOSED_POLL (25s); shown + open sleeps OPEN_POLL (5s).
+        assert_eq!(poll_interval(true, false, Some(true)), Some(CLOSED_POLL));
+        assert_eq!(poll_interval(true, false, None), Some(CLOSED_POLL));
+        assert_eq!(poll_interval(true, true, Some(true)), Some(OPEN_POLL));
+        assert_eq!(poll_interval(true, true, None), Some(OPEN_POLL));
     }
 }

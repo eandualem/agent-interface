@@ -215,3 +215,19 @@ fn the_overview_read_carries_the_wait_counts_and_processes_from_the_services_fix
     assert_eq!(agent.processes[0].command, "cargo test --workspace");
     server.join().unwrap();
 }
+
+#[test]
+fn polling_pauses_when_hidden_or_covered_or_removed_and_resumes_on_visibility() {
+    assert!(should_poll(true, true, Removal::None));
+    assert!(should_poll(true, true, Removal::Confirming));
+    assert!(should_poll(true, true, Removal::Running));
+    // Hidden pane, covered by reader, or removed agent must pause polling.
+    assert!(!should_poll(false, true, Removal::None));
+    assert!(!should_poll(true, false, Removal::None));
+    assert!(!should_poll(true, true, Removal::Done));
+    // Section cadences stay intact after returning to visibility.
+    assert_eq!(poll_cadence(AgentSection::Overview), 3);
+    assert_eq!(poll_cadence(AgentSection::Usage), 15);
+    assert_eq!(poll_cadence(AgentSection::Skills), 30);
+    assert_eq!(poll_cadence(AgentSection::Policies), 30);
+}

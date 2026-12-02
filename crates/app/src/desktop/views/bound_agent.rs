@@ -162,7 +162,19 @@ pub(super) struct Card {
     waited: u64,
     /// Redraws the card when an age it shows changes.
     clock: super::Clock,
-    _poll: Task<()>,
+    _poll: Option<Task<()>>,
+}
+
+fn poll_cadence(section: AgentSection) -> u64 {
+    match section {
+        AgentSection::Skills | AgentSection::Policies => 30,
+        AgentSection::Usage => 15,
+        _ => 3,
+    }
+}
+
+fn should_poll(visible: bool, shown: bool, removal: Removal) -> bool {
+    visible && shown && removal != Removal::Done
 }
 
 impl Card {
@@ -178,27 +190,7 @@ impl Card {
             .registration_id
             .clone()
             .expect("validated registration");
-        let poll = cx.spawn(async move |this, cx| {
-            loop {
-                // An agent's libraries change rarely. Waking every three
-                // seconds lets a section change take its own pace at once.
-                let Ok(()) = this.update(cx, |card, cx| {
-                    let every = match card.section {
-                        AgentSection::Skills | AgentSection::Policies => 30,
-                        AgentSection::Usage => 15,
-                        _ => 3,
-                    };
-                    if card.waited >= every {
-                        card.refresh(cx);
-                    }
-                    card.waited = card.waited.saturating_add(3);
-                }) else {
-                    return;
-                };
-                cx.background_executor().timer(Duration::from_secs(3)).await;
-            }
-        });
-        Self {
+        let mut card = Self {
             connection: connection.clone(),
             agents,
             registration: registration.clone(),
@@ -220,8 +212,42 @@ impl Card {
             visible,
             waited: u64::MAX,
             clock: super::Clock::default(),
-            _poll: poll,
+            _poll: None,
+        };
+        card.refresh(cx);
+        card
+    }
+
+    fn can_poll(&self) -> bool {
+        should_poll(self.visible.get(), self.shown, self.removal)
+    }
+
+    fn ensure_polling(&mut self, cx: &mut Context<Self>) {
+        if !self.can_poll() || self._poll.is_some() {
+            return;
         }
+        // Sleep-first: the caller already triggered an immediate read when
+        // waking or switching sections, and hidden cards exit cleanly without
+        // burning a background timer.
+        self._poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let keep = this.update(cx, |card, cx| {
+                    if !card.can_poll() {
+                        card._poll = None;
+                        return false;
+                    }
+                    card.waited = card.waited.saturating_add(3);
+                    if card.waited >= poll_cadence(card.section) {
+                        card.refresh(cx);
+                    }
+                    true
+                });
+                if !matches!(keep, Ok(true)) {
+                    return;
+                }
+            }
+        }));
     }
 
     fn open_row(&mut self, target: Row, cx: &mut Context<Self>) {
@@ -258,6 +284,7 @@ impl Card {
                 match result {
                     Ok(()) => {
                         card.removal = Removal::Done;
+                        card._poll = None;
                         card.snapshot = None;
                         card.error = None;
                     }
@@ -335,15 +362,20 @@ impl Card {
                 self.refresh(cx);
             } else {
                 // Shown again, it is drawn afresh and asks again.
+                self._poll = None;
                 self.clock = super::Clock::default();
             }
         }
     }
 
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
-        if !self.visible.get() || !self.shown || self.removal == Removal::Done {
+        if !self.can_poll() {
+            self._poll = None;
             return;
         }
+        // Restart the poll timer before checking whether a read is already in
+        // flight, so waking during an in-flight read still resumes polling.
+        self.ensure_polling(cx);
         let Some(mut reader) = self.reader.take() else {
             return;
         };

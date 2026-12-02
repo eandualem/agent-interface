@@ -359,6 +359,10 @@ impl ViewPane {
                 }
             });
         }
+        if let Some(access) = &self.access {
+            access.update(cx, |access, cx| access.wake(cx));
+        }
+        documents::wake(self, cx);
     }
 
     pub fn occlude_web(&self, occluded: bool, cx: &gpui::App) {
@@ -537,11 +541,13 @@ impl ViewPane {
         // A pin added or removed in any pane reorders the lists showing it.
         pane._search
             .push(cx.observe_global::<pins::Pinned>(|pane: &mut Self, cx| {
+                pane.reports.pins_dirty = true;
                 if pane.visible.get()
                     && pane.view.kind == ViewKind::Reports
                     && pane.shown == Shown::Records
                     && pane.reports.open.is_none()
                 {
+                    documents::check_pins(pane, cx);
                     cx.notify();
                 }
             }));
@@ -678,6 +684,9 @@ impl ViewPane {
                         if (served || changed) && drawn && pane.visible.get() {
                             cx.notify();
                         }
+                        if changed {
+                            pane.reports.pins_dirty = true;
+                        }
                         if pane.shown == Shown::Records && pane.reports.open.is_none() {
                             documents::check_pins(pane, cx);
                         }
@@ -733,6 +742,7 @@ impl ViewPane {
 
     /// Show a record feed from its first page.
     fn show_records(&mut self, query: views::ReportQuery, cx: &mut Context<Self>) {
+        self.reports.pins_dirty = true;
         self.select_records(query, cx);
         // Asked for while paused, the feed is read once, now.
         self.pace();
@@ -962,6 +972,7 @@ impl ViewPane {
     fn refetch(&mut self, clear: bool, cx: &mut Context<Self>) {
         // A pinned-Document check made before is not for what is read next.
         self.reports.pin_check = None;
+        self.reports.pins_dirty = true;
         if clear {
             self.data = None;
             // Without a worker nothing will arrive, so keep saying why.
