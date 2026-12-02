@@ -3350,11 +3350,13 @@ pub fn composer(
 ) -> Div {
     let (t, c) = (tokens(), colors());
     div()
+        .w_full()
         .flex_shrink_0()
         .px(px(t.space.s12))
         .pb(px(t.space.s12))
         .child(
             div()
+                .w_full()
                 .flex()
                 .flex_col()
                 .gap(px(t.space.s6))
@@ -3416,9 +3418,10 @@ pub fn send_button(id: impl Into<SharedString>, enabled: bool) -> Stateful<Div> 
         ))
 }
 
-/// A small spinner beside a message that is still sending.
-pub fn sending_spinner() -> impl IntoElement {
-    spinner("sending-arc", colors().accent)
+/// A small spinner beside a message or action still under way, keyed by a
+/// role and stable record ID so co-rendered spinners do not share animation state.
+pub fn sending_spinner(id: impl Into<gpui::ElementId>) -> impl IntoElement {
+    spinner(id, colors().accent)
 }
 
 /// Where a first-run screen's column starts in a window `height` tall: centred
@@ -3603,5 +3606,37 @@ mod tests {
             AgentState::from_runtime("something new"),
             AgentState::Unknown
         );
+    }
+
+    #[test]
+    fn composer_and_sending_spinner_preserve_width_and_distinct_ids() {
+        use gpui::{Length, Styled, div, relative};
+
+        let mut frame = super::composer(
+            None,
+            div(),
+            None,
+            super::send_button("test-send", false),
+            false,
+            false,
+        );
+        assert_eq!(
+            frame.style().size.width,
+            Some(Length::Definite(relative(1.0)))
+        );
+        // Stored and local conversation spinners use disjoint namespaces even
+        // when numeric/string keys match.
+        let stored_id: gpui::ElementId =
+            gpui::SharedString::from(format!("sending-stored-{}", 1u64)).into();
+        let local_id: gpui::ElementId =
+            gpui::SharedString::from(format!("sending-local-{}", "1")).into();
+        let in_use_id: gpui::ElementId =
+            gpui::SharedString::from(format!("browser-in-use-{}", "1")).into();
+        let holder_id: gpui::ElementId =
+            gpui::SharedString::from(format!("browser-holder-{}", "1")).into();
+        assert_ne!(stored_id, local_id);
+        assert_ne!(in_use_id, holder_id);
+        let _ = super::sending_spinner(stored_id);
+        let _ = super::sending_spinner(local_id);
     }
 }

@@ -144,12 +144,38 @@ impl Attributes {
 /// Reads the reply lines of `capture-pane -p -e -N -C`, without their line
 /// ends, into rows.
 pub fn rows<'a>(lines: impl IntoIterator<Item = &'a [u8]>) -> Result<Vec<Row>, Error> {
+    let lines = lines.into_iter();
     let mut reader = Reader::default();
-    let mut rows = Vec::new();
+    let mut rows = Vec::with_capacity(lines.size_hint().0.min(16_384));
     let mut line = Vec::new();
+    let mut text = Vec::new();
     for escaped in lines {
-        unescape(escaped, &mut line)?;
-        rows.push(reader.row(&line)?);
+        if escaped.is_empty() {
+            rows.push(Row::default());
+            continue;
+        }
+        match memchr::memchr(b'\\', escaped) {
+            None => {
+                if escaped.iter().all(|&byte| byte >= b' ')
+                    && let Ok(plain) = std::str::from_utf8(escaped)
+                {
+                    rows.push(Row {
+                        segments: vec![Segment {
+                            style: reader.style,
+                            link: reader.link.clone(),
+                            line_drawing: reader.line_drawing,
+                            text: plain.to_owned(),
+                        }],
+                    });
+                } else {
+                    rows.push(reader.row(escaped, &mut text)?);
+                }
+            }
+            Some(first) => {
+                unescape_from(escaped, first, &mut line)?;
+                rows.push(reader.row(&line, &mut text)?);
+            }
+        }
     }
     Ok(rows)
 }
@@ -258,9 +284,9 @@ struct Reader {
 }
 
 impl Reader {
-    fn row(&mut self, mut line: &[u8]) -> Result<Row, Error> {
+    fn row(&mut self, mut line: &[u8], text: &mut Vec<u8>) -> Result<Row, Error> {
         let mut row = Row::default();
-        let mut text = Vec::new();
+        text.clear();
         while let Some(&byte) = line.first() {
             let (style, link, line_drawing) = (self.style, self.link.clone(), self.line_drawing);
             line = match byte {
@@ -286,7 +312,7 @@ impl Reader {
                     style,
                     link,
                     line_drawing,
-                    text: String::from_utf8_lossy(&text).into_owned(),
+                    text: String::from_utf8_lossy(text).into_owned(),
                 });
                 text.clear();
             }
@@ -296,7 +322,7 @@ impl Reader {
                 style: self.style,
                 link: self.link.clone(),
                 line_drawing: self.line_drawing,
-                text: String::from_utf8_lossy(&text).into_owned(),
+                text: String::from_utf8_lossy(text).into_owned(),
             });
         }
         Ok(row)
@@ -444,25 +470,43 @@ fn number(digits: &[u8]) -> Option<u32> {
 /// a backslash and three octal digits, or two backslashes. A backslash
 /// before a byte above ASCII is a backslash.
 fn unescape(escaped: &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
-    out.clear();
-    let mut rest = escaped;
-    while let Some(backslash) = rest.iter().position(|&byte| byte == b'\\') {
-        out.extend_from_slice(&rest[..backslash]);
-        rest = &rest[backslash + 1..];
-        match rest {
-            [b'\\', ..] => {
-                out.push(b'\\');
-                rest = &rest[1..];
-            }
-            [a @ b'0'..=b'3', b @ b'0'..=b'7', c @ b'0'..=b'7', ..] => {
-                out.push((a - b'0') << 6 | (b - b'0') << 3 | (c - b'0'));
-                rest = &rest[3..];
-            }
-            // tmux doubles a backslash only in a cell of one byte, so a
-            // backslash with a combining mark is written as it is.
-            [0x80..=0xff, ..] => out.push(b'\\'),
-            _ => return Err(Error::Malformed("a backslash that is not an escape")),
+    match memchr::memchr(b'\\', escaped) {
+        None => {
+            out.clear();
+            out.extend_from_slice(escaped);
+            Ok(())
         }
+        Some(first) => unescape_from(escaped, first, out),
+    }
+}
+
+fn decode_capture_escape<'a>(rest: &'a [u8], out: &mut Vec<u8>) -> Result<&'a [u8], Error> {
+    match rest {
+        [b'\\', ..] => {
+            out.push(b'\\');
+            Ok(&rest[1..])
+        }
+        [a @ b'0'..=b'3', b @ b'0'..=b'7', c @ b'0'..=b'7', ..] => {
+            out.push((a - b'0') << 6 | (b - b'0') << 3 | (c - b'0'));
+            Ok(&rest[3..])
+        }
+        // tmux doubles a backslash only in a cell of one byte, so a
+        // backslash with a combining mark is written as it is.
+        [0x80..=0xff, ..] => {
+            out.push(b'\\');
+            Ok(rest)
+        }
+        _ => Err(Error::Malformed("a backslash that is not an escape")),
+    }
+}
+
+fn unescape_from(escaped: &[u8], first: usize, out: &mut Vec<u8>) -> Result<(), Error> {
+    out.clear();
+    out.extend_from_slice(&escaped[..first]);
+    let mut rest = decode_capture_escape(&escaped[first + 1..], out)?;
+    while let Some(backslash) = memchr::memchr(b'\\', rest) {
+        out.extend_from_slice(&rest[..backslash]);
+        rest = decode_capture_escape(&rest[backslash + 1..], out)?;
     }
     out.extend_from_slice(rest);
     Ok(())

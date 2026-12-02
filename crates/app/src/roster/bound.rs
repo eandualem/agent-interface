@@ -45,7 +45,7 @@ pub struct BoundRosterUpdate {
 /// An independent cache and polling worker for one immutable connection.
 /// There is no operation to rebind a running worker to another profile.
 pub struct BoundRosterSource {
-    updates: Arc<Mutex<Option<BoundRosterUpdate>>>,
+    state: Arc<Mutex<Shown>>,
     /// True stops the polling worker; false asks it to read now.
     stop: mpsc::Sender<bool>,
     /// Cleared before a stop, so the worker starts no further runs read.
@@ -57,6 +57,29 @@ pub struct BoundRosterSource {
     stream: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
 }
 
+/// Scalar facts captured from a successful roster poll under the source lock
+/// so runs listing and poll cadence never need a full [`Snapshot`] clone.
+#[derive(Clone, Copy, Debug)]
+struct PollFacts {
+    observed_at: Option<std::time::Instant>,
+    reported: bool,
+    complete: bool,
+}
+
+impl PollFacts {
+    fn from_snapshot(snapshot: &Snapshot) -> Self {
+        Self {
+            observed_at: snapshot.observed_at,
+            reported: snapshot
+                .details
+                .values()
+                .filter_map(|details| details.background)
+                .any(|counts| counts.running.saturating_add(counts.queued) > 0),
+            complete: snapshot.swarms_read && snapshot.machines_read,
+        }
+    }
+}
+
 impl BoundRosterSource {
     /// Read immediately, then two seconds after each completed attempt, or 15
     /// seconds after the start of a good read while the Rust service's push
@@ -65,23 +88,28 @@ impl BoundRosterSource {
     /// agent's state or wait at once, and asks for a read at once for anything
     /// else and when it ends. Runs are read after each roster is published, so
     /// states never wait on them. The connection retains its verified identity and
-    /// socket for this worker's lifetime. `wake` runs after publishing a
-    /// complete update.
+    /// socket for this worker's lifetime. `wake` runs when an unread update
+    /// becomes pending.
     pub fn start(connection: Connection, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
-        let updates = Arc::new(Mutex::new(None));
-        let shown = Arc::new(Mutex::new(Shown {
+        let state = Arc::new(Mutex::new(Shown {
             update: BoundRosterUpdate {
                 identity: connection.identity().clone(),
                 snapshot: Snapshot::default(),
                 error: None,
                 runs: Runs::default(),
             },
+            pending: false,
             applied: None,
-            pending: Arc::clone(&updates),
-            wake: Box::new(wake),
         }));
+        let wake: Arc<Mutex<Box<dyn Fn() + Send>>> = Arc::new(Mutex::new(Box::new(wake)));
         let (stop, stopped) = mpsc::channel();
-        let (watched, refresh, streamed) = (connection.clone(), stop.clone(), Arc::clone(&shown));
+        let (watched, refresh, streamed, stream_wake) = (
+            connection.clone(),
+            stop.clone(),
+            Arc::clone(&state),
+            Arc::clone(&wake),
+        );
+        let worker_state = Arc::clone(&state);
         let polling = Arc::new(AtomicBool::new(true));
         let wanted = Arc::clone(&polling);
         let streaming = Arc::new(AtomicBool::new(false));
@@ -95,18 +123,25 @@ impl BoundRosterSource {
                 let live = || wanted.load(Ordering::Relaxed);
                 // Publish the runs only when the book changed.
                 let show_runs = |runs: &Runs| {
-                    let mut shown = lock(&shown);
-                    if *runs != shown.update.runs {
-                        shown.update.runs = runs.clone();
-                        shown.publish();
+                    let should_wake = {
+                        let mut shown = lock(&worker_state);
+                        if *runs != shown.update.runs {
+                            shown.update.runs = runs.clone();
+                            shown.mark_pending()
+                        } else {
+                            false
+                        }
+                    };
+                    if should_wake {
+                        (lock(&wake))();
                     }
                 };
                 loop {
                     let started = std::time::Instant::now();
-                    lock(&shown).applied = Some(Vec::new());
+                    lock(&worker_state).applied = Some(Vec::new());
                     let read = connection.roster();
-                    let listed = {
-                        let mut shown = lock(&shown);
+                    let (listed, should_wake) = {
+                        let mut shown = lock(&worker_state);
                         let applied = shown.applied.take().unwrap_or_default();
                         match read {
                             Ok(mut snapshot) => {
@@ -129,22 +164,24 @@ impl BoundRosterSource {
                         if *book.runs() != shown.update.runs {
                             shown.update.runs = book.runs().clone();
                         }
-                        shown.publish();
-                        shown
+                        let should_wake = shown.mark_pending();
+                        let listed = shown
                             .update
                             .error
                             .is_none()
-                            .then(|| shown.update.snapshot.clone())
+                            .then(|| PollFacts::from_snapshot(&shown.update.snapshot));
+                        (listed, should_wake)
                     };
+                    if should_wake {
+                        (lock(&wake))();
+                    }
                     // Swarms and machines are not pushed either.
-                    let mut good = listed
-                        .as_ref()
-                        .is_some_and(|snapshot| snapshot.swarms_read && snapshot.machines_read);
-                    if let Some(snapshot) = listed
+                    let mut good = listed.is_some_and(|facts| facts.complete);
+                    if let Some(facts) = listed
                         && live()
                     {
                         // The new list shows before its ended runs are read.
-                        let gone = book.list(&connection, &snapshot);
+                        let gone = book.list_for(&connection, facts.observed_at, facts.reported);
                         good &= !gone.missed();
                         show_runs(book.runs());
                         book.settle(&connection, gone, &live);
@@ -174,7 +211,7 @@ impl BoundRosterSource {
                 }
             })?;
         let mut source = Self {
-            updates,
+            state,
             stop,
             polling,
             shown: visible,
@@ -182,7 +219,7 @@ impl BoundRosterSource {
             stream: None,
         };
         // Without a stream worker the roster is still polled.
-        source.stream = watch(watched, refresh, streamed, open)
+        source.stream = watch(watched, refresh, streamed, stream_wake, open)
             .map(Some)
             .unwrap_or_else(|error| {
                 tracing::warn!(event = "roster_stream_not_started", %error, "Agent state stream not followed");
@@ -201,7 +238,7 @@ impl BoundRosterSource {
     /// Take the newest complete update. Failures replace unread successes and
     /// preserve only this worker's last successful observation and timestamp.
     pub fn take_update(&self) -> Option<BoundRosterUpdate> {
-        lock(&self.updates).take()
+        lock(&self.state).take()
     }
 }
 
@@ -223,7 +260,8 @@ fn standing(reported: Option<Error>, error: Error) -> Error {
 fn watch(
     connection: Connection,
     refresh: mpsc::Sender<bool>,
-    shown: Arc<Mutex<Shown>>,
+    state: Arc<Mutex<Shown>>,
+    wake: Arc<Mutex<Box<dyn Fn() + Send>>>,
     open: Arc<AtomicBool>,
 ) -> io::Result<(Arc<AtomicBool>, JoinHandle<()>)> {
     let live = Arc::new(AtomicBool::new(true));
@@ -235,21 +273,26 @@ fn watch(
             while live() {
                 let ended = connection.watch(&live, &mut |change| {
                     open.store(true, Ordering::Relaxed);
-                    let mut shown = lock(&shown);
-                    // A failed read's stale roster waits for a good one.
-                    if shown.update.error.is_none() && shown.update.snapshot.apply(&change) {
-                        // An older service doesn't push the issue an agent
-                        // works on, so its new state shows at once and is
-                        // read again behind it.
-                        let read = matches!(change, Change::State { issue: None, .. });
-                        if let Some(applied) = &mut shown.applied {
-                            applied.push(change);
+                    let (should_wake, should_refresh) = {
+                        let mut shown = lock(&state);
+                        // A failed read's stale roster waits for a good one.
+                        if shown.update.error.is_none() && shown.update.snapshot.apply(&change) {
+                            // An older service doesn't push the issue an agent
+                            // works on, so its new state shows at once and is
+                            // read again behind it.
+                            let read = matches!(change, Change::State { issue: None, .. });
+                            if let Some(applied) = &mut shown.applied {
+                                applied.push(change);
+                            }
+                            (shown.mark_pending(), read)
+                        } else {
+                            (false, true)
                         }
-                        shown.publish();
-                        if read {
-                            let _ = refresh.send(false);
-                        }
-                    } else {
+                    };
+                    if should_wake {
+                        (lock(&wake))();
+                    }
+                    if should_refresh {
                         let _ = refresh.send(false);
                     }
                 });
@@ -270,20 +313,30 @@ fn watch(
 }
 
 /// The update both workers change, under one lock, so each publication is
-/// whole.
+/// whole and full clones are deferred until the UI takes the latest update.
 struct Shown {
     update: BoundRosterUpdate,
+    /// Whether `update` holds unread changes since the last [`Self::take`].
+    pending: bool,
     /// The stream's changes since the roster read that is out began; none
     /// between reads.
     applied: Option<Vec<Change>>,
-    pending: Arc<Mutex<Option<BoundRosterUpdate>>>,
-    wake: Box<dyn Fn() + Send>,
 }
 
 impl Shown {
-    fn publish(&self) {
-        *lock(&self.pending) = Some(self.update.clone());
-        (self.wake)();
+    /// Mark `update` pending and return whether the caller should wake the UI
+    /// (true only on the empty-to-pending transition).
+    fn mark_pending(&mut self) -> bool {
+        !std::mem::replace(&mut self.pending, true)
+    }
+
+    /// Copy the latest consistent update and clear `pending` under the same lock.
+    fn take(&mut self) -> Option<BoundRosterUpdate> {
+        if !self.pending {
+            return None;
+        }
+        self.pending = false;
+        Some(self.update.clone())
     }
 }
 

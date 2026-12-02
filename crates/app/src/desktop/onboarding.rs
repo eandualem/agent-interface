@@ -114,15 +114,29 @@ fn under_wsl() -> bool {
 /// scene, and screens change at once. The system's choice is read once,
 /// the first time it is asked.
 pub(in crate::desktop) fn reduce_motion() -> bool {
+    reduce_motion_with(
+        SOFTWARE.load(std::sync::atomic::Ordering::Relaxed),
+        system_reduce_motion,
+    )
+}
+
+fn reduce_motion_with(software_or_wsl: bool, system: impl FnOnce() -> bool) -> bool {
+    software_or_wsl || system()
+}
+
+fn system_reduce_motion() -> bool {
     static REDUCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    SOFTWARE.load(std::sync::atomic::Ordering::Relaxed)
-        || *REDUCE.get_or_init(|| {
-            cfg!(target_os = "macos")
-                && std::process::Command::new("/usr/bin/defaults")
-                    .args(["read", "com.apple.universalaccess", "reduceMotion"])
-                    .output()
-                    .is_ok_and(|output| output.stdout.trim_ascii() == b"1")
-        })
+    *REDUCE.get_or_init(query_system_reduce_motion)
+}
+
+#[cfg(target_os = "macos")]
+fn query_system_reduce_motion() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn query_system_reduce_motion() -> bool {
+    false
 }
 
 /// Apply a settings change everywhere and save it.
@@ -1011,7 +1025,7 @@ impl Render for Onboarding {
                             .justify_center()
                             .items_center()
                             .gap(px(t.space.s8))
-                            .child(ui::sending_spinner())
+                            .child(ui::sending_spinner("onboarding-ready"))
                             .child(
                                 ui::text(div().text_color(c.muted), &t.text.scene_line)
                                     .child("Getting things ready\u{2026}"),
@@ -1246,5 +1260,27 @@ mod tests {
         assert!(first_run(&preferences));
         preferences.setup_done = true;
         assert!(!first_run(&preferences));
+    }
+
+    #[test]
+    fn reduce_motion_honors_software_renderer_precedence_before_system_query() {
+        // Software-renderer / WSL motion-off must short-circuit without calling the OS query.
+        assert!(reduce_motion_with(true, || {
+            panic!("system reduce-motion query must not run when software/WSL motion-off is set")
+        }));
+        assert!(reduce_motion_with(false, || true));
+        assert!(!reduce_motion_with(false, || false));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "manual parity check against live macOS defaults database"]
+    fn macos_reduce_motion_native_query_matches_defaults() {
+        let native = query_system_reduce_motion();
+        let defaults = std::process::Command::new("/usr/bin/defaults")
+            .args(["read", "com.apple.universalaccess", "reduceMotion"])
+            .output()
+            .is_ok_and(|output| output.stdout.trim_ascii() == b"1");
+        assert_eq!(native, defaults);
     }
 }

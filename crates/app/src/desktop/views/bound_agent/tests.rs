@@ -215,3 +215,117 @@ fn the_overview_read_carries_the_wait_counts_and_processes_from_the_services_fix
     assert_eq!(agent.processes[0].command, "cargo test --workspace");
     server.join().unwrap();
 }
+
+#[test]
+fn polling_pauses_when_hidden_or_covered_or_removed_and_resumes_on_visibility() {
+    assert!(should_poll(true, true, Removal::None));
+    assert!(should_poll(true, true, Removal::Confirming));
+    assert!(should_poll(true, true, Removal::Running));
+    // Hidden pane, covered by reader, or removed agent must pause polling.
+    assert!(!should_poll(false, true, Removal::None));
+    assert!(!should_poll(true, false, Removal::None));
+    assert!(!should_poll(true, true, Removal::Done));
+    // Section cadences stay intact after returning to visibility.
+    assert_eq!(poll_cadence(AgentSection::Overview), 3);
+    assert_eq!(poll_cadence(AgentSection::Usage), 15);
+    assert_eq!(poll_cadence(AgentSection::Skills), 30);
+    assert_eq!(poll_cadence(AgentSection::Policies), 30);
+}
+
+#[test]
+fn in_flight_same_section_reveal_replays_immediately_on_completion() {
+    use std::sync::mpsc;
+    let inspect_path = format!("/api/agents/worker/inspect?expected_registration_id={REG}");
+    let preview = |name: &str| {
+        json!({
+            "name": "worker", "runtime": "codex", "tags": ["coder"], "directories": [],
+            "skills": [{"name": name, "tags": ["all"], "description": "d", "links": {}}],
+            "repository": [], "user_directories": [], "user": [], "notices": []
+        })
+    };
+    let catalog = json!({"items": [], "total": 0});
+    let (arrived1, reading1) = mpsc::channel();
+    let (release1, delayed1) = mpsc::channel();
+    let (arrived2, reading2) = mpsc::channel();
+    let (release2, delayed2) = mpsc::channel();
+    let (_a, a, server) = provider(
+        "a",
+        vec![
+            Reply {
+                delay: Some((arrived1, delayed1)),
+                ..Reply::ok(&inspect_path, inspect("stale"))
+            },
+            Reply::ok("/api/skills/preview/worker", preview("old-skill")),
+            Reply::ok("/api/skills", catalog.clone()),
+            Reply {
+                delay: Some((arrived2, delayed2)),
+                ..Reply::ok(&inspect_path, inspect("fresh"))
+            },
+            Reply::ok("/api/skills/preview/worker", preview("new-skill")),
+            Reply::ok("/api/skills", catalog),
+        ],
+    );
+
+    let mut slot = Some(reader(a));
+    let mut pending_refresh = false;
+
+    // 1. Skills section (30s cadence) begins read #1.
+    let mut r1 = take_refresh_reader(&mut slot, &mut pending_refresh, true).unwrap();
+    let worker1 = std::thread::spawn(move || {
+        let res = r1.read(AgentSection::Skills);
+        (r1, res)
+    });
+    reading1.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    // Hide then reveal while read #1 is still in flight on the SAME Skills section:
+    // take_refresh_reader queues pending_refresh instead of dropping the reveal read.
+    assert!(take_refresh_reader(&mut slot, &mut pending_refresh, true).is_none());
+    assert!(pending_refresh);
+
+    // Delayed response #1 arrives while still visible: finish_refresh triggers immediate replay!
+    release1.send(()).unwrap();
+    let (r1, res1) = worker1.join().unwrap();
+    let Some(Ok(loadout1)) = &res1.unwrap().agent.skills else {
+        panic!("expected skills loadout 1");
+    };
+    assert_eq!(loadout1.skills[0].name, "old-skill");
+    slot = Some(r1);
+    assert!(finish_refresh(&mut pending_refresh, false, true));
+    assert!(!pending_refresh);
+
+    // 2. Replacement read #2 starts immediately on the same Skills section.
+    let mut r2 = take_refresh_reader(&mut slot, &mut pending_refresh, true).unwrap();
+    let worker2 = std::thread::spawn(move || {
+        let res = r2.read(AgentSection::Skills);
+        (r2, res)
+    });
+    reading2.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    // Rapid show->hide before read #2 lands: queued follow-up is discarded when hidden.
+    assert!(take_refresh_reader(&mut slot, &mut pending_refresh, true).is_none());
+    assert!(pending_refresh);
+    release2.send(()).unwrap();
+    let (r2, res2) = worker2.join().unwrap();
+    let Some(Ok(loadout2)) = &res2.unwrap().agent.skills else {
+        panic!("expected skills loadout 2");
+    };
+    assert_eq!(loadout2.skills[0].name, "new-skill");
+    slot = Some(r2);
+    assert!(!finish_refresh(&mut pending_refresh, false, false));
+    assert!(!pending_refresh);
+    assert!(slot.is_some());
+
+    server.join().unwrap();
+}
+
+#[test]
+fn deferred_initial_read_respects_hidden_visibility_and_prior_wake() {
+    // Hidden window or covered/removed card -> deferred start dispatches zero reads.
+    assert!(!should_start_initial_read(false, false, false));
+    // Visible, shown, active card with no read yet -> dispatches initial read once.
+    assert!(should_start_initial_read(true, false, false));
+    // Already started or in flight via an earlier wake/section switch -> no duplicate read.
+    assert!(!should_start_initial_read(true, true, false));
+    assert!(!should_start_initial_read(true, false, true));
+    assert!(!should_start_initial_read(true, true, true));
+}

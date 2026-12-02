@@ -319,8 +319,10 @@ impl ViewPane {
         }
         cx.notify();
         // Its chat may have been opened or closed in another pane meanwhile.
+        let mut conversation_refreshed = false;
         if let Some(conversation) = &self.conversation {
-            conversation.update(cx, |conversation, cx| conversation.follow_panel(cx));
+            conversation_refreshed =
+                conversation.update(cx, |conversation, cx| conversation.follow_panel(cx));
         }
         if let Some(artifacts) = &self.artifacts {
             artifacts.update(cx, |artifacts, cx| {
@@ -348,7 +350,9 @@ impl ViewPane {
             Shown::Records => {}
         }
         // The open record's conversation, which polls every few seconds.
-        if let Some(conversation) = &self.conversation {
+        if let Some(conversation) = &self.conversation
+            && !conversation_refreshed
+        {
             conversation.update(cx, |conversation, cx| conversation.read_now(cx));
         }
         if let Some(card) = &self.bound_agent {
@@ -359,6 +363,10 @@ impl ViewPane {
                 }
             });
         }
+        if let Some(access) = &self.access {
+            access.update(cx, |access, cx| access.wake(cx));
+        }
+        documents::wake(self, cx);
     }
 
     pub fn occlude_web(&self, occluded: bool, cx: &gpui::App) {
@@ -678,7 +686,10 @@ impl ViewPane {
                         if (served || changed) && drawn && pane.visible.get() {
                             cx.notify();
                         }
-                        if pane.shown == Shown::Records && pane.reports.open.is_none() {
+                        if pane.visible.get()
+                            && pane.shown == Shown::Records
+                            && pane.reports.open.is_none()
+                        {
                             documents::check_pins(pane, cx);
                         }
                         // Under another section, a read that brought the agent
@@ -962,6 +973,7 @@ impl ViewPane {
     fn refetch(&mut self, clear: bool, cx: &mut Context<Self>) {
         // A pinned-Document check made before is not for what is read next.
         self.reports.pin_check = None;
+        self.reports.pin_check_again = false;
         if clear {
             self.data = None;
             // Without a worker nothing will arrive, so keep saying why.
@@ -1545,7 +1557,7 @@ impl ViewPane {
                 if let Some(conversation) = conversation {
                     conversation.update(cx, |conversation, cx| {
                         if active {
-                            conversation.follow_panel(cx);
+                            let _ = conversation.follow_panel(cx);
                         }
                         conversation.set_active(active, cx);
                     });
@@ -1622,7 +1634,15 @@ impl ViewPane {
             .flex()
             .flex_col()
             .bg(c.surface)
-            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            .child(
+                div()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(body),
+            )
             .child(selection::events(cx))
             .children(
                 self.data

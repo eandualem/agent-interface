@@ -122,25 +122,32 @@ impl Sheets {
     pub(super) fn catalog_body(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (t, c) = (tokens(), colors());
         let body = div().flex_1().min_h_0().flex().flex_col();
-        let origin = self.source.identity();
+        let origin_key = super::super::seen::origin_key(self.source.identity());
+        let pinned_flags: Vec<bool> = super::super::pins::lookup(&origin_key, |pins| {
+            self.catalog
+                .iter()
+                .map(|record| pins.sheet(&record.sheet_id))
+                .collect()
+        });
+        let seen_flags: Vec<(bool, bool)> = super::super::seen::lookup(&origin_key, |seen| {
+            self.catalog
+                .iter()
+                .map(|record| seen.sheet(&record.revision_id, &record.sheet_id))
+                .collect()
+        });
         let mut records: Vec<_> = self
             .catalog
             .iter()
-            .map(|record| {
-                let [revision, _] = super::seen_keys(record, origin);
+            .zip(pinned_flags)
+            .zip(seen_flags)
+            .map(|((record, pinned), (seen_revision, known_thing))| {
                 let id = record.sheet_id.to_string();
-                let pinned = super::super::pins::sheet(origin, &id);
-                let order = shelf_order(
-                    pinned,
-                    super::super::seen::is_seen_key(&revision),
-                    &record.updated_at,
-                    &id,
-                );
-                (order, record)
+                let order = shelf_order(pinned, seen_revision, &record.updated_at, &id);
+                (order, seen_revision, known_thing, record)
             })
             .collect();
-        records.sort_by(|(a, _), (b, _)| compare_shelf_order(a, b));
-        let pinned = records.iter().take_while(|(order, _)| order.0).count();
+        records.sort_by(|(a, ..), (b, ..)| compare_shelf_order(a, b));
+        let pinned = records.iter().take_while(|(order, ..)| order.0).count();
         let mut page = div();
         for (name, note, group) in [
             (
@@ -159,8 +166,9 @@ impl Sheets {
                 continue;
             }
             let mut shelf = ui::shelf();
-            for ((pinned, ..), record) in group {
-                shelf = shelf.child(self.shelf_card(record, *pinned, cx));
+            for ((pinned, ..), seen_revision, known_thing, record) in group {
+                shelf =
+                    shelf.child(self.shelf_card(record, *pinned, *seen_revision, *known_thing, cx));
             }
             page = page
                 .child(ui::group_label(
@@ -186,16 +194,13 @@ impl Sheets {
         &self,
         record: &Record,
         pinned: bool,
+        seen_revision: bool,
+        known_thing: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let [revision, thing] = super::seen_keys(record, self.source.identity());
         let mut tags = Vec::new();
-        if !super::super::seen::is_seen_key(&revision) {
-            let label = if super::super::seen::known(&thing) {
-                "updated"
-            } else {
-                "new"
-            };
+        if !seen_revision {
+            let label = if known_thing { "updated" } else { "new" };
             tags.push(ui::tag(label, ui::Tone::Tag).into_any_element());
         }
         let tabs = record.tabs.len();

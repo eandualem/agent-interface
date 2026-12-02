@@ -154,6 +154,9 @@ pub(super) struct Conversation {
     /// kept so a read marker that failed is asked again by the poll, which
     /// no longer redraws when nothing changed.
     painted: Option<u64>,
+    /// Last presented `(draft_is_empty, can_send)` pair, so typing characters
+    /// that keep both unchanged does not notify the conversation panel.
+    presented_draft: (bool, bool),
     _poll: Option<Task<()>>,
     _input: Subscription,
 }
@@ -175,6 +178,9 @@ struct Stored {
     /// The read marker when the panel opened; the "new" divider follows it.
     divider: Option<u64>,
     reading: bool,
+    /// A refresh requested while a read was already in flight, replayed on
+    /// completion if the conversation is still shown.
+    pending_refresh: bool,
     /// When the newest page was last asked for.
     read_at: Option<std::time::Instant>,
     /// The marker being asked for, so a poll does not ask again meanwhile.
@@ -190,6 +196,30 @@ struct Stored {
 impl Stored {
     fn live(&self) -> bool {
         self.supported == Some(true)
+    }
+
+    /// Reserve a read if idle, or record a follow-up refresh if one is already
+    /// in flight. Returns `true` when the caller should launch a new request.
+    fn begin_refresh(&mut self) -> bool {
+        if self.supported == Some(false) {
+            self.pending_refresh = false;
+            return false;
+        }
+        if self.reading {
+            self.pending_refresh = true;
+            return false;
+        }
+        self.reading = true;
+        self.pending_refresh = false;
+        true
+    }
+
+    /// Complete the in-flight read and say whether a queued reveal refresh
+    /// should launch immediately while the conversation is still shown.
+    fn finish_refresh(&mut self, still_shown: bool) -> bool {
+        self.reading = false;
+        let pending = std::mem::take(&mut self.pending_refresh);
+        pending && still_shown && self.supported != Some(false)
     }
 
     /// The newest entry Backbone returned; one a send added may be newer
@@ -274,31 +304,97 @@ impl Stored {
         all.iter().cycle().skip(start).take(50).copied().collect()
     }
 
+    /// Apply older entries returned by a poll in a single pass over stored
+    /// history while recording every returned ID. Duplicate IDs in `older`
+    /// take the last returned entry; matching entries prefer `earlier` before
+    /// `page` (matching [`Self::entry_mut`]).
+    fn apply_older(
+        &mut self,
+        older: impl IntoIterator<Item = stored::Entry>,
+        returned: &mut Vec<u64>,
+    ) {
+        let mut updates: HashMap<u64, stored::Entry> = HashMap::new();
+        let mut min_id = u64::MAX;
+        let mut max_id = 0u64;
+        for entry in older {
+            let id = entry.id;
+            returned.push(id);
+            min_id = min_id.min(id);
+            max_id = max_id.max(id);
+            updates.insert(id, entry);
+        }
+        if updates.is_empty() {
+            return;
+        }
+        for slot in self.earlier.iter_mut().chain(
+            self.page
+                .iter_mut()
+                .flat_map(|page| page.entries.iter_mut()),
+        ) {
+            if slot.id < min_id || slot.id > max_id {
+                continue;
+            }
+            if let Some(entry) = updates.remove(&slot.id) {
+                *slot = entry;
+                if updates.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+
     /// After a read that began at `started` and returned `returned`: forget
     /// redeliveries queued before it whose entries it returned, since it shows
     /// their state, and notes for entries Backbone no longer reports failed.
     fn settle(&mut self, started: std::time::Instant, returned: &[u64]) {
-        self.redelivery.retain(|id, state| {
-            !matches!(state, Redelivery::Queued(at) if *at < started && returned.contains(id))
-        });
-        let noted: Vec<u64> = self
+        if self.redelivery.is_empty() {
+            return;
+        }
+        if self
             .redelivery
+            .values()
+            .any(|state| matches!(state, Redelivery::Queued(at) if *at < started))
+        {
+            let returned_set: std::collections::HashSet<u64> = returned.iter().copied().collect();
+            self.redelivery.retain(|id, state| {
+                !matches!(state, Redelivery::Queued(at) if *at < started && returned_set.contains(id))
+            });
+        }
+        let mut noted: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        let mut min_id = u64::MAX;
+        let mut max_id = 0u64;
+        for (&id, state) in &self.redelivery {
+            if matches!(state, Redelivery::Note(_)) {
+                min_id = min_id.min(id);
+                max_id = max_id.max(id);
+                noted.insert(id);
+            }
+        }
+        if noted.is_empty() {
+            return;
+        }
+        for entry in self
+            .earlier
             .iter()
-            .filter(|(_, state)| matches!(state, Redelivery::Note(_)))
-            .map(|(id, _)| *id)
-            .collect();
-        for id in noted {
-            let failed = self.entry_mut(id).is_none_or(|entry| {
-                matches!(
+            .chain(self.page.iter().flat_map(|page| page.entries.iter()))
+        {
+            if entry.id < min_id || entry.id > max_id {
+                continue;
+            }
+            if noted.remove(&entry.id) {
+                let failed = matches!(
                     entry.body,
                     Body::Message {
                         delivery: Some(stored::Delivery::Failed),
                         ..
                     }
-                )
-            });
-            if !failed {
-                self.redelivery.remove(&id);
+                );
+                if !failed {
+                    self.redelivery.remove(&entry.id);
+                }
+                if noted.is_empty() {
+                    break;
+                }
             }
         }
     }
@@ -364,6 +460,32 @@ const OWN_LINE_CHARS: usize = 32;
 const OPEN_POLL: Duration = Duration::from_secs(5);
 const CLOSED_POLL: Duration = Duration::from_secs(25);
 
+fn stored_spinner_id(entry_id: u64, occurrence: usize) -> SharedString {
+    if occurrence == 0 {
+        SharedString::from(format!("sending-stored-{entry_id}"))
+    } else {
+        SharedString::from(format!("sending-stored-{entry_id}-{occurrence}"))
+    }
+}
+
+fn poll_interval(shown: bool, open: bool, supported: Option<bool>) -> Option<Duration> {
+    if !shown || supported == Some(false) {
+        return None;
+    }
+    Some(if open { OPEN_POLL } else { CLOSED_POLL })
+}
+
+/// Time until the next poll tick given the cadence and how long ago the last
+/// read started. If an off-cycle read landed less than `due` ago, sleep only
+/// the remaining time rather than a full second interval; if a read is already
+/// due (or none has run yet), sleep `due` after requesting it.
+fn next_poll_wait(due: Duration, elapsed: Option<Duration>) -> Duration {
+    match elapsed {
+        Some(elapsed) if elapsed < due => due.saturating_sub(elapsed),
+        _ => due,
+    }
+}
+
 /// A recorded artifact link, already bound to the provider which supplied it.
 pub(super) struct ReferenceTarget {
     pub connection: Connection,
@@ -427,6 +549,7 @@ impl Conversation {
                 earlier_cursor: None,
                 divider: None,
                 reading: false,
+                pending_refresh: false,
                 read_at: None,
                 marking: None,
                 mark_at: None,
@@ -471,6 +594,7 @@ impl Conversation {
             earlier_cursor: None,
             divider: None,
             reading: false,
+            pending_refresh: false,
             read_at: None,
             marking: None,
             mark_at: None,
@@ -520,6 +644,7 @@ impl Conversation {
             earlier_cursor: None,
             divider: None,
             reading: false,
+            pending_refresh: false,
             read_at: None,
             marking: None,
             mark_at: None,
@@ -619,6 +744,7 @@ impl Conversation {
             earlier_cursor: None,
             divider: None,
             reading: false,
+            pending_refresh: false,
             read_at: None,
             marking: None,
             mark_at: None,
@@ -630,10 +756,19 @@ impl Conversation {
     }
 
     fn start_polling(&mut self, cx: &mut Context<Self>) {
+        if self.poll_interval().is_none() {
+            self._poll = None;
+            return;
+        }
         self._poll = Some(cx.spawn(async move |this, cx| {
             loop {
-                let Ok(Some(wait)) = this.update(cx, |conversation, cx| conversation.poll(cx))
-                else {
+                let Ok(Some(wait)) = this.update(cx, |conversation, cx| {
+                    let wait = conversation.poll(cx);
+                    if wait.is_none() {
+                        conversation._poll = None;
+                    }
+                    wait
+                }) else {
                     break;
                 };
                 cx.background_executor().timer(wait).await;
@@ -727,7 +862,13 @@ impl Conversation {
             |conversation, _, event, window, cx| match event {
                 NameEvent::Save => conversation.send(cx),
                 NameEvent::Cancel => conversation.close(window, cx),
-                NameEvent::Changed(_) => cx.notify(),
+                NameEvent::Changed(_) => {
+                    let state = conversation.draft_state(cx);
+                    if state != conversation.presented_draft {
+                        conversation.presented_draft = state;
+                        cx.notify();
+                    }
+                }
             },
         );
         Self {
@@ -761,6 +902,7 @@ impl Conversation {
             thread_focus: cx.focus_handle(),
             clock: super::Clock::default(),
             painted: None,
+            presented_draft: (true, false),
             _poll: None,
             _input: input,
         }
@@ -847,33 +989,36 @@ impl Conversation {
     }
 
     /// Read at once if the person can see this conversation, as its pane
-    /// asks when it shows again.
+    /// asks when it shows again, and restart its poll timer if it paused
+    /// while hidden.
     pub fn read_now(&mut self, cx: &mut Context<Self>) {
         if self.shown() {
             self.refresh(cx);
+            self.start_polling(cx);
         }
     }
 
+    fn poll_interval(&self) -> Option<Duration> {
+        let supported = self.stored.as_ref()?.supported;
+        poll_interval(self.shown(), self.open, supported)
+    }
+
     /// Read again if shown, and say when to look next; `None` stops polling
-    /// while the conversation is inactive, until it is activated again, and
-    /// once Backbone turns out to keep no conversations.
-    /// It wakes at the open rate, so opening the panel speeds it up at once.
+    /// while the conversation is inactive or hidden, until it is shown again,
+    /// and once Backbone turns out to keep no conversations.
+    /// Sleeps `OPEN_POLL` while open and `CLOSED_POLL` while closed; opening
+    /// or revealing restarts the timer immediately.
     fn poll(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
-        if !self.active {
-            return None;
-        }
-        let stored = self.stored.as_ref()?;
-        if stored.supported == Some(false) {
-            return None;
-        }
-        let due = if self.open { OPEN_POLL } else { CLOSED_POLL };
-        if self.shown() && stored.read_at.is_none_or(|at| at.elapsed() >= due) {
+        let due = self.poll_interval()?;
+        let elapsed = self.stored.as_ref()?.read_at.map(|at| at.elapsed());
+        let sleep = next_poll_wait(due, elapsed);
+        if elapsed.is_none_or(|elapsed| elapsed >= due) {
             self.refresh(cx);
         }
         if let Some(painted) = self.painted {
             self.mark_read(painted, cx);
         }
-        Some(OPEN_POLL)
+        Some(sleep)
     }
 
     /// The person can see this conversation's pill or panel.
@@ -895,13 +1040,12 @@ impl Conversation {
         let Some(target) = self.target() else {
             return;
         };
-        let Some(stored) = self.stored.as_mut().filter(|stored| !stored.reading) else {
+        let Some(stored) = self.stored.as_mut() else {
             return;
         };
-        if stored.supported == Some(false) {
+        if !stored.begin_refresh() {
             return;
         }
-        stored.reading = true;
         let started = std::time::Instant::now();
         stored.read_at = Some(started);
         let unsettled = stored.unsettled();
@@ -917,12 +1061,12 @@ impl Conversation {
         cx.spawn(async move |this, cx| {
             let (result, older) = worker.await;
             let _ = this.update(cx, |conversation, cx| {
-                let seen = conversation.open && conversation.shown();
+                let shown = conversation.shown();
+                let seen = conversation.open && shown;
                 let before = conversation.drawn();
                 let Some(stored) = conversation.stored.as_mut() else {
                     return;
                 };
-                stored.reading = false;
                 let mut failure = None;
                 conversation.read_error = result.as_ref().err().copied();
                 match result {
@@ -934,16 +1078,13 @@ impl Conversation {
                         let mut returned: Vec<u64> =
                             page.entries.iter().map(|entry| entry.id).collect();
                         stored.receive(page);
-                        for entry in older
-                            .and_then(Result::ok)
-                            .into_iter()
-                            .flat_map(|page| page.entries)
-                        {
-                            returned.push(entry.id);
-                            if let Some(shown) = stored.entry_mut(entry.id) {
-                                *shown = entry;
-                            }
-                        }
+                        stored.apply_older(
+                            older
+                                .and_then(Result::ok)
+                                .into_iter()
+                                .flat_map(|page| page.entries),
+                            &mut returned,
+                        );
                         stored.settle(started, &returned);
                     }
                     // A record Backbone has no conversation for keeps the
@@ -954,11 +1095,15 @@ impl Conversation {
                     // Keep the last page while Backbone is briefly unavailable.
                     Err(error) => failure = Some(error),
                 }
+                let follow_up = stored.finish_refresh(shown);
                 conversation.route_waiting(failure, cx);
                 // A poll that brings nothing new does not redraw, nor one
                 // landing while it cannot be seen, which showing draws.
                 if conversation.drawn() != before && conversation.shown() {
                     cx.notify();
+                }
+                if follow_up {
+                    conversation.refresh(cx);
                 }
             });
         })
@@ -1024,10 +1169,10 @@ impl Conversation {
         cx.spawn(async move |this, cx| {
             let result = worker.await;
             let _ = this.update(cx, |conversation, cx| {
+                let shown = conversation.shown();
                 let Some(stored) = conversation.stored.as_mut() else {
                     return;
                 };
-                stored.reading = false;
                 if let Err(error @ stored::Error::Connection(_)) = &result {
                     conversation.read_error = Some(*error);
                 }
@@ -1040,8 +1185,12 @@ impl Conversation {
                     stored.earlier = entries;
                     stored.earlier_cursor = page.older;
                 }
-                if conversation.shown() {
+                let follow_up = stored.finish_refresh(shown);
+                if shown {
                     cx.notify();
+                }
+                if follow_up {
+                    conversation.refresh(cx);
                 }
             });
         })
@@ -1258,6 +1407,7 @@ impl Conversation {
             }
             self.scroll = ScrollHandle::new();
             self.refresh(cx);
+            self.start_polling(cx);
             let focus = self.field.read(cx).focus.clone();
             window.focus(&focus, cx);
             self.remember_panel();
@@ -1268,13 +1418,14 @@ impl Conversation {
     /// Open or close a document's panel as it was last left, before its
     /// reader shows it; a draft and the thread stay as they are. It leaves
     /// keyboard focus where it is: the reader may be in a pane not in use.
-    pub fn follow_panel(&mut self, cx: &mut Context<Self>) {
+    /// Returns `true` when it already requested a refresh for the shown thread.
+    pub fn follow_panel(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(document) = &self.document else {
-            return;
+            return false;
         };
         let open = panel_left_open(document);
         if open == self.open {
-            return;
+            return false;
         }
         self.open = open;
         self.return_focus = None;
@@ -1288,10 +1439,19 @@ impl Conversation {
                 })
                 .flatten();
         }
+        let mut refreshed = false;
         if open {
             self.scroll = ScrollHandle::new();
+            if self.shown() {
+                self.refresh(cx);
+                refreshed = true;
+            }
+        }
+        if self.shown() {
+            self.start_polling(cx);
         }
         cx.notify();
+        refreshed
     }
 
     /// Note whether this document's panel is open, for its other panels.
@@ -1317,6 +1477,10 @@ impl Conversation {
         cx.notify();
     }
 
+    fn draft_state(&self, cx: &gpui::App) -> (bool, bool) {
+        (self.draft(cx).is_empty(), self.can_send(cx))
+    }
+
     fn can_send(&self, cx: &gpui::App) -> bool {
         let field = self.field.read(cx);
         // A skill or policy sends only once Backbone has its conversation.
@@ -1337,6 +1501,7 @@ impl Conversation {
         }
         let text = self.field.read(cx).value().to_owned();
         self.field.update(cx, |field, cx| field.clear(cx));
+        self.presented_draft = self.draft_state(cx);
         let at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0.0, |now| now.as_secs_f64());
@@ -1874,6 +2039,8 @@ impl Conversation {
                     .into_any_element(),
             );
         }
+        let mut seen_agent_reply = false;
+        let mut seen_stored_ids: HashMap<u64, usize> = HashMap::new();
         for (at, entry) in entries.iter().enumerate() {
             let local = epoch(&entry.created_at).and_then(Local::at);
             if let (Some(local), Some(now)) = (local, now)
@@ -1894,6 +2061,12 @@ impl Conversation {
             out.push(match &entry.body {
                 Body::Message { text, delivery, .. } => {
                     let id = entry.id;
+                    let occurrence = {
+                        let count = seen_stored_ids.entry(id).or_insert(0);
+                        let current = *count;
+                        *count += 1;
+                        current
+                    };
                     let group = SharedString::from(format!("conversation-entry-{id}"));
                     if matches!(entry.author, Author::Owner) {
                         let failed = *delivery == Some(stored::Delivery::Failed);
@@ -1904,7 +2077,7 @@ impl Conversation {
                                 Some(Redelivery::Asking | Redelivery::Queued(_))
                             ) {
                             ui::message_meta()
-                                .child(ui::sending_spinner())
+                                .child(ui::sending_spinner(stored_spinner_id(id, occurrence)))
                                 .child("Sending…")
                         } else if failed {
                             ui::message_meta()
@@ -2000,13 +2173,11 @@ impl Conversation {
                 }
             });
             if stored.kind == Kind::Interaction
+                && !seen_agent_reply
                 && matches!(&entry.author, Author::Agent { .. })
                 && matches!(&entry.body, Body::Message { .. })
-                && !entries[..at].iter().any(|entry| {
-                    matches!(&entry.author, Author::Agent { .. })
-                        && matches!(&entry.body, Body::Message { .. })
-                })
             {
+                seen_agent_reply = true;
                 out.push(ui::interaction_after_note().into_any_element());
             }
         }
@@ -2169,7 +2340,10 @@ impl Conversation {
             let meta = match &message.delivery {
                 Delivery::Moved | Delivery::Stored => continue,
                 Delivery::Sending => ui::message_meta()
-                    .child(ui::sending_spinner())
+                    .child(ui::sending_spinner(SharedString::from(format!(
+                        "sending-local-{}",
+                        message.request_id
+                    ))))
                     .child("Sending…"),
                 Delivery::Sent => self.actions(&group, time, &message.text, true, false, cx),
                 Delivery::NotSent(reason) => ui::message_meta()
@@ -2218,9 +2392,24 @@ impl Conversation {
         }
         let scroll = self.scroll.clone();
         let entity = cx.entity().downgrade();
-        let last = self.stored.as_ref().and_then(Stored::last);
+        let last = self.stored.as_ref().and_then(|stored| {
+            let painted_last = stored.last()?;
+            let due = should_defer_mark_read(
+                self.open,
+                self.shown(),
+                self.painted,
+                painted_last,
+                Some(painted_last),
+                stored.page.as_ref().and_then(|page| page.read_through),
+                stored.marking,
+                stored.mark_at,
+                std::time::Instant::now(),
+            );
+            due.then_some(painted_last)
+        });
         div()
             .relative()
+            .w_full()
             .flex_1()
             .min_h_0()
             .flex()
@@ -2280,6 +2469,34 @@ fn read_marker_due(last_attempt: Option<std::time::Instant>, now: std::time::Ins
     last_attempt.is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(5))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn should_defer_mark_read(
+    open: bool,
+    shown: bool,
+    painted: Option<u64>,
+    painted_last: u64,
+    fetched_last: Option<u64>,
+    read_through: Option<u64>,
+    marking: Option<u64>,
+    mark_at: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> bool {
+    if !(open && shown) {
+        return false;
+    }
+    if painted.is_none_or(|recorded| painted_last > recorded) {
+        return true;
+    }
+    if !read_marker_due(mark_at, now) {
+        return false;
+    }
+    let Some(fetched_last) = fetched_last else {
+        return false;
+    };
+    let last = fetched_last.min(painted_last);
+    !(read_through.is_some_and(|read| read >= last) || marking >= Some(last))
+}
+
 fn at_latest(height: gpui::Pixels, offset: gpui::Pixels, maximum: gpui::Pixels) -> bool {
     height > px(0.) && offset + maximum <= px(1.)
 }
@@ -2337,6 +2554,7 @@ impl Conversation {
             };
         }
         let can_send = self.can_send(cx);
+        self.presented_draft = (self.draft(cx).is_empty(), can_send);
         let agent = self.agent();
         let status = self.status().map(|status| {
             div().child(ui::agent_symbol(status.state)).child(
@@ -2639,6 +2857,7 @@ mod tests {
             earlier_cursor: None,
             divider: None,
             reading: false,
+            pending_refresh: false,
             read_at: None,
             marking: None,
             mark_at: None,
@@ -2690,5 +2909,447 @@ mod tests {
             .push(page(&[30], None).entries.remove(0));
         stored.receive(page(&[29, 30], Some("before-29")));
         assert_eq!(stored.earlier_cursor.as_deref(), Some("before-29"));
+    }
+
+    #[test]
+    fn apply_older_and_settle_preserve_precedence_and_missing_notes() {
+        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
+        server.join().unwrap();
+        let origin = connection.identity().clone();
+        let make_entry = |id: u64, text: &str, delivery: &str| -> stored::Entry {
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "kind": "message",
+                "created_at": "2026-10-27T14:00:00Z",
+                "author": {"type": "owner"},
+                "text": text,
+                "delivery": delivery,
+            }))
+            .unwrap()
+        };
+
+        let now = std::time::Instant::now();
+        let before = now.checked_sub(Duration::from_secs(10)).unwrap();
+        let after = now + Duration::from_secs(10);
+
+        let mut initial_page = page(&[], None);
+        initial_page.entries = vec![
+            make_entry(2, "page-dup-2", "failed"),
+            make_entry(10, "page-10", "delivered"),
+        ];
+        let mut stored = Stored {
+            bound: stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
+            kind: Kind::Report,
+            supported: Some(true),
+            page: Some(initial_page),
+            fetched: vec![2, 10],
+            earlier: vec![
+                make_entry(1, "earlier-1", "failed"),
+                make_entry(2, "earlier-dup-2", "failed"),
+                make_entry(3, "earlier-3", "failed"),
+            ],
+            earlier_cursor: None,
+            divider: None,
+            reading: false,
+            pending_refresh: false,
+            read_at: None,
+            marking: None,
+            mark_at: None,
+            redelivery: HashMap::from([
+                (1, Redelivery::Note("still failed".into())),
+                (2, Redelivery::Note("delivered now".into())),
+                (99, Redelivery::Note("not loaded".into())),
+                (3, Redelivery::Queued(before)),
+                (4, Redelivery::Queued(before)), // missing from stored, present in older -> settles!
+                (5, Redelivery::Queued(after)),  // queued after read started -> kept!
+            ]),
+            turn: 0,
+        };
+
+        let older = vec![
+            make_entry(2, "first-dup-update", "failed"),
+            make_entry(2, "last-dup-update", "delivered"),
+            make_entry(3, "settled-3", "delivered"),
+            make_entry(4, "not-in-stored-4", "delivered"),
+            make_entry(5, "after-start-5", "delivered"),
+        ];
+        let mut returned = vec![10];
+        stored.apply_older(older, &mut returned);
+        stored.settle(now, &returned);
+
+        // Last returned entry wins for ID 2, and updates `earlier` (first match) leaving `page` untouched.
+        assert!(matches!(
+            &stored.earlier[1].body,
+            Body::Message { text, delivery: Some(stored::Delivery::Delivered), .. }
+                if text == "last-dup-update"
+        ));
+        assert!(matches!(
+            &stored.page.as_ref().unwrap().entries[0].body,
+            Body::Message { text, delivery: Some(stored::Delivery::Failed), .. }
+                if text == "page-dup-2"
+        ));
+        // Still-failed note (1), missing-entry note (99), and post-start queued (5) remain;
+        // delivered note (2), pre-start queued (3), and missing-from-stored queued (4) are removed.
+        assert_eq!(
+            stored.redelivery.get(&1),
+            Some(&Redelivery::Note("still failed".into()))
+        );
+        assert!(!stored.redelivery.contains_key(&2));
+        assert!(!stored.redelivery.contains_key(&3));
+        assert!(!stored.redelivery.contains_key(&4));
+        assert_eq!(stored.redelivery.get(&5), Some(&Redelivery::Queued(after)));
+        assert_eq!(
+            stored.redelivery.get(&99),
+            Some(&Redelivery::Note("not loaded".into()))
+        );
+    }
+
+    #[test]
+    fn should_defer_mark_read_preserves_new_watermarks_and_suppresses_noops() {
+        let now = std::time::Instant::now();
+        let recent = now.checked_sub(Duration::from_secs(1));
+        let expired = now.checked_sub(Duration::from_secs(10));
+
+        // Closed or hidden never defers.
+        assert!(!should_defer_mark_read(
+            false,
+            true,
+            None,
+            10,
+            Some(10),
+            None,
+            None,
+            None,
+            now
+        ));
+        assert!(!should_defer_mark_read(
+            true,
+            false,
+            None,
+            10,
+            Some(10),
+            None,
+            None,
+            None,
+            now
+        ));
+
+        // Newly painted higher ID ALWAYS defers even during cooldown or in-flight marking,
+        // so the higher painted watermark is never lost.
+        assert!(should_defer_mark_read(
+            true,
+            true,
+            None,
+            10,
+            Some(10),
+            Some(10),
+            Some(10),
+            recent,
+            now
+        ));
+        assert!(should_defer_mark_read(
+            true,
+            true,
+            Some(9),
+            10,
+            Some(10),
+            Some(9),
+            Some(9),
+            recent,
+            now
+        ));
+
+        // Already recorded watermark suppresses defer when throttled, acknowledged, or in flight.
+        assert!(!should_defer_mark_read(
+            true,
+            true,
+            Some(10),
+            10,
+            Some(10),
+            Some(5),
+            None,
+            recent,
+            now
+        ));
+        assert!(!should_defer_mark_read(
+            true,
+            true,
+            Some(10),
+            10,
+            Some(10),
+            Some(10),
+            None,
+            expired,
+            now
+        ));
+        assert!(!should_defer_mark_read(
+            true,
+            true,
+            Some(10),
+            10,
+            Some(10),
+            Some(5),
+            Some(10),
+            expired,
+            now
+        ));
+
+        // Already recorded watermark retries once cooldown expires and entry is still unacked and not in flight.
+        assert!(should_defer_mark_read(
+            true,
+            true,
+            Some(10),
+            10,
+            Some(10),
+            Some(5),
+            None,
+            expired,
+            now
+        ));
+    }
+
+    #[test]
+    fn poll_interval_pauses_while_hidden_and_slows_when_closed() {
+        // Hidden or inactive conversations pause polling completely until woken.
+        assert_eq!(poll_interval(false, true, Some(true)), None);
+        assert_eq!(poll_interval(false, false, Some(true)), None);
+        assert_eq!(poll_interval(false, true, None), None);
+        // Unsupported conversations never poll even when shown.
+        assert_eq!(poll_interval(true, true, Some(false)), None);
+        assert_eq!(poll_interval(true, false, Some(false)), None);
+        // Shown + closed sleeps CLOSED_POLL (25s); shown + open sleeps OPEN_POLL (5s).
+        assert_eq!(poll_interval(true, false, Some(true)), Some(CLOSED_POLL));
+        assert_eq!(poll_interval(true, false, None), Some(CLOSED_POLL));
+        assert_eq!(poll_interval(true, true, Some(true)), Some(OPEN_POLL));
+        assert_eq!(poll_interval(true, true, None), Some(OPEN_POLL));
+    }
+
+    #[test]
+    fn duplicate_failed_stored_entries_get_distinct_spinner_ids_for_same_logical_id() {
+        let mut seen = HashMap::new();
+        let next = |seen: &mut HashMap<u64, usize>, id: u64| {
+            let count = seen.entry(id).or_insert(0);
+            let occ = *count;
+            *count += 1;
+            stored_spinner_id(id, occ)
+        };
+        let first = next(&mut seen, 42);
+        let duplicate = next(&mut seen, 42);
+        let third = next(&mut seen, 42);
+        let other = next(&mut seen, 99);
+        assert_eq!(first, SharedString::from("sending-stored-42"));
+        assert_eq!(duplicate, SharedString::from("sending-stored-42-1"));
+        assert_eq!(third, SharedString::from("sending-stored-42-2"));
+        assert_eq!(other, SharedString::from("sending-stored-99"));
+        assert_ne!(first, duplicate);
+        assert_ne!(duplicate, third);
+    }
+
+    #[test]
+    fn in_flight_refresh_replays_immediately_on_reveal_including_closed_and_rapid_hide() {
+        use crate::roster::content::tests::{Reply, provider};
+        use std::sync::mpsc;
+
+        let conv = |entries: serde_json::Value| {
+            serde_json::json!({
+                "kind": "report",
+                "artifact_id": "1",
+                "responsible": {"agent_id": "a1", "name": "worker", "status": "active"},
+                "total": entries.as_array().map_or(0, Vec::len),
+                "unread": entries.as_array().map_or(0, Vec::len),
+                "entries": entries,
+                "older": null
+            })
+        };
+        let entry = |id: u64, text: &str| {
+            serde_json::json!({
+                "id": id,
+                "kind": "message",
+                "created_at": "2026-10-27T14:00:00Z",
+                "author": {"type": "owner"},
+                "text": text
+            })
+        };
+
+        let (arrived1, reading1) = mpsc::channel();
+        let (release1, delayed1) = mpsc::channel();
+        let (arrived2, reading2) = mpsc::channel();
+        let (release2, delayed2) = mpsc::channel();
+        let (_dir, connection, server) = provider(
+            "a",
+            vec![
+                Reply {
+                    delay: Some((arrived1, delayed1)),
+                    ..Reply::ok(
+                        "/api/conversations/report/1?limit=50",
+                        conv(serde_json::json!([entry(1, "stale")])),
+                    )
+                },
+                Reply {
+                    delay: Some((arrived2, delayed2)),
+                    ..Reply::ok(
+                        "/api/conversations/report/1?limit=50",
+                        conv(serde_json::json!([entry(1, "stale"), entry(2, "fresh")])),
+                    )
+                },
+            ],
+        );
+
+        let origin = connection.identity().clone();
+        let mut stored = Stored {
+            bound: stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
+            kind: Kind::Report,
+            supported: Some(true),
+            page: None,
+            fetched: Vec::new(),
+            earlier: Vec::new(),
+            earlier_cursor: None,
+            divider: None,
+            reading: false,
+            pending_refresh: false,
+            read_at: None,
+            marking: None,
+            mark_at: None,
+            redelivery: HashMap::new(),
+            turn: 0,
+        };
+
+        // 1. Start read #1 while shown (even when the panel is closed — 25s cadence).
+        assert_eq!(
+            poll_interval(true, false, stored.supported),
+            Some(CLOSED_POLL)
+        );
+        assert!(stored.begin_refresh());
+        let client1 = stored.bound.clone();
+        let worker1 = std::thread::spawn(move || client1.show(&stored::Page::Newest));
+        reading1.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // Hide the pane while read #1 is in flight, then reveal before read #1 lands.
+        assert_eq!(poll_interval(false, false, stored.supported), None);
+        // Reveal calls refresh() while reading == true -> queues pending_refresh instead of dropping it!
+        assert!(!stored.begin_refresh());
+        assert!(stored.pending_refresh);
+
+        // Delayed response #1 lands while still shown: finish_refresh MUST request immediate replacement!
+        release1.send(()).unwrap();
+        let page1 = worker1.join().unwrap().unwrap();
+        stored.receive(page1);
+        assert!(stored.finish_refresh(true));
+        assert!(!stored.reading);
+        assert!(!stored.pending_refresh);
+
+        // 2. Replacement read #2 launches immediately without waiting CLOSED_POLL (25s).
+        assert!(stored.begin_refresh());
+        let client2 = stored.bound.clone();
+        let worker2 = std::thread::spawn(move || client2.show(&stored::Page::Newest));
+        reading2.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // Rapid hide -> show -> hide while read #2 is in flight: pending_refresh is queued
+        // during the brief reveal, then discarded on completion because the pane is hidden again.
+        assert!(!stored.begin_refresh());
+        assert!(stored.pending_refresh);
+        release2.send(()).unwrap();
+        let page2 = worker2.join().unwrap().unwrap();
+        stored.receive(page2);
+        assert_eq!(stored.fetched, [1, 2]);
+        assert!(!stored.finish_refresh(false));
+        assert!(!stored.pending_refresh);
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn next_poll_wait_sleeps_only_remaining_time_after_off_cycle_read() {
+        // Closed conversation (25s cadence) with an off-cycle read 10s ago sleeps only
+        // the remaining 15s instead of another full 25s.
+        assert_eq!(
+            next_poll_wait(CLOSED_POLL, Some(Duration::from_secs(10))),
+            Duration::from_secs(15)
+        );
+        // Replay read 2s before the next tick sleeps only 2s until the 25s mark.
+        assert_eq!(
+            next_poll_wait(CLOSED_POLL, Some(Duration::from_secs(23))),
+            Duration::from_secs(2)
+        );
+        // Once due or overdue (or before any read), sleep a full cadence (never zero-spin).
+        assert_eq!(next_poll_wait(CLOSED_POLL, Some(CLOSED_POLL)), CLOSED_POLL);
+        assert_eq!(
+            next_poll_wait(CLOSED_POLL, Some(CLOSED_POLL + Duration::from_secs(5))),
+            CLOSED_POLL
+        );
+        assert_eq!(next_poll_wait(CLOSED_POLL, None), CLOSED_POLL);
+        assert_eq!(
+            next_poll_wait(OPEN_POLL, Some(Duration::from_secs(3))),
+            Duration::from_secs(2)
+        );
+    }
+
+    #[test]
+    fn follow_panel_and_read_now_issue_single_refresh_while_preserving_pre_reveal_replay() {
+        use crate::roster::content::tests::provider;
+
+        let (_dir, connection, server) = provider("a", Vec::new());
+        let origin = connection.identity().clone();
+        let mut stored = Stored {
+            bound: stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
+            kind: Kind::Report,
+            supported: Some(true),
+            page: None,
+            fetched: Vec::new(),
+            earlier: Vec::new(),
+            earlier_cursor: None,
+            divider: None,
+            reading: false,
+            pending_refresh: false,
+            read_at: None,
+            marking: None,
+            mark_at: None,
+            redelivery: HashMap::new(),
+            turn: 0,
+        };
+
+        // Helper matching ViewPane::wake: follow_panel refreshes when opening a shown panel
+        // (returning true), and read_now runs only when follow_panel did not already refresh.
+        let simulate_reveal = |stored: &mut Stored, panel_opened: bool| -> (bool, bool) {
+            let mut started = false;
+            let follow_refreshed = if panel_opened {
+                started = stored.begin_refresh();
+                true
+            } else {
+                false
+            };
+            if !follow_refreshed {
+                started = stored.begin_refresh();
+            }
+            (follow_refreshed, started)
+        };
+
+        // Case 1: Idle reveal with panel newly opened in another pane -> single refresh, no replay.
+        let (follow_refreshed, started) = simulate_reveal(&mut stored, true);
+        assert!(follow_refreshed);
+        assert!(started);
+        assert!(stored.reading);
+        assert!(!stored.pending_refresh);
+        assert!(!stored.finish_refresh(true));
+
+        // Case 2: Pre-reveal read already in flight, then reveal with panel newly opened ->
+        // follow_panel queues pending_refresh and completion immediately replays once.
+        assert!(stored.begin_refresh());
+        let (follow_refreshed, started) = simulate_reveal(&mut stored, true);
+        assert!(follow_refreshed);
+        assert!(!started);
+        assert!(stored.pending_refresh);
+        assert!(stored.finish_refresh(true));
+        assert!(!stored.pending_refresh);
+
+        // Case 3: Idle reveal with panel state unchanged -> follow_panel returns false,
+        // read_now starts the single refresh, and completion does not replay.
+        let (follow_refreshed, started) = simulate_reveal(&mut stored, false);
+        assert!(!follow_refreshed);
+        assert!(started);
+        assert!(!stored.pending_refresh);
+        assert!(!stored.finish_refresh(true));
+
+        server.join().unwrap();
     }
 }

@@ -347,15 +347,23 @@ fn viewport_args(session: &str, viewport: Viewport) -> [String; 7] {
 }
 
 /// Each agent's session: a session named exactly as one of `agents`.
-/// Sessions that match no agent are left out.
+/// Sessions that match no agent are left out. When `sessions` contains
+/// duplicate names, the first occurrence wins.
 pub fn by_agent<'a>(
     sessions: &[Session],
     agents: impl IntoIterator<Item = &'a str>,
 ) -> HashMap<String, Session> {
+    if sessions.is_empty() {
+        return HashMap::new();
+    }
+    let mut index: HashMap<&str, &Session> = HashMap::with_capacity(sessions.len());
+    for session in sessions {
+        index.entry(session.name.as_str()).or_insert(session);
+    }
     agents
         .into_iter()
         .filter_map(|agent| {
-            let session = sessions.iter().find(|session| session.name == agent)?;
+            let session = *index.get(agent)?;
             Some((agent.to_owned(), session.clone()))
         })
         .collect()
@@ -560,5 +568,27 @@ mod tests {
             }]
         );
         assert!(sessions(&dir.path().join("missing")).is_empty());
+    }
+
+    #[test]
+    fn by_agent_preserves_first_duplicate_case_sensitivity_and_empty_fast_path() {
+        assert!(by_agent(&[], ["coder"]).is_empty());
+        let first = Session {
+            name: "coder".into(),
+            pid: 10,
+            target: Some("T1".into()),
+            address: Some("https://first.example".into()),
+        };
+        let second = Session {
+            name: "coder".into(),
+            pid: 20,
+            target: Some("T2".into()),
+            address: Some("https://second.example".into()),
+        };
+        let other = session("Coder");
+        let found = [first.clone(), second, other];
+        let rows = by_agent(&found, ["coder", "coder", "CODER", "missing"]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows["coder"], first);
     }
 }

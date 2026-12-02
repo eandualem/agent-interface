@@ -202,19 +202,26 @@ pub(super) fn tree(
         .iter()
         .map(|swarm| swarm.initiator.as_str())
         .collect();
-    let folded = |swarm: &Swarm| -> Vec<(String, AgentState)> {
-        swarm
+    type FoldedSwarm<'a> = (&'a Swarm, Vec<(&'a str, AgentState)>);
+    let mut swarms_by_initiator: HashMap<&str, Vec<FoldedSwarm<'_>>> =
+        HashMap::with_capacity(leads.len());
+    let mut hidden: HashSet<&str> = HashSet::new();
+    for swarm in grouped {
+        let members: Vec<(&str, AgentState)> = swarm
             .members
             .iter()
             .filter(|member| !leads.contains(member.as_str()))
-            .filter_map(|member| Some((member.clone(), *states.get(member.as_str())?)))
-            .collect()
-    };
-    let hidden: HashSet<String> = grouped
-        .iter()
-        .flat_map(|swarm| folded(swarm))
-        .map(|(name, _)| name)
-        .collect();
+            .filter_map(|member| {
+                let state = *states.get(member.as_str())?;
+                hidden.insert(member.as_str());
+                Some((member.as_str(), state))
+            })
+            .collect();
+        swarms_by_initiator
+            .entry(swarm.initiator.as_str())
+            .or_default()
+            .push((swarm, members));
+    }
     let running = |started: &Started| {
         started
             .reviews
@@ -222,22 +229,21 @@ pub(super) fn tree(
             .filter(|r| r.running && r.review)
             .count()
     };
-    let mut groups: Vec<(Urgency, &str, Vec<Row>)> = Vec::new();
+    let mut groups: Vec<(Urgency, &str, Vec<Row>)> = Vec::with_capacity(entries.len());
     for (name, state) in entries {
-        if hidden.contains(name) {
+        if hidden.contains(name.as_str()) {
             continue;
         }
-        let own: Vec<_> = grouped
-            .iter()
-            .filter(|swarm| swarm.initiator == *name)
-            .map(|swarm| (*swarm, folded(swarm)))
-            .collect();
+        let own = swarms_by_initiator
+            .get(name.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         let mine = started(name);
         // An agent in two of this agent's swarms is one folded agent.
         let members: HashMap<&str, AgentState> = own
             .iter()
             .flat_map(|(_, members)| members)
-            .map(|(name, state)| (name.as_str(), *state))
+            .map(|(member, state)| (*member, *state))
             .collect();
         let theirs: HashMap<&str, Started> = members
             .keys()
@@ -254,20 +260,26 @@ pub(super) fn tree(
         let children = !mine.reviews.is_empty() || mine.browser.is_some() || !own.is_empty();
         let open = children && expanded.contains(name);
         let here = machine(name);
-        let away =
-            |name: &str, state: AgentState| state == AgentState::Offline && machine(name).is_some();
+        let self_away = *state == AgentState::Offline && here.is_some();
+        let mut member_machines: HashMap<&str, Option<MachineHeader>> = HashMap::new();
         // Anything drawn under it keeps it among the rest: a review, running
         // or queued, or a browser, its own or a member's, or a member that is
         // not itself away.
         let shows = |started: &Started| !started.reviews.is_empty() || started.browser.is_some();
         let lifted = shows(&mine)
             || theirs.values().any(shows)
-            || members.iter().any(|(member, state)| !away(member, *state));
+            || members.iter().any(|(member, state)| {
+                *state != AgentState::Offline
+                    || member_machines
+                        .entry(*member)
+                        .or_insert_with(|| machine(member))
+                        .is_none()
+            });
         let rank = if state.needs_you() || counts.members_need_you {
             Urgency::NeedsYou
         } else if state.working() || counts.members_working || counts.reviews > 0 {
             Urgency::Working
-        } else if away(name, *state) && !lifted {
+        } else if self_away && !lifted {
             Urgency::Away
         } else {
             Urgency::Rest
@@ -282,7 +294,7 @@ pub(super) fn tree(
         }];
         if open {
             push_started(&mut rows, name, None, mine);
-            for (swarm, members) in &own {
+            for (swarm, members) in own {
                 let key = swarm_key(name, &swarm.name);
                 let swarm_open = !collapsed_swarms.contains(&key);
                 rows.push(Row::Swarm {
@@ -293,14 +305,18 @@ pub(super) fn tree(
                     expanded: swarm_open,
                 });
                 for (member, state) in members.iter().filter(|_| swarm_open) {
+                    let member_machine = member_machines
+                        .get(*member)
+                        .cloned()
+                        .unwrap_or_else(|| machine(member));
                     rows.push(Row::Member {
                         swarm: swarm.name.clone(),
                         short: short_name(&swarm.name, member).to_owned(),
                         state: *state,
-                        machine: machine(member),
-                        name: member.clone(),
+                        machine: member_machine,
+                        name: (*member).to_owned(),
                     });
-                    let theirs = theirs.get(member.as_str()).cloned().unwrap_or_default();
+                    let theirs = theirs.get(*member).cloned().unwrap_or_default();
                     push_started(&mut rows, member, Some(&swarm.name), theirs);
                 }
             }
@@ -434,13 +450,8 @@ pub(super) fn machine_display_name(name: &str, id: &str) -> String {
     }
 }
 
-/// Resolve a machine's presence from the current `GET /api/status/services` list.
-pub(super) fn machine_presence(
-    id: &str,
-    machines: &[ProfileMachine],
-    machines_read: bool,
-) -> MachinePresence {
-    match machines.iter().find(|machine| machine.id == id) {
+fn machine_presence_from(known: Option<&ProfileMachine>, machines_read: bool) -> MachinePresence {
+    match known {
         Some(machine) => match machine.state {
             MachineState::Online => MachinePresence::Online,
             MachineState::Offline => MachinePresence::Offline {
@@ -453,12 +464,70 @@ pub(super) fn machine_presence(
     }
 }
 
+/// Resolve a machine's presence from the current `GET /api/status/services` list.
+pub(super) fn machine_presence(
+    id: &str,
+    machines: &[ProfileMachine],
+    machines_read: bool,
+) -> MachinePresence {
+    machine_presence_from(
+        machines.iter().find(|machine| machine.id == id),
+        machines_read,
+    )
+}
+
 /// A machine as an agent's tag shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct MachineHeader {
     pub id: String,
     pub name: String,
     pub presence: MachinePresence,
+}
+
+fn machine_tag_from(
+    local_machine_id: Option<&str>,
+    known: Option<&ProfileMachine>,
+    machines_read: bool,
+    machine: Option<&Machine>,
+) -> Option<MachineHeader> {
+    let machine = machine?;
+    if !local_machine_id.is_some_and(|local| local != machine.id) {
+        return None;
+    }
+    let raw = known
+        .map(|known| known.name.as_str())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(&machine.name);
+    Some(MachineHeader {
+        id: machine.id.clone(),
+        name: machine_display_name(raw, &machine.id),
+        presence: machine_presence_from(known, machines_read),
+    })
+}
+
+/// First-match-wins index over a profile's machines for O(1) per-agent tags.
+pub(super) struct MachineIndex<'a> {
+    by_id: HashMap<&'a str, &'a ProfileMachine>,
+}
+
+impl<'a> MachineIndex<'a> {
+    pub(super) fn new(machines: &'a [ProfileMachine]) -> Self {
+        let mut by_id = HashMap::with_capacity(machines.len());
+        for machine in machines {
+            by_id.entry(machine.id.as_str()).or_insert(machine);
+        }
+        Self { by_id }
+    }
+
+    pub(super) fn tag(
+        &self,
+        local_machine_id: Option<&str>,
+        machines_read: bool,
+        machine: Option<&Machine>,
+    ) -> Option<MachineHeader> {
+        let known = machine.and_then(|m| self.by_id.get(m.id.as_str()).copied());
+        machine_tag_from(local_machine_id, known, machines_read, machine)
+    }
 }
 
 /// The tag for an agent placed on `machine`: none when that is this machine
@@ -469,21 +538,8 @@ pub(super) fn machine_tag(
     machines_read: bool,
     machine: Option<&Machine>,
 ) -> Option<MachineHeader> {
-    let machine = machine?;
-    if !local_machine_id.is_some_and(|local| local != machine.id) {
-        return None;
-    }
-    let raw = machines
-        .iter()
-        .find(|known| known.id == machine.id)
-        .map(|known| known.name.as_str())
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or(&machine.name);
-    Some(MachineHeader {
-        id: machine.id.clone(),
-        name: machine_display_name(raw, &machine.id),
-        presence: machine_presence(&machine.id, machines, machines_read),
-    })
+    let known = machine.and_then(|m| machines.iter().find(|known| known.id == m.id));
+    machine_tag_from(local_machine_id, known, machines_read, machine)
 }
 
 #[cfg(test)]
@@ -1133,5 +1189,30 @@ mod tests {
         let unread = machine_tag(Some(&local), &[], false, Some(&on(&departed, ""))).unwrap();
         assert_eq!(unread.name, "dddddddd");
         assert_eq!(unread.presence, MachinePresence::Unknown);
+
+        // MachineIndex matches machine_tag including first-match-wins on duplicates.
+        let mut with_dup = machines.to_vec();
+        with_dup.push(ProfileMachine {
+            id: remote.clone(),
+            name: "duplicate-later".into(),
+            home: false,
+            state: MachineState::Online,
+            joined_at: None,
+            last_seen: None,
+        });
+        let index = MachineIndex::new(&with_dup);
+        for candidate in [
+            Some(on(&local, "laptop")),
+            Some(on(&remote, "old")),
+            Some(on(&departed, "departed-box")),
+            None,
+        ] {
+            for read in [false, true] {
+                assert_eq!(
+                    index.tag(Some(&local), read, candidate.as_ref()),
+                    machine_tag(Some(&local), &with_dup, read, candidate.as_ref())
+                );
+            }
+        }
     }
 }

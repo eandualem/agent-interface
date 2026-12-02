@@ -3,6 +3,8 @@
 //! Rows never name an agent; they say how a skill is delivered. Choosing a
 //! skill reads its SKILL.md in this pane.
 
+use std::collections::HashSet;
+
 use agent_interface_roster::views::{LocalSkill, PREVIEW_LIMIT, Place, Skill, SkillLibrary};
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 
@@ -196,13 +198,14 @@ fn also(tags: &[String], group: &str) -> String {
 
 /// What the list can open, in its order, for previous and next.
 pub(super) fn targets(pane: &ViewPane, library: &SkillLibrary) -> Vec<Target> {
+    let sections = sections(pane, library);
+    let mut seen: HashSet<&str> = HashSet::new();
     let mut targets = Vec::new();
-    for section in sections(pane, library) {
+    for section in &sections {
         for row in section.groups.iter().flat_map(|group| &group.rows) {
-            let target = Target::Skill(row.path().to_owned());
             // A skill shared by several tags appears under each; step through it once.
-            if !targets.contains(&target) {
-                targets.push(target);
+            if seen.insert(row.path()) {
+                targets.push(Target::Skill(row.path().to_owned()));
             }
         }
     }

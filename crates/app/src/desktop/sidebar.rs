@@ -424,22 +424,30 @@ impl Browser {
             .flatten()
     }
 
-    pub(super) fn tab_needs_you(&self, tab: &agent_interface_core::Tab) -> bool {
-        let Some(space) = self.layout.as_ref().and_then(|layout| {
-            layout
-                .model()
-                .workspaces
-                .iter()
-                .find(|space| space.tabs.iter().any(|candidate| candidate.id == tab.id))
-        }) else {
+    fn workspace_attention_context<'a>(
+        &'a self,
+        space: &agent_interface_core::Workspace,
+    ) -> Option<(
+        std::rc::Rc<HashMap<String, AgentState>>,
+        &'a std::path::Path,
+    )> {
+        let states = self.workspace_agents(space)?.active()?;
+        let socket = match self.workspace_profiles.route(space) {
+            super::workspace_profiles::Route::Bound(connection) => connection.tmux_socket(),
+            super::workspace_profiles::Route::Standalone
+            | super::workspace_profiles::Route::Unavailable => return None,
+        };
+        Some((states, socket))
+    }
+
+    pub(super) fn workspace_needs_you(&self, space: &agent_interface_core::Workspace) -> bool {
+        let Some((states, socket)) = self.workspace_attention_context(space) else {
             return false;
         };
-        tab.tree.leaves().iter().any(|leaf| {
-            leaf.attachment
-                .as_ref()
-                .and_then(|attachment| self.attachment_state_in(space, attachment))
-                .is_some_and(AgentState::needs_you)
-        })
+        space
+            .tabs
+            .iter()
+            .any(|tab| tab_needs_you_in(tab, &states, socket))
     }
 
     /// The panel's width: the dragged width, else the design's default.
@@ -669,7 +677,7 @@ impl Browser {
     }
 
     /// The current workspace's tabs.
-    fn tab_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn tab_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let creation = self.creation_target();
         let (t, c) = (tokens(), colors());
         let mut list = div()
@@ -686,11 +694,11 @@ impl Browser {
             .layout
             .as_ref()
             .and_then(|layout| layout.model().workspace())
-            .cloned()
         else {
             return list.into_any_element();
         };
         let origin = self.navigation_origin(&space.id);
+        let attention = self.workspace_attention_context(space);
         for (index, tab) in space.tabs.iter().enumerate() {
             let origin = origin.clone();
             let options_origin = origin.clone();
@@ -827,7 +835,12 @@ impl Browser {
                         .child((index + 1).to_string()),
                     )
                     .child(name)
-                    .when(self.tab_needs_you(tab), |el| el.child(ui::dot(c.attention)))
+                    .when(
+                        attention
+                            .as_ref()
+                            .is_some_and(|(states, socket)| tab_needs_you_in(tab, states, socket)),
+                        |el| el.child(ui::dot(c.attention)),
+                    )
                     .when(!editing, |el| {
                         // The layout thumbnail gives way to the tab's options on hover.
                         el.child(
@@ -840,7 +853,7 @@ impl Browser {
                                 .items_center()
                                 .justify_end()
                                 .child(
-                                    ui::minimap(tab.tree.leaves().len(), mark)
+                                    ui::minimap(tab.tree.leaf_count(), mark)
                                         .group_hover(group.clone(), |style| style.invisible()),
                                 )
                                 .child(
@@ -913,8 +926,13 @@ impl Browser {
             if let Some(agents) = self.active_agents() {
                 // An offline agent whose reviews go on keeps a row to carry
                 // them; other runs have nothing to show under it.
+                let active_count = entries.len();
                 for name in agents.offline_with_reviews() {
-                    if entries.iter().all(|(listed, _)| *listed != name) {
+                    if !states.contains_key(&name)
+                        && entries[active_count..]
+                            .iter()
+                            .all(|(listed, _)| *listed != name)
+                    {
                         entries.push((name, AgentState::Offline));
                     }
                 }
@@ -925,14 +943,6 @@ impl Browser {
                 });
                 entries.extend(leads.into_iter().map(|name| (name, AgentState::Offline)));
             }
-            entries.sort_by_cached_key(|(name, state)| {
-                (
-                    !state.needs_you(),
-                    !state.working(),
-                    name.to_ascii_lowercase(),
-                    name.clone(),
-                )
-            });
             entries
         });
         let observed = self.active_agents().is_some_and(|roster| roster.observed());
@@ -1038,6 +1048,7 @@ impl Browser {
                     .active_agents()
                     .map(|agents| agents.machines())
                     .unwrap_or_default();
+                let machine_index = agent_groups::MachineIndex::new(&machines);
                 // Each local agent's browser, a session named as it is.
                 let browsers = crate::agent_browser::by_agent(
                     &self.agent_browsers,
@@ -1064,12 +1075,7 @@ impl Browser {
                     },
                     |name| {
                         let machine = self.active_agents()?.machine(name);
-                        agent_groups::machine_tag(
-                            local_machine.as_deref(),
-                            &machines,
-                            machines_read,
-                            machine.as_ref(),
-                        )
+                        machine_index.tag(local_machine.as_deref(), machines_read, machine.as_ref())
                     },
                     &self.expanded_agents,
                     &self.collapsed_swarms,
@@ -1673,7 +1679,7 @@ impl Browser {
                 let origin = self.navigation_origin(&space.id);
                 let id = space.id.clone();
                 let current = model.selected == id;
-                let needs_you = space.tabs.iter().any(|tab| self.tab_needs_you(tab))
+                let needs_you = self.workspace_needs_you(space)
                     || self
                         .peer_inboxes
                         .get(&id)
@@ -1793,9 +1799,85 @@ impl Browser {
     }
 }
 
+/// Whether any pane in `tab` attaches to an agent needing attention on
+/// `tmux_socket`, using a pre-resolved active state map without scanning
+/// workspaces or allocating leaf vectors.
+pub(super) fn tab_needs_you_in(
+    tab: &agent_interface_core::Tab,
+    states: &HashMap<String, AgentState>,
+    tmux_socket: &std::path::Path,
+) -> bool {
+    tab.tree.any_leaf(&mut |leaf| {
+        leaf.attachment.as_ref().is_some_and(|attachment| {
+            attachment
+                .source_socket
+                .as_deref()
+                .is_none_or(|path| std::path::Path::new(path) == tmux_socket)
+                && states
+                    .get(&attachment.session)
+                    .is_some_and(|state| state.needs_you())
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::reorder_tab_proposal;
+    use super::{reorder_tab_proposal, tab_needs_you_in};
+
+    #[test]
+    fn tab_needs_you_in_respects_socket_and_agent_state() {
+        use crate::desktop::components::AgentState;
+        use agent_interface_core::{Attachment, Direction, Leaf, Node, Tab};
+        use std::collections::HashMap;
+        use std::path::Path;
+
+        let leaf = |id: &str, session: &str, socket: Option<&str>| {
+            Node::Leaf(Leaf {
+                id: id.into(),
+                attachment: Some(Attachment {
+                    remote_profile: None,
+                    session: session.into(),
+                    source_socket: socket.map(str::to_owned),
+                }),
+                cwd: None,
+                empty: false,
+                view: None,
+            })
+        };
+        let mut states = HashMap::new();
+        states.insert("waiter".into(), AgentState::NeedsYou);
+        states.insert("worker".into(), AgentState::Working);
+
+        let socket = Path::new("/tmp/profile-a/tmux.sock");
+        let matching = Tab {
+            id: "t1".into(),
+            name: "T1".into(),
+            focus: "p1".into(),
+            expanded: false,
+            tree: Node::Split {
+                id: "s1".into(),
+                direction: Direction::Right,
+                ratio: 0.5,
+                first: Box::new(leaf("p1", "worker", None)),
+                second: Box::new(leaf("p2", "waiter", Some("/tmp/profile-a/tmux.sock"))),
+            },
+        };
+        assert!(tab_needs_you_in(&matching, &states, socket));
+
+        // Same agent name on another tmux server does not match.
+        let other_socket = Tab {
+            tree: leaf("p3", "waiter", Some("/tmp/other/tmux.sock")),
+            ..matching.clone()
+        };
+        assert!(!tab_needs_you_in(&other_socket, &states, socket));
+
+        // Working agent alone does not need attention.
+        let calm = Tab {
+            tree: leaf("p4", "worker", None),
+            ..matching
+        };
+        assert!(!tab_needs_you_in(&calm, &states, socket));
+    }
 
     #[test]
     fn dragging_tabs_reorders_in_both_directions_without_changing_selection() {

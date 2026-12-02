@@ -31,6 +31,7 @@ impl Pane {
         let now = chrono::Local::now().fixed_offset();
         let mut column = div()
             .id("access-requests")
+            .w_full()
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -43,7 +44,7 @@ impl Pane {
         match self.tab {
             Tab::Waiting => {
                 let pending = self.listed_pending();
-                let (on_you, on_agent) = model::waiting(&pending);
+                let (on_you, on_agent) = model::waiting_refs(&pending);
                 if !on_you.is_empty() {
                     column = column.child(heading("WAITING ON YOU", model::from_agents(&on_you)));
                     for card in model::cards(&on_you) {
@@ -88,6 +89,7 @@ impl Pane {
             }
         }
         div()
+            .w_full()
             .flex_1()
             .min_h_0()
             .flex()
@@ -121,34 +123,6 @@ impl Pane {
         let (t, c) = (tokens(), colors());
         let (on_you, on_agent) = model::waiting(&model.pending);
         let count = on_you.len() + on_agent.len();
-        let mut asking: Vec<String> = model
-            .pending
-            .iter()
-            .chain(model.decided.iter().flatten())
-            .map(|r| r.agent.clone())
-            .collect();
-        asking.sort();
-        asking.dedup();
-        let choices = std::iter::once(None)
-            .chain(asking.into_iter().map(Some))
-            .map(|choice| {
-                let label = choice.clone().unwrap_or_else(|| "All agents".into());
-                let current = choice == self.agent_filter;
-                ui::menu_item(
-                    SharedString::from(format!("access-agent-filter-{label}")),
-                    current.then(|| ui::icon("check", t.size.icon, c.accent)),
-                    label,
-                    None,
-                )
-                .when(choice.is_some(), |el| el.font_family(t.font.mono.clone()))
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.agent_filter = choice.clone();
-                    pane.menu = None;
-                    pane.card = None;
-                    cx.notify();
-                }))
-            })
-            .collect();
         let filter = ui::chip(
             "access-agent-filter",
             self.agent_filter
@@ -184,7 +158,44 @@ impl Pane {
                             })),
                     ),
             )
-            .child(self.with_menu(Menu::AgentFilter, filter, choices, cx))
+            .child(self.with_menu(
+                Menu::AgentFilter,
+                filter,
+                true,
+                |cx| {
+                    let mut asking: Vec<&str> = model
+                        .pending
+                        .iter()
+                        .chain(model.decided.iter().flatten())
+                        .map(|r| r.agent.as_str())
+                        .collect();
+                    asking.sort_unstable();
+                    asking.dedup();
+                    std::iter::once(None)
+                        .chain(asking.into_iter().map(|name| Some(name.to_owned())))
+                        .map(|choice| {
+                            let label = choice.clone().unwrap_or_else(|| "All agents".into());
+                            let current = choice == self.agent_filter;
+                            ui::menu_item(
+                                SharedString::from(format!("access-agent-filter-{label}")),
+                                current.then(|| ui::icon("check", t.size.icon, c.accent)),
+                                label,
+                                None,
+                            )
+                            .when(choice.is_some(), |el| el.font_family(t.font.mono.clone()))
+                            .on_click(cx.listener(
+                                move |pane, _, _, cx| {
+                                    pane.agent_filter = choice.clone();
+                                    pane.menu = None;
+                                    pane.card = None;
+                                    cx.notify();
+                                },
+                            ))
+                        })
+                        .collect()
+                },
+                cx,
+            ))
             .child(div().flex_1())
             .children(model::oldest_wait(&model.pending, now))
     }
@@ -208,6 +219,7 @@ impl Pane {
             .agent(&first.agent)
             .and_then(|agent| model::not_needed(agent, card));
         let frame = div()
+            .w_full()
             .flex()
             .flex_shrink_0()
             .flex_col()
@@ -280,6 +292,7 @@ impl Pane {
             quoted(&first.reason).pl(px(indent)).pt(px(t.space.s8))
         } else {
             div()
+                .w_full()
                 .flex()
                 .flex_col()
                 .gap(px(t.space.s8))
@@ -288,6 +301,7 @@ impl Pane {
                 .pt(px(t.space.s10))
                 .children(card.iter().map(|request| {
                     div()
+                        .w_full()
                         .flex()
                         .flex_col()
                         .gap(px(t.space.s2 + 1.0))
@@ -547,6 +561,7 @@ fn decided_card(request: &Request, now: &DateTime<FixedOffset>) -> Div {
         c.muted
     };
     div()
+        .w_full()
         .flex()
         .flex_shrink_0()
         .flex_col()

@@ -1,7 +1,7 @@
 //! Team: who works where. Agents grouped by repository, tag or swarm, with
 //! their states; ⌥-click opens an agent's card beside this pane.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use agent_interface_core::View;
 use agent_interface_roster::views::{Member, Team};
@@ -31,14 +31,37 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
     } else {
         pane.grouping
     };
-    let online = team
-        .members
-        .iter()
-        .filter(|m| {
-            let status = pane.agents.get(&m.name);
-            status.online && !status.stale
-        })
-        .count();
+    let mut online = 0usize;
+    let mut stale_count = 0usize;
+    let mut needing = 0usize;
+    let mut working = 0usize;
+    let mut idle = 0usize;
+    let mut offline = 0usize;
+    let mut unknown = 0usize;
+    let mut unavailable = 0usize;
+    for member in &team.members {
+        let status = pane.agents.get(&member.name);
+        if status.stale {
+            stale_count += 1;
+            continue;
+        }
+        if status.online {
+            online += 1;
+        }
+        if status.state.needs_you() {
+            needing += 1;
+        }
+        if status.state.working() {
+            working += 1;
+        }
+        match status.state {
+            AgentState::Idle => idle += 1,
+            AgentState::Offline => offline += 1,
+            AgentState::Unknown => unknown += 1,
+            AgentState::Unavailable => unavailable += 1,
+            _ => {}
+        }
+    }
     let mut grouping = ui::segments();
     let choices: &[(&'static str, Grouping)] = if multi_machine {
         &[
@@ -73,24 +96,6 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
         .child(div().flex_1())
         .child(grouping);
 
-    let is_stale = |m: &Member| pane.agents.get(&m.name).stale;
-    let tally = |wanted: AgentState| {
-        team.members
-            .iter()
-            .filter(|m| !is_stale(m) && state(m, pane) == wanted)
-            .count()
-    };
-    let stale_count = team.members.iter().filter(|m| is_stale(m)).count();
-    let needing = team
-        .members
-        .iter()
-        .filter(|m| !is_stale(m) && state(m, pane).needs_you())
-        .count();
-    let working = team
-        .members
-        .iter()
-        .filter(|m| !is_stale(m) && state(m, pane).working())
-        .count();
     let summary = ui::text(
         div()
             .flex()
@@ -132,9 +137,9 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
             .items_center()
             .gap(px(t.space.s6))
             .child(ui::agent_symbol(AgentState::Idle))
-            .child(format!("{} idle", tally(AgentState::Idle))),
+            .child(format!("{idle} idle")),
     )
-    .child(format!("{} offline", tally(AgentState::Offline)))
+    .child(format!("{offline} offline"))
     .when(stale_count > 0, |el| {
         el.child(
             div()
@@ -142,14 +147,11 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
                 .child(format!("{stale_count} stale")),
         )
     })
-    .when(tally(AgentState::Unknown) > 0, |el| {
-        el.child(format!("{} status unknown", tally(AgentState::Unknown)))
+    .when(unknown > 0, |el| {
+        el.child(format!("{unknown} status unknown"))
     })
-    .when(tally(AgentState::Unavailable) > 0, |el| {
-        el.child(format!(
-            "{} status unavailable",
-            tally(AgentState::Unavailable)
-        ))
+    .when(unavailable > 0, |el| {
+        el.child(format!("{unavailable} status unavailable"))
     });
 
     let column = match active_grouping {
@@ -352,11 +354,14 @@ fn swarms(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> gpui::Div
     if team.swarms.is_empty() {
         column = column.child(ui::group_note("No swarm is running."));
     }
+    let mut in_swarm: HashSet<&str> = HashSet::new();
     for swarm in &team.swarms {
+        let swarm_members: HashSet<&str> = swarm.members.iter().map(String::as_str).collect();
+        in_swarm.extend(swarm_members.iter().copied());
         let members: Vec<&Member> = team
             .members
             .iter()
-            .filter(|member| swarm.members.contains(&member.name))
+            .filter(|member| swarm_members.contains(member.name.as_str()))
             .collect();
         let issue = swarm
             .issue
@@ -372,12 +377,7 @@ fn swarms(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> gpui::Div
     let outside: Vec<&Member> = team
         .members
         .iter()
-        .filter(|member| {
-            !team
-                .swarms
-                .iter()
-                .any(|swarm| swarm.members.contains(&member.name))
-        })
+        .filter(|member| !in_swarm.contains(member.name.as_str()))
         .collect();
     if !outside.is_empty() {
         column = column

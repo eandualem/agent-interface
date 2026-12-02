@@ -5,7 +5,8 @@
 //! again. Keys belong to the profile the record came from.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
+    fmt::Write,
     path::PathBuf,
     sync::{LazyLock, Mutex},
 };
@@ -21,11 +22,55 @@ const LIMIT: usize = 4096;
 struct Seen {
     /// Opened records, oldest first.
     keys: VecDeque<String>,
+    /// Membership counts mirroring `keys`, rebuilt on load so lookups stay O(1)
+    /// while legacy persisted duplicates remain accurate across eviction.
+    #[serde(skip)]
+    counts: HashMap<String, usize>,
 }
 
 impl Seen {
+    fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let mut seen = serde_json::from_slice::<Self>(bytes).ok()?;
+        seen.rebuild_counts();
+        Some(seen)
+    }
+
+    fn rebuild_counts(&mut self) {
+        self.counts.clear();
+        self.counts.reserve(self.keys.len());
+        for key in &self.keys {
+            *self.counts.entry(key.clone()).or_insert(0) += 1;
+        }
+    }
+
     fn contains(&self, key: &str) -> bool {
-        self.keys.iter().any(|stored| stored == key)
+        self.counts.contains_key(key)
+    }
+
+    fn mark(&mut self, keys: &[String]) -> bool {
+        let mut changed = false;
+        for key in keys {
+            if !self.counts.contains_key(key.as_str()) {
+                self.keys.push_back(key.clone());
+                self.counts.insert(key.clone(), 1);
+                changed = true;
+            }
+        }
+        if !changed {
+            return false;
+        }
+        while self.keys.len() > LIMIT {
+            if let Some(removed) = self.keys.pop_front()
+                && let Some(count) = self.counts.get_mut(&removed)
+            {
+                if *count <= 1 {
+                    self.counts.remove(&removed);
+                } else {
+                    *count -= 1;
+                }
+            }
+        }
+        true
     }
 }
 
@@ -38,14 +83,20 @@ fn path() -> Option<PathBuf> {
 fn load() -> Seen {
     let read = path()
         .and_then(|path| std::fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice::<Seen>(&bytes).ok());
+        .and_then(|bytes| Seen::from_bytes(&bytes));
     read.unwrap_or_default()
 }
 
 /// Write the current records atomically on a background thread.
 fn save() {
     static WRITE: Mutex<()> = Mutex::new(());
-    save_beside_settings("seen.json", &WRITE, || serde_json::to_vec(&*lock()));
+    save_beside_settings("seen.json", &WRITE, || {
+        let keys = lock().keys.clone();
+        serde_json::to_vec(&Seen {
+            keys,
+            counts: HashMap::new(),
+        })
+    });
 }
 
 /// Write `name` beside the settings atomically on a background thread. Each
@@ -93,14 +144,71 @@ fn keys(item: &ReportItem, origin: &Identity) -> (String, Option<String>) {
     )
 }
 
-/// Whether revision `key` has been opened.
-pub(super) fn is_seen_key(key: &str) -> bool {
-    lock().contains(key)
+/// Scoped batch lookup against [`Seen`] for one precomputed profile origin key.
+pub(super) struct Lookup<'a> {
+    seen: &'a Seen,
+    origin: &'a str,
+    key: String,
 }
 
-/// Whether any revision of the record `thing` has been opened.
-pub(super) fn known(thing: &str) -> bool {
-    lock().keys.iter().any(|key| key == thing)
+impl<'a> Lookup<'a> {
+    fn new(seen: &'a Seen, origin: &'a str) -> Self {
+        Self {
+            seen,
+            origin,
+            key: String::with_capacity(origin.len() + 64),
+        }
+    }
+
+    fn contains_parts(&mut self, kind: &str, id: impl std::fmt::Display) -> bool {
+        self.key.clear();
+        let _ = write!(&mut self.key, "{}|{kind}|{id}", self.origin);
+        self.seen.contains(&self.key)
+    }
+
+    /// Whether `item`'s revision has been opened, and (when unread) whether
+    /// any revision of the same record has been opened.
+    pub(super) fn item(&mut self, item: &ReportItem) -> (bool, bool) {
+        let (kind, thing) = match &item.content {
+            ReportContent::Progress { .. } => ("report", None),
+            ReportContent::Response { .. } => ("response", None),
+            ReportContent::Document(metadata) => ("document", Some(metadata.document_id.as_str())),
+        };
+        let seen = self.contains_parts(kind, item.id);
+        let known = if seen {
+            false
+        } else {
+            thing.is_some_and(|id| {
+                self.key.clear();
+                let _ = write!(&mut self.key, "{}|{kind}-thing|{id}", self.origin);
+                self.seen.contains(&self.key)
+            })
+        };
+        (seen, known)
+    }
+
+    /// Whether a workbook revision has been opened, and (when unread) whether
+    /// any revision of that workbook has been opened.
+    pub(super) fn sheet(
+        &mut self,
+        revision_id: impl std::fmt::Display,
+        sheet_id: impl std::fmt::Display,
+    ) -> (bool, bool) {
+        let seen = self.contains_parts("sheet", revision_id);
+        let known = if seen {
+            false
+        } else {
+            self.contains_parts("sheet-thing", sheet_id)
+        };
+        (seen, known)
+    }
+}
+
+/// Run a short batch of read lookups under one lock of [`Seen`].
+pub(super) fn lookup<R>(origin_key: &str, f: impl FnOnce(&mut Lookup<'_>) -> R) -> R {
+    let guard = lock();
+    let mut lookup = Lookup::new(&guard, origin_key);
+    f(&mut lookup)
 }
 
 /// Told when what was opened changes, so the lists that mark it, observing
@@ -111,33 +219,11 @@ impl gpui::Global for Opened {}
 
 /// Remember that these keys were opened, and tell the lists that mark it.
 pub(super) fn mark_keys(keys: &[String], cx: &mut gpui::App) {
-    let mut seen = lock();
-    let mut changed = false;
-    for key in keys {
-        if !seen.keys.contains(key) {
-            seen.keys.push_back(key.clone());
-            changed = true;
-        }
-    }
-    if !changed {
+    if !lock().mark(keys) {
         return;
     }
-    while seen.keys.len() > LIMIT {
-        seen.keys.pop_front();
-    }
-    drop(seen);
     cx.default_global::<Opened>();
     save();
-}
-
-/// Whether the person has opened `item`.
-pub(super) fn is_seen(item: &ReportItem, origin: &Identity) -> bool {
-    lock().contains(&keys(item, origin).0)
-}
-
-/// Whether `item` is a newer revision of a record the person has opened.
-pub(super) fn is_update(item: &ReportItem, origin: &Identity) -> bool {
-    keys(item, origin).1.is_some_and(|thing| known(&thing))
 }
 
 /// Remember that the person opened `item`.
@@ -213,8 +299,164 @@ mod tests {
         let mut seen = Seen::default();
         let bound = keys(&item, &a).0;
         assert!(!seen.contains(&bound));
-        seen.keys.push_back(bound.clone());
+        assert!(seen.mark(std::slice::from_ref(&bound)));
         assert!(seen.contains(&bound));
         assert!(!seen.contains(&keys(&item, &restored).0));
+    }
+
+    #[test]
+    fn seen_matches_deque_reference_across_duplicates_over_limit_and_eviction() {
+        // Legacy file with duplicates at both ends and > LIMIT entries.
+        let mut raw_keys = VecDeque::with_capacity(LIMIT + 4);
+        raw_keys.push_back("dup-both".to_owned());
+        raw_keys.push_back("dup-front".to_owned());
+        raw_keys.push_back("dup-front".to_owned());
+        for i in 0..(LIMIT - 1) {
+            raw_keys.push_back(format!("k-{i:05}"));
+        }
+        raw_keys.push_back("dup-both".to_owned());
+        raw_keys.push_back("tail".to_owned());
+        assert_eq!(raw_keys.len(), LIMIT + 4);
+
+        let json = serde_json::to_vec(&Seen {
+            keys: raw_keys.clone(),
+            counts: HashMap::new(),
+        })
+        .unwrap();
+        let mut seen = Seen::from_bytes(&json).unwrap();
+        let mut reference = raw_keys;
+
+        let check_parity = |seen: &Seen, reference: &VecDeque<String>, probe: &[&str]| {
+            assert_eq!(seen.keys, *reference);
+            for key in reference {
+                assert!(seen.contains(key), "missing live key {key}");
+            }
+            for &key in probe {
+                assert_eq!(
+                    seen.contains(key),
+                    reference.iter().any(|stored| stored == key),
+                    "membership mismatch for {key}"
+                );
+            }
+        };
+
+        let probes = [
+            "dup-both",
+            "dup-front",
+            "k-00000",
+            "k-00001",
+            "k-00002",
+            "tail",
+            "new-a",
+            "new-b",
+            "absent",
+        ];
+
+        // Load preserves over-limit queue without eager trim.
+        check_parity(&seen, &reference, &probes);
+
+        // Marking only existing keys does not change or evict an over-limit queue.
+        let existing_batch = vec!["dup-both".to_owned(), "tail".to_owned()];
+        assert!(!seen.mark(&existing_batch));
+        assert_eq!(seen.keys.len(), LIMIT + 4);
+        check_parity(&seen, &reference, &probes);
+
+        // A batch with repeated new keys appends each once, then trims to LIMIT.
+        // Evicting the front copy of `dup-both` must keep `dup-both` visible
+        // because its trailing copy survives, while both front copies of
+        // `dup-front` are evicted and disappear.
+        let batch = vec![
+            "new-a".to_owned(),
+            "new-a".to_owned(),
+            "dup-both".to_owned(),
+            "new-b".to_owned(),
+        ];
+        assert!(seen.mark(&batch));
+        for key in &batch {
+            if !reference.contains(key) {
+                reference.push_back(key.clone());
+            }
+        }
+        while reference.len() > LIMIT {
+            reference.pop_front();
+        }
+        assert_eq!(seen.keys.len(), LIMIT);
+        assert!(seen.contains("dup-both"));
+        assert!(!seen.contains("dup-front"));
+        assert!(seen.contains("new-a"));
+        assert!(seen.contains("new-b"));
+        check_parity(&seen, &reference, &probes);
+
+        // Reinserting an evicted key succeeds and evicts the next oldest key.
+        let reinsert = vec!["dup-front".to_owned()];
+        assert!(seen.mark(&reinsert));
+        reference.push_back("dup-front".to_owned());
+        reference.pop_front();
+        check_parity(&seen, &reference, &probes);
+
+        // Reloading serialized state preserves exact FIFO order and membership.
+        let reloaded = Seen::from_bytes(&serde_json::to_vec(&seen).unwrap()).unwrap();
+        check_parity(&reloaded, &reference, &probes);
+    }
+
+    #[test]
+    fn batch_lookup_matches_origin_escaping_and_revision_states() {
+        let origin = Identity {
+            profile_id: "p\"a\\b".into(),
+            installation_id: "i|1".into(),
+            lifecycle_id: "l-1".into(),
+        };
+        let other = Identity {
+            lifecycle_id: "l-2".into(),
+            ..origin.clone()
+        };
+        let doc = |id: u64, doc_id: &str| ReportItem {
+            id,
+            author: "worker".into(),
+            author_id: Some("b".repeat(32)),
+            registered: true,
+            created_at: "2026-12-01T10:00:00Z".into(),
+            conversation_id: None,
+            content: ReportContent::Document(agent_interface_roster::views::DocumentMetadata {
+                id,
+                document_id: doc_id.into(),
+                author_id: "b".repeat(32),
+                author_name: "worker".into(),
+                agent_name: Some("worker".into()),
+                title: "Spec".into(),
+                created_at: "2026-12-01T10:00:00Z".into(),
+                content_bytes: 100,
+                content_sha256: "0".repeat(64),
+                supersedes_id: None,
+                superseded_by: None,
+            }),
+        };
+        let doc_v1 = doc(10, "doc-1");
+        let doc_v2 = doc(11, "doc-1");
+        let doc_new = doc(12, "doc-2");
+
+        let mut seen = Seen::default();
+        let (rev_key, thing_key) = keys(&doc_v1, &origin);
+        seen.mark(&[rev_key, thing_key.unwrap()]);
+        let okey = origin_key(&origin);
+        seen.mark(&[
+            format!("{okey}|sheet|rev-1"),
+            format!("{okey}|sheet-thing|sheet-1"),
+        ]);
+
+        let mut lookup = Lookup::new(&seen, &okey);
+        assert_eq!(lookup.item(&doc_v1), (true, false));
+        assert_eq!(lookup.item(&doc_v2), (false, true));
+        assert_eq!(lookup.item(&doc_new), (false, false));
+        assert_eq!(lookup.sheet("rev-1", "sheet-1"), (true, false));
+        assert_eq!(lookup.sheet("rev-2", "sheet-1"), (false, true));
+        assert_eq!(lookup.sheet("rev-3", "sheet-2"), (false, false));
+
+        // Different lifecycle must not match.
+        let other_key = origin_key(&other);
+        let mut other_lookup = Lookup::new(&seen, &other_key);
+        assert_eq!(other_lookup.item(&doc_v1), (false, false));
+        assert_eq!(other_lookup.item(&doc_v2), (false, false));
+        assert_eq!(other_lookup.sheet("rev-1", "sheet-1"), (false, false));
     }
 }

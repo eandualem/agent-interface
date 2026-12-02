@@ -270,7 +270,7 @@ impl Browser {
             let origin = self.navigation_origin(&space.id);
             let id = space.id.clone();
             let current = model.selected == id;
-            let needs_you = space.tabs.iter().any(|tab| self.tab_needs_you(tab));
+            let needs_you = self.workspace_needs_you(space);
             let key = (index < 9).then(|| {
                 if cfg!(target_os = "macos") {
                     format!("⌥⌘{}", index + 1)

@@ -3,6 +3,8 @@
 //! loads and why each reaches it, what it receives at its next start, and its
 //! usage. Choosing a skill or policy reads it here; nothing opens elsewhere.
 
+use std::collections::HashMap;
+
 use agent_interface_core::AgentSection;
 use agent_interface_roster::{
     Background, Waiting,
@@ -264,6 +266,11 @@ pub(super) fn skills_section<V: 'static>(
         if total == 1 { "" } else { "s" },
         agent.name
     )));
+    let mut store_skills: HashMap<&str, &agent_interface_roster::views::Skill> =
+        HashMap::with_capacity(loadout.skills.len());
+    for skill in &loadout.skills {
+        store_skills.entry(skill.path.as_str()).or_insert(skill);
+    }
     let mut at = 0;
     for ((heading, note), group) in groups {
         let (title, note) = match heading {
@@ -290,7 +297,7 @@ pub(super) fn skills_section<V: 'static>(
             at += 1;
             let why = match row.why {
                 Why::Store(_) => {
-                    let skill = loadout.skills.iter().find(|skill| skill.path == row.path);
+                    let skill = store_skills.get(row.path).copied();
                     Why::Store(
                         skill.and_then(|skill| Reason::of(&skill.tags, &agent.name, &loadout.tags)),
                     )

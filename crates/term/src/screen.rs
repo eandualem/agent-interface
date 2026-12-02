@@ -244,6 +244,28 @@ impl Screen {
         self.text.push_str(text);
     }
 
+    /// Adds an empty cell without touching any temporary text buffer.
+    pub(crate) fn push_empty(&mut self, width: Width, style: Style) {
+        self.cells.push(Cell {
+            text_start: self.text.len() as u32,
+            text_len: 0,
+            width,
+            style,
+        });
+    }
+
+    /// Adds a single-scalar cell directly into the screen's UTF-8 buffer.
+    pub(crate) fn push_char(&mut self, ch: char, width: Width, style: Style) {
+        let text_start = self.text.len() as u32;
+        self.text.push(ch);
+        self.cells.push(Cell {
+            text_start,
+            text_len: ch.len_utf8() as u32,
+            width,
+            style,
+        });
+    }
+
     /// Whether a row continues directly onto the next row without a line break.
     pub fn row_wrapped(&self, row: u16) -> bool {
         self.wrapped.get(usize::from(row)).copied().unwrap_or(false)

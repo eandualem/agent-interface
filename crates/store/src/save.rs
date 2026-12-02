@@ -50,13 +50,13 @@ impl Store {
     /// commit advances `base` only after SQLite has committed the merged document.
     pub fn save(&mut self, base: &mut Document, local: &Layout) -> Result<Reconciliation, Error> {
         // Validate local edits before acquiring the write lock.
-        base.with_model(local, &self.path)?;
+        let mine = base.with_model(local, &self.path)?;
         let transaction =
             Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)
                 .map_err(|error| self.failure(error))?;
         self.check_writable_schema()?;
         let latest = self.load()?;
-        let result = base.reconcile(local, &latest, &self.path)?;
+        let result = base.reconcile_projected(local, &mine, &latest, &self.path)?;
         if result.conflict {
             transaction
                 .rollback()
@@ -152,5 +152,86 @@ mod tests {
             .pragma_query_value(None, "foreign_keys", |row| row.get(0))
             .unwrap();
         assert!(!enabled);
+    }
+
+    #[test]
+    fn save_preserves_window_local_expansion_extension_fields_and_reconcile_parity() {
+        let directory = tempfile::tempdir().unwrap();
+        let raw = serde_json::json!({
+            "version": 2,
+            "focus": false,
+            "selected": "000000000001",
+            "extension": {"nullable": null, "tag": "kept"},
+            "workspaces": [
+                {
+                    "id": "000000000001",
+                    "name": "First",
+                    "selected": "000000000002",
+                    "tabs": [{
+                        "id": "000000000002",
+                        "name": "Tab 1",
+                        "focus": "000000000004",
+                        "tree": {
+                            "id": "000000000003",
+                            "direction": "right",
+                            "first": {"id": "000000000004", "agent": null, "cwd": "/tmp"},
+                            "second": {"id": "000000000005", "agent": null, "empty": true}
+                        }
+                    }]
+                },
+                {
+                    "id": "000000000006",
+                    "name": "Second",
+                    "selected": "000000000007",
+                    "tabs": [{
+                        "id": "000000000007",
+                        "name": "Tab 2",
+                        "focus": "000000000009",
+                        "tree": {
+                            "id": "000000000008",
+                            "direction": "right",
+                            "first": {"id": "000000000009", "agent": null, "cwd": "/tmp"},
+                            "second": {"id": "00000000000a", "agent": null, "empty": true}
+                        }
+                    }]
+                }
+            ]
+        })
+        .to_string();
+        let database = Connection::open(directory.path().join("layouts.db")).unwrap();
+        database
+            .execute_batch("CREATE TABLE terminal_layout(id INTEGER PRIMARY KEY, value TEXT);")
+            .unwrap();
+        database
+            .execute(
+                "INSERT INTO terminal_layout (id, value) VALUES (1, ?1)",
+                [&raw],
+            )
+            .unwrap();
+
+        let mut writer = Store::open_existing_writable(directory.path()).unwrap();
+        let initial = writer.load().unwrap();
+        let mut local = initial.model().clone();
+        local.workspaces[1].tabs[0].name = "Renamed".into();
+        // Expansion on a non-selected workspace's tab is window-local and omitted
+        // from the serialized snapshot; save must still retain it from `local`.
+        local.workspaces[1].tabs[0].expanded = true;
+
+        let expected = initial
+            .reconcile(&local, &initial, &directory.path().join("layouts.db"))
+            .unwrap();
+        let mut base = initial.clone();
+        let actual = writer.save(&mut base, &local).unwrap();
+        assert!(!actual.conflict);
+        assert_eq!(actual.active_tree_changed, expected.active_tree_changed);
+        assert_eq!(actual.document.raw_json(), expected.document.raw_json());
+        assert_eq!(actual.document.model(), expected.document.model());
+        assert!(actual.document.model().workspaces[1].tabs[0].expanded);
+        let stored: serde_json::Value =
+            serde_json::from_str(writer.load().unwrap().raw_json()).unwrap();
+        assert_eq!(
+            stored["extension"],
+            serde_json::json!({"nullable": null, "tag": "kept"})
+        );
     }
 }

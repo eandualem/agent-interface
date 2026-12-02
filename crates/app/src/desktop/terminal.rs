@@ -86,12 +86,7 @@ impl Target {
                 space
                     .tabs
                     .iter()
-                    .find(|tab| {
-                        tab.tree
-                            .leaves()
-                            .into_iter()
-                            .any(|leaf| self.matches_leaf(leaf))
-                    })
+                    .find(|tab| tab.tree.any_leaf(&mut |leaf| self.matches_leaf(leaf)))
                     .map(|tab| (space.id.clone(), tab.id.clone()))
             })
         else {
@@ -118,27 +113,28 @@ impl Target {
         layout
             .workspace()
             .is_some_and(|space| self.profile_matches(space))
-            && layout.tab().is_some_and(|tab| {
-                tab.tree
-                    .leaves()
-                    .into_iter()
-                    .any(|leaf| self.matches_leaf(leaf))
-            })
+            && layout
+                .tab()
+                .is_some_and(|tab| tab.tree.any_leaf(&mut |leaf| self.matches_leaf(leaf)))
             && layout.choose_pane(&self.leaf.id)
             && layout.detach_pane()
     }
 
     /// A hidden tab still owns its connection until the saved target changes.
+    #[cfg(test)]
     pub fn exists_in(&self, layout: &agent_interface_core::Layout) -> bool {
         layout.workspaces.iter().any(|workspace| {
             self.profile_matches(workspace)
-                && workspace.tabs.iter().any(|tab| {
-                    tab.tree
-                        .leaves()
-                        .into_iter()
-                        .any(|leaf| self.matches_leaf(leaf))
-                })
+                && workspace
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.tree.any_leaf(&mut |leaf| self.matches_leaf(leaf)))
         })
+    }
+
+    /// Whether `self` matches a pre-indexed `(workspace, leaf)` pair.
+    pub fn matches_entry(&self, workspace: &agent_interface_core::Workspace, leaf: &Leaf) -> bool {
+        self.profile_matches(workspace) && self.matches_leaf(leaf)
     }
 
     pub fn matches_leaf(&self, leaf: &Leaf) -> bool {
@@ -1083,6 +1079,17 @@ impl LiveTerminal {
     /// Whether [`Self::show`] has anything to do.
     pub fn is_shown(&self) -> bool {
         self.shown
+    }
+
+    /// Whether [`Self::hide`] has anything to do: still shown, or its inner
+    /// view has not yet been hidden / still contributes size after an earlier
+    /// failed `ignore_size`.
+    pub fn needs_hide(&self, cx: &gpui::App) -> bool {
+        self.shown
+            || self
+                .view
+                .as_ref()
+                .is_some_and(|view| view.read(cx).needs_hide())
     }
 
     /// The browser shows this terminal again: follow the window list, and

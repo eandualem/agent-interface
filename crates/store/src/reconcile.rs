@@ -37,15 +37,29 @@ impl Document {
         latest: &Document,
         path: &Path,
     ) -> Result<Reconciliation, Error> {
+        let mine = self.with_model(local, path)?;
+        self.reconcile_projected(local, &mine, latest, path)
+    }
+
+    /// Reconcile using an already projected and validated `mine` document built
+    /// from `self.with_model(local, path)`. Navigation is still restored from
+    /// the original `local` model so window-local state omitted from stored
+    /// snapshots survives.
+    pub(crate) fn reconcile_projected(
+        &self,
+        local: &Layout,
+        mine: &Document,
+        latest: &Document,
+        path: &Path,
+    ) -> Result<Reconciliation, Error> {
         let fail = |detail| Error {
             path: path.to_owned(),
             detail,
         };
-        let mine = self.with_model(local, path)?;
         let decode = |document: &Document| {
             json::decode(document.raw_json()).map_err(|error| fail(error.to_string()))
         };
-        let merged = merge_shared_layout(&decode(self)?, &decode(&mine)?, &decode(latest)?);
+        let merged = merge_shared_layout(&decode(self)?, &decode(mine)?, &decode(latest)?);
         let candidate = match merged {
             Ok(value) => {
                 let raw = serde_json::to_string(&value).map_err(|error| fail(error.to_string()))?;

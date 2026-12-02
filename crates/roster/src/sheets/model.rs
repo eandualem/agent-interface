@@ -358,13 +358,22 @@ impl Grid {
     /// Read a coordinate without inventing a cell for an absent blank.
     pub fn cell(&self, row: &Id, column: &Id) -> Option<&Cell> {
         let index = self.index.get_or_init(|| {
-            let mut index: HashMap<Id, HashMap<Id, usize>> = HashMap::new();
+            let mut index: HashMap<Id, HashMap<Id, usize>> =
+                HashMap::with_capacity(self.rows.len());
+            let per_row = self
+                .cells
+                .len()
+                .div_ceil(self.rows.len().max(1))
+                .min(self.columns.len().max(1));
             for (at, cell) in self.cells.iter().enumerate() {
-                index
-                    .entry(cell.row_id.clone())
-                    .or_default()
-                    .entry(cell.column_id.clone())
-                    .or_insert(at);
+                let row = if let Some(row) = index.get_mut(&cell.row_id) {
+                    row
+                } else {
+                    index
+                        .entry(cell.row_id.clone())
+                        .or_insert_with(|| HashMap::with_capacity(per_row))
+                };
+                row.entry(cell.column_id.clone()).or_insert(at);
             }
             index
         });
@@ -404,4 +413,77 @@ impl Grid {
 }
 pub(super) fn valid_format(s: Option<&str>) -> bool {
     s.is_none_or(|s| s.chars().count() <= 128 && !s.chars().any(char::is_control))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(n: usize) -> Id {
+        Id::parse(format!("{n:032x}")).unwrap()
+    }
+
+    fn make_grid(num_rows: usize, num_cols: usize, dense: bool) -> Grid {
+        let rows: Vec<Row> = (0..num_rows)
+            .map(|i| Row {
+                row_id: id(1000 + i),
+                index: i + 1,
+            })
+            .collect();
+        let columns: Vec<Column> = (0..num_cols)
+            .map(|i| Column {
+                column_id: id(2000 + i),
+                index: i + 1,
+            })
+            .collect();
+        let mut cells = Vec::new();
+        for (ri, r) in rows.iter().enumerate() {
+            for (ci, c) in columns.iter().enumerate() {
+                if !dense && ci != 0 {
+                    continue;
+                }
+                cells.push(Cell {
+                    row_id: r.row_id.clone(),
+                    column_id: c.column_id.clone(),
+                    input: None,
+                    value: Value::Number((ri * num_cols + ci) as f64),
+                    display: format!("{ri}:{ci}"),
+                    number_format: None,
+                });
+            }
+        }
+        Grid {
+            sheet_id: id(1),
+            revision_id: id(2),
+            tab_id: id(3),
+            order: Order::Canonical,
+            total_rows: num_rows,
+            total_columns: num_cols,
+            rows,
+            columns,
+            cells,
+            next_row_offset: None,
+            index: OnceLock::new(),
+        }
+    }
+
+    #[test]
+    fn grid_cell_index_preserves_first_coordinate_wins_and_absent_blanks() {
+        let mut grid = make_grid(3, 4, false);
+        let r0 = grid.rows[0].row_id.clone();
+        let c0 = grid.columns[0].column_id.clone();
+        let c1 = grid.columns[1].column_id.clone();
+        // Push a duplicate coordinate after the first cell; first must win.
+        grid.cells.push(Cell {
+            row_id: r0.clone(),
+            column_id: c0.clone(),
+            input: None,
+            value: Value::Text("duplicate".into()),
+            display: "dup".into(),
+            number_format: None,
+        });
+        assert_eq!(grid.cell(&r0, &c0).unwrap().display, "0:0");
+        assert!(grid.cell(&r0, &c1).is_none());
+        assert!(grid.cell(&id(9999), &c0).is_none());
+    }
 }

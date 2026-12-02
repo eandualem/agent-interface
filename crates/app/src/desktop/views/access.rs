@@ -180,7 +180,7 @@ pub(super) struct Pane {
     /// The new browser's name and address.
     name_field: Entity<NameField>,
     opens_field: Entity<NameField>,
-    _poll: Task<()>,
+    _poll: Option<Task<()>>,
     _stream: BrowserStream,
     _fields: [Subscription; 5],
 }
@@ -281,19 +281,7 @@ impl Pane {
         let named = new_field(&name_field, window, cx);
         let opened = new_field(&opens_field, window, cx);
         let stream = BrowserStream::start(connection.clone(), cx);
-        let poll = cx.spawn(async move |this, cx| {
-            loop {
-                let polled = this.update(cx, |pane, cx| {
-                    pane.check_due = true;
-                    pane.read(cx);
-                });
-                if polled.is_err() {
-                    break;
-                }
-                cx.background_executor().timer(EVERY).await;
-            }
-        });
-        Self {
+        let mut pane = Self {
             connection,
             visible,
             agents,
@@ -331,10 +319,65 @@ impl Pane {
             reading_newest: false,
             name_field,
             opens_field,
-            _poll: poll,
+            _poll: None,
             _stream: stream,
             _fields: [changed, added, noted, named, opened],
+        };
+        // Defer the initial read until after the caller applies the real window
+        // visibility: a pane created in a hidden window starts with visible = true
+        // provisionally until layout updates it.
+        pane._poll = Some(cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, |pane, cx| {
+                pane._poll = None;
+                if should_start_initial_read(
+                    pane.visible.get(),
+                    pane.reading,
+                    pane.model.is_some() || pane.error.is_some(),
+                ) {
+                    pane.check_due = true;
+                    pane.read(cx);
+                    pane.ensure_polling(cx);
+                } else if pane.visible.get() {
+                    pane.ensure_polling(cx);
+                }
+            });
+        }));
+        pane
+    }
+
+    fn ensure_polling(&mut self, cx: &mut Context<Self>) {
+        if !self.visible.get() || self._poll.is_some() {
+            return;
         }
+        self._poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(EVERY).await;
+                let keep = this.update(cx, |pane, cx| {
+                    if !pane.visible.get() {
+                        pane._poll = None;
+                        return false;
+                    }
+                    pane.check_due = true;
+                    pane.read(cx);
+                    true
+                });
+                if !matches!(keep, Ok(true)) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Read again immediately when the pane becomes visible and restart its
+    /// poll loop if it paused while hidden.
+    pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
+        if !self.visible.get() {
+            return;
+        }
+        self.check_due = true;
+        self.read(cx);
+        self.ensure_polling(cx);
+        cx.notify();
     }
 
     /// Tell the pane its profile's name, which can arrive after it was made.
@@ -464,12 +507,13 @@ impl Pane {
             let newest = read.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.reading_newest = false;
-                if let Some(model) = pane.model.as_mut() {
-                    model.newest = newest;
-                }
+                let changed = pane
+                    .model
+                    .as_mut()
+                    .is_some_and(|model| replace(&mut model.newest, newest));
                 // Due again while this read was under way.
                 pane.read_newest(cx);
-                if pane.visible.get() {
+                if changed && pane.visible.get() {
                     cx.notify();
                 }
             });
@@ -833,12 +877,11 @@ impl Pane {
     }
 
     /// The waiting requests the requests view lists, for its agent filter.
-    fn listed_pending(&self) -> Vec<Request> {
+    fn listed_pending(&self) -> Vec<&Request> {
         self.model
             .iter()
             .flat_map(|model| &model.pending)
             .filter(|r| self.agent_filter.as_ref().is_none_or(|a| &r.agent == a))
-            .cloned()
             .collect()
     }
 
@@ -1158,6 +1201,10 @@ impl Render for Pane {
     }
 }
 
+fn should_start_initial_read(visible: bool, reading: bool, has_result: bool) -> bool {
+    visible && !reading && !has_result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1288,5 +1335,35 @@ mod tests {
         assert!(
             refusal(Failure::Connection(Error::Unavailable)).contains("may not have been made")
         );
+    }
+
+    #[test]
+    fn unchanged_newest_sessions_do_not_report_a_change() {
+        let mut model = model::Model::default();
+        let session: Session = serde_json::from_value(serde_json::json!({
+            "id": 1,
+            "agent": "builder",
+            "started_at": "2026-11-21T16:00:00Z",
+            "tabs": 2
+        }))
+        .unwrap();
+        let mut first = HashMap::new();
+        first.insert("b1".to_owned(), session.clone());
+        assert!(replace(&mut model.newest, first.clone()));
+        assert!(!replace(&mut model.newest, first));
+        let mut updated = HashMap::new();
+        updated.insert("b1".to_owned(), Session { tabs: 3, ..session });
+        assert!(replace(&mut model.newest, updated));
+    }
+
+    #[test]
+    fn deferred_initial_read_skips_hidden_window_and_duplicate_wake() {
+        // Hidden window: provisional visible=true cleared before deferred task runs -> 0 reads.
+        assert!(!should_start_initial_read(false, false, false));
+        // Visible window with no prior read -> starts initial read once.
+        assert!(should_start_initial_read(true, false, false));
+        // Already awakened before deferred task ran (in-flight or completed) -> no duplicate read.
+        assert!(!should_start_initial_read(true, true, false));
+        assert!(!should_start_initial_read(true, false, true));
     }
 }
