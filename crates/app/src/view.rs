@@ -27,7 +27,7 @@ use gpui::{
     point, prelude::*, px, size,
 };
 
-use crate::panes::{PaneLayout, Panes};
+use crate::panes::{PaneLayout, Panes, Update};
 
 mod accessibility;
 pub(crate) mod backend;
@@ -131,6 +131,39 @@ pub struct TerminalView {
 }
 
 pub(crate) struct Disconnected(pub Option<String>);
+
+/// Apply a published pane update to `grid`. Screen-cache pruning and selection
+/// clearing run only when `update.layout` differs from `grid.layout`; every
+/// incoming screen still validates selection bounds and recycles its displaced
+/// buffer.
+fn apply_screen_update(grid: &mut Grid, update: Update) -> Vec<Screen> {
+    if grid.layout != update.layout {
+        grid.selection = None;
+        grid.layout = update.layout;
+        if grid.layout.len() <= 8 {
+            grid.screens
+                .retain(|id, _| grid.layout.iter().any(|pane| pane.id == *id));
+        } else {
+            let visible: std::collections::HashSet<PaneId> =
+                grid.layout.iter().map(|pane| pane.id).collect();
+            grid.screens.retain(|id, _| visible.contains(id));
+        }
+    }
+    update
+        .screens
+        .into_iter()
+        .filter_map(|(pane, screen)| {
+            if grid
+                .selection
+                .as_ref()
+                .is_some_and(|selection| selection.pane == pane && !selection.valid_for(&screen))
+            {
+                grid.selection = None;
+            }
+            grid.screens.insert(pane, screen)
+        })
+        .collect()
+}
 impl gpui::EventEmitter<Disconnected> for TerminalView {}
 
 pub(crate) struct Focus;
@@ -467,25 +500,7 @@ impl TerminalView {
         let Some(update) = self.panes().take_update() else {
             return;
         };
-        let mut grid = self.grid.borrow_mut();
-        if grid.layout != update.layout {
-            grid.selection = None;
-        }
-        grid.layout = update.layout;
-        let visible: Vec<_> = grid.layout.iter().map(|pane| pane.id).collect();
-        grid.screens.retain(|id, _| visible.contains(id));
-        let replaced: Vec<Screen> = update
-            .screens
-            .into_iter()
-            .filter_map(|(pane, screen)| {
-                if grid.selection.as_ref().is_some_and(|selection| {
-                    selection.pane == pane && !selection.valid_for(&screen)
-                }) {
-                    grid.selection = None;
-                }
-                grid.screens.insert(pane, screen)
-            })
-            .collect();
+        let replaced = apply_screen_update(&mut self.grid.borrow_mut(), update);
         self.panes().recycle(replaced);
     }
 
@@ -2151,5 +2166,102 @@ mod tests {
         assert_eq!(encode_key(&key("enter")), b"\r");
         assert_eq!(encode_key(&key("ctrl-c")), b"\x03");
         assert_eq!(encode_key(&key("cmd-q")), b"");
+    }
+
+    fn test_appearance() -> Appearance {
+        Appearance {
+            font_family: SharedString::from("Menlo"),
+            font_size: 13.0,
+            foreground: rgb(255, 255, 255),
+            background: rgb(0, 0, 0),
+            cursor: rgb(255, 255, 255),
+            selection: rgb(60, 100, 200),
+            selection_text: rgb(255, 255, 255),
+            palette: [rgb(0, 0, 0); 16],
+        }
+    }
+
+    #[test]
+    fn apply_screen_update_prunes_only_on_layout_change_and_validates_selection() {
+        let make_layout = |ids: &[u32], cols: u16| -> Vec<PaneLayout> {
+            ids.iter()
+                .enumerate()
+                .map(|(i, &id)| PaneLayout {
+                    id: PaneId(id),
+                    left: (i as u16) * cols,
+                    top: 0,
+                    cols,
+                    rows: 10,
+                })
+                .collect()
+        };
+        let make_screen = |cols: u16, rows: u16| -> Screen {
+            let mut t = agent_interface_term::Terminal::new(cols, rows, 0).unwrap();
+            let mut s = Screen::default();
+            t.read_screen(&mut s).unwrap();
+            s
+        };
+        let layout = make_layout(&[1, 2, 3], 40);
+        let mut screens = HashMap::new();
+        for &id in &[1, 2, 3] {
+            screens.insert(PaneId(id), make_screen(40, 10));
+        }
+        let sel1 = Selection::new(PaneId(1), &screens[&PaneId(1)], 0, 0, 1);
+        let mut grid = Grid {
+            layout: layout.clone(),
+            screens,
+            original_font_size: 13.0,
+            appearance: test_appearance(),
+            cell: size(px(8.0), px(16.0)),
+            original_cell: size(px(8.0), px(16.0)),
+            bounds: None,
+            batch_ascii: true,
+            font: terminal_font(&SharedString::from("Menlo")),
+            selection: Some(sel1),
+            requested: None,
+            contributes_size: false,
+            hold_size: false,
+        };
+
+        // 1. Equal layout: keeps untouched screens, keeps valid selection, recycles displaced screen.
+        let displaced = apply_screen_update(
+            &mut grid,
+            Update {
+                layout: layout.clone(),
+                screens: vec![(PaneId(1), make_screen(40, 10))],
+            },
+        );
+        assert_eq!(displaced.len(), 1);
+        assert_eq!(grid.screens.len(), 3);
+        assert!(grid.selection.is_some());
+
+        // 2. Equal layout with incompatible incoming screen (different cols) still clears selection.
+        let _ = apply_screen_update(
+            &mut grid,
+            Update {
+                layout: layout.clone(),
+                screens: vec![(PaneId(1), make_screen(80, 10))],
+            },
+        );
+        assert!(grid.selection.is_none());
+
+        // 3. Changed layout (pane 3 removed) clears selection and prunes pane 3 from screens.
+        grid.selection = Some(Selection::new(
+            PaneId(2),
+            &grid.screens[&PaneId(2)],
+            0,
+            0,
+            1,
+        ));
+        let _ = apply_screen_update(
+            &mut grid,
+            Update {
+                layout: make_layout(&[1, 2], 40),
+                screens: Vec::new(),
+            },
+        );
+        assert!(grid.selection.is_none());
+        assert_eq!(grid.screens.len(), 2);
+        assert!(!grid.screens.contains_key(&PaneId(3)));
     }
 }

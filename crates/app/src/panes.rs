@@ -94,6 +94,9 @@ struct State {
     /// Pane recoveries started, for tests that count snapshots.
     #[cfg(test)]
     recoveries: usize,
+    /// Terminal membership-pruning passes run by the worker, for tests.
+    #[cfg(test)]
+    prunes: usize,
     /// Each pane's size in the worker's layout, for tests that wait for a
     /// resize to reach it.
     #[cfg(test)]
@@ -841,6 +844,11 @@ impl Panes {
         self.shared.lock().recoveries
     }
 
+    #[cfg(test)]
+    fn prunes(&self) -> usize {
+        self.shared.lock().prunes
+    }
+
     /// Waits until the worker's layout gives `pane` this size.
     #[cfg(test)]
     fn wait_for_size(&self, pane: PaneId, size: (u16, u16)) {
@@ -1496,22 +1504,7 @@ fn work(
                 }
             };
             state.update = Some(Update {
-                layout: window
-                    .layout
-                    .panes
-                    .iter()
-                    .filter_map(|pane| {
-                        window.terminals.iter().find(|(id, _)| *id == pane.id).map(
-                            |(_, terminal)| PaneLayout {
-                                id: pane.id,
-                                left: terminal.offset.0,
-                                top: terminal.offset.1,
-                                cols: terminal.size.0,
-                                rows: terminal.size.1,
-                            },
-                        )
-                    })
-                    .collect(),
+                layout: published_layout(&window),
                 screens: update,
             });
             window.geometry_changed = false;
@@ -1551,6 +1544,9 @@ fn work(
             state.queued -= event.size();
             drop(state);
             shared.changed.notify_all();
+            let layout_event =
+                matches!(&event, Event::Layout(change) if change.window == window.layout.window);
+            let had_recovery = recovering.is_some();
             let result = apply(
                 event,
                 &mut window,
@@ -1566,6 +1562,7 @@ fn work(
                     .map(|pane| (pane.id, pane.cols, pane.rows))
                     .collect();
             }
+            let missing_retired = matches!(result, Ok(Some(_)));
             match result {
                 Ok(Some(pane)) => {
                     window.layout.panes.retain(|rect| rect.id != pane);
@@ -1588,12 +1585,14 @@ fn work(
                     }
                 }
             }
-            window.terminals.retain(|(id, _)| {
-                window.layout.panes.iter().any(|p| p.id == *id)
-                    || recovering
-                        .as_ref()
-                        .is_some_and(|(r, _, _, _)| r.pane() == *id)
-            });
+            if layout_event || missing_retired || (had_recovery && recovering.is_none()) {
+                let protected = recovering.as_ref().map(|(r, _, _, _)| r.pane());
+                prune_terminals(&mut window, protected);
+                #[cfg(test)]
+                {
+                    state.prunes += 1;
+                }
+            }
         } else if state.cancelled || (state.closed && changed.is_empty() && recovering.is_none()) {
             // Once the client has exited, the last changes still wait for the
             // user interface to take the update before them.
@@ -1608,6 +1607,11 @@ fn work(
                     .get_or_insert_with(|| "control client exited during pane recovery".into());
                 capture_unavailable = true;
                 recovering = None;
+                prune_terminals(&mut window, None);
+                #[cfg(test)]
+                {
+                    state.prunes += 1;
+                }
                 continue;
             }
             state = shared
@@ -1633,6 +1637,71 @@ fn work(
     drop(state);
     shared.changed.notify_all();
     wake();
+}
+
+/// Build the ordered published layout from visible rectangles and retained
+/// terminal geometry, trying the same slot first (O(1) when aligned) and
+/// indexing terminals once for very large layouts.
+fn published_layout(window: &WindowState) -> Vec<PaneLayout> {
+    if window.terminals.len() <= 128 {
+        return window
+            .layout
+            .panes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, pane)| {
+                let (_, terminal) = window
+                    .terminals
+                    .get(index)
+                    .filter(|(id, _)| *id == pane.id)
+                    .or_else(|| window.terminals.iter().find(|(id, _)| *id == pane.id))?;
+                Some(PaneLayout {
+                    id: pane.id,
+                    left: terminal.offset.0,
+                    top: terminal.offset.1,
+                    cols: terminal.size.0,
+                    rows: terminal.size.1,
+                })
+            })
+            .collect();
+    }
+    let mut geometry = std::collections::HashMap::with_capacity(window.terminals.len());
+    for (id, terminal) in &window.terminals {
+        geometry
+            .entry(*id)
+            .or_insert((terminal.offset, terminal.size));
+    }
+    window
+        .layout
+        .panes
+        .iter()
+        .filter_map(|pane| {
+            let &(offset, size) = geometry.get(&pane.id)?;
+            Some(PaneLayout {
+                id: pane.id,
+                left: offset.0,
+                top: offset.1,
+                cols: size.0,
+                rows: size.1,
+            })
+        })
+        .collect()
+}
+
+/// Retain only terminals in the visible layout or currently protected by an
+/// active recovery.
+fn prune_terminals(window: &mut WindowState, protected: Option<PaneId>) {
+    if window.layout.panes.len() <= 8 {
+        window.terminals.retain(|(id, _)| {
+            window.layout.panes.iter().any(|p| p.id == *id) || protected == Some(*id)
+        });
+    } else {
+        let visible: std::collections::HashSet<PaneId> =
+            window.layout.panes.iter().map(|p| p.id).collect();
+        window
+            .terminals
+            .retain(|(id, _)| visible.contains(id) || protected == Some(*id));
+    }
 }
 
 fn apply(
@@ -3974,5 +4043,155 @@ mod tests {
         assert!(!panes.is_finished());
         drop(panes);
         assert!(server.run(&["has-session", "-t", session]).is_ok());
+    }
+
+    #[test]
+    fn steady_output_runs_zero_prunes_while_layout_change_and_protection_prune() {
+        // 1. Unit check: published_layout order & absent terminal skip on 64 panes,
+        //    plus prune_terminals honoring recovery protection until released.
+        let mut panes_rects = Vec::with_capacity(64);
+        let mut terminals = Vec::with_capacity(65);
+        for i in 0..64u32 {
+            let id = PaneId(100 + i);
+            panes_rects.push(layout::Pane {
+                id,
+                left: (i as u16 % 8) * 10,
+                top: (i as u16 / 8) * 5,
+                cols: 10,
+                rows: 5,
+            });
+            if i != 31 {
+                // Skip pane 131 to verify absent terminals are omitted.
+                terminals.push((
+                    id,
+                    LivePane {
+                        terminal: Terminal::new(10, 5, 0).unwrap(),
+                        size: (10, 5),
+                        offset: ((i as u16 % 8) * 10, (i as u16 / 8) * 5),
+                        captured: false,
+                        needs_capture: false,
+                        recovery_deadline: None,
+                        expects_character_start: false,
+                        held: None,
+                    },
+                ));
+            }
+        }
+        // Reverse terminals relative to layout order and add a hidden pane 999.
+        terminals.reverse();
+        let hidden = PaneId(999);
+        terminals.push((
+            hidden,
+            LivePane {
+                terminal: Terminal::new(10, 5, 0).unwrap(),
+                size: (10, 5),
+                offset: (0, 0),
+                captured: false,
+                needs_capture: true,
+                recovery_deadline: None,
+                expects_character_start: false,
+                held: None,
+            },
+        ));
+        let mut window = WindowState {
+            layout: layout::Change {
+                window: 0,
+                panes: panes_rects,
+            },
+            terminals,
+            generation: 0,
+            geometry_changed: false,
+            idle_resize: false,
+            hidden: false,
+            settle_at: None,
+            inputs: Vec::new(),
+            reads: Vec::new(),
+            reported: None,
+        };
+        let layout_out = published_layout(&window);
+        assert_eq!(layout_out.len(), 63);
+        assert_eq!(layout_out[0].id, PaneId(100));
+        assert!(
+            layout_out
+                .iter()
+                .all(|p| p.id != PaneId(131) && p.id != hidden)
+        );
+
+        // Protected hidden pane survives pruning; releasing protection removes it.
+        prune_terminals(&mut window, Some(hidden));
+        assert!(window.terminals.iter().any(|(id, _)| *id == hidden));
+        prune_terminals(&mut window, None);
+        assert!(!window.terminals.iter().any(|(id, _)| *id == hidden));
+        assert_eq!(window.terminals.len(), 63);
+
+        // 2. Live private tmux server: steady output does zero prunes; split/close prunes.
+        let server = TmuxServer::start().unwrap();
+        let session = TmuxServer::SESSION;
+        server
+            .run(&["respawn-pane", "-k", "-t", session, "exec cat"])
+            .unwrap();
+        let id = server
+            .run(&["display-message", "-p", "-t", session, "#{pane_id}"])
+            .unwrap();
+        let pane = PaneId(id.trim().trim_start_matches('%').parse().unwrap());
+        let initial = layout(&server);
+        let client = server
+            .control(&[
+                "attach-session",
+                "-f",
+                "no-output,ignore-size,new-layouts",
+                "-t",
+                session,
+            ])
+            .unwrap();
+        let (wake, woken) = mpsc::channel();
+        let panes = Panes::start(client, &socket(&server), &initial, 100, move || {
+            let _ = wake.send(());
+        })
+        .unwrap();
+        wait_for_row(&panes, &woken, pane, "");
+        let prunes_before = panes.prunes();
+        for i in 0..20 {
+            panes
+                .send_input(pane, format!("burst-line-{i}\r").as_bytes())
+                .unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut saw_last = false;
+        while !saw_last && Instant::now() < deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if woken.recv_timeout(left).is_err() {
+                break;
+            }
+            if let Some(update) = panes.take_update() {
+                for (id, screen) in update.screens {
+                    if id == pane {
+                        for row in 0..screen.rows() {
+                            let text: String = (0..screen.cols())
+                                .filter_map(|col| screen.cell(row, col).map(|(s, _)| s))
+                                .collect();
+                            if text.trim_end() == "burst-line-19" {
+                                saw_last = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(saw_last, "pane never received burst-line-19");
+        assert_eq!(
+            panes.prunes(),
+            prunes_before,
+            "steady output must run zero membership-pruning passes"
+        );
+        server
+            .run(&["split-window", "-t", session, "exec sleep 60"])
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while panes.prunes() == prunes_before && Instant::now() < deadline {
+            let _ = woken.recv_timeout(Duration::from_millis(50));
+            let _ = panes.take_update();
+        }
+        assert!(panes.prunes() > prunes_before);
     }
 }
