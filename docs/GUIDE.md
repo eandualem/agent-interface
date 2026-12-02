@@ -128,7 +128,15 @@ members and browsers stay in view while the agent is folded. Click the arrow
 to list what is under the agent; a swarm has its own arrow for its members.
 Click a run that has a view, under an agent on this machine, to watch its
 output read-only in a new tab, or in the pane already showing it.
-Click a swarm to show it in a tab named after it: the
+When Agent Backbone reports a swarm’s stage, it appears below the swarm name.
+**Developing** shows elapsed time against the expected duration. **Ready to merge**
+shows the swarm’s place in the queue. **Merging** shows the current merge step
+and time against the lock limit. Either timed stage reads **overdue** after its
+limit. **PR open** awaits verification by the initiating agent. **Stalled** shows
+the reason. Hover over the row to read a stage that doesn't fit.
+**Merged** means the pull request has landed. Once the swarm ends, its row disappears.
+
+Click a running swarm to show it in a tab named after it: the
 agent that started it on the left and its members tiled on the right.
 The tab closes by itself when the swarm finishes, unless you renamed it or
 added a pane of your own. A swarm stays grouped under the agent that started it

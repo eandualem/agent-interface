@@ -757,6 +757,7 @@ mod tests {
                 "app-squad-coder".into(),
                 "app-squad-reviewer".into(),
             ],
+            ..Default::default()
         }];
         Overview { agents, swarms }
     }

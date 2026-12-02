@@ -1911,6 +1911,7 @@ mod tests {
             name: "fix".into(),
             initiator: "lead".into(),
             members: vec!["fix-coordinator".into(), "fix-coder".into()],
+            ..Default::default()
         }
     }
 
