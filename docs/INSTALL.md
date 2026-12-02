@@ -300,27 +300,44 @@ Its data stays where it was, in `~/.local/share/agent-backbone` (or the folder
 current Agent Backbone keeps its own in `~/.local/share/backbone` and doesn't
 read the earlier folders, so first run sets up your profiles again.
 
-Agent Interface 0.3.0 also still opened a library and settings left by the
-earlier tmux-workspaces tool, in `${XDG_DATA_HOME:-~/.local/share}/tmux-workspaces`
-and `${XDG_CONFIG_HOME:-~/.config}/tmux-workspaces`, or named by
-`TMUX_WORKSPACES_DATA_DIR`. This version reads only its own folders. If yours
-are still there and the new ones don't exist yet, move them before opening the
-app:
+If your library still lives in the earlier tmux-workspaces folder, start Agent
+Interface without a library argument. When both new folders are absent, the
+Terms screen shows the earlier library it found. Choose an option, then
+**Accept** to apply it.
+
+- **Move folders** moves the whole library folder and its accompanying
+  tmux-workspaces settings folder to the Agent Interface locations shown below.
+- **Open library in place** keeps the earlier library as your default on future
+  launches. Agent Interface starts with its own settings.
+- **Not now** starts a new library with the app's own settings. You can open
+  the earlier library later with **Open Library…**.
+
+The app uses `TMUX_WORKSPACES_DATA_DIR` when nonempty, otherwise
+`${XDG_DATA_HOME:-~/.local/share}/tmux-workspaces`. If the custom folder also
+contains unrelated files or is on another filesystem, choose **Open library
+in place**. An explicit `--data-dir` or `AGENT_INTERFACE_DATA_DIR` takes
+precedence over the saved choice and skips the offer.
+
+To move dedicated folders manually, quit the apps using them first. These
+commands move only an existing source into a vacant destination. For a custom
+library, use the absolute source path and check the whole folder belongs to
+the library.
 
 ```sh
 data=${XDG_DATA_HOME:-$HOME/.local/share} config=${XDG_CONFIG_HOME:-$HOME/.config}
-mv "$data/tmux-workspaces" "$data/agent-interface"
-mv "$config/tmux-workspaces" "$config/agent-interface"
+old=${TMUX_WORKSPACES_DATA_DIR:-$data/tmux-workspaces}
+if [ -f "$old/layouts.db" ] && [ ! -e "$data/agent-interface" ] && [ ! -L "$data/agent-interface" ]; then
+    mkdir -p "$data" && mv -n "$old" "$data/agent-interface"
+fi
+if [ -d "$config/tmux-workspaces" ] && [ ! -e "$config/agent-interface" ] && [ ! -L "$config/agent-interface" ]; then
+    mv -n "$config/tmux-workspaces" "$config/agent-interface"
+fi
 ```
 
-Shells still running from the earlier folder don't follow the move by
-themselves. To keep them, open the moved library once with
-`--reconnect-shells-from` naming the earlier folder, as
-[Open a shell or attach a session](GUIDE.md#open-a-shell-or-attach-a-session)
-describes.
-
-Or keep the library where it is and open it with **Open Library…**,
-`--data-dir` or `AGENT_INTERFACE_DATA_DIR`.
+If shells were running before a manual move, use
+`--data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER` to recover them.
+See [Open a shell or attach a session](GUIDE.md#open-a-shell-or-attach-a-session)
+for the platform-specific commands.
 
 You can open a library in another folder with **Open Library…** (Command-O, or
 Ctrl+Shift+O on Linux), **Open another** in Settings, `--data-dir` or

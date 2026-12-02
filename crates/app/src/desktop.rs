@@ -28,6 +28,8 @@ use layout_edit::{Create, Selection};
 mod components;
 mod connections;
 mod design;
+mod earlier_folders;
+pub(crate) use earlier_folders::in_place_library;
 mod frame;
 mod icons;
 mod join_requests;
@@ -45,6 +47,7 @@ mod profile_management;
 mod profile_picker;
 mod profile_shells;
 mod settings;
+pub(crate) use settings::path as settings_path;
 mod settings_pro;
 mod settings_profiles;
 mod settings_window;
@@ -105,9 +108,17 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     views::artifact_web::initialize_linux()?;
     let source = crate::sessions::source_socket(None).map_err(|e| e.to_string());
+    let earlier = earlier_folders::Offer::at_launch(directory.as_deref())
+        .map_err(|error| error.to_string())?;
     let preferences = settings::load();
     preferences.apply();
-    let mut logging = crate::diagnostics::start(preferences.logging);
+    // On Linux the log and data roots can coincide. Reserve neither destination
+    // while the person is deciding what to do with the earlier folders.
+    let logging = Rc::new(RefCell::new(if earlier.is_some() {
+        None
+    } else {
+        crate::diagnostics::start(preferences.logging)
+    }));
     #[cfg(target_os = "macos")]
     {
         use rustix::process::{Resource, getrlimit, setrlimit};
@@ -140,6 +151,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             #[cfg(target_os = "linux")]
             views::artifact_web::pump_linux(cx);
             configure_menu(cx);
+            let quit_logging = Rc::clone(&logging);
             cx.on_app_quit(move |_| {
                 // The synchronous observer runs before GPUI's short async quit
                 // deadline. These workers finish without a foreground update.
@@ -147,7 +159,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                 settings::finish_saves(std::time::Duration::from_secs(2));
                 // AppKit termination does not unwind the run() stack. Drain
                 // diagnostics here, after the workers have logged their saves.
-                drop(logging.take());
+                drop(quit_logging.borrow_mut().take());
                 std::future::ready(())
             })
             .detach();
@@ -264,8 +276,14 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             .detach();
             // A fresh install opens with first run over the window; an explicit
             // library never does.
-            let first = directory.is_none() && onboarding::first_run(&preferences);
+            let deferred_logging = earlier.is_some();
             let launch = move |cx: &mut App| {
+                let preferences = settings::Settings::current();
+                if deferred_logging {
+                    *logging.borrow_mut() = crate::diagnostics::start(preferences.logging);
+                    configure_menu(cx);
+                }
+                let first = directory.is_none() && onboarding::first_run(&preferences);
                 let result = open_browser(directory, source, cx);
                 if first
                     && result.is_ok()
@@ -285,9 +303,9 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             };
             // Nothing opens or starts until the terms in force are accepted:
             // a fresh install, an upgrade and a changed version all ask once.
-            if terms::accepted(&preferences) {
+            if earlier.is_none() && terms::accepted(&preferences) {
                 launch(cx);
-            } else if let Err(error) = terms::show(launch, cx) {
+            } else if let Err(error) = terms::show(earlier, launch, cx) {
                 *failure_message.borrow_mut() = Some(format!("cannot open window: {error}"));
                 cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
             } else {
