@@ -115,9 +115,9 @@ impl Text {
         let remaining =
             self.value[..range.start].chars().count() + self.value[range.end..].chars().count();
         // A field with its own limit, such as a join code's, takes a paste's
-        // text without its surrounding spaces, and an edit that doesn't fit
-        // not at all, rather than cut.
-        let text = if self.limit.is_some() {
+        // text without its surrounding spaces, though a typed space stays,
+        // and an edit that doesn't fit not at all, rather than cut.
+        let text = if self.limit.is_some() && text.chars().count() > 1 {
             text.trim()
         } else {
             text
@@ -1000,6 +1000,8 @@ mod tests {
             false,
         );
         assert_eq!(text.value, "c".repeat(120));
+        text.replace(None, " ", false);
+        assert!(text.value.ends_with(' '), "a typed space stays");
     }
 
     #[test]

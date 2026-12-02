@@ -44,8 +44,9 @@ pub(super) struct Section {
     reading: bool,
     copied: bool,
     note: Option<String>,
-    /// Redraw once each deadline passes.
-    _expiry: Vec<gpui::Task<()>>,
+    /// Redraw once the window, and the code, lapse.
+    _window_expiry: Option<gpui::Task<()>>,
+    _code_expiry: Option<gpui::Task<()>>,
 }
 
 impl Section {
@@ -79,7 +80,8 @@ impl Section {
             reading: false,
             copied: false,
             note: None,
-            _expiry: Vec::new(),
+            _window_expiry: None,
+            _code_expiry: None,
         }
     }
 
@@ -105,22 +107,13 @@ impl Section {
     }
 
     /// Redraw when `until` passes, so a lapsed share stops showing as usable.
-    fn expire(&mut self, until: &str, cx: &mut Context<Self>) {
-        let wait = chrono::DateTime::parse_from_rfc3339(until)
-            .ok()
-            .and_then(|at| {
-                (at.with_timezone(&chrono::Utc) - chrono::Utc::now())
-                    .to_std()
-                    .ok()
-            });
-        if let Some(wait) = wait {
-            self._expiry.push(cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(wait + std::time::Duration::from_secs(1))
-                    .await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            }));
-        }
+    fn expire(&mut self, until: &str, cx: &mut Context<Self>) -> Option<gpui::Task<()>> {
+        let left = epoch_seconds(until)? - now();
+        let wait = std::time::Duration::from_secs_f64(left.max(0.) + 1.);
+        Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        }))
     }
 
     /// The window now open until `until`: a repeated answer never moves it
@@ -131,7 +124,7 @@ impl Section {
             .as_deref()
             .is_none_or(|known| later(&until, known))
         {
-            self.expire(&until, cx);
+            self._window_expiry = self.expire(&until, cx);
             self.window = Some(until);
         }
     }
@@ -156,7 +149,9 @@ impl Section {
         self.busy = true;
         self.note = None;
         cx.notify();
+        let sent = key.clone();
         let work = cx.background_executor().spawn(async move {
+            let key = sent;
             match way {
                 Way::Window => connection
                     .open_for_joining(&key)
@@ -168,18 +163,34 @@ impl Section {
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
-            // Only an answer settles the share; a lost one keeps its ID.
-            if !result.as_ref().is_err_and(lost) {
-                cx.update(|cx| cx.default_global::<Unanswered>().0.remove(&slot));
-            }
+            // A refusal settles the share whether or not the page is still
+            // open; an answer only once the page shows it, so a page opened
+            // again repeats it and shows it then. Either clears only this
+            // share's own ID, never a newer one.
+            let settle = move |cx: &mut gpui::App| {
+                let ids = &mut cx.default_global::<Unanswered>().0;
+                if ids.get(&slot) == Some(&key) {
+                    ids.remove(&slot);
+                }
+            };
+            let refused = result.as_ref().is_err_and(|e| !lost(e));
+            let settle = if refused {
+                cx.update(settle);
+                None
+            } else {
+                Some(settle)
+            };
             let _ = this.update(cx, |section, cx| {
                 section.busy = false;
+                if let (Ok(_), Some(settle)) = (&result, settle) {
+                    settle(cx);
+                }
                 match result {
                     Ok((until, code)) => {
                         // A code also opens the profile for joining as long.
                         section.open_until(until.clone(), cx);
                         if let Some(code) = code {
-                            section.expire(&until, cx);
+                            section._code_expiry = section.expire(&until, cx);
                             section.code = Some((code, until));
                             section.copied = false;
                         }
@@ -196,20 +207,29 @@ impl Section {
 fn listed(machines: Result<Vec<ProfileMachine>, Error>) -> List {
     match machines {
         Ok(machines) => List::Shown(machines),
+        Err(Error::BindingRequired | Error::BindingMismatch) => {
+            List::Unavailable(super::secrets::CHANGED.into())
+        }
         Err(_) => List::Unavailable("Couldn\u{2019}t read the profile\u{2019}s machines.".into()),
     }
 }
 
 /// Whether deadline `a` is later than `b`; one that can't be read is not.
 fn later(a: &str, b: &str) -> bool {
-    match (
-        chrono::DateTime::parse_from_rfc3339(a),
-        chrono::DateTime::parse_from_rfc3339(b),
-    ) {
-        (Ok(a), Ok(b)) => a > b,
-        (Ok(_), Err(_)) => true,
+    match (epoch_seconds(a), epoch_seconds(b)) {
+        (Some(a), Some(b)) => a > b,
+        (Some(_), None) => true,
         _ => false,
     }
+}
+
+/// The service's deadlines, read as the roster validated them.
+fn epoch_seconds(at: &str) -> Option<f64> {
+    agent_interface_roster::views::epoch_seconds(at)
+}
+
+fn now() -> f64 {
+    chrono::Utc::now().timestamp_millis() as f64 / 1000.
 }
 
 /// Whether the reply was lost, so the outcome is unknown.
@@ -253,8 +273,9 @@ fn unconnected(error: Error) -> String {
 }
 
 /// Whether a deadline the service gave has passed.
+/// One that can't be read counts as lapsed.
 fn lapsed(at: &str) -> bool {
-    chrono::DateTime::parse_from_rfc3339(at).is_ok_and(|at| at <= chrono::Utc::now())
+    epoch_seconds(at).is_none_or(|at| at <= now())
 }
 
 /// A time the service gave, on this machine's clock.
@@ -335,7 +356,10 @@ impl Render for Section {
                             .text_ellipsis()
                             .whitespace_nowrap()
                             .text_color(c.text)
-                            .child(machine.name.clone()),
+                            .child(crate::desktop::agent_groups::machine_display_name(
+                                &machine.name,
+                                &machine.id,
+                            )),
                     )
                     .child(meta(standing(machine).into()).flex_shrink_0()),
             );
@@ -454,7 +478,7 @@ mod tests {
     fn a_code_past_its_deadline_has_lapsed() {
         assert!(lapsed("2020-01-01T00:00:00Z"));
         assert!(!lapsed("2999-01-01T00:00:00Z"));
-        assert!(!lapsed("soon"));
+        assert!(lapsed("soon"));
     }
 
     #[test]

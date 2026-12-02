@@ -1631,6 +1631,16 @@ fn sharing_opens_the_profile_or_issues_a_code_under_the_callers_id() {
             ),
             (404, json!({})),
             (200, json!("not a window")),
+            (200, json!({"open_until": "soon"})),
+            (
+                200,
+                json!({"code": "", "expires_at": "2026-11-10T12:15:00Z"}),
+            ),
+            (
+                200,
+                json!({"code": "a".repeat(257), "expires_at": "2026-11-10T12:15:00Z"}),
+            ),
+            (200, json!({"code": "a1b2", "expires_at": "later"})),
         ],
     );
     let connection = profile.connect().unwrap();
@@ -1656,6 +1666,17 @@ fn sharing_opens_the_profile_or_issues_a_code_under_the_callers_id() {
         connection.open_for_joining(key),
         Err(AddError::Connection(Error::Unavailable))
     );
+    // So does a success reply without a usable deadline or code.
+    assert_eq!(
+        connection.open_for_joining(key),
+        Err(AddError::Connection(Error::Unavailable))
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            connection.issue_join_code(key),
+            Err(AddError::Connection(Error::Unavailable))
+        );
+    }
     let requests = server.join().unwrap();
     assert!(requests[1].starts_with("post /api/profile/join-window "));
     assert!(requests[2].starts_with("post /api/profile/join-codes "));
