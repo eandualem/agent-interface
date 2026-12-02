@@ -1610,3 +1610,76 @@ fn a_join_request_is_answered_under_its_id_and_keeps_a_refusal() {
     assert!(requests[2].ends_with("\r\n\r\n"));
     assert!(requests[2].contains(&format!("\r\nx-backbone-request-id: {key}\r\n")));
 }
+
+#[test]
+fn sharing_opens_the_profile_or_issues_a_code_under_the_callers_id() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
+    let key = "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71";
+    let window: Value =
+        serde_json::from_str(include_str!("setup/fixtures/join-window.json")).unwrap();
+    let code: Value = serde_json::from_str(include_str!("setup/fixtures/join-code.json")).unwrap();
+    let server = serve(
+        listener,
+        vec![
+            (200, identity),
+            (200, window),
+            (200, code),
+            (
+                403,
+                json!({"detail": {"code": "forbidden", "message": "Open it from a terminal."}}),
+            ),
+            (404, json!({})),
+            (200, json!("not a window")),
+            (200, json!({"open_until": "soon"})),
+            (
+                200,
+                json!({"code": "", "expires_at": "2026-11-10T12:15:00Z"}),
+            ),
+            (
+                200,
+                json!({"code": "a".repeat(257), "expires_at": "2026-11-10T12:15:00Z"}),
+            ),
+            (200, json!({"code": "a1b2", "expires_at": "later"})),
+        ],
+    );
+    let connection = profile.connect().unwrap();
+    assert_eq!(
+        connection.open_for_joining(key).unwrap().open_until,
+        "2026-11-10T12:15:00Z"
+    );
+    assert_eq!(
+        connection.issue_join_code(key).unwrap().expires_at,
+        "2026-11-10T12:15:00Z"
+    );
+    assert_eq!(
+        connection.issue_join_code(key),
+        Err(AddError::Refused("Open it from a terminal.".into()))
+    );
+    // A service without the route keeps its status; a reply that can't be
+    // read leaves the outcome unknown, as a lost one does.
+    assert_eq!(
+        connection.open_for_joining(key),
+        Err(AddError::Connection(Error::Refused(404)))
+    );
+    assert_eq!(
+        connection.open_for_joining(key),
+        Err(AddError::Connection(Error::Unavailable))
+    );
+    // So does a success reply without a usable deadline or code.
+    assert_eq!(
+        connection.open_for_joining(key),
+        Err(AddError::Connection(Error::Unavailable))
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            connection.issue_join_code(key),
+            Err(AddError::Connection(Error::Unavailable))
+        );
+    }
+    let requests = server.join().unwrap();
+    assert!(requests[1].starts_with("post /api/profile/join-window "));
+    assert!(requests[2].starts_with("post /api/profile/join-codes "));
+    assert!(requests[1].ends_with("\r\n\r\n"));
+    assert!(requests[1].contains(&format!("\r\nx-backbone-request-id: {key}\r\n")));
+}

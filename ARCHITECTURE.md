@@ -941,10 +941,15 @@ pages show them in place.
 An open HTML reader remains uncached so native child creation is replayed when
 overlays close; native report lists retain their usual rendering cache.
 
-Only exact-document reads allow a response of `6 × 4 MiB + 8192` bytes, covering
+Only exact-document reads allow a response of `6 × 32 MiB + 8192` bytes, covering
 JSON escaping of the bounded UTF-8 HTML. The native adapter validates the decoded
 body size, metadata envelope, revision ID, byte count and SHA-256 before passing
-HTML to the same isolated system-webview surface. A missing list is an error, distinct from an empty catalog. No
+HTML to the same isolated system-webview surface. Reading a document and
+publishing one wait up to 95 seconds, since on a joined machine Agent Backbone
+may take up to 90 seconds to carry a large one from the home; the list waits
+the usual 15. A listed document larger than the app's limit stays in the list,
+so a limit Agent Backbone raises later never hides the rest of a page; it is
+not read, and the reader says to update the app. A missing list is an error, distinct from an empty catalog. No
 local artifact is automatically imported under an authenticated author name.
 
 A Document carries no code of its own. To show a change or a passage of code
@@ -2162,8 +2167,26 @@ cancellations' first attempt. The confirmation itself is checked once more the
 moment its request would go out, so a cancellation during the read sends
 nothing; after a broken stream, the page asks again once it follows the stream
 anew, since a service that restarted reports nothing about a join it forgot. The join keeps no record
-across restarts: one left behind lapses at its deadline. Joining by a code the
-owner issued is not offered yet.
+across restarts: one left behind lapses at its deadline. A join code typed on
+the page starts the same request with `{"by":"code","code":…}` instead; the
+code approves the join, so it has no number to confirm.
+
+### Adding a machine
+
+A served profile's page in Settings › Profiles has a Machines section
+(`crates/app/src/desktop/profile_management/machines.rs`). It lists `GET
+/api/profile/machines` and shares the profile through the roster crate's
+`profiles::sharing` module: `POST /api/profile/join-window` opens the profile
+for joining by number on the local network, and `POST
+/api/profile/join-codes` issues a code, usable once, which also opens the
+profile for joining by number; both last 15 minutes,
+take an empty body and a request ID, and answer only the operator. A share
+whose reply was lost keeps its request ID, recorded before it is sent and
+kept while the app runs, so pressing it again, even on a page opened again,
+repeats it;
+a refusal shows Backbone's reason, such as a want of Pro. A success reply
+that can't be read counts as lost. A code past its deadline is no longer
+shown, and the actions stay available when the list can't be read.
 
 ### Approving join requests
 

@@ -454,7 +454,7 @@ pub(super) fn relative_seen(seconds: f64) -> String {
 }
 
 /// Display name for a machine, sanitized and falling back to a short ID prefix.
-pub(super) fn machine_display_name(name: &str, id: &str) -> String {
+pub(crate) fn machine_display_name(name: &str, id: &str) -> String {
     let cleaned = one_line(name);
     if !cleaned.is_empty() {
         cleaned

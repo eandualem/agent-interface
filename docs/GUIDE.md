@@ -437,9 +437,11 @@ a failure it shows the reason with **Open again** and **Detach**.
 ### Join a profile from this machine
 
 To add this machine to a profile another machine is home to, first open that
-profile for joining on one of its machines. Then, on this machine, choose
-**Settings → Profiles → Join a profile**. It lists the profiles open for joining
-on the local network; **Look again** searches again.
+profile for joining on one of its machines: in **Settings → Profiles**, choose
+the profile, then **Open for joining** under **Machines**. It stays open for 15
+minutes. Then, on this machine, choose **Settings → Profiles → Join a profile**.
+It lists the profiles open for joining on the local network; **Look again**
+searches again.
 
 Choose the profile. Both machines then show the same six-digit number. Check
 that a machine of the profile shows this number for this machine, then choose
@@ -466,6 +468,15 @@ unless the app was out of touch with Agent Backbone at the time.
 The oldest two requests show at a time, with a count of the rest. Agent
 Backbone shows join requests only to an app you opened yourself, not one
 started from an agent's terminal; such an app says so instead.
+
+On another network, use a join code instead. On a machine of the profile,
+choose **Get a join code** under **Machines** and copy the code; it works once,
+for 15 minutes, and also opens the profile for joining on that machine's
+network for as long. On this machine, choose **Join with a code** on the **Join
+a profile** page, enter the code and choose **Join**. The code approves the
+join, so there is no number to compare. The **Machines** section also lists
+the profile's machines, which is home and whether each is online;
+**Refresh** reads them again.
 
 ## Watch and use an agent's browser
 
@@ -705,7 +716,9 @@ backbone documents publish --file revised.html --title "Explanation" --supersede
 An Agent Backbone that can't provide Documents shows an explicit error. Rich HTML renders inside the app
 on macOS and Linux, including Windows through WSLg. Linux uses WebKitGTK 4.1
 and X11 (XWayland on Wayland desktops and WSLg).
-Self-contained HTML is limited to 4 MiB, including inline assets. Network
+Self-contained HTML is limited to 32 MiB, including inline assets. A
+document larger than this version opens is still listed, and opening it says
+to update the app. Network
 requests, external resources, new windows, downloads and host-command access
 are disabled. Native terminal rendering is unchanged.
 
@@ -737,7 +750,7 @@ The author label defaults to `BACKBONE_AGENT`, then `local`; it is attribution,
 not a verified identity. The open Artifacts list discovers publications within
 its next two-second refresh. Choose a document to open it in that pane.
 
-Write one self-contained UTF-8 HTML file, up to 4 MiB including its assets.
+Write one self-contained UTF-8 HTML file, up to 32 MiB including its assets.
 Inline CSS and JavaScript, SVG, canvas, animations and data URLs are supported.
 External scripts, styles, images and network requests do not load. Links cannot
 leave the document; downloads, popups, frames and form submissions are disabled.

@@ -21,7 +21,7 @@ mod documents;
 mod library;
 mod reports;
 
-pub use documents::{DOCUMENT_HTML_LIMIT, DocumentMetadata, DocumentRevision};
+pub use documents::{DOCUMENT_HTML_LIMIT, DOCUMENT_WAIT, DocumentMetadata, DocumentRevision};
 
 pub use reports::{ReportContent, ReportItem, ReportPage, ReportQuery, ReportSection};
 
@@ -174,12 +174,22 @@ impl<'a> Api<'a> {
     }
 
     fn fetch(&self, path: &str, limit: usize) -> Result<Vec<u8>, Option<u16>> {
+        self.fetch_within(path, limit, std::time::Duration::from_secs(15))
+    }
+
+    /// As [`Self::fetch`], waiting at most `wait` for the answer.
+    fn fetch_within(
+        &self,
+        path: &str,
+        limit: usize,
+        wait: std::time::Duration,
+    ) -> Result<Vec<u8>, Option<u16>> {
         // A read nobody is waiting for any more starts no further request,
         // and once a chain loses its binding, neither does it.
         if !self.live() || self.error.get().is_some() {
             return Err(None);
         }
-        match self.connection.response(path, None, limit) {
+        match self.connection.response_within(path, None, limit, wait) {
             Ok(response) if (200..300).contains(&response.status) => Ok(response.body),
             Ok(response) => Err(Some(response.status)),
             Err(failure) => {
