@@ -127,8 +127,16 @@ pub fn publish(
     Ok(entry)
 }
 
-#[derive(Eq, PartialEq)]
+#[derive(Debug)]
 struct TopEntry(Entry);
+
+impl PartialEq for TopEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.created_ms == other.0.created_ms && self.0.id == other.0.id
+    }
+}
+
+impl Eq for TopEntry {}
 
 impl Ord for TopEntry {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
@@ -347,5 +355,23 @@ mod tests {
         assert!(got == want);
         assert!(got.more);
         assert_eq!(got.unreadable, 3);
+    }
+
+    #[test]
+    fn top_entry_equality_is_consistent_with_ordering() {
+        let a = TopEntry(Entry {
+            id: "00000000-0000-4000-8000-000000000001".into(),
+            title: "First".into(),
+            author: "alpha".into(),
+            created_ms: 42,
+        });
+        let b = TopEntry(Entry {
+            id: "00000000-0000-4000-8000-000000000001".into(),
+            title: "Different title".into(),
+            author: "beta".into(),
+            created_ms: 42,
+        });
+        assert_eq!(a.cmp(&b), std::cmp::Ordering::Equal);
+        assert_eq!(a, b);
     }
 }

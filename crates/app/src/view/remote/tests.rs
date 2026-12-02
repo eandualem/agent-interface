@@ -384,6 +384,7 @@ fn refused_inputs_do_not_dirty_or_wake_while_accepted_scroll_and_write_failure_s
 
         // Now send Paste while peer is closed: writer.input fails, yet encode_input
         // already scrolled to bottom so a publish MUST still happen.
+        let wakes_before_snap = wakes.load(Ordering::Relaxed);
         let (rtx, rrx) = mpsc::channel();
         tx.send(Work::Input(Input::Paste("x".into()), rtx)).unwrap();
         assert!(rrx.recv().unwrap().is_err());
@@ -396,6 +397,11 @@ fn refused_inputs_do_not_dirty_or_wake_while_accepted_scroll_and_write_failure_s
             thread::sleep(Duration::from_millis(1));
         };
         assert!(snapped.screens[0].1.cursor_in_viewport());
+        // Wait for the legitimate wake from `snapped` before asserting zero
+        // subsequent wakes on refused inputs.
+        while wakes.load(Ordering::Relaxed) == wakes_before_snap && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
 
         // Subsequent refused inputs after write_failure must NOT wake or publish again.
         let wakes_after = wakes.load(Ordering::Relaxed);

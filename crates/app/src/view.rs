@@ -1789,7 +1789,7 @@ impl Grid {
 
 /// Whether a single-cell draw of `raw_text` with `style` paints nothing:
 /// empty cells and single ASCII spaces without underline or strikethrough
-/// trim to empty in [`TerminalView::paint_run`].
+/// trim to empty in [`Grid::paint_run`].
 fn is_undecorated_blank(raw_text: &str, style: Style) -> bool {
     (raw_text.is_empty() || raw_text == " ")
         && style.underline == Underline::None

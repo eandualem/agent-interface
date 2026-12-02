@@ -166,20 +166,26 @@ static CACHE: LazyLock<Mutex<(Answers, usize)>> = LazyLock::new(Default::default
 /// text (which [`pointer::find`] handles accurately), but never misses a valid
 /// `<figure>` start tag.
 fn may_contain_figure(html: &str, until: &Until) -> bool {
+    const CHUNK: usize = 256 * 1024;
     if until.passed() {
         return false;
     }
     let bytes = html.as_bytes();
     let mut pos = 0usize;
-    let mut next_check = 256 * 1024;
-    while let Some(rel) = html[pos..].find('<') {
-        let i = pos + rel;
-        if i >= next_check {
+    let mut next_check = CHUNK;
+    while pos < bytes.len() {
+        if pos >= next_check {
             if until.passed() {
                 return false;
             }
-            next_check = i + 256 * 1024;
+            next_check = pos + CHUNK;
         }
+        let end = next_check.min(bytes.len());
+        let Some(rel) = bytes[pos..end].iter().position(|&b| b == b'<') else {
+            pos = end;
+            continue;
+        };
+        let i = pos + rel;
         if bytes
             .get(i + 1..i + 7)
             .is_some_and(|w| w.eq_ignore_ascii_case(b"figure"))
@@ -475,5 +481,10 @@ mod tests {
         let cancelled = later();
         cancelled.cancel();
         assert!(!may_contain_figure("<figure>", &cancelled));
+
+        // A `<figure>` straddling the 256 KiB chunk boundary must still match.
+        let mut boundary = "a".repeat(256 * 1024 - 3);
+        boundary.push_str("<figure>");
+        assert!(may_contain_figure(&boundary, &until));
     }
 }
