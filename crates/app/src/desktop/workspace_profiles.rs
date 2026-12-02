@@ -660,7 +660,7 @@ impl Browser {
             self.join_requests.entry(id.clone()).or_insert_with(|| {
                 let requests = super::join_requests::Requests::shared(&connection, cx);
                 // A hidden window draws them when shown.
-                let watch = cx.subscribe(&requests, |browser, _, _, cx| {
+                let watch = cx.observe(&requests, |browser, _, cx| {
                     if !browser.window_hidden {
                         cx.notify();
                     }

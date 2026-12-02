@@ -1581,6 +1581,7 @@ fn a_join_request_is_answered_under_its_id_and_keeps_a_refusal() {
                 json!({"detail": {"code": "not_found", "message": "No route."}}),
             ),
             (404, json!({})),
+            (404, json!({})),
         ],
     );
     let connection = profile.connect().unwrap();
@@ -1595,6 +1596,10 @@ fn a_join_request_is_answered_under_its_id_and_keeps_a_refusal() {
     assert_eq!(
         connection.answer_join_request(id, false, key),
         Err(AddError::Refused("No route.".into()))
+    );
+    assert_eq!(
+        connection.answer_join_request(id, false, key),
+        Err(AddError::Connection(Error::Refused(404)))
     );
     assert_eq!(connection.join_requests(), Err(Error::Unsupported));
     let requests = server.join().unwrap();

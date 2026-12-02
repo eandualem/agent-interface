@@ -24,14 +24,13 @@ const RETRY_REFUSED_MAX: u32 = 240;
 const READ_AGAIN: Duration = Duration::from_secs(5);
 /// How long what came of a request stays shown.
 const SHOWN: Duration = Duration::from_secs(12);
+/// How many times an answer whose reply was lost, for a request no longer
+/// listed, is sent again to learn its outcome.
+const REPLAYS: u32 = 5;
 const NOT_ANSWERING: &str = "Agent Backbone isn\u{2019}t answering. Try again.";
 /// Backbone answers join requests only outside an agent's terminal.
 const OPERATOR_ONLY: &str = "Join requests can\u{2019}t be read here: open Agent Interface \
                              yourself, not from an agent\u{2019}s terminal.";
-
-/// Sent whenever what is shown changes.
-pub(super) struct Updated;
-impl gpui::EventEmitter<Updated> for Requests {}
 
 #[derive(Default)]
 struct Sources(HashMap<ConnectionKey, WeakEntity<Requests>>);
@@ -46,6 +45,8 @@ struct Answering {
     sending: bool,
     /// Whether its last reply was lost, so its outcome is unknown.
     lost: bool,
+    /// How many times it was sent again for a request no longer listed.
+    replays: u32,
 }
 
 pub(super) struct Requests {
@@ -70,6 +71,7 @@ pub(super) struct Requests {
     _events: Task<()>,
     _clear: Option<Task<()>>,
     _read_again: Option<Task<()>>,
+    _replay: Option<Task<()>>,
 }
 
 impl Drop for Requests {
@@ -164,6 +166,7 @@ impl Requests {
             _events: events,
             _clear: None,
             _read_again: None,
+            _replay: None,
         }
     }
 
@@ -204,10 +207,12 @@ impl Requests {
             Ok(waiting) => waiting,
             Err(Error::Unsupported) => Vec::new(),
             Err(Error::Refused(403)) => {
-                self.waiting.clear();
-                self.refused = Some(OPERATOR_ONLY);
-                cx.emit(Updated);
-                cx.notify();
+                if self.refused.is_none() || !self.waiting.is_empty() {
+                    self.waiting.clear();
+                    self.notes.clear();
+                    self.refused = Some(OPERATOR_ONLY);
+                    cx.notify();
+                }
                 return;
             }
             Err(_) => {
@@ -218,46 +223,70 @@ impl Requests {
                 return;
             }
         };
-        self.refused = None;
+        let cleared = self.refused.take().is_some();
+        let listed = |id: &str| waiting.iter().any(|r| r.id == id);
+        self.notes.retain(|id, _| listed(id));
+        let replays = replays(&self.answering, &listed);
+        self.answering
+            .retain(|id, a| a.sending || a.lost || listed(id));
+        // Names only of requests that may still close here.
+        self.names
+            .retain(|id, _| listed(id) || self.answering.contains_key(id));
         for request in &waiting {
             self.names
                 .insert(request.id.clone(), request.machine_name.clone());
         }
-        let listed = |id: &str| waiting.iter().any(|r| r.id == id);
-        self.notes.retain(|id, _| listed(id));
-        // An answer whose reply was lost, for a request no longer waiting, is
-        // sent again under its request ID, which gets its first answer.
-        let replays: Vec<String> = self
-            .answering
-            .iter()
-            .filter(|(id, a)| a.lost && !a.sending && !listed(id))
-            .map(|(id, _)| id.clone())
-            .collect();
-        self.answering
-            .retain(|id, a| a.sending || a.lost || listed(id));
-        if self.waiting != waiting {
+        if cleared || self.waiting != waiting {
             self.waiting = waiting;
-            cx.emit(Updated);
             cx.notify();
         }
         for id in replays {
-            self.send(&id, cx);
+            self.replay(&id, cx);
         }
     }
 
     /// A request closed, as the stream or the reply to an answer says.
     fn closure(&mut self, closed: Closed, cx: &mut Context<Self>) {
-        self.closures += 1;
-        self.waiting.retain(|r| r.id != closed.id);
-        self.notes.remove(&closed.id);
+        let listed = self.waiting.iter().any(|r| r.id == closed.id);
         let answered = self.answering.remove(&closed.id).map(|a| a.machine);
-        // Only a request seen here is worded; another's closure just goes.
-        if let Some(machine) = answered.or_else(|| self.names.get(&closed.id).cloned()) {
-            self.show_closed(outcome(&machine, closed.outcome), cx);
+        let known = self.names.remove(&closed.id);
+        // A request never seen here, or one whose closure was heard already,
+        // as both the answer's reply and the stream tell it, changes nothing.
+        let Some(machine) = answered.or(known) else {
+            return;
+        };
+        self.closures += 1;
+        if listed {
+            self.waiting.retain(|r| r.id != closed.id);
         }
-        cx.emit(Updated);
+        self.notes.remove(&closed.id);
+        self.show_closed(outcome(&machine, closed.outcome), cx);
         cx.notify();
         self.refresh(cx);
+    }
+
+    /// Send a lost answer for a request no longer listed again, a few times
+    /// at most, to learn its outcome.
+    fn replay(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(answering) = self.answering.get_mut(id) else {
+            return;
+        };
+        if answering.sending {
+            return;
+        }
+        if answering.replays >= REPLAYS {
+            let machine = answering.machine.clone();
+            self.answering.remove(id);
+            self.names.remove(id);
+            self.show_closed(
+                format!("{machine}: Agent Backbone didn\u{2019}t say how the answer went."),
+                cx,
+            );
+            cx.notify();
+            return;
+        }
+        answering.replays += 1;
+        self.send(id, cx);
     }
 
     /// Whether an answer to `id` is being sent.
@@ -281,6 +310,7 @@ impl Requests {
                 machine,
                 sending: false,
                 lost: false,
+                replays: 0,
             });
         if answering.sending {
             return;
@@ -333,13 +363,18 @@ impl Requests {
                 None => return,
             },
         };
-        let note = failure(error);
         if self.waiting.iter().any(|r| r.id == id) {
-            self.notes.insert(id, note);
+            self.notes.insert(id, failure(error));
+        } else if lost {
+            // No button is left to press: try again by itself shortly.
+            self._replay = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(READ_AGAIN).await;
+                let _ = this.update(cx, |requests, cx| requests.replay(&id, cx));
+            }));
         } else {
-            self.show_closed(format!("{machine}: {note}"), cx);
+            self.names.remove(&id);
+            self.show_closed(format!("{machine}: {}", failure(error)), cx);
         }
-        cx.emit(Updated);
         cx.notify();
     }
 
@@ -349,11 +384,19 @@ impl Requests {
             cx.background_executor().timer(SHOWN).await;
             let _ = this.update(cx, |requests, cx| {
                 requests.closed = None;
-                cx.emit(Updated);
                 cx.notify();
             });
         }));
     }
+}
+
+/// The lost answers, for requests no longer listed, to send again.
+fn replays(answering: &HashMap<String, Answering>, listed: &dyn Fn(&str) -> bool) -> Vec<String> {
+    answering
+        .iter()
+        .filter(|(id, a)| a.lost && !a.sending && !listed(id))
+        .map(|(id, _)| id.clone())
+        .collect()
 }
 
 fn new_key() -> String {
@@ -410,6 +453,26 @@ pub(super) fn lapses(expires_at: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_lost_answers_to_requests_no_longer_listed_are_sent_again() {
+        let answer = |sending, lost| Answering {
+            approve: true,
+            key: new_key(),
+            machine: "desktop".into(),
+            sending,
+            lost,
+            replays: 0,
+        };
+        let answering = HashMap::from([
+            ("gone-lost".to_owned(), answer(false, true)),
+            ("gone-sending".to_owned(), answer(true, true)),
+            ("listed-lost".to_owned(), answer(false, true)),
+            ("gone-unsent".to_owned(), answer(false, false)),
+        ]);
+        let again = replays(&answering, &|id| id == "listed-lost");
+        assert_eq!(again, ["gone-lost"]);
+    }
 
     #[test]
     fn the_number_reads_in_two_groups() {

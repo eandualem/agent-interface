@@ -2176,8 +2176,8 @@ service without the route. A failed read keeps the list shown and is tried
 again five seconds later; a read started before a closure is discarded and
 read again, so an answered request does not come back. An answer whose reply
 was lost keeps its request ID: pressing it again repeats the same request,
-and once its request is no longer listed it is sent again by itself, which
-gets the first answer and so its outcome. The other answer takes a new ID. A
+and once its request is no longer listed it is sent again by itself, up to
+five times, which gets the first answer and so its outcome. The other answer takes a new ID. A
 refusal shows Backbone's reason under the request. The sidebar draws the
 oldest two requests for the current workspace's profile, says how many more
 wait, and marks the workspace's slot while one waits.
