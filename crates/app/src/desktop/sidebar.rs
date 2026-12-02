@@ -1433,14 +1433,44 @@ impl Browser {
                                         }),
                                     )
                                 });
-                                let creation = creation.clone();
-                                ui::row(
+                                let stage = self
+                                    .active_agents()
+                                    .and_then(|agents| agents.swarm_label(&name));
+                                let row = ui::row(
                                     SharedString::from(format!("swarm-{initiator}/{name}")),
                                     false,
                                 )
-                                .children(symbol)
-                                .children(label)
-                                .children((listed > 0).then(|| {
+                                .children(symbol);
+                                let row = match stage {
+                                    Some(stage) => row
+                                        .h_auto()
+                                        .py(px(t.space.s4))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .flex_col()
+                                                .children(label.map(|name| name.flex_none()))
+                                                .child(
+                                                    ui::text(
+                                                        div()
+                                                            .overflow_hidden()
+                                                            .text_ellipsis()
+                                                            .text_color(c.muted),
+                                                        &t.text.meta,
+                                                    )
+                                                    .child(stage.clone()),
+                                                ),
+                                        )
+                                        .tooltip(move |_, cx| {
+                                            cx.new(|_| ui::Tip::new(stage.clone()).max_width(360.0))
+                                                .into()
+                                        }),
+                                    None => row.children(label),
+                                };
+                                let creation = creation.clone();
+                                row.children((listed > 0).then(|| {
                                     ui::text(
                                         div().flex_shrink_0().text_color(c.muted),
                                         &t.text.meta,

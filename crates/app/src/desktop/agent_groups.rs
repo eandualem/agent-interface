@@ -571,6 +571,7 @@ mod tests {
             name: name.into(),
             initiator: initiator.into(),
             members: members.iter().map(|member| (*member).to_owned()).collect(),
+            ..Default::default()
         }
     }
 

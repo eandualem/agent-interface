@@ -23,6 +23,7 @@ mod creation_origin;
 mod layout_edit;
 mod name;
 mod new_pane;
+mod swarm_stage;
 use chooser::{Choice, SessionChooser};
 use layout_edit::{Create, Selection};
 mod components;

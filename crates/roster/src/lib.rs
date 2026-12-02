@@ -21,6 +21,7 @@ pub mod plans;
 pub mod pro;
 pub mod profiles;
 pub mod sheets;
+pub mod swarm_integration;
 mod transport;
 pub mod views;
 
@@ -301,6 +302,8 @@ pub struct Swarm {
     pub initiator: String,
     /// Member agent names, the coordinator first, without the initiator.
     pub members: Vec<String>,
+    /// Absent for older providers and unknown stages.
+    pub integration: Option<swarm_integration::Integration>,
 }
 
 /// Cached metadata, separate from tmux attachment availability.
@@ -349,8 +352,8 @@ impl Snapshot {
         }
     }
 
-    /// Apply one response from the swarms endpoint, or its failure. Swarms only
-    /// group agents, so an unreadable list clears them without marking states stale.
+    /// Apply one swarms response. A failed read clears the swarm list and
+    /// leaves the freshness of agent states unchanged.
     pub fn update_swarms(&mut self, response: Option<&[u8]>) {
         let (swarms, complete) = response.and_then(decode_swarms).unwrap_or_default();
         self.swarms_read = complete;
@@ -542,6 +545,8 @@ fn decode_swarms(response: &[u8]) -> Option<(Vec<Swarm>, bool)> {
         initiator: Option<String>,
         coordinator: Option<String>,
         members: Option<Vec<Box<RawValue>>>,
+        #[serde(deserialize_with = "lenient_object")]
+        integration: Option<swarm_integration::Integration>,
     }
     #[derive(serde::Deserialize)]
     struct Document {
@@ -595,6 +600,7 @@ fn decode_swarms(response: &[u8]) -> Option<(Vec<Swarm>, bool)> {
             name,
             initiator,
             members,
+            integration: swarm.integration,
         });
     }
     Some((swarms, complete))
@@ -742,6 +748,7 @@ mod tests {
                 name: "fix-7".into(),
                 initiator: "lead".into(),
                 members: vec!["fix-7-coordinator".into(), "fix-7-coder".into()],
+                ..Default::default()
             }]
         );
         assert!(snapshot.error.is_none());
@@ -770,9 +777,42 @@ mod tests {
                 name: "docs".into(),
                 initiator: "docs-coordinator".into(),
                 members: vec!["docs-coder".into()],
+                ..Default::default()
             }]
         );
         assert!(snapshot.swarms_read);
+    }
+
+    #[test]
+    fn optional_integration_preserves_swarm_identity_and_known_details() {
+        use swarm_integration::Stage;
+
+        let mut snapshot = Snapshot::default();
+        snapshot.update_swarms(Some(br#"{"items":[
+            {"name":"older","initiator":"lead","integration":null},
+            {"name":"future","initiator":"lead","members":["worker"],"integration":{"stage":"future_stage"}},
+            {"name":"bad","initiator":"lead","integration":[]},
+            {"name":"merge","initiator":"lead","integration":{"stage":"merging","step":"future_step","limit_seconds":30}},
+            {"name":"stall","initiator":"lead","integration":{"stage":"stalled","stall":{"code":"future_reason","detail":"Waiting on a peer."}}},
+            {"name":"past","initiator":"lead","status":"disbanded","members":["worker"],"integration":{"stage":"merged"}},
+            {"name":"gone","initiator":"lead","status":"done","integration":{"stage":"future_stage"}}
+        ]}"#));
+        assert!(snapshot.swarms_read);
+        assert!(snapshot.swarms.iter().all(|swarm| swarm.name != "past"));
+        assert_eq!(snapshot.swarms.len(), 5);
+        assert!(snapshot.swarms[..3].iter().all(|s| s.integration.is_none()));
+        assert_eq!(snapshot.swarms[1].members, ["worker"]);
+        let merging = snapshot.swarms[3].integration.as_ref().unwrap();
+        assert_eq!(
+            (merging.stage, merging.step, merging.limit_seconds),
+            (Stage::Merging, None, Some(30))
+        );
+        let stalled = snapshot.swarms[4].integration.as_ref().unwrap();
+        let reason = stalled.stall.as_ref().unwrap();
+        assert_eq!(
+            (stalled.stage, reason.code, reason.detail.as_str()),
+            (Stage::Stalled, None, "Waiting on a peer.")
+        );
     }
 
     #[test]
