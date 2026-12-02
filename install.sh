@@ -448,12 +448,17 @@ earlier_uv_installation() {
     fi
     plist=$HOME/Library/LaunchAgents/dev.agent-backbone.plist
     unit=$HOME/.config/systemd/user/agent-backbone.service
-    configured_unit=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/agent-backbone.service
+    # Match the signed installer's absolute-only directory overrides.
+    configured_unit=$unit
+    case ${XDG_CONFIG_HOME:-} in /*) configured_unit=$XDG_CONFIG_HOME/systemd/user/agent-backbone.service ;; esac
     [ "$configured_unit" = "$unit" ] || ! path_present "$configured_unit" || return 1
     if [ "$platform" = apple-darwin ]; then
         service=$plist
+        backbone_dir=$HOME/.local/share/backbone
+        case ${XDG_DATA_HOME:-} in /*) backbone_dir=$XDG_DATA_HOME/backbone ;; esac
+        case ${BACKBONE_DIR:-} in /*) backbone_dir=$BACKBONE_DIR ;; esac
         ! path_present "$unit" && ! path_present "$placed" &&
-            ! path_present "${BACKBONE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/backbone}/bin/backbone" || return 1
+            ! path_present "$backbone_dir/bin/backbone" || return 1
     else
         service=$unit
         ! path_present "$plist" || return 1
@@ -507,7 +512,7 @@ replace_earlier_backbone() (
             launchctl bootout "$job" || exit 10
         else
             # launchctl returns 113 for a service which isn't loaded.
-            [ "$?" -eq 113 ] || exit 10
+            [ "$?" -eq 113 ] || exit 1
         fi
         rm "$plist" || exit 10
     elif [ -n "$service" ]; then

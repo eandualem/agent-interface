@@ -860,7 +860,7 @@ if '--write-out' in args:
         self.assertEqual(service.read_text(), "[Unit]\n")
         self.assertFalse(self.backbone.exists())
 
-    def exercise_earlier_uv_installation(self, target):
+    def exercise_earlier_uv_installation(self, target, *, mac_service_unloaded=False):
         mac = target.endswith("apple-darwin")
         if mac:
             self.command("uname", 'case "$1" in -s) echo Darwin;; -m) echo arm64;; esac')
@@ -910,6 +910,14 @@ esac'''
         rm -r "$TEST_TOOL";;
     *) exit 99;;
 esac''')
+        if mac_service_unloaded:
+            self.command(manager, 'echo "$*" >> "$TEST_ACTIONS"\n[ "$1" != print ] || exit 113\nexit 99')
+            result, _ = self.install_with_terminal("yes")
+            self.assertIn("Installed Agent Backbone 0.2.0", result.stdout)
+            self.assertEqual(actions.read_text().splitlines(),
+                             [f"print gui/{os.getuid()}/dev.agent-backbone", "tool uninstall agent-backbone"])
+            self.assertFalse(service.exists())
+            return
         override = self.home / "custom data"
         self.env["BACKBONE_DATA_DIR"] = str(override)
         records = [self.home / ".local/share/agent-backbone/backbone.db", override / "backbone.db",
@@ -955,6 +963,27 @@ esac''')
         unknown.unlink()
         if not mac:
             self.backbone.symlink_to(old)
+        else:
+            # The helper ignores relative overrides. A program at its default
+            # destination must block removal of both the uv tool and service.
+            relative_config = self.root / "other config"
+            self.env.update(BACKBONE_DIR="relative-backbone", XDG_DATA_HOME="relative-data",
+                            XDG_CONFIG_HOME=os.path.relpath(relative_config))
+            program = self.home / ".local/share/backbone/bin/backbone"
+            program.parent.mkdir(parents=True)
+            program.write_bytes(b"unmanaged")
+            result, prompt = self.install_with_terminal("yes")
+            self.assertIn(skip, result.stderr.splitlines())
+            self.assertNotIn("[y/N]", prompt)
+            self.assertEqual(program.read_bytes(), b"unmanaged")
+            self.assertTrue(self.backbone.samefile(old))
+            self.assertEqual(service.read_bytes(), definition)
+            self.assertFalse(actions.exists())
+            program.unlink()
+            # A unit under the relative config path must not then block the upgrade.
+            other_unit = relative_config / "systemd/user/agent-backbone.service"
+            other_unit.parent.mkdir(parents=True)
+            other_unit.touch()
 
         # A different loaded service can have the same label or unit name.
         self.command(manager, 'case "$*" in print*) echo "path = /elsewhere";; '
@@ -963,15 +992,14 @@ esac''')
         self.assertIn(skip, result.stderr.splitlines())
         self.assertEqual(service.read_bytes(), definition)
         self.assertFalse(actions.exists())
-        if not mac:
-            self.command(manager, 'echo "Failed to connect to user bus" >&2; exit 1')
-            result, _ = self.install_with_terminal("yes")
-            self.assertIn(skip, result.stderr.splitlines())
-            self.assertNotIn("Rerun the installer", result.stderr)
-            self.assertNotIn("Removal of the earlier Agent Backbone did not finish", result.stderr)
-            self.assertTrue(self.backbone.samefile(old))
-            self.assertEqual(service.read_bytes(), definition)
-            self.assertFalse(actions.exists())
+        self.command(manager, "exit 1")
+        result, _ = self.install_with_terminal("yes")
+        self.assertIn(skip, result.stderr.splitlines())
+        self.assertNotIn("Rerun the installer", result.stderr)
+        self.assertNotIn("Removal of the earlier Agent Backbone did not finish", result.stderr)
+        self.assertTrue(self.backbone.samefile(old))
+        self.assertEqual(service.read_bytes(), definition)
+        self.assertFalse(actions.exists())
         self.command(manager, '''case "$*" in
     print*) printf '  path = %s\\n' "$TEST_SERVICE";;
     *FragmentPath*) echo "$TEST_SERVICE";;
@@ -1004,6 +1032,9 @@ esac''')
 
     def test_replace_earlier_uv_tool_on_mac(self):
         self.exercise_earlier_uv_installation("aarch64-apple-darwin")
+
+    def test_replace_earlier_uv_tool_with_unloaded_mac_service(self):
+        self.exercise_earlier_uv_installation("aarch64-apple-darwin", mac_service_unloaded=True)
 
     def test_backbone_rerun_updates(self):
         self.backbone_releases()
