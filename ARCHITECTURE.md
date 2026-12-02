@@ -2147,7 +2147,12 @@ join up: every later ask is `cancel_join_profile` until it is answered, and
 Back leaves once it is, unless the join completed first, which the page then
 shows; Back again leaves at once. A page
 closed with a join in progress, by Back again, another Settings tab or the
-window, sends the cancellation from a thread of its own a few times. The join keeps no record
+window, sends the cancellation from a thread of its own a few times. Quitting
+the app, or closing its last window, first waits up to three seconds for those
+cancellations' first attempt. The confirmation itself is checked once more the
+moment its request would go out, so a cancellation during the read sends
+nothing; after a broken stream, the page asks again once it follows the stream
+anew, since a service that restarted reports nothing about a join it forgot. The join keeps no record
 across restarts: one left behind lapses at its deadline. Joining by a code the
 owner issued is not offered yet.
 

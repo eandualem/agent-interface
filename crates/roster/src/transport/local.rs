@@ -60,10 +60,12 @@ pub(crate) fn service_response(
 
 /// Change a route of this machine's own service, which names no profile,
 /// under `request_id` when one is given. An empty body sends no content.
+/// Nothing is sent unless `go` still holds once the connection is open.
 pub(crate) fn machine_write(
     socket: &str,
     path: &str,
     request_id: Option<&str>,
+    go: &dyn Fn() -> bool,
     limit: usize,
     timeout: Duration,
 ) -> Result<Response, Option<u16>> {
@@ -71,7 +73,7 @@ pub(crate) fn machine_write(
         profile_id: None,
         request_id,
     };
-    exchange(socket, "POST", path, auth, None, limit, timeout)
+    exchange_if(socket, "POST", path, auth, None, go, limit, timeout)
 }
 
 /// Remove a resource on a verified profile connection.
@@ -148,6 +150,22 @@ fn exchange(
     limit: usize,
     timeout: Duration,
 ) -> Result<Response, Option<u16>> {
+    exchange_if(socket, method, path, auth, body, &|| true, limit, timeout)
+}
+
+/// As [`exchange`], sending the request only if `go` still holds once the
+/// connection is open and its peer checked.
+#[allow(clippy::too_many_arguments)]
+fn exchange_if(
+    socket: &str,
+    method: &'static str,
+    path: &str,
+    auth: Authentication<'_>,
+    body: Option<Vec<u8>>,
+    go: &dyn Fn() -> bool,
+    limit: usize,
+    timeout: Duration,
+) -> Result<Response, Option<u16>> {
     let socket = Path::new(socket);
     let uid = owned(socket)?;
     // The runtime is scoped to this request. Dropping it also cancels the HTTP
@@ -189,6 +207,10 @@ fn exchange(
                     .await
                     .map_err(|_| None)?;
             let connection = tokio::spawn(connection);
+            if !go() {
+                connection.abort();
+                return Err(None);
+            }
             let result = async {
                 let response = sender.send_request(request).await.map_err(|_| None)?;
                 let status = response.status().as_u16();

@@ -18,10 +18,22 @@ use gpui::{Context, EventEmitter, FocusHandle, SharedString, Window, div, prelud
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+/// Closed pages' cancellations whose first attempt hasn't finished.
+static GIVING_UP: AtomicUsize = AtomicUsize::new(0);
+
+/// Wait, at most `limit`, for closed pages' cancellations to make their
+/// first attempt, so quitting doesn't cut them off before they start.
+pub(super) fn settle_cancellations(limit: Duration) {
+    let deadline = Instant::now() + limit;
+    while GIVING_UP.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
 
 /// How often a join is asked again when this machine's service can't be
 /// found to follow it.
@@ -90,6 +102,8 @@ pub(super) struct Pane {
     /// False once the page closes: workers stop.
     live: Arc<AtomicBool>,
     sender: mpsc::UnboundedSender<(u64, Update)>,
+    /// Gives a join in progress up when the app quits.
+    _quitting: gpui::Subscription,
     pub focus: FocusHandle,
 }
 
@@ -99,14 +113,7 @@ impl Drop for Pane {
     /// A page closed with a join in progress, by another Settings tab or the
     /// window closing, gives it up, so nothing joins unseen.
     fn drop(&mut self) {
-        self.confirmable.store(false, Ordering::Release);
-        self.following.store(false, Ordering::Release);
-        self.live.store(false, Ordering::Release);
-        if self.join_live()
-            && let Some(join) = self.join.clone()
-        {
-            std::thread::spawn(move || abandon(&join));
-        }
+        self.give_up_in_background();
     }
 }
 
@@ -141,10 +148,29 @@ impl Pane {
             retry: None,
             live: Arc::new(AtomicBool::new(true)),
             sender,
+            _quitting: cx.on_app_quit(|pane: &mut Self, _| {
+                pane.give_up_in_background();
+                settle_cancellations(Duration::from_secs(3));
+                async {}
+            }),
             focus: cx.focus_handle(),
         };
         pane.look(cx);
         pane
+    }
+
+    /// Stop this page's workers and give a join in progress up from a
+    /// thread of its own, once.
+    fn give_up_in_background(&mut self) {
+        self.confirmable.store(false, Ordering::Release);
+        self.following.store(false, Ordering::Release);
+        self.live.store(false, Ordering::Release);
+        if self.join_live()
+            && let Some(join) = self.join.take()
+        {
+            GIVING_UP.fetch_add(1, Ordering::AcqRel);
+            std::thread::spawn(move || abandon(&join));
+        }
     }
 
     /// Whether a join was started and hasn't ended.
@@ -283,7 +309,10 @@ impl Pane {
                 if heard {
                     backoff = Duration::from_secs(1);
                 }
-                if !following() || !changed(None) || !wait(backoff, &following) {
+                // Ask once the stream broke, and again once it is followed
+                // anew: a service that restarted may know the join no more,
+                // and its stream then says nothing about it.
+                if !following() || !changed(None) || !wait(backoff, &following) || !changed(None) {
                     break;
                 }
                 backoff = (backoff * 2).min(RECONNECT);
@@ -493,18 +522,25 @@ fn confirm(
         return Err(joining::Error::NotAwaitingConfirmation);
     }
     let id = uuid::Uuid::now_v7().simple().to_string();
+    // Checked again the moment the request would go out, so Cancel, Back
+    // or closing the page during the read sends nothing.
     machine
-        .confirm(&shown.join_id, &shown.exchange, &id)
+        .confirm_if(&shown.join_id, &shown.exchange, &id, confirmable)
         .map(|_| ())
 }
 
 /// Give `join` up for a page that closed: send the cancellation until it is
 /// answered, a few times at most.
 fn abandon(join: &Join) {
-    for _ in 0..ABANDON_TRIES {
-        if let Ok(event) = join.run(Action::Cancel, &|| true, &mut |_| {})
-            && !matches!(event.outcome, Some(Outcome::Other) | None)
-        {
+    for attempt in 0..ABANDON_TRIES {
+        let first = attempt == 0;
+        let answered = join
+            .run(Action::Cancel, &|| true, &mut |_| {})
+            .is_ok_and(|event| !matches!(event.outcome, Some(Outcome::Other) | None));
+        if first {
+            GIVING_UP.fetch_sub(1, Ordering::AcqRel);
+        }
+        if answered {
             return;
         }
         std::thread::sleep(Duration::from_secs(2));

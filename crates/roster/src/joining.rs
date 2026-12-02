@@ -163,6 +163,18 @@ impl Machine {
         exchange: &str,
         request_id: &str,
     ) -> Result<Progress, Error> {
+        self.confirm_if(join_id, exchange, request_id, &|| true)
+    }
+
+    /// As [`Machine::confirm`], sending nothing unless `go` still holds the
+    /// moment the request would go out; [`Error::Unavailable`] then.
+    pub fn confirm_if(
+        &self,
+        join_id: &str,
+        exchange: &str,
+        request_id: &str,
+        go: &dyn Fn() -> bool,
+    ) -> Result<Progress, Error> {
         id(join_id)?;
         id(exchange)?;
         id(request_id)?;
@@ -170,6 +182,7 @@ impl Machine {
             self.socket()?,
             &format!("/api/machine/joins/{join_id}/confirm?exchange={exchange}"),
             Some(request_id),
+            go,
             RESPONSE_LIMIT,
             WAIT,
         )
