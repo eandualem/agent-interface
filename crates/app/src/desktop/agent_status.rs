@@ -126,6 +126,11 @@ impl Status {
         status
     }
 
+    /// Whether the sidebar adds a dot to the idle ring.
+    pub fn idle_with_runs(&self) -> bool {
+        self.state == AgentState::Idle && !self.stale && self.sidebar_runs.is_some()
+    }
+
     pub fn rank(&self) -> u8 {
         match self.state {
             AgentState::NeedsYou | AgentState::Blocked => 0,
@@ -1254,6 +1259,7 @@ mod tests {
         agents.update(snapshot.clone());
         let worker = agents.get("worker");
         assert_eq!(worker.state, AgentState::Idle);
+        assert!(worker.idle_with_runs());
         assert_eq!(
             worker.sidebar_runs.map(|b| (b.running, b.queued)),
             Some((6, 1))
@@ -1261,6 +1267,7 @@ mod tests {
         assert_eq!(agents.get("other").sidebar_runs, None);
         let stale = agents.get("stale");
         assert!(stale.stale);
+        assert!(!stale.idle_with_runs());
         assert_eq!(stale.sidebar_runs.map(|b| b.running), Some(4));
         let offline = agents.get("offline");
         assert_eq!(offline.state, AgentState::Offline);
@@ -1282,6 +1289,7 @@ mod tests {
         let worker = agents.get("worker");
         assert_eq!(worker.state, AgentState::Idle);
         assert_eq!(worker.sidebar_runs, None);
+        assert!(!worker.idle_with_runs());
     }
 
     #[test]
@@ -1295,6 +1303,7 @@ mod tests {
             Some("waits on build slot · 1 running, 1 queued")
         );
         assert_eq!(agents.get("worker").label, "needs you · permission");
+        assert!(!agents.get("worker").idle_with_runs());
         assert_eq!(agents.get("reviewer").line, None);
         assert_eq!(agents.background().as_deref(), Some("1 running · 1 queued"));
         snapshot.update(

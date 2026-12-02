@@ -496,77 +496,38 @@ pub fn machine_tag(name: &str, offline: bool) -> Div {
     )
 }
 
-/// Keep each icon and its number together when space runs out.
-fn count_line() -> Div {
-    let t = tokens();
-    let line = t.size.keycap;
-    text(
-        // One line that wraps what does not fit onto a second, hidden
-        // line: an item that does not fit goes whole, the last first.
-        // The empty first item lets the first count go too.
-        div()
-            .min_w_0()
-            .h(px(line))
-            .overflow_hidden()
-            .flex()
-            .flex_wrap()
-            .justify_end()
-            .whitespace_nowrap(),
-        &t.text.meta,
-    )
-    .child(div().w(px(0.)).h(px(line)))
-}
-
-fn count_item(mark: impl IntoElement, number: Option<String>, color: Rgba) -> Div {
-    let t = tokens();
-    div()
-        .flex_shrink_0()
-        .h(px(t.size.keycap))
-        .pl(px(t.space.s8))
-        .flex()
-        .items_center()
-        .gap(px(t.space.s2 + 1.0))
-        .text_color(color)
-        .child(mark)
-        .children(number)
-}
-
-/// The agent's own running and queued runs, shown as separate whole items.
-pub fn sidebar_run_counts(counts: agent_interface_roster::Background) -> Div {
-    let (t, c) = (tokens(), colors());
-    let items = [
-        (counts.running, "agent-play", c.accent_text),
-        (counts.queued, "clock", c.muted),
-    ];
-    count_line()
-        .max_w(relative(0.55))
-        .children(
-            items
-                .into_iter()
-                .filter(|(n, _, _)| *n > 0)
-                .map(|(n, glyph, color)| {
-                    count_item(
-                        icon(glyph, t.size.glance_icon, color),
-                        Some(n.to_string()),
-                        color,
-                    )
-                }),
-        )
-}
-
 /// What an agent's row counts of everything under it: each item an icon and
 /// a number, drawn open or folded. Where the row is too narrow, whole items
-/// give way, browsers first and reviews last; a number is never cut.
-pub fn glance_counts(counts: &super::agent_groups::Counts) -> Option<Div> {
+/// give way from the end, starting with its own background runs.
+pub fn glance_counts(
+    counts: &super::agent_groups::Counts,
+    runs: Option<agent_interface_roster::Background>,
+) -> Option<Div> {
     use super::agent_groups::{Glance, Tone};
     let (t, c) = (tokens(), colors());
-    let items = counts.items();
+    let items = counts.items(runs);
     if items.is_empty() {
         return None;
     }
     let size = t.size.glance_icon;
+    let line = t.size.keycap;
     Some(
-        count_line().children(items.into_iter().map(|(glance, number, tone)| {
+        text(
+            // One line that wraps what does not fit onto a second, hidden
+            // line: an item that does not fit goes whole, the last first.
+            // The empty first item lets the first count go too.
+            div()
+                .min_w_0()
+                .h(px(line))
+                .overflow_hidden()
+                .flex()
+                .flex_wrap()
+                .justify_end()
+                .whitespace_nowrap(),
+            &t.text.meta,
+        )
+        .child(div().w(px(0.)).h(px(line)))
+        .children(items.into_iter().map(|(glance, number, tone)| {
             let color = match tone {
                 Tone::Muted => c.muted,
                 Tone::Accent => c.accent_text,
@@ -575,9 +536,20 @@ pub fn glance_counts(counts: &super::agent_groups::Counts) -> Option<Div> {
             let mark = match glance {
                 Glance::Reviews => review_mark(color).into_any_element(),
                 Glance::Members => icon("users", size, color).into_any_element(),
+                Glance::Running => icon("agent-play", size, color).into_any_element(),
+                Glance::Queued => icon("clock", size, color).into_any_element(),
                 Glance::Browsers => icon("globe", size, color).into_any_element(),
             };
-            count_item(mark, number.map(|n| n.to_string()), color)
+            div()
+                .flex_shrink_0()
+                .h(px(line))
+                .pl(px(t.space.s8))
+                .flex()
+                .items_center()
+                .gap(px(t.space.s2 + 1.0))
+                .text_color(color)
+                .child(mark)
+                .children(number.map(|number| number.to_string()))
         })),
     )
 }

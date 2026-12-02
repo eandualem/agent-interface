@@ -1128,6 +1128,7 @@ impl Browser {
                                 .flex()
                                 .min_w_0()
                                 .overflow_hidden()
+                                .when(offline, |tag| tag.flex_shrink_0().max_w_full())
                                 .child(ui::machine_tag(&machine.name, offline))
                                 .when_some(tip, |tag, tip| {
                                     tag.tooltip(move |_, cx| {
@@ -1138,7 +1139,7 @@ impl Browser {
                         });
                         // Beside the name, what gives way before it does; drawn
                         // only when there is something to show.
-                        let glance = ui::glance_counts(&counts);
+                        let glance = ui::glance_counts(&counts, runs);
                         // Its space from the name is inside it, so once the name
                         // has squeezed it to nothing it costs the name nothing.
                         let beside = (tag.is_some() || glance.is_some()).then(|| {
@@ -1197,7 +1198,7 @@ impl Browser {
                                 )),
                             );
                         let shown = ui::shown_state(state, stale);
-                        let symbol = if shown == AgentState::Idle && runs.is_some() {
+                        let symbol = if status.as_ref().is_some_and(|s| s.idle_with_runs()) {
                             // A still ring with a dot remains visible even if neither count fits.
                             ui::review_symbol(false)
                         } else {
@@ -1254,7 +1255,6 @@ impl Browser {
                                             .text_color(if calm { c.muted } else { c.text })
                                             .child(label.to_owned()),
                                     )
-                                    .children(runs.map(ui::sidebar_run_counts))
                                     .children(beside),
                             )
                             .children(chevron)
