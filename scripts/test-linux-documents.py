@@ -107,15 +107,33 @@ with tempfile.TemporaryDirectory(prefix="document-smoke-") as directory:
     html = '''<!doctype html><html><head><meta charset="utf-8"><style id="agent-interface-theme" media="print"></style><style>
 body { font: 24px sans-serif; padding: 24px; } button,input {font:inherit;margin:12px;}
 button,input { border: 0; padding: 8px; }
+details,summary { display: none; }
 </style></head><body><h1>DOCUMENTREADY</h1><p id="result">WAITING</p>
-<button id="action" onclick="if(this.textContent==='CLICKPASSED')setTimeout(()=>window.ipc.postMessage('focus'),500);this.textContent=screenThemeApplied()?'CLICKPASSED':'THEMEMISSING'">INTERACT</button>
+<button id="action" onclick="if(this.textContent==='CLICKPASSED')setTimeout(()=>window.ipc.postMessage('focus'),500);this.textContent=!screenThemeApplied()?'THEMEMISSING':jsonTreeWorks()?'CLICKPASSED':'TREEFAILED'">INTERACT</button>
 <input aria-label="Input" placeholder="TYPEHERE" onfocus="document.getElementById('typed').textContent='FOCUSED'" oninput="document.getElementById('typed').textContent=this.value"><input id="file" type="file" hidden>
 <button onclick="document.getElementById('file').click();this.textContent='FILEBLOCKED'">FILETEST</button>
 <p id="typed">INPUTWAITING</p>
 <p><a href="TARGET/navigation">NAVTEST</a> <button onclick="window.open('TARGET/popup');this.textContent='POPUPBLOCKED'">POPUPTEST</button></p>
 <svg width="100" height="60"><rect width="100" height="60" fill="#3498db"/></svg>
 <canvas id="chart" width="100" height="60"></canvas>
+<pre data-backbone-json="1">{"items":[[3]]}</pre>
 <script>
+function jsonTreeWorks() {
+    const leaf = document.querySelector('pre .ai-json details[open] > details[open] > details:not([open])');
+    if (!leaf || leaf.firstElementChild.textContent !== '[1]') return false;
+    const height = leaf.offsetHeight;
+    leaf.firstElementChild.click();
+    const expanded = leaf.open && leaf.offsetHeight > height;
+    leaf.firstElementChild.click();
+    const number = leaf.querySelector('.ai-json-number');
+    if (!number) return false;
+    // Canvas serializes both the theme variable and the computed CSS colour alike.
+    const ink = chart.getContext('2d');
+    ink.fillStyle = getComputedStyle(number).getPropertyValue('--ai-violet').trim();
+    const expected = ink.fillStyle;
+    ink.fillStyle = getComputedStyle(number).color;
+    return expanded && !leaf.open && expected === ink.fillStyle;
+}
 function screenThemeApplied() {
     const printStyle = document.querySelector('style#agent-interface-theme[media="print"]');
     return printStyle && !printStyle.textContent && getComputedStyle(document.documentElement).getPropertyValue('--ai-text').trim();
@@ -273,7 +291,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             toolbar = find('Documents')
             assert toolbar and int(heading['top']) > int(toolbar['top']) + int(toolbar['height']), 'webview overlaps native toolbar'
             click('INTERACT')
-            wait_for(lambda: find('CLICKPASSED'), 'JavaScript button and on-screen reader theme')
+            wait_for(lambda: find('CLICKPASSED'), 'JavaScript button, reader theme and JSON tree disclosure')
             click('TYPEHERE')
             # Typing before WebKit has focused the field sends the keys
             # elsewhere, so wait for the field to report focus first.
