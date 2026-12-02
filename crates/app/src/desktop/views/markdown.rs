@@ -636,6 +636,8 @@ fn column<V: Selectable>(
                 list.into_any_element()
             }
             Block::Quote(blocks) => div()
+                .w_full()
+                .min_w_0()
                 .pl(px(t.space.s12))
                 .border_l(px(t.space.s2))
                 .border_color(look.quote_bar)

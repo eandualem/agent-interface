@@ -1983,7 +1983,9 @@ impl Conversation {
                                 Some(Redelivery::Asking | Redelivery::Queued(_))
                             ) {
                             ui::message_meta()
-                                .child(ui::sending_spinner())
+                                .child(ui::sending_spinner(SharedString::from(format!(
+                                    "sending-stored-{id}"
+                                ))))
                                 .child("Sending…")
                         } else if failed {
                             ui::message_meta()
@@ -2246,7 +2248,10 @@ impl Conversation {
             let meta = match &message.delivery {
                 Delivery::Moved | Delivery::Stored => continue,
                 Delivery::Sending => ui::message_meta()
-                    .child(ui::sending_spinner())
+                    .child(ui::sending_spinner(SharedString::from(format!(
+                        "sending-local-{}",
+                        message.request_id
+                    ))))
                     .child("Sending…"),
                 Delivery::Sent => self.actions(&group, time, &message.text, true, false, cx),
                 Delivery::NotSent(reason) => ui::message_meta()
@@ -2312,6 +2317,7 @@ impl Conversation {
         });
         div()
             .relative()
+            .w_full()
             .flex_1()
             .min_h_0()
             .flex()

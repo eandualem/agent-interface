@@ -31,6 +31,7 @@ impl Pane {
         let now = chrono::Local::now().fixed_offset();
         let mut column = div()
             .id("access-requests")
+            .w_full()
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -88,6 +89,7 @@ impl Pane {
             }
         }
         div()
+            .w_full()
             .flex_1()
             .min_h_0()
             .flex()
@@ -208,6 +210,7 @@ impl Pane {
             .agent(&first.agent)
             .and_then(|agent| model::not_needed(agent, card));
         let frame = div()
+            .w_full()
             .flex()
             .flex_shrink_0()
             .flex_col()
@@ -280,6 +283,7 @@ impl Pane {
             quoted(&first.reason).pl(px(indent)).pt(px(t.space.s8))
         } else {
             div()
+                .w_full()
                 .flex()
                 .flex_col()
                 .gap(px(t.space.s8))
@@ -288,6 +292,7 @@ impl Pane {
                 .pt(px(t.space.s10))
                 .children(card.iter().map(|request| {
                     div()
+                        .w_full()
                         .flex()
                         .flex_col()
                         .gap(px(t.space.s2 + 1.0))
@@ -547,6 +552,7 @@ fn decided_card(request: &Request, now: &DateTime<FixedOffset>) -> Div {
         c.muted
     };
     div()
+        .w_full()
         .flex()
         .flex_shrink_0()
         .flex_col()

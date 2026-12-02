@@ -674,7 +674,10 @@ impl Pane {
                 &t.text.meta,
             )
             .when(browser.state == State::InUse, |el| {
-                el.child(ui::sending_spinner())
+                el.child(ui::sending_spinner(SharedString::from(format!(
+                    "browser-in-use-{}",
+                    browser.id
+                ))))
             })
             .child(label),
         )
@@ -963,7 +966,9 @@ impl Pane {
                     .text_color(c.text),
                 &t.text.row,
             )
-            .child(ui::sending_spinner())
+            .child(ui::sending_spinner(SharedString::from(format!(
+                "browser-holder-{id}"
+            ))))
             .child(
                 div()
                     .flex()
@@ -1541,6 +1546,7 @@ impl Pane {
                     .child(address_line)
             };
         let mut steps = div().flex().flex_col().child(step(
+            "browser-setup-create",
             Step::Done.or(new.id.is_none() || new.renaming),
             detail.is_some(),
             div()
@@ -1614,6 +1620,7 @@ impl Pane {
                     "Nothing you typed there passed through this app or any agent.".into(),
                 ));
             steps = steps.child(step(
+                "browser-setup-signin",
                 if signed.is_empty() {
                     Step::Now
                 } else {
@@ -1623,6 +1630,7 @@ impl Pane {
                 signing,
             ));
             steps = steps.child(step(
+                "browser-setup-finish",
                 if signed.is_empty() {
                     Step::Later
                 } else {
@@ -2109,11 +2117,11 @@ impl Step {
 }
 
 /// A step's mark and the line down to the next, beside its content.
-fn step(state: Step, more: bool, content: Div) -> Div {
+fn step(spinner_id: &'static str, state: Step, more: bool, content: Div) -> Div {
     let (t, c) = (tokens(), colors());
     let mark: AnyElement = match state {
         Step::Done => ui::icon("circle-check", t.size.icon, c.ok).into_any_element(),
-        Step::Now => ui::sending_spinner().into_any_element(),
+        Step::Now => ui::sending_spinner(spinner_id).into_any_element(),
         Step::Later => ui::icon("circle", t.size.icon, c.muted).into_any_element(),
     };
     div()

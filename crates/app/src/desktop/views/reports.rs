@@ -161,7 +161,15 @@ pub(super) fn section_frame(
         .flex_col()
         .child(header(true))
         .child(controls(pane, &pane.reports.agents, cx))
-        .child(div().flex_1().min_h_0().flex().flex_col().child(section))
+        .child(
+            div()
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(section),
+        )
         .into_any_element()
 }
 
@@ -175,7 +183,15 @@ pub(super) fn plain_frame(toolbar: Option<gpui::Div>, content: impl IntoElement)
         .flex_col()
         .child(header(false))
         .children(toolbar)
-        .child(div().flex_1().min_h_0().flex().flex_col().child(content))
+        .child(
+            div()
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(content),
+        )
         .into_any_element()
 }
 
@@ -475,6 +491,7 @@ fn reader(
                 if *name == "Goal" {
                     column = column.child(
                         div()
+                            .w_full()
                             .flex()
                             .flex_col()
                             .gap(px(t.space.s4))
@@ -539,6 +556,7 @@ fn reader(
             }
             let labelled = |label: &'static str, body: AnyElement| {
                 div()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .gap(px(t.space.s6))
@@ -562,6 +580,7 @@ fn reader(
                     .child(labelled(
                         "YOU ASKED",
                         div()
+                            .w_full()
                             .px(px(t.space.s14))
                             .py(px(t.space.s12))
                             .rounded(px(t.radius.popover))
@@ -597,6 +616,7 @@ fn reader(
         .child(
             div()
                 .id("report-document")
+                .w_full()
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()

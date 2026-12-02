@@ -1622,7 +1622,15 @@ impl ViewPane {
             .flex()
             .flex_col()
             .bg(c.surface)
-            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            .child(
+                div()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(body),
+            )
             .child(selection::events(cx))
             .children(
                 self.data

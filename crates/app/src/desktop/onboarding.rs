@@ -1011,7 +1011,7 @@ impl Render for Onboarding {
                             .justify_center()
                             .items_center()
                             .gap(px(t.space.s8))
-                            .child(ui::sending_spinner())
+                            .child(ui::sending_spinner("onboarding-ready"))
                             .child(
                                 ui::text(div().text_color(c.muted), &t.text.scene_line)
                                     .child("Getting things ready\u{2026}"),
