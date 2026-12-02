@@ -23,7 +23,7 @@ pub mod runtime_context;
 pub mod secrets;
 mod served;
 pub mod setup;
-mod stream;
+pub(crate) mod stream;
 pub mod terminal;
 
 pub use stream::Change;

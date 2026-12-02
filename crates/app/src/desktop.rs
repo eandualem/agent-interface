@@ -39,6 +39,7 @@ mod pane_drag;
 mod pane_motion;
 mod peer_inbox;
 mod pro_banner;
+mod profile_join;
 mod profile_management;
 mod profile_picker;
 mod profile_shells;
@@ -253,6 +254,9 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             });
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
+                    // A Join page closed with the last window gives its join
+                    // up; let that start before the app ends.
+                    profile_join::settle_cancellations(std::time::Duration::from_secs(3));
                     cx.quit();
                 }
             })

@@ -1,0 +1,15 @@
+{
+  "id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d:18",
+  "event": "join.progress",
+  "data": {
+    "join_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+    "profile_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+    "profile_name": "Team",
+    "step": "waiting_for_approval",
+    "number": "042917",
+    "exchange": "019a8f3e7c2b7d4e9a1f2b3c4d5e6f90",
+    "expires_at": "2026-11-10T12:05:00Z",
+    "message": null,
+    "reason": null
+  }
+}

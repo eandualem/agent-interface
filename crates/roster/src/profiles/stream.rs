@@ -76,7 +76,7 @@ impl Connection {
         local::stream(
             self.socket.to_str().ok_or(Error::Invalid)?,
             "/api/stream?kinds=agent.state,agent.changed,agent.restart,run.changed,presence,resync",
-            &self.identity.profile_id,
+            Some(&self.identity.profile_id),
             None,
             QUIET,
             live,
@@ -98,7 +98,7 @@ impl Connection {
 
 /// Server-Sent Events, read as far as each frame's kind and data.
 #[derive(Default)]
-pub(super) struct Frames {
+pub(crate) struct Frames {
     line: Vec<u8>,
     /// The kind of the frame being read.
     kind: Vec<u8>,
@@ -109,7 +109,7 @@ pub(super) struct Frames {
 impl Frames {
     /// Read more of the stream, calling `frame` with each whole frame's kind
     /// and data. False when a line or a frame's data outgrows the limit.
-    pub(super) fn push(&mut self, bytes: &[u8], frame: &mut dyn FnMut(&[u8], &[u8])) -> bool {
+    pub(crate) fn push(&mut self, bytes: &[u8], frame: &mut dyn FnMut(&[u8], &[u8])) -> bool {
         let mut rest = bytes;
         while !rest.is_empty() {
             if let Some(nl) = rest.iter().position(|&b| b == b'\n') {
