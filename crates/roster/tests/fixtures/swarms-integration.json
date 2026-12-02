@@ -1,0 +1,146 @@
+{
+  "items": [
+    {
+      "name": "search",
+      "repo": "example/app",
+      "issue_number": 51,
+      "initiator": "builder",
+      "coordinator": "search-coordinator",
+      "branch": "swarm/search",
+      "base": "develop",
+      "worktree": "/home/alice/work/app/.backbone/swarms/search",
+      "status": "active",
+      "created_at": "2026-11-30T08:00:00Z",
+      "completed_at": null,
+      "not_ended_at": null,
+      "members": [],
+      "integration": {
+        "stage": "developing",
+        "since": "2026-11-30T08:00:00Z",
+        "limit_seconds": 7200,
+        "queue_position": null,
+        "step": null,
+        "stall": null
+      }
+    },
+    {
+      "name": "export",
+      "repo": "example/app",
+      "issue_number": 50,
+      "initiator": "builder",
+      "coordinator": "export-coordinator",
+      "branch": "swarm/export",
+      "base": "develop",
+      "worktree": "/home/alice/work/app/.backbone/swarms/export",
+      "status": "active",
+      "created_at": "2026-11-30T07:40:00Z",
+      "completed_at": null,
+      "not_ended_at": null,
+      "members": [],
+      "integration": {
+        "stage": "queued",
+        "since": "2026-11-30T09:35:00Z",
+        "limit_seconds": null,
+        "queue_position": 1,
+        "step": null,
+        "stall": null
+      }
+    },
+    {
+      "name": "billing",
+      "repo": "example/app",
+      "issue_number": 49,
+      "initiator": "builder",
+      "coordinator": "billing-coordinator",
+      "branch": "swarm/billing",
+      "base": "develop",
+      "worktree": "/home/alice/work/app/.backbone/swarms/billing",
+      "status": "active",
+      "created_at": "2026-11-30T07:30:00Z",
+      "completed_at": null,
+      "not_ended_at": null,
+      "members": [],
+      "integration": {
+        "stage": "merging",
+        "since": "2026-11-30T09:20:00Z",
+        "limit_seconds": 1800,
+        "queue_position": null,
+        "step": "final_tests",
+        "stall": null
+      }
+    },
+    {
+      "name": "intake",
+      "repo": "example/app",
+      "issue_number": 48,
+      "initiator": "builder",
+      "coordinator": "intake-coordinator",
+      "branch": "swarm/intake",
+      "base": "develop",
+      "worktree": "/home/alice/work/app/.backbone/swarms/intake",
+      "status": "active",
+      "created_at": "2026-11-30T07:00:00Z",
+      "completed_at": null,
+      "not_ended_at": null,
+      "members": [],
+      "integration": {
+        "stage": "pr_open",
+        "since": "2026-11-30T09:05:00Z",
+        "limit_seconds": null,
+        "queue_position": null,
+        "step": null,
+        "stall": null
+      }
+    },
+    {
+      "name": "ledger",
+      "repo": "example/app",
+      "issue_number": 47,
+      "initiator": "builder",
+      "coordinator": "ledger-coordinator",
+      "branch": "swarm/ledger",
+      "base": "develop",
+      "worktree": "/home/alice/work/app/.backbone/swarms/ledger",
+      "status": "active",
+      "created_at": "2026-11-30T06:50:00Z",
+      "completed_at": null,
+      "not_ended_at": null,
+      "members": [],
+      "integration": {
+        "stage": "stalled",
+        "since": "2026-11-30T09:10:00Z",
+        "limit_seconds": null,
+        "queue_position": null,
+        "step": null,
+        "stall": {
+          "code": "tests_failed",
+          "detail": "Two scenario tests fail on the merged head."
+        }
+      }
+    },
+    {
+      "name": "profile",
+      "repo": "example/app",
+      "issue_number": 46,
+      "initiator": "builder",
+      "coordinator": "profile-coordinator",
+      "branch": "swarm/profile",
+      "base": "develop",
+      "worktree": "/home/alice/work/app/.backbone/swarms/profile",
+      "status": "done",
+      "created_at": "2026-11-29T20:00:00Z",
+      "completed_at": "2026-11-29T22:40:00Z",
+      "not_ended_at": null,
+      "members": [],
+      "integration": {
+        "stage": "merged",
+        "since": "2026-11-29T22:30:00Z",
+        "limit_seconds": null,
+        "queue_position": null,
+        "step": null,
+        "stall": null
+      }
+    }
+  ],
+  "total": 6
+}

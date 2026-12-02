@@ -184,6 +184,8 @@ struct Current {
     background: Option<gpui::SharedString>,
     /// The offline machines' labels as last drawn, with their last-seen ages.
     offline_tick: Vec<String>,
+    /// Stage wording as of the latest poll, including elapsed time.
+    swarm_labels: HashMap<String, gpui::SharedString>,
     /// Whether the newest failure was a read that could not be made, not a
     /// refusal.
     not_answering: bool,
@@ -213,6 +215,7 @@ impl Default for Current {
             activity: HashMap::new(),
             background: None,
             offline_tick: Vec::new(),
+            swarm_labels: HashMap::new(),
             not_answering: false,
             said: None,
         }
@@ -498,6 +501,10 @@ impl LiveAgents {
         self.0.current.borrow().active.clone()
     }
 
+    pub fn swarm_label(&self, name: &str) -> Option<gpui::SharedString> {
+        self.0.current.borrow().swarm_labels.get(name).cloned()
+    }
+
     /// Running swarms from the newest observation.
     pub fn swarms(&self) -> Vec<agent_interface_roster::Swarm> {
         let current = self.0.current.borrow();
@@ -612,7 +619,11 @@ impl LiveAgents {
         self.replace(snapshot)
     }
 
-    fn replace(&self, mut snapshot: Snapshot) -> bool {
+    fn replace(&self, snapshot: Snapshot) -> bool {
+        self.replace_at(snapshot, chrono::Utc::now())
+    }
+
+    fn replace_at(&self, mut snapshot: Snapshot, now: chrono::DateTime<chrono::Utc>) -> bool {
         // For online agents Backbone supplies the read time, not the time of
         // a state transition. Only offline timestamps have presentation meaning.
         // Normalizing here also preserves retained painting on unchanged polls.
@@ -644,7 +655,24 @@ impl LiveAgents {
             })
             .collect();
         let mut current = self.0.current.borrow_mut();
-        let tick_changed = current.offline_tick != offline_tick;
+        let swarm_labels = if snapshot.error.is_none() {
+            snapshot
+                .swarms
+                .iter()
+                .filter_map(|swarm| {
+                    let stage = swarm.integration.as_ref()?;
+                    Some((
+                        swarm.name.clone(),
+                        super::swarm_stage::label(stage, now).into(),
+                    ))
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        let tick_changed =
+            current.offline_tick != offline_tick || current.swarm_labels != swarm_labels;
+        current.swarm_labels = swarm_labels;
         // The newest observation is kept, but compared as drawn.
         let changed = current.snapshot.as_ref().is_none_or(|old| {
             old.states != snapshot.states
@@ -1089,6 +1117,71 @@ pub(super) fn start_bound(connection: Connection, cx: &mut App) -> Option<LiveAg
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swarm_labels_follow_the_list_poll_and_hide_finished_swarms() {
+        let agents = LiveAgents::default();
+        let mut snapshot = Snapshot::default();
+        snapshot.update_swarms(Some(include_bytes!(
+            "../../../roster/tests/fixtures/swarms-integration.json"
+        )));
+        let at = |time: &str| time.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+        assert!(agents.replace_at(snapshot.clone(), at("2026-11-30T08:00:00Z")));
+        assert_eq!(
+            agents.swarm_label("search").as_deref(),
+            Some("Developing · <1m / 2h")
+        );
+        assert!(!agents.replace_at(snapshot.clone(), at("2026-11-30T08:00:59Z")));
+        assert!(agents.replace_at(snapshot.clone(), at("2026-11-30T08:01:00Z")));
+        assert_eq!(
+            agents.swarm_label("search").as_deref(),
+            Some("Developing · 1m / 2h")
+        );
+        let now = at("2026-11-30T09:50:00Z");
+        assert!(agents.replace_at(snapshot.clone(), now));
+        for (name, label) in [
+            ("search", "Developing · 1h 50m / 2h"),
+            ("export", "Ready to merge · #1 in queue"),
+            ("billing", "Merging · final tests · 30m / 30m"),
+            ("intake", "PR open · awaiting verification"),
+            (
+                "ledger",
+                "Stalled · tests failed · Two scenario tests fail on the merged head.",
+            ),
+        ] {
+            assert_eq!(agents.swarm_label(name).as_deref(), Some(label));
+        }
+        assert!(agents.swarm_label("profile").is_none());
+        assert!(agents.swarms().iter().all(|swarm| swarm.name != "profile"));
+        assert!(!agents.replace_at(snapshot.clone(), now));
+        assert!(agents.replace_at(snapshot.clone(), at("2026-11-30T09:50:01Z")));
+        assert_eq!(
+            agents.swarm_label("billing").as_deref(),
+            Some("Merging · final tests · 30m / 30m · <1m overdue")
+        );
+        assert!(agents.replace_at(snapshot.clone(), at("2026-11-30T10:07:00Z")));
+        assert_eq!(
+            agents.swarm_label("search").as_deref(),
+            Some("Developing · 2h 7m / 2h · 7m overdue")
+        );
+        snapshot.unavailable();
+        snapshot.observed_at = Some(std::time::Instant::now());
+        agents.update(snapshot.clone());
+        assert!(agents.swarm_label("search").is_some());
+        snapshot.observed_at = std::time::Instant::now().checked_sub(TOLERANCE);
+        assert!(agents.update(snapshot.clone()));
+        assert!(agents.swarm_label("search").is_none());
+        assert!(!agents.replace_at(snapshot, at("2026-11-30T10:09:00Z")));
+    }
+
+    #[test]
+    fn an_active_swarm_can_report_merged_before_teardown() {
+        let agents = LiveAgents::default();
+        let mut snapshot = Snapshot::default();
+        snapshot.update_swarms(Some(br#"{"items":[{"name":"review","initiator":"lead","status":"active","integration":{"stage":"merged"}}]}"#));
+        assert!(agents.update(snapshot));
+        assert_eq!(agents.swarm_label("review").as_deref(), Some("Merged"));
+    }
 
     #[test]
     fn rosters_are_shown_while_any_navigation_window_is_visible() {
