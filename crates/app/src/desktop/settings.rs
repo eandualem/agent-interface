@@ -538,9 +538,13 @@ pub fn load() -> Settings {
     let Some(path) = path() else {
         return Settings::default();
     };
-    let mut settings = load_from(&path).unwrap_or_default();
+    load_preferences(&path)
+}
+
+pub(super) fn load_preferences(path: &Path) -> Settings {
+    let mut settings = load_from(path).unwrap_or_default();
     if !super::terms::accepted(&settings)
-        && let Some(receipt) = super::earlier_folders::acceptance(&path)
+        && let Some(receipt) = super::earlier_folders::acceptance(path)
         && receipt.0 == super::terms::VERSION
     {
         settings.terms = Some(receipt);

@@ -109,13 +109,13 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     views::artifact_web::initialize_linux()?;
     let source = crate::sessions::source_socket(None).map_err(|e| e.to_string());
-    let earlier = earlier_folders::Offer::at_launch(directory.as_deref())
-        .map_err(|error| error.to_string())?;
+    let earlier = earlier_folders::Offer::at_launch(directory.as_deref());
+    let has_folder_step = !matches!(earlier, Ok(None));
     let preferences = settings::load();
     preferences.apply();
     // On Linux the log and data roots can coincide. Reserve neither destination
     // while the person is deciding what to do with the earlier folders.
-    let logging = Rc::new(RefCell::new(if earlier.is_some() {
+    let logging = Rc::new(RefCell::new(if has_folder_step {
         None
     } else {
         crate::diagnostics::start(preferences.logging)
@@ -277,7 +277,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             .detach();
             // A fresh install opens with first run over the window; an explicit
             // library never does.
-            let deferred_logging = earlier.is_some();
+            let deferred_logging = has_folder_step;
             let launch = move |cx: &mut App| {
                 let preferences = settings::Settings::current();
                 if deferred_logging {
@@ -304,7 +304,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             };
             // Nothing opens or starts until the terms in force are accepted:
             // a fresh install, an upgrade and a changed version all ask once.
-            if earlier.is_none() && terms::accepted(&preferences) {
+            if !has_folder_step && terms::accepted(&preferences) {
                 launch(cx);
             } else if let Err(error) = terms::show(earlier, launch, cx) {
                 *failure_message.borrow_mut() = Some(format!("cannot open window: {error}"));

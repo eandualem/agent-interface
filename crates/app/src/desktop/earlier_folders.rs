@@ -1,6 +1,6 @@
 //! First-start adoption of a library left by tmux-workspaces.
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs,
     io::{self, Read, Write},
     os::unix::{
@@ -24,6 +24,7 @@ pub(super) enum Choice {
     Move,
     InPlace,
     NotNow,
+    FreshSettings,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,26 +136,43 @@ pub(crate) fn in_place_library(settings: &Path) -> io::Result<Option<PathBuf>> {
 
 impl Offer {
     pub fn at_launch(explicit: Option<&Path>) -> io::Result<Option<Self>> {
-        if explicit.is_some()
-            || std::env::var_os("AGENT_INTERFACE_DATA_DIR").is_some_and(|s| !s.is_empty())
-        {
+        Self::launch_from(
+            explicit,
+            std::env::var_os("AGENT_INTERFACE_DATA_DIR"),
+            settings::path(),
+            std::env::var_os("XDG_DATA_HOME"),
+            std::env::var_os("TMUX_WORKSPACES_DATA_DIR"),
+        )
+    }
+
+    fn launch_from(
+        explicit: Option<&Path>,
+        selected: Option<OsString>,
+        settings: Option<PathBuf>,
+        data_home: Option<OsString>,
+        custom: Option<OsString>,
+    ) -> io::Result<Option<Self>> {
+        if explicit.is_some() || selected.is_some_and(|s| !s.is_empty()) {
             return Ok(None);
         }
-        let Some(settings) = settings::path() else {
+        let Some(settings) = settings else {
             return Ok(None);
         };
-        let config = former_library(settings.parent().unwrap())?;
-        let root = std::env::var_os("XDG_DATA_HOME")
+        let root = data_home
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("~/.local/share"));
-        let data = former_library(&root.join("agent-interface"))?;
-        let custom = std::env::var_os("TMUX_WORKSPACES_DATA_DIR").filter(|s| !s.is_empty());
+        let custom = custom.filter(|s| !s.is_empty());
         let old = custom
             .as_ref()
             .map(PathBuf::from)
             .unwrap_or_else(|| root.join("tmux-workspaces"));
-        Self::detect(data, config, &old, custom.is_some())
+        Self::detect(
+            root.join("agent-interface"),
+            settings.parent().unwrap().to_owned(),
+            &old,
+            custom.is_some(),
+        )
     }
 
     fn detect(
@@ -164,26 +182,46 @@ impl Offer {
         custom: bool,
     ) -> io::Result<Option<Self>> {
         let pending = config.with_file_name(PENDING);
-        let resuming = entry(&pending)?.is_some();
+        let fresh = match entry(&pending) {
+            Ok(Some(_)) => {
+                // A pending move is never silently treated as a fresh install.
+                return Self::inspect(&destination, &config, old, custom, true).map_err(|error|
+                    io::Error::other(format!("{error}. Quit and restore the original folders to retry. To cancel the remaining move, move {} aside while the app is closed, then reopen it.", pending.display())));
+            }
+            Ok(None) => Self::inspect(&destination, &config, old, custom, false),
+            Err(error) => Err(error),
+        };
+        Ok(fresh.unwrap_or_else(|error| {
+            eprintln!("Agent Interface could not check for earlier folders: {error}");
+            None
+        }))
+    }
+
+    fn inspect(
+        destination: &Path,
+        config: &Path,
+        old: &Path,
+        custom: bool,
+        resuming: bool,
+    ) -> io::Result<Option<Self>> {
+        let destination = former_library(destination)?;
+        let config = former_library(config)?;
         if !resuming && (entry(&destination)?.is_some() || entry(&config)?.is_some()) {
             return Ok(None);
         }
         let earlier_config = config.with_file_name("tmux-workspaces");
         let folders = if resuming {
-            let record: Folders = read_record(&pending)?;
+            let record: Folders = read_record(&config.with_file_name(PENDING))?;
             if destination.as_os_str().as_bytes() != record.destination {
-                return Err(io::Error::other(
-                    "Reopen with the original data folder to finish the pending move",
-                ));
+                return Err(io::Error::other(format!(
+                    "The pending move uses the data folder {}",
+                    Path::new(OsStr::from_bytes(&record.destination)).display()
+                )));
             }
             record
         } else {
-            let Ok(earlier) = former_library(old) else {
-                return Ok(None);
-            };
-            if !earlier.is_dir()
-                || !entry(&earlier.join("layouts.db"))?.is_some_and(|m| m.is_file())
-            {
+            let earlier = former_library(old)?;
+            if !entry(&earlier.join("layouts.db"))?.is_some_and(|m| m.is_file()) {
                 return Ok(None);
             }
             let library = fs::metadata(&earlier)?;
@@ -228,7 +266,11 @@ impl Offer {
         }
         if self.folders.custom {
             for file in fs::read_dir(&self.earlier)? {
-                let name = file?.file_name();
+                let file = file?;
+                let name = file.file_name();
+                if name == ".DS_Store" && file.file_type()?.is_file() {
+                    continue;
+                }
                 if !matches!(
                     name.to_str(),
                     Some(
@@ -258,7 +300,7 @@ impl Offer {
         }
         if entry(&self.earlier_config)?.is_some() && self.folders.config.is_none() {
             return Err(io::Error::other(
-                "The earlier settings path is not a directory",
+                "Move requires a settings directory. Symbolic links and other file types stay in place",
             ));
         }
         if self.folders.config.is_some() && entry(&self.earlier_config.join(ACCEPTANCE))?.is_some()
@@ -277,6 +319,58 @@ impl Offer {
             .map(|_| (self.earlier_config.as_path(), self.config.as_path()))
     }
 
+    pub fn recovery_status(&self) -> String {
+        let mut status =
+            if directory_id(&self.destination).ok().flatten() == Some(self.folders.library) {
+                format!("Your library has moved to {}.", self.destination.display())
+            } else {
+                format!(
+                    "The recorded library is absent from {}. Its earlier path was {}.",
+                    self.destination.display(),
+                    self.earlier.display()
+                )
+            };
+        if let Some(id) = self.folders.config
+            && self.config != self.destination
+        {
+            if directory_id(&self.config).ok().flatten() == Some(id) {
+                status.push_str(&format!(
+                    " Your settings have moved to {}.",
+                    self.config.display()
+                ));
+            } else {
+                status.push_str(&format!(
+                    " The earlier settings path is {}.",
+                    self.earlier_config.display()
+                ));
+            }
+        }
+        status
+    }
+
+    pub fn can_use_fresh_settings(&self) -> bool {
+        self.resuming
+            && directory_id(&self.destination).ok().flatten() == Some(self.folders.library)
+            && entry(&self.destination.join("layouts.db"))
+                .ok()
+                .flatten()
+                .is_some_and(|m| m.is_file())
+            && matches!(entry(&self.config), Ok(None))
+    }
+
+    /// Stop only this unfinished move. Neither source nor destination changes.
+    pub fn cancel(&self) -> io::Result<()> {
+        self.with_lock(|| {
+            let pending = self.config.with_file_name(PENDING);
+            if !self.resuming || read_record::<Folders>(&pending)? != self.folders {
+                return Err(io::Error::other(
+                    "The pending move changed. Reopen the app to check it",
+                ));
+            }
+            fs::remove_file(pending)
+        })
+    }
+
     pub fn move_problem(&self) -> io::Result<()> {
         if self.resuming && directory_id(&self.destination)? == Some(self.folders.library) {
             return Ok(());
@@ -287,7 +381,7 @@ impl Offer {
     pub fn apply(&self, choice: Choice, terms: &(String, String)) -> io::Result<()> {
         self.apply_with(choice, terms, crate::library::remember_server).map_err(|error| {
             if choice == Choice::Move && directory_id(&self.destination).ok().flatten() == Some(self.folders.library) {
-                io::Error::other(format!("Your library is now in {}. Check the settings folders {} and {}, then retry the move. {error}",
+                io::Error::other(format!("Your library is now in {}. Check the settings folders {} and {}, then reopen the app for recovery choices. {error}",
                     self.destination.display(), self.earlier_config.display(), self.config.display()))
             } else { error }
         })
@@ -299,6 +393,10 @@ impl Offer {
         terms: &(String, String),
         remember: impl FnOnce(&Path) -> io::Result<()>,
     ) -> io::Result<()> {
+        self.with_lock(|| self.apply_locked(choice, terms, remember))
+    }
+
+    fn with_lock(&self, action: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         let parent = self.config.parent().unwrap();
         fs::create_dir_all(parent)?;
         // Serialize the choices of two first-start windows, including after a
@@ -306,7 +404,7 @@ impl Offer {
         // inherit the descriptor before exec.
         let lock = fs::File::open(parent)?;
         lock.try_lock().map_err(io::Error::other)?;
-        let result = self.apply_locked(choice, terms, remember);
+        let result = action();
         lock.unlock()?;
         result
     }
@@ -320,12 +418,15 @@ impl Offer {
         let pending = self.config.with_file_name(PENDING);
         let underway = entry(&pending)?.is_some();
         if underway {
-            if choice != Choice::Move || read_record::<Folders>(&pending)? != self.folders {
+            if !matches!(choice, Choice::Move | Choice::FreshSettings)
+                || read_record::<Folders>(&pending)? != self.folders
+            {
                 return Err(io::Error::other(
                     "Another folder move is pending. Reopen the app to continue it",
                 ));
             }
         } else if self.resuming
+            || choice == Choice::FreshSettings
             || entry(&self.config)?.is_some()
             || entry(&self.destination)?.is_some()
         {
@@ -335,9 +436,19 @@ impl Offer {
         }
         let receipt = Receipt {
             terms: terms.clone(),
-            move_id: (choice == Choice::Move).then(|| self.folders.id.clone()),
+            move_id: matches!(choice, Choice::Move | Choice::FreshSettings)
+                .then(|| self.folders.id.clone()),
             library: None,
         };
+        if choice == Choice::FreshSettings {
+            if !self.can_use_fresh_settings() {
+                return Err(io::Error::other(
+                    "The moved library or settings destination changed. Reopen the app to check it",
+                ));
+            }
+            self.new_config(&receipt)?;
+            return fs::remove_file(pending);
+        }
         if choice != Choice::Move {
             if choice == Choice::InPlace
                 && (fs::metadata(&self.earlier).map(|m| (m.dev(), m.ino()))?
@@ -364,6 +475,14 @@ impl Offer {
 
         let already_moved =
             underway && directory_id(&self.destination)? == Some(self.folders.library);
+        if already_moved
+            && directory_id(&self.config)?.is_some()
+            && read_record::<Receipt>(&self.config.join(ACCEPTANCE))
+                .is_ok_and(|saved| saved.move_id == receipt.move_id)
+        {
+            // Acceptance was published before a crash (including fresh settings).
+            return fs::remove_file(pending);
+        }
         if !already_moved {
             self.check_source()?;
         }
@@ -463,6 +582,7 @@ mod tests {
         .unwrap();
         let first = offer(root.path()).unwrap();
         fs::write(first.earlier.join("layouts.db-wal"), b"journal").unwrap();
+        fs::write(first.earlier.join(".DS_Store"), b"finder").unwrap();
         // A second process occupies the settings destination after preflight.
         assert!(
             first
@@ -490,6 +610,9 @@ mod tests {
             b"theme = 'light'\n# keep this\n"
         );
         assert!(first.config.join("themes").is_dir());
+        let loaded = settings::load_preferences(&first.config.join("settings.toml"));
+        assert_eq!(loaded.theme, "light");
+        assert_eq!(loaded.terms, Some(terms()));
         assert_eq!(
             acceptance(&first.config.join("settings.toml")),
             Some(terms())
@@ -520,6 +643,122 @@ mod tests {
                 assert!(in_place_library(&settings).is_err());
             }
         }
+    }
+
+    #[test]
+    fn cancel_before_the_rename_discards_only_the_recorded_move() {
+        let root = fixture();
+        let first = offer(root.path()).unwrap();
+        fs::create_dir_all(first.config.parent().unwrap()).unwrap();
+        let pending = first.config.with_file_name(PENDING);
+        publish(&pending, &first.folders).unwrap();
+        let resumed = offer(root.path()).unwrap();
+        fs::rename(&first.earlier, root.path().join("original")).unwrap();
+        assert!(resumed.move_problem().is_err());
+        assert!(!resumed.can_use_fresh_settings());
+        let mut stale = resumed.clone();
+        stale.folders.id.push('x');
+        assert!(stale.cancel().is_err());
+        assert!(pending.is_file());
+        resumed.cancel().unwrap();
+        assert!(offer(root.path()).is_none());
+        assert!(root.path().join("original/layouts.db").is_file());
+        assert!(!first.destination.exists() && !first.config.exists());
+    }
+
+    #[test]
+    fn after_the_library_moves_only_vacant_settings_can_be_initialized() {
+        for conflict in [false, true] {
+            let root = fixture();
+            let config = root.path().join("config/tmux-workspaces");
+            fs::create_dir_all(&config).unwrap();
+            let first = offer(root.path()).unwrap();
+            // Change the settings source between the library and settings steps.
+            assert!(
+                first
+                    .apply_with(Choice::Move, &terms(), |_| fs::rename(
+                        &config,
+                        root.path().join("saved config")
+                    ))
+                    .is_err()
+            );
+            let retry = offer(root.path()).unwrap();
+            assert!(retry.can_use_fresh_settings());
+            if conflict {
+                symlink("missing", &retry.config).unwrap();
+                assert!(
+                    retry
+                        .apply_with(Choice::FreshSettings, &terms(), |_| unreachable!())
+                        .is_err()
+                );
+                assert!(retry.config.is_symlink());
+                retry.cancel().unwrap();
+                assert!(retry.config.is_symlink());
+            } else {
+                retry
+                    .apply_with(Choice::FreshSettings, &terms(), |_| unreachable!())
+                    .unwrap();
+                assert_eq!(
+                    settings::load_preferences(&retry.config.join("settings.toml")).terms,
+                    Some(terms())
+                );
+            }
+            assert_eq!(
+                fs::read(retry.destination.join("layouts.db")).unwrap(),
+                b"original library"
+            );
+            assert!(root.path().join("saved config").is_dir());
+            assert!(!retry.config.with_file_name(PENDING).exists());
+        }
+    }
+
+    #[test]
+    fn startup_overrides_and_shared_xdg_folders() {
+        let root = fixture();
+        let earlier = root.path().join("tmux-workspaces");
+        fs::create_dir(&earlier).unwrap();
+        fs::write(earlier.join("layouts.db"), b"shared").unwrap();
+        fs::write(earlier.join("settings.toml"), b"theme = 'light'").unwrap();
+        let settings = root.path().join("agent-interface/settings.toml");
+        let probe = |explicit: Option<&Path>, selected: Option<&str>, custom: Option<&Path>| {
+            Offer::launch_from(
+                explicit,
+                selected.map(Into::into),
+                Some(settings.clone()),
+                Some(root.path().into()),
+                custom.map(Into::into),
+            )
+        };
+        assert!(probe(Some(root.path()), None, None).unwrap().is_none());
+        assert!(probe(None, Some("chosen"), None).unwrap().is_none());
+        assert_eq!(
+            probe(None, None, Some(&root.path().join("saved workspaces")))
+                .unwrap()
+                .unwrap()
+                .earlier,
+            root.path().join("saved workspaces").canonicalize().unwrap()
+        );
+        // A stale optional override with a non-directory ancestor does not prevent startup.
+        assert!(
+            probe(None, None, Some(&earlier.join("layouts.db/child")))
+                .unwrap()
+                .is_none()
+        );
+        let shared = probe(None, Some(""), Some(Path::new(""))).unwrap().unwrap();
+        shared
+            .apply_with(Choice::Move, &terms(), |_| Ok(()))
+            .unwrap();
+        assert_eq!(
+            fs::read(settings.with_file_name("layouts.db")).unwrap(),
+            b"shared"
+        );
+        assert_eq!(settings::load_preferences(&settings).theme, "light");
+        assert!(probe(None, None, None).unwrap().is_none());
+        let pending = root.path().join(PENDING);
+        fs::write(&pending, b"damaged").unwrap();
+        let problem = probe(None, None, None).err().unwrap().to_string();
+        assert!(problem.contains(PENDING) && problem.contains("move"));
+        assert_eq!(fs::read(&pending).unwrap(), b"damaged");
     }
 
     #[test]

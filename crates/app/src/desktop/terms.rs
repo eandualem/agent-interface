@@ -52,7 +52,7 @@ pub fn pending() -> bool {
 /// version and time, then runs `then`, which opens the app as usual; Quit
 /// quits.
 pub fn show(
-    earlier: Option<Offer>,
+    earlier: std::io::Result<Option<Offer>>,
     then: impl FnOnce(&mut App) + 'static,
     cx: &mut App,
 ) -> Result<(), String> {
@@ -87,12 +87,24 @@ pub fn show(
         cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
+            let (earlier, recovery_problem) = match earlier {
+                Ok(offer) => (offer, None),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            let fresh_settings = earlier.as_ref().is_some_and(Offer::can_use_fresh_settings);
+            let recovery_status = earlier
+                .as_ref()
+                .filter(|o| o.resuming)
+                .map(Offer::recovery_status);
             let move_problem = earlier
                 .as_ref()
                 .and_then(|offer| offer.move_problem().err())
                 .map(|e| e.to_string());
             Terms {
                 earlier,
+                recovery_problem,
+                fresh_settings,
+                recovery_status,
                 choice: None,
                 move_problem,
                 then: Some(Box::new(then)),
@@ -133,6 +145,9 @@ fn record(mut settings: Settings, at: chrono::DateTime<chrono::Utc>) -> Settings
 type Launch = Box<dyn FnOnce(&mut App)>;
 
 struct Terms {
+    recovery_problem: Option<String>,
+    fresh_settings: bool,
+    recovery_status: Option<String>,
     earlier: Option<Offer>,
     choice: Option<Choice>,
     move_problem: Option<String>,
@@ -146,10 +161,40 @@ struct Terms {
 }
 
 impl Terms {
+    fn cancel_move(&mut self, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let Some(offer) = self.earlier.clone() else {
+            return;
+        };
+        self.saving = true;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { offer.cancel() })
+                .await;
+            let _ = view.update(cx, |view, cx| match result {
+                Ok(()) => cx.quit(),
+                Err(error) => {
+                    view.saving = false;
+                    view.problem = Some(error.to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Save the acceptance, and open the app only once it is saved: a save
     /// that fails is shown here, and Accept tries again.
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving || self.then.is_none() || (self.earlier.is_some() && self.choice.is_none()) {
+        if self.recovery_problem.is_some()
+            || self.saving
+            || self.then.is_none()
+            || (self.earlier.is_some() && self.choice.is_none())
+        {
             return;
         }
         self.saving = true;
@@ -246,22 +291,6 @@ impl Render for Terms {
                 ),
             )
             .child(
-                div().pt(px(t.space.s12)).flex().justify_center().child(
-                    ui::text_action("quit-terms", "Quit").on_click(|_, _, cx| cx.quit()),
-                ),
-            )
-            .when_some(self.problem.clone(), |body, problem| {
-                body.child(
-                    div().pt(px(t.space.s10)).flex().justify_center().text_center().child(
-                        ui::text(div().text_color(c.attention_text), &t.text.meta).child(
-                            SharedString::from(format!(
-                                "Setup could not finish. {problem}"
-                            )),
-                        ),
-                    ),
-                )
-            })
-            .child(
                 div().pt(px(t.space.s12)).flex().justify_center().text_center().child(
                     ui::text(div().text_color(c.muted), &t.text.meta).child(SharedString::from(
                         format!(
@@ -277,15 +306,30 @@ impl Render for Terms {
             if self.choice.is_none() {
                 title = "Your earlier library";
                 line = "Choose a folder before accepting the terms.";
-                body = div().w_full().flex().flex_col().gap(px(t.space.s10))
-                    .child(ui::text(div().text_color(c.text_2), &t.text.row).child(format!(
-                        "Move the whole library folder from {} to {}.", offer.earlier.display(), offer.destination.display())))
-                    .when_some(offer.settings_move(), |body, (from,to)| body.child(format!(
-                        "Move also takes your settings from {} to {}.", from.display(), to.display())))
-                    .child("Open in place keeps using the earlier library. Not now starts a new library.");
-                if offer.resuming {
-                    body =
-                        body.child("A previous move was interrupted. Continue it to finish setup.");
+                body = div().w_full().flex().flex_col().gap(px(t.space.s10));
+                if let Some(status) = &self.recovery_status {
+                    body = body.child(status.clone()).child("Continue the move, or cancel the remaining steps and quit. Any folders already moved stay where they are.");
+                    if self.fresh_settings {
+                        body = body.child(
+                            ui::button(
+                                "use-moved",
+                                "Use moved library with fresh settings",
+                                ui::Button::Secondary,
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.choice = Some(Choice::FreshSettings);
+                                cx.notify()
+                            })),
+                        );
+                    }
+                    body = body.child(
+                        ui::text_action("cancel-move", "Cancel remaining move and quit")
+                            .on_click(cx.listener(|view, _, _, cx| view.cancel_move(cx))),
+                    );
+                } else {
+                    body = body.child(format!("Move the whole library folder from {} to {}.", offer.earlier.display(), offer.destination.display()))
+                        .when_some(offer.settings_move(), |body, (from,to)| body.child(format!("Move also takes your settings from {} to {}.", from.display(), to.display())))
+                        .child("Open in place keeps using the earlier library. Not now starts a new library.");
                 }
                 if let Some(problem) = &self.move_problem {
                     body = body.child(format!("Move is unavailable: {problem}."));
@@ -317,18 +361,51 @@ impl Render for Terms {
                             )),
                         );
                 }
-            } else if !self.saving {
-                body = body.child(
-                    ui::text_action("change-folder-choice", "Change folder choice").on_click(
-                        cx.listener(|view, _, _, cx| {
-                            view.choice = None;
-                            view.problem = None;
-                            cx.notify()
-                        }),
-                    ),
-                );
+            } else if let Some(choice) = self.choice {
+                line = match choice {
+                    Choice::Move => "Accept to move the earlier folders.",
+                    Choice::InPlace => "Accept to keep using the earlier library in place.",
+                    Choice::NotNow => "Accept to start a new library.",
+                    Choice::FreshSettings => "Accept to use the moved library with fresh settings.",
+                };
+                body = body.when(!self.saving, |body| {
+                    body.child(
+                        ui::text_action("change-folder-choice", "Change folder choice").on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.choice = None;
+                                view.problem = None;
+                                cx.notify()
+                            }),
+                        ),
+                    )
+                });
             }
         }
+        if let Some(problem) = &self.recovery_problem {
+            title = "An earlier folder move needs attention";
+            line = "Your folders are still on disk.";
+            body = div().child(problem.clone());
+        }
+        body = body
+            .when_some(self.problem.clone(), |body, problem| {
+                body.child(
+                    ui::text(
+                        div().pt(px(t.space.s10)).text_color(c.attention_text),
+                        &t.text.meta,
+                    )
+                    .child(format!("Setup could not finish. {problem}")),
+                )
+                .when(self.choice.is_some() || self.earlier.is_none(), |body| {
+                    body.child("Choose Accept to try again.")
+                })
+            })
+            .child(
+                div()
+                    .pt(px(t.space.s12))
+                    .flex()
+                    .justify_center()
+                    .child(ui::text_action("quit-terms", "Quit").on_click(|_, _, cx| cx.quit())),
+            );
         let stage = ui::setup_stage(
             "terms",
             ui::setup_top(height),

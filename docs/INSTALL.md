@@ -318,21 +318,43 @@ contains unrelated files or is on another filesystem, choose **Open library
 in place**. An explicit `--data-dir` or `AGENT_INTERFACE_DATA_DIR` takes
 precedence over the saved choice and skips the offer.
 
-To move dedicated folders manually, quit the apps using them first. These
-commands move only an existing source into a vacant destination. For a custom
-library, use the absolute source path and check the whole folder belongs to
-the library.
+If the app reports an interrupted move, it shows where it found the library.
+Continue the move to bring over the earlier settings. **Use moved library with
+fresh settings** is available when the library has moved and the destination
+for settings is vacant. **Cancel remaining move and quit** clears the pending
+choice. Folders already moved stay where they are. Reopen the app to use the
+folders now on disk.
+
+To move dedicated folders manually **before first launch**, quit the apps using
+them. For a custom library, check that the whole folder belongs to the library.
+These commands require both Agent Interface destinations to be vacant.
 
 ```sh
 data=${XDG_DATA_HOME:-$HOME/.local/share} config=${XDG_CONFIG_HOME:-$HOME/.config}
 old=${TMUX_WORKSPACES_DATA_DIR:-$data/tmux-workspaces}
-if [ -f "$old/layouts.db" ] && [ ! -e "$data/agent-interface" ] && [ ! -L "$data/agent-interface" ]; then
-    mkdir -p "$data" && mv -n "$old" "$data/agent-interface"
-fi
-if [ -d "$config/tmux-workspaces" ] && [ ! -e "$config/agent-interface" ] && [ ! -L "$config/agent-interface" ]; then
-    mv -n "$config/tmux-workspaces" "$config/agent-interface"
+if [ ! -e "$config/agent-interface" ] && [ ! -L "$config/agent-interface" ] &&
+   [ ! -e "$data/agent-interface" ] && [ ! -L "$data/agent-interface" ] &&
+   [ -f "$old/layouts.db" ]; then
+    if mkdir -p "$data" && mv -n "$old" "$data/agent-interface" &&
+       [ -d "$config/tmux-workspaces" ] &&
+       [ ! -e "$config/agent-interface" ] && [ ! -L "$config/agent-interface" ]; then
+        mv -n "$config/tmux-workspaces" "$config/agent-interface"
+    fi
 fi
 ```
+
+**After choosing Open library in place**, the app remembers the exact earlier
+path. To move that library later, quit the apps using it, move the whole
+dedicated library folder to the vacant `$data/agent-interface` location, and
+verify that `layouts.db` is there. Keep your existing configuration folder.
+Before reopening, move `$config/agent-interface/earlier-folder-acceptance.json`
+to a safe place outside that configuration folder. This clears the saved library
+choice and returns default launches to the Agent Interface data folder.
+The next launch asks for Terms acceptance if it was recorded only in that file.
+To use a different location, set `AGENT_INTERFACE_DATA_DIR` to its absolute
+path in the app's launch environment, or supply `--data-dir` on each launch.
+If the configured data and settings folders coincide and the destination is
+already occupied, use one of these overrides.
 
 If shells were running before a manual move, use
 `--data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER` to recover them.
