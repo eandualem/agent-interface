@@ -700,7 +700,9 @@ backbone documents publish --file revised.html --title "Explanation" --supersede
 An Agent Backbone that can't provide Documents shows an explicit error. Rich HTML renders inside the app
 on macOS and Linux, including Windows through WSLg. Linux uses WebKitGTK 4.1
 and X11 (XWayland on Wayland desktops and WSLg).
-Self-contained HTML is limited to 4 MiB, including inline assets. Network
+Self-contained HTML is limited to 32 MiB, including inline assets. A
+document larger than this version opens is still listed, and opening it says
+to update the app. Network
 requests, external resources, new windows, downloads and host-command access
 are disabled. Native terminal rendering is unchanged.
 
@@ -732,7 +734,7 @@ The author label defaults to `BACKBONE_AGENT`, then `local`; it is attribution,
 not a verified identity. The open Artifacts list discovers publications within
 its next two-second refresh. Choose a document to open it in that pane.
 
-Write one self-contained UTF-8 HTML file, up to 4 MiB including its assets.
+Write one self-contained UTF-8 HTML file, up to 32 MiB including its assets.
 Inline CSS and JavaScript, SVG, canvas, animations and data URLs are supported.
 External scripts, styles, images and network requests do not load. Links cannot
 leave the document; downloads, popups, frames and form submissions are disabled.

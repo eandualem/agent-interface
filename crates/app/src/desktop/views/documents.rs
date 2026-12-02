@@ -448,6 +448,16 @@ fn revision_step(
     step.on_click(cx.listener(move |pane, _, _, cx| open(pane, revision.clone(), cx)))
 }
 
+/// Why a Document larger than this app opens is not shown.
+fn too_large(bytes: usize) -> String {
+    const MB: usize = 1024 * 1024;
+    format!(
+        "This document is {} MB, more than the {} MB this version of Agent Interface opens. Update Agent Interface to read it.",
+        bytes.div_ceil(MB),
+        agent_interface_roster::views::DOCUMENT_HTML_LIMIT / MB
+    )
+}
+
 pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement {
     let (t, c) = (tokens(), colors());
     let selected_meta = selected(pane).expect("selected document reader");
@@ -555,7 +565,13 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                     })),
             ))
     });
-    let body = if let Some(error) = &pane.documents.error {
+    let body = if !metadata.openable() {
+        div()
+            .p(px(t.space.s16))
+            .text_color(c.attention_text)
+            .child(too_large(metadata.content_bytes))
+            .into_any_element()
+    } else if let Some(error) = &pane.documents.error {
         div()
             .p(px(t.space.s16))
             .text_color(c.attention_text)
@@ -642,6 +658,14 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_document_too_large_to_open_says_how_large_and_what_to_do() {
+        let text = super::too_large(40 * 1024 * 1024 + 1);
+        assert!(text.starts_with("This document is 41 MB, more than the 32 MB"));
+        assert!(text.ends_with("Update Agent Interface to read it."));
+    }
+
     use super::*;
 
     fn document(id: u64, html: &str) -> DocumentRevision {

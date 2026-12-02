@@ -204,8 +204,12 @@ fn reports_request(reports: &reports::State) -> Request {
     match &reports.open {
         // A correction asked for by number reads only that answer.
         _ if let Some(id) = reports.pending_correction() => Request::Response(id),
-        Some(item) if matches!(item.content, views::ReportContent::Document(_)) => {
+        // One too large for this app to open is not read; the reader says so.
+        Some(item) if matches!(&item.content, views::ReportContent::Document(d) if d.openable()) => {
             Request::Document(item.id)
+        }
+        Some(item) if matches!(item.content, views::ReportContent::Document(_)) => {
+            Request::Reports(reports.query.clone(), reports.agent.clone())
         }
         Some(item) if matches!(item.content, views::ReportContent::Response { .. }) => {
             Request::Response(item.id)
@@ -2090,6 +2094,15 @@ mod tests {
             html: "x".into(),
         });
         assert_eq!(reports_request(&reports), Request::Document(7));
+        // One too large for this app to open is not read at all.
+        if let Some(ReportItem {
+            content: ReportContent::Document(large),
+            ..
+        }) = &mut reports.open
+        {
+            large.content_bytes = agent_interface_roster::views::DOCUMENT_HTML_LIMIT + 1;
+        }
+        assert_ne!(reports_request(&reports), Request::Document(7));
         leave(&mut documents, &mut reports);
         assert!(reports.open.is_none() && documents.loaded.is_none());
         // A read of the Document still in flight no longer matches.
