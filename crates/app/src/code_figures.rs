@@ -161,11 +161,47 @@ type Answers = HashMap<(PathBuf, Question), Arc<Read>>;
 /// The session's answers and the memory they hold.
 static CACHE: LazyLock<Mutex<(Answers, usize)>> = LazyLock::new(Default::default);
 
+/// Fast ASCII case-insensitive `<figure` tag pre-check before instantiating
+/// the HTML5 tokenizer. May return true for `<figure` inside comments or raw
+/// text (which [`pointer::find`] handles accurately), but never misses a valid
+/// `<figure>` start tag.
+fn may_contain_figure(html: &str, until: &Until) -> bool {
+    if until.passed() {
+        return false;
+    }
+    let bytes = html.as_bytes();
+    let mut pos = 0usize;
+    let mut next_check = 256 * 1024;
+    while let Some(rel) = html[pos..].find('<') {
+        let i = pos + rel;
+        if i >= next_check {
+            if until.passed() {
+                return false;
+            }
+            next_check = i + 256 * 1024;
+        }
+        if bytes
+            .get(i + 1..i + 7)
+            .is_some_and(|w| w.eq_ignore_ascii_case(b"figure"))
+            && bytes
+                .get(i + 7)
+                .is_some_and(|b| matches!(b, b'\t' | b'\n' | b'\x0c' | b'\r' | b' ' | b'/' | b'>'))
+        {
+            return true;
+        }
+        pos = i + 1;
+    }
+    false
+}
+
 /// `html` with a view in place of each pointer's content, or `None` when no
 /// pointer could be read. Checkouts are looked for in `folders`: workspace
 /// and agent folders. Git runs until `deadline` at the latest; a pointer not
 /// read by then stays as authored. This blocks; call it off the UI thread.
 pub fn transform(html: &str, folders: &[PathBuf], until: &Until) -> Option<String> {
+    if !may_contain_figure(html, until) {
+        return None;
+    }
     let found = pointer::find(html, until);
     if found.is_empty() {
         return None;
@@ -414,5 +450,30 @@ mod tests {
             assert_eq!(transform(&html, &folders, &later()), None, "{html}");
         }
         assert!(transform(&pointer("owner/name", &second), &folders, &later()).is_some());
+    }
+
+    #[test]
+    fn figure_precheck_matches_html5_tag_boundaries_and_deadline() {
+        let until = later();
+        assert!(!may_contain_figure(
+            "<p>plain</p><figures></figures><fig>",
+            &until
+        ));
+        assert!(may_contain_figure("<figure>", &until));
+        assert!(may_contain_figure(
+            "<FiGuRe data-backbone-code=\"1\">",
+            &until
+        ));
+        assert!(may_contain_figure("<FIGURE\tclass=x>", &until));
+        assert!(may_contain_figure("<figure\n>", &until));
+        assert!(may_contain_figure("<figure\x0c>", &until));
+        assert!(may_contain_figure("<figure\r>", &until));
+        assert!(may_contain_figure("<figure/>", &until));
+        assert!(may_contain_figure("<!-- <figure> -->", &until));
+        assert!(!may_contain_figure("<figure", &until));
+
+        let cancelled = later();
+        cancelled.cancel();
+        assert!(!may_contain_figure("<figure>", &cancelled));
     }
 }

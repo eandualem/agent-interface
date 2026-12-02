@@ -127,6 +127,66 @@ pub fn publish(
     Ok(entry)
 }
 
+#[derive(Eq, PartialEq)]
+struct TopEntry(Entry);
+
+impl Ord for TopEntry {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0
+            .created_ms
+            .cmp(&other.0.created_ms)
+            .then_with(|| self.0.id.cmp(&other.0.id))
+    }
+}
+
+impl PartialOrd for TopEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+struct TopCatalog {
+    heap: std::collections::BinaryHeap<std::cmp::Reverse<TopEntry>>,
+    more: bool,
+}
+
+impl TopCatalog {
+    fn new() -> Self {
+        Self {
+            heap: std::collections::BinaryHeap::with_capacity(CATALOG_LIMIT),
+            more: false,
+        }
+    }
+
+    fn push(&mut self, entry: Entry) {
+        if self.heap.len() < CATALOG_LIMIT {
+            self.heap.push(std::cmp::Reverse(TopEntry(entry)));
+            return;
+        }
+        self.more = true;
+        if let Some(mut smallest) = self.heap.peek_mut()
+            && (entry.created_ms, entry.id.as_str())
+                > (smallest.0.0.created_ms, smallest.0.0.id.as_str())
+        {
+            smallest.0 = TopEntry(entry);
+        }
+    }
+
+    fn finish(self, unreadable: usize) -> Catalog {
+        let mut entries: Vec<Entry> = self
+            .heap
+            .into_iter()
+            .map(|std::cmp::Reverse(TopEntry(entry))| entry)
+            .collect();
+        entries.sort_by(|a, b| b.created_ms.cmp(&a.created_ms).then(b.id.cmp(&a.id)));
+        Catalog {
+            entries,
+            more: self.more,
+            unreadable,
+        }
+    }
+}
+
 /// Read metadata only. Missing storage is an empty catalog, never initialized.
 pub fn catalog(directory: Option<&Path>) -> io::Result<Catalog> {
     let root = root(directory)?;
@@ -135,15 +195,12 @@ pub fn catalog(directory: Option<&Path>) -> io::Result<Catalog> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Catalog::default()),
         Err(error) => return Err(error),
     };
-    let mut catalog = Catalog::default();
+    let mut top = TopCatalog::new();
+    let mut unreadable = 0usize;
     for entry in entries {
         let entry = entry?;
-        let Some(id) = entry
-            .file_name()
-            .to_str()
-            .map(str::to_owned)
-            .filter(|id| valid_id(id))
-        else {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().filter(|id| valid_id(id)) else {
             continue;
         };
         if !entry.file_type()?.is_dir() {
@@ -157,19 +214,12 @@ pub fn catalog(directory: Option<&Path>) -> io::Result<Catalog> {
                     && valid_label(&meta.title, 200)
                     && valid_label(&meta.author, 100) =>
             {
-                catalog.entries.push(meta);
+                top.push(meta);
             }
-            _ => catalog.unreadable += 1,
+            _ => unreadable += 1,
         }
     }
-    catalog
-        .entries
-        .sort_by(|a, b| b.created_ms.cmp(&a.created_ms).then(b.id.cmp(&a.id)));
-    if catalog.entries.len() > CATALOG_LIMIT {
-        catalog.entries.truncate(CATALOG_LIMIT);
-        catalog.more = true;
-    }
-    Ok(catalog)
+    Ok(top.finish(unreadable))
 }
 
 /// Load one validated publication's HTML off the UI thread.
@@ -228,5 +278,74 @@ mod tests {
         )
         .unwrap();
         assert!(publish(Some(&directory), &link, "Link", "worker").is_err());
+    }
+
+    #[test]
+    fn bounded_top_catalog_matches_full_sort_with_ties_boundaries_and_unreadable() {
+        let baseline = |items: Vec<Entry>, unreadable: usize| -> Catalog {
+            let mut entries = items;
+            entries.sort_by(|a, b| b.created_ms.cmp(&a.created_ms).then(b.id.cmp(&a.id)));
+            let more = entries.len() > CATALOG_LIMIT;
+            entries.truncate(CATALOG_LIMIT);
+            Catalog {
+                entries,
+                more,
+                unreadable,
+            }
+        };
+        for count in [0usize, 199, 200, 201, 500] {
+            let items: Vec<Entry> = (0..count)
+                .map(|i| Entry {
+                    // Create ties on created_ms across the 200th boundary.
+                    id: format!("00000000-0000-4000-8000-{i:012}"),
+                    title: format!("Doc {i}"),
+                    author: "worker".into(),
+                    created_ms: 1_000_000 + ((i * 37) % 15) as u64,
+                })
+                .collect();
+            let mut top = TopCatalog::new();
+            for item in items.clone() {
+                top.push(item);
+            }
+            let got = top.finish(7);
+            let want = baseline(items, 7);
+            assert!(got == want, "mismatch at count={count}");
+            assert_eq!(got.more, count > CATALOG_LIMIT);
+        }
+
+        // On-disk check: 205 valid + 3 unreadable directories -> exact entries, more=true, unreadable=3.
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("library");
+        let root = directory.join("artifacts");
+        fs::create_dir_all(&root).unwrap();
+        let mut expected = Vec::new();
+        for i in 0..205usize {
+            let id = format!("00000000-0000-4000-8000-{i:012}");
+            let dir = root.join(&id);
+            fs::create_dir(&dir).unwrap();
+            let entry = Entry {
+                id,
+                title: format!("Title {i}"),
+                author: "agent".into(),
+                created_ms: 10_000 + (i % 10) as u64,
+            };
+            fs::write(
+                dir.join("metadata.json"),
+                serde_json::to_vec(&entry).unwrap(),
+            )
+            .unwrap();
+            expected.push(entry);
+        }
+        for i in 0..3usize {
+            let id = format!("11111111-1111-4111-8111-{i:012}");
+            let dir = root.join(&id);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("metadata.json"), b"{corrupt").unwrap();
+        }
+        let got = catalog(Some(&directory)).unwrap();
+        let want = baseline(expected, 3);
+        assert!(got == want);
+        assert!(got.more);
+        assert_eq!(got.unreadable, 3);
     }
 }
