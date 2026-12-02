@@ -85,6 +85,8 @@ pub(super) struct Pane {
     /// False once the person gave the join up: a confirmation not yet sent
     /// is then not sent.
     confirmable: Arc<AtomicBool>,
+    /// The one pending ask after a request that got no answer.
+    retry: Option<gpui::Task<()>>,
     /// False once the page closes: workers stop.
     live: Arc<AtomicBool>,
     sender: mpsc::UnboundedSender<(u64, Update)>,
@@ -136,6 +138,7 @@ impl Pane {
             leaving: false,
             following: Arc::new(AtomicBool::new(false)),
             confirmable: Arc::new(AtomicBool::new(true)),
+            retry: None,
             live: Arc::new(AtomicBool::new(true)),
             sender,
             focus: cx.focus_handle(),
@@ -154,6 +157,7 @@ impl Pane {
             return;
         }
         self.generation += 1;
+        self.retry = None;
         self.following.store(false, Ordering::Release);
         self.stage = Stage::Looking;
         self.join = None;
@@ -189,6 +193,10 @@ impl Pane {
             return;
         };
         self.generation += 1;
+        // A flag of its own, so a page that gave up an earlier join can
+        // confirm this one, and that join's workers still see false.
+        self.confirmable.store(false, Ordering::Release);
+        self.confirmable = Arc::new(AtomicBool::new(true));
         self.join = Some(Arc::new(Join::new(&self.client, request)));
         self.stage = Stage::Joining {
             name: profile.profile_name.clone().into(),
@@ -215,6 +223,7 @@ impl Pane {
         };
         self.busy = true;
         self.changed = false;
+        self.retry = None;
         let (live, sender, generation) = (self.live.clone(), self.sender.clone(), self.generation);
         cx.background_executor()
             .spawn(async move {
@@ -331,6 +340,7 @@ impl Pane {
     }
 
     fn leave(&mut self, cx: &mut Context<Self>) {
+        self.retry = None;
         self.confirmable.store(false, Ordering::Release);
         self.following.store(false, Ordering::Release);
         self.live.store(false, Ordering::Release);
@@ -359,10 +369,11 @@ impl Pane {
                 // A join still in progress that got no answer is asked
                 // again shortly, as a step the stream already showed won't
                 // show again.
-                if !answered && self.join_live() {
-                    self.retry_soon();
+                if !answered && self.join_live() && !self.changed {
+                    self.retry_soon(cx);
                 }
                 if !self.join_live() {
+                    self.retry = None;
                     self.following.store(false, Ordering::Release);
                     self.changed = false;
                     // Back leaves once the join is given up, but stays to
@@ -379,6 +390,9 @@ impl Pane {
             Update::Confirmed(confirmed) => {
                 self.busy = false;
                 match confirmed {
+                    // The person gave the join up meanwhile: the
+                    // cancellation goes on, whatever the confirmation said.
+                    _ if self.cancelling => self.ask(cx),
                     // Ask the join where it stands now: waiting for the owner,
                     // or a new number when this one was replaced.
                     Ok(())
@@ -416,17 +430,18 @@ impl Pane {
         cx.notify();
     }
 
-    /// Ask again after a pause, unless the page or join has moved on.
-    fn retry_soon(&self) {
-        let (following, sender, generation) =
-            (self.following.clone(), self.sender.clone(), self.generation);
-        let live = self.live.clone();
-        std::thread::spawn(move || {
-            let going = || live.load(Ordering::Acquire) && following.load(Ordering::Acquire);
-            if wait(ASK_AGAIN, &going) {
-                let _ = sender.unbounded_send((generation, Update::Changed(None)));
-            }
-        });
+    /// Ask again after a pause: one pending ask at most, dropped when the
+    /// page asks, looks again, leaves or the join ends.
+    fn retry_soon(&mut self, cx: &mut Context<Self>) {
+        self.retry = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ASK_AGAIN).await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.retry = None;
+                if pane.join_live() {
+                    pane.ask(cx);
+                }
+            });
+        }));
     }
 
     /// Move to what a result says; false when it said nothing new.
