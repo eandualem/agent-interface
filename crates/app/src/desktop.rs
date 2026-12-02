@@ -30,6 +30,7 @@ mod connections;
 mod design;
 mod frame;
 mod icons;
+mod join_requests;
 mod jump;
 mod menus;
 mod navigation_origin;
@@ -865,6 +866,15 @@ struct Browser {
         (
             agent_interface_roster::profiles::ConnectionKey,
             gpui::Entity<peer_inbox::Inbox>,
+            gpui::Subscription,
+        ),
+    >,
+    /// Each bound workspace's machines asking to join its profile.
+    join_requests: HashMap<
+        String,
+        (
+            agent_interface_roster::profiles::ConnectionKey,
+            gpui::Entity<join_requests::Requests>,
             gpui::Subscription,
         ),
     >,

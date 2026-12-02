@@ -447,6 +447,16 @@ cancelled, or why it couldn't join. **Cancel**, or leaving the page with
 **Back**, gives a join in progress up. Adding a machine needs Pro on the
 profile's home.
 
+### Approve a machine that asks to join
+
+While a machine asks to join the profile of the current workspace, the sidebar
+shows a **JOIN REQUESTS** section above **CONNECTIONS**, and the workspace's
+slot is marked as needing you. Each request names the machine, the time it
+lapses and its six-digit number. Check that the asking machine shows the same
+number, then choose **Approve**, or **Deny** to refuse it. Every machine of the
+profile shows the request, and it goes away on all of them once it is answered,
+lapses or the machine gives it up. The section then says briefly how it ended.
+
 ## Watch and use an agent's browser
 
 An agent that drives a browser with

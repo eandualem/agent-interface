@@ -2159,6 +2159,25 @@ anew, since a service that restarted reports nothing about a join it forgot. The
 across restarts: one left behind lapses at its deadline. Joining by a code the
 owner issued is not offered yet.
 
+### Approving join requests
+
+Every machine of a profile hears the machines asking to join it. The roster
+crate's `profiles::join_requests` module reads them on the profile socket
+(`GET /api/profile/join-requests`), answers one with `POST
+/api/profile/join-requests/{id}/approve` or `/deny`, an empty body and a
+request ID, and follows the push stream's `join.request`,
+`join.request.closed` and `resync` frames, each a moment to read the list
+again. Backbone answers only the operator, never a caller inside an agent's
+terminal. `crates/app/src/desktop/join_requests.rs` keeps one list per
+verified profile connection, shared by every window, on a stream thread that
+reconnects after a growing wait while the service refuses it and stops for a
+service without the route. An answer whose reply was lost keeps its request
+ID, so pressing it again repeats the same request; the other answer takes a
+new one. A refusal shows Backbone's reason under the request; a failed read
+shows no requests, since the Connections section already reports a service
+out of reach. The sidebar draws the list for the current workspace's profile
+and marks the workspace's slot while one waits.
+
 ### Verified profile selection
 
 Profile selection uses an explicit cancellable handoff in the app crate. Each attempt retains its discovery client and requested profile ID, reads one profile entry and authenticates its connection before exposing a selected result. Per-owner tickets reject superseded or cancelled completions, including repeated choices of the same ID. Entry labels and readiness confer no connection authority, and a failed choice supplies no replacement for existing workspace connections. This handoff performs no service or account changes; workspace activation consumes only that authenticated result.
