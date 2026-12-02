@@ -4,6 +4,7 @@ import hashlib
 import http.server
 import io
 import json
+import plistlib
 import shlex
 import shutil
 import socket
@@ -51,6 +52,8 @@ class InstallTests(unittest.TestCase):
         self.env.pop("XDG_DATA_HOME", None)
         self.env.pop("XDG_CONFIG_HOME", None)
         self.env.pop("WSL_DISTRO_NAME", None)
+        self.env.pop("BACKBONE_DIR", None)
+        self.env.pop("BACKBONE_DATA_DIR", None)
         # Ordinary fixtures must never inspect or configure the host's sandbox
         # policy. Sandbox cases opt into their own redirected paths below.
         self.installer = self.root / "install.sh"
@@ -60,6 +63,8 @@ class InstallTests(unittest.TestCase):
         self.command("sudo", "exit 99")
         self.command("apt-get", "exit 99")
         self.command("apparmor_parser", "exit 99")
+        for name in ("uv", "launchctl", "systemctl"):
+            self.command(name, "exit 99")
         self.destination = self.home / ".local/lib/agent-interface"
         self.launcher = self.home / f".local/share/applications/{APP_ID}.desktop"
         self.link = self.home / ".local/bin/agent-interface"
@@ -100,9 +105,25 @@ class InstallTests(unittest.TestCase):
 
     def install(self, archive, success=True):
         args = ["--archive", str(archive)] if archive else []
-        result = subprocess.run(["sh", str(self.installer), *args], env=self.env, capture_output=True, text=True, timeout=60)
+        result = subprocess.run(["sh", str(self.installer), *args], env=self.env, capture_output=True,
+                                text=True, timeout=60, start_new_session=True)
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return result
+
+    def install_with_terminal(self, answer):
+        """Pipe the script into sh and supply a private two-way terminal stand-in."""
+        reader, terminal = socket.socketpair()
+        with reader, terminal:
+            script = self.installer.read_text()
+            self.assertIn("3<>/dev/tty", script)
+            script = script.replace("3<>/dev/tty", f"3<&{terminal.fileno()}")
+            reader.sendall((answer + "\n").encode())
+            reader.shutdown(socket.SHUT_WR)
+            result = subprocess.run(["sh"], input=script, env=self.env, capture_output=True, text=True,
+                                    timeout=60, pass_fds=(terminal.fileno(),), start_new_session=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            terminal.shutdown(socket.SHUT_WR)
+            return result, reader.recv(8192).decode()
 
     def wsl(self):
         # Redirect the one system path into the fixture. sudo is always inert;
@@ -838,6 +859,128 @@ if '--write-out' in args:
                 service.write_text("[Unit]\n")
         self.assertEqual(service.read_text(), "[Unit]\n")
         self.assertFalse(self.backbone.exists())
+
+    def exercise_earlier_uv_installation(self, target):
+        mac = target.endswith("apple-darwin")
+        if mac:
+            self.command("uname", 'case "$1" in -s) echo Darwin;; -m) echo arm64;; esac')
+            self.command("codesign", "exit 0")
+            # Make macOS's plist value lookup available in the Linux suite.
+            self.command("plutil", f'exec {shlex.quote(sys.executable)} -c '
+                         + shlex.quote('import plistlib,sys; d=plistlib.load(open(sys.argv[-1], "rb")); '
+                                       'print(d["Label"] if sys.argv[2]=="Label" else d["ProgramArguments"][0])')
+                         + ' "$@"')
+        self.backbone_releases()
+        self.env["TEST_ARCHIVE"] = str(self.package(target=target))
+        self.publish_backbone("0.2.0", targets=(target,))
+        tool = self.home / "user's uv tools/agent-backbone"
+        old = tool / "bin/backbone"
+        old.parent.mkdir(parents=True)
+        (tool / "uv-receipt.toml").touch()
+        self.backbone.parent.mkdir(parents=True)
+        self.backbone.symlink_to(old)
+        if mac:
+            service = self.home / "Library/LaunchAgents/dev.agent-backbone.plist"
+            definition = plistlib.dumps({"Label": "dev.agent-backbone", "ProgramArguments": [str(old), "up"]})
+        else:
+            service = self.home / ".config/systemd/user/agent-backbone.service"
+            quoted = shlex.quote(str(old).replace("%", "%%").replace("$", "$$"))
+            definition = f"[Service]\nExecStart={quoted} up\n".encode()
+        service.parent.mkdir(parents=True)
+        service.write_bytes(definition)
+        actions = self.root / "actions"
+        self.env.update(TEST_SERVICE=str(service), TEST_ACTIONS=str(actions), TEST_TOOL=str(tool))
+        old.write_text("#!/bin/sh\nexit 99\n")
+        old.chmod(0o755)
+        manager = "launchctl" if mac else "systemctl"
+        manager_script = '''echo "$*" >> "$TEST_ACTIONS"
+case "$*" in
+    print*) printf '  path = %s\n' "$TEST_SERVICE";;
+    *FragmentPath*) echo "$TEST_SERVICE";;
+esac'''
+        self.command(manager, manager_script)
+        self.command("uv", '''case "$*" in
+    "tool dir") dirname "$TEST_TOOL";;
+    "tool dir --bin") echo "$HOME/.local/bin";;
+    "tool uninstall agent-backbone")
+        [ ! -e "$TEST_SERVICE" ] || exit 98
+        echo "$*" >> "$TEST_ACTIONS"
+        rm "$HOME/.local/bin/backbone"
+        rm -r "$TEST_TOOL";;
+    *) exit 99;;
+esac''')
+        override = self.home / "custom data"
+        self.env["BACKBONE_DATA_DIR"] = str(override)
+        records = [self.home / ".local/share/agent-backbone/backbone.db", override / "backbone.db",
+                   self.home / ".local/share/agent-backbone-profiles/registry.db"]
+        for record in records:
+            record.parent.mkdir(parents=True)
+            record.write_bytes(b"earlier data\x00")
+
+        skip = "An earlier Agent Backbone was found and left in place."
+        noninteractive = self.install(None)
+        self.assertIn(skip, noninteractive.stderr.splitlines())
+        app = self.home / "Applications/Agent Interface.app" if mac else self.destination
+        self.assertIn(f"Installed {app}", noninteractive.stdout)
+        result, prompt = self.install_with_terminal("no" if mac else "")
+        self.assertIn(skip, result.stderr.splitlines())
+        self.assertIn("stops its running agents", prompt)
+        self.assertIn(str(service), prompt)
+        self.assertIn("data and profiles stay", prompt)
+        self.assertTrue(self.backbone.samefile(old))
+        self.assertEqual(service.read_bytes(), definition)
+        self.assertFalse(actions.exists())
+        self.assertEqual(self.backbone_downloads(), [])
+
+        # A known tool alongside an unrelated command or bundle stays intact.
+        unknown = self.home / "Applications/Agent Backbone.app" if mac else self.backbone
+        if not mac:
+            unknown.unlink()
+        unknown.write_bytes(b"unmanaged")
+        result, prompt = self.install_with_terminal("yes")
+        self.assertIn(skip, result.stderr.splitlines())
+        self.assertNotIn("[y/N]", prompt)
+        self.assertEqual(unknown.read_bytes(), b"unmanaged")
+        self.assertFalse(actions.exists())
+        unknown.unlink()
+        if not mac:
+            self.backbone.symlink_to(old)
+
+        # A different loaded service can have the same label or unit name.
+        self.command(manager, 'case "$*" in print*) echo "path = /elsewhere";; '
+                     '*FragmentPath*) echo /elsewhere;; *) echo unexpected >> "$TEST_ACTIONS";; esac')
+        result, _ = self.install_with_terminal("yes")
+        self.assertIn(skip, result.stderr.splitlines())
+        self.assertEqual(service.read_bytes(), definition)
+        self.assertFalse(actions.exists())
+        self.command(manager, "exit 1")
+        result, prompt = self.install_with_terminal("yes")
+        self.assertIn("Removal of the earlier Agent Backbone did not finish", result.stderr)
+        self.assertTrue(self.backbone.samefile(old))
+        self.assertEqual(service.read_bytes(), definition)
+        self.assertFalse(actions.exists())
+        self.command(manager, manager_script)
+        result, prompt = self.install_with_terminal("yes")
+        self.assertIn("earlier uv tool agent-backbone", prompt)
+        self.assertNotIn(skip, result.stderr)
+        self.assertIn("Installed Agent Backbone 0.2.0", result.stdout)
+        self.assertEqual(self.backbone_version(), "backbone 0.2.0")
+        job = f"gui/{os.getuid()}/dev.agent-backbone"
+        stops = [f"print {job}", f"bootout {job}"] if mac else [
+            "--user show --property=FragmentPath --value agent-backbone.service",
+            "--user disable --now agent-backbone.service", "--user daemon-reload"]
+        self.assertEqual(actions.read_text().splitlines(), stops + ["tool uninstall agent-backbone"])
+        self.assertFalse(service.exists())
+        self.assertFalse(tool.exists())
+        self.assertEqual(self.backbone_downloads(), self.LATEST + [f"backbone-v0.2.0/backbone-0.2.0-{target}.tar.gz"])
+        for record in records:
+            self.assertEqual(record.read_bytes(), b"earlier data\x00")
+
+    def test_replace_earlier_uv_tool_on_linux(self):
+        self.exercise_earlier_uv_installation("x86_64-unknown-linux-gnu")
+
+    def test_replace_earlier_uv_tool_on_mac(self):
+        self.exercise_earlier_uv_installation("aarch64-apple-darwin")
 
     def test_backbone_rerun_updates(self):
         self.backbone_releases()

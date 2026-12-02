@@ -243,11 +243,10 @@ the app stays installed and the installer says what happened; run the
 installer again to retry. `--archive` installs only the app archive you give
 it; run the installer without `--archive` to install Agent Backbone.
 
-If `~/.local/bin/backbone` or, on macOS, `~/Applications/Agent Backbone.app`
-exists and this installer didn't put it there, or the earlier Agent Backbone's
-login service is defined, the installer changes none of them and doesn't
-install Agent Backbone. It says an earlier Agent Backbone was found and
-left in place, and finishes installing the app.
+If the installer recognizes the Agent Backbone from Agent Interface 0.3.0,
+it offers to [replace it](#upgrading-from-agent-interface-030). It leaves
+unrecognized Backbone programs, bundles and login services in place and
+finishes installing the app.
 
 With the service installed, open Agent Interface. It first asks you to accept
 its Terms of Service and Privacy Policy, which also cover Agent Backbone, then
@@ -282,15 +281,19 @@ that installation yourself if you want to replace it.
 
 ### Upgrading from Agent Interface 0.3.0
 
-Agent Interface 0.3.0 installed an earlier Agent Backbone, which this version
-can't work with. The installer leaves it in place, says an earlier Agent
-Backbone was found and doesn't install the current one, and the app says the
-same when it finds it, rather than offering setup. Its `backbone upgrade`
-updates only the earlier Agent Backbone. Remove it, then run the install
-command again. Removing it stops the agents it runs:
+Run the install command in a terminal. When it finds the earlier
+`agent-backbone` uv tool, the installer names its location and login service
+and asks whether to replace it. Answer **yes** to stop its agents, remove
+the old service and tool, and install the current signed release. Press
+**Enter** or answer **no** to keep the earlier installation. Without a
+controlling terminal the installer also leaves it in place. In each case
+Agent Interface itself finishes installing.
+
+If you started a separate daemon with `backbone up --detach`, stop it with
+`backbone down` before replacing the tool. If you prefer to remove the
+0.3.0 installation yourself, run these commands and rerun the installer.
 
 ```sh
-backbone down                     # only if you started it with "backbone up --detach"
 backbone service uninstall        # removes its login service
 uv tool uninstall agent-backbone
 ```

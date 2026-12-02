@@ -429,9 +429,94 @@ if ! command -v tmux >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/tmux ] && [ ! -
     printf '%s\n' 'Install tmux 3.4 or newer before opening terminal panes (see the installation guide).'
 fi
 
-# Agent Backbone, from its signed release. The app is installed whatever
-# happens here: the new app binary makes every check, and a refusal or
-# failure is reported, never returned.
+path_present() { [ -e "$1" ] || [ -L "$1" ]; }
+
+# Status 4 also covers unrelated installations. Recognize the uv entry point
+# and the service that ran it before offering to remove either of them.
+earlier_uv_installation() {
+    tool_dir=$("$uv" tool dir) && bin_dir=$("$uv" tool dir --bin) || return 1
+    case $tool_dir in /*) ;; *) return 1 ;; esac
+    case $bin_dir in /*) ;; *) return 1 ;; esac
+    tool=$tool_dir/agent-backbone
+    old=$tool/bin/backbone
+    entry=$bin_dir/backbone
+    [ ! -L "$tool" ] && [ -f "$tool/uv-receipt.toml" ] && [ ! -L "$tool/uv-receipt.toml" ] &&
+        [ -f "$old" ] && [ -x "$old" ] &&
+        [ ! -L "$old" ] && [ -L "$entry" ] && [ "$entry" -ef "$old" ] || return 1
+    if path_present "$HOME/.local/bin/backbone"; then
+        [ "$HOME/.local/bin" -ef "$bin_dir" ] || return 1
+    fi
+    plist=$HOME/Library/LaunchAgents/dev.agent-backbone.plist
+    unit=$HOME/.config/systemd/user/agent-backbone.service
+    configured_unit=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/agent-backbone.service
+    [ "$configured_unit" = "$unit" ] || ! path_present "$configured_unit" || return 1
+    if [ "$platform" = apple-darwin ]; then
+        service=$plist
+        ! path_present "$unit" && ! path_present "$placed" &&
+            ! path_present "${BACKBONE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/backbone}/bin/backbone" || return 1
+    else
+        service=$unit
+        ! path_present "$plist" || return 1
+    fi
+    if path_present "$service"; then
+        [ -f "$service" ] && [ ! -L "$service" ] || return 1
+        if [ "$service" = "$plist" ]; then
+            [ "$(plutil -extract Label raw -o - "$plist")" = dev.agent-backbone ] || return 1
+            service_program=$(plutil -extract ProgramArguments.0 raw -o - "$plist") || return 1
+        else
+            # 0.3.0's user unit quotes the program and doubles $ and %.
+            service_command=$(sed -n 's/^ExecStart=//p' "$unit") || return 1
+            case $service_command in *' up') ;; *) return 1 ;; esac
+            service_program=$(printf '%s\n' "${service_command% up}" | sed 's/\$\$/\$/g; s/%%/%/g')
+            case $service_program in
+                \'*\') service_program=${service_program#\'}; service_program=${service_program%\'}
+                      # An apostrophe within shlex.quote's single-quoted path.
+                      service_program=$(printf '%s\n' "$service_program" | sed "s/'\"'\"'/'/g") ;;
+                \"*\") service_program=${service_program#\"}; service_program=${service_program%\"} ;;
+            esac
+        fi
+        [ "$service_program" = "$old" ] || [ "$service_program" = "$entry" ] || return 1
+    else
+        service=
+    fi
+}
+
+replace_earlier_backbone() (
+    # stdin may hold the installer itself (curl | sh). Open the controlling
+    # terminal for both the question and its answer, defaulting to refusal.
+    { exec 3<>/dev/tty; } 2>/dev/null || exit 1
+    uv=$(command -v uv) || uv=$HOME/.local/bin/uv
+    [ -x "$uv" ] && earlier_uv_installation || exit 1
+    printf 'Found the earlier uv tool agent-backbone in %s.\n' "$tool" >&3
+    if [ -n "$service" ]; then printf 'Its login service is %s.\n' "$service" >&3; fi
+    printf '%s\n' 'Replacing it stops its running agents. Its data and profiles stay on disk.' >&3
+    printf 'Remove the earlier installation and install the current Agent Backbone? [y/N] ' >&3
+    IFS= read -r answer <&3 || exit 1
+    case $answer in [Yy]|[Yy][Ee][Ss]) ;; *) exit 1 ;; esac
+    previous_tool=$tool previous_service=$service previous_entry=$entry
+    earlier_uv_installation && [ "$tool" = "$previous_tool" ] &&
+        [ "$service" = "$previous_service" ] && [ "$entry" = "$previous_entry" ] || exit 1
+    if [ "$service" = "$plist" ]; then
+        job=gui/$(id -u)/dev.agent-backbone
+        if loaded=$(launchctl print "$job" 2>/dev/null); then
+            definition=$(printf '%s\n' "$loaded" | sed -n 's/^[[:blank:]]*path = //p' | head -n 1)
+            [ "$definition" -ef "$plist" ] || exit 1
+            launchctl bootout "$job" || exit 10
+        else
+            # launchctl returns 113 for a service which isn't loaded.
+            [ "$?" -eq 113 ] || exit 10
+        fi
+        rm "$plist" || exit 10
+    elif [ -n "$service" ]; then
+        definition=$(systemctl --user show --property=FragmentPath --value agent-backbone.service) || exit 10
+        [ "$definition" -ef "$unit" ] || exit 1
+        systemctl --user disable --now agent-backbone.service &&
+            rm "$unit" && systemctl --user daemon-reload || exit 10
+    fi
+    "$uv" tool uninstall agent-backbone || exit 10
+)
+
+# The app stays installed whatever happens to the signed Backbone release.
 install_backbone() {
     app=$destination/$executable
     outcome='was not installed'
@@ -451,10 +536,23 @@ install_backbone() {
     # Exit statuses of the app's backbone-install commands: 3, not published
     # (no release key in this build); 4, an earlier Backbone left in place;
     # 5, a manifest or signature missing or not holding.
-    if "$app" backbone-install check --target "$target"; then :; else
+    if check_message=$("$app" backbone-install check --target "$target" 2>&1); then :; else
         backbone_status=$?
-        [ "$backbone_status" -eq 3 ] || [ "$backbone_status" -eq 4 ] || printf '%s\n' "$retry" >&2
-        return 0
+        if [ "$backbone_status" -ne 4 ]; then
+            printf '%s\n' "$check_message" >&2
+            [ "$backbone_status" -eq 3 ] || printf '%s\n' "$retry" >&2
+            return 0
+        fi
+        if replace_earlier_backbone; then
+            "$app" backbone-install check --target "$target" || { printf '%s\n' "$retry" >&2; return 0; }
+        else
+            if [ "$?" -eq 10 ]; then
+                printf '%s\n' 'Removal of the earlier Agent Backbone did not finish.' "$retry" >&2
+            else
+                printf '%s\n' "$check_message" >&2
+            fi
+            return 0
+        fi
     fi
     downloads=https://github.com/eandualem/agent-interface/releases/download
     backbone=$staging/backbone
