@@ -282,9 +282,10 @@ that installation yourself if you want to replace it.
 ### Upgrading from Agent Interface 0.3.0
 
 Run the install command in a terminal. When it finds the earlier
-`agent-backbone` uv tool, the installer names its location and login service
-and asks whether to replace it. Answer **yes** to stop its agents, remove
-the old service and tool, and install the current signed release. Press
+`agent-backbone` uv tool, the installer names its location and any login
+service it recognizes. Answer **yes** to remove the tool and install the
+current signed release. If the login service is present, the installer
+stops the agents it runs and removes the service first. Press
 **Enter** or answer **no** to keep the earlier installation. Without a
 controlling terminal the installer also leaves it in place. In each case
 Agent Interface itself finishes installing.

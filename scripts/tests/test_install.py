@@ -873,7 +873,7 @@ if '--write-out' in args:
         self.backbone_releases()
         self.env["TEST_ARCHIVE"] = str(self.package(target=target))
         self.publish_backbone("0.2.0", targets=(target,))
-        tool = self.home / "user's uv tools/agent-backbone"
+        tool = self.home / "Zoë's uv\\tools/agent-backbone"
         old = tool / "bin/backbone"
         old.parent.mkdir(parents=True)
         (tool / "uv-receipt.toml").touch()
@@ -884,7 +884,8 @@ if '--write-out' in args:
             definition = plistlib.dumps({"Label": "dev.agent-backbone", "ProgramArguments": [str(old), "up"]})
         else:
             service = self.home / ".config/systemd/user/agent-backbone.service"
-            quoted = shlex.quote(str(old).replace("%", "%%").replace("$", "$$"))
+            # The 0.5.x unit generator uses JSON double quoting for apostrophes.
+            quoted = json.dumps(str(old).replace("%", "%%").replace("$", "$$"), ensure_ascii=False)
             definition = f"[Service]\nExecStart={quoted} up\n".encode()
         service.parent.mkdir(parents=True)
         service.write_bytes(definition)
@@ -924,13 +925,22 @@ esac''')
         self.assertIn(f"Installed {app}", noninteractive.stdout)
         result, prompt = self.install_with_terminal("no" if mac else "")
         self.assertIn(skip, result.stderr.splitlines())
-        self.assertIn("stops its running agents", prompt)
+        self.assertIn("stops the agents it runs", prompt)
         self.assertIn(str(service), prompt)
         self.assertIn("data and profiles stay", prompt)
         self.assertTrue(self.backbone.samefile(old))
         self.assertEqual(service.read_bytes(), definition)
         self.assertFalse(actions.exists())
         self.assertEqual(self.backbone_downloads(), [])
+
+        service.unlink()
+        result, prompt = self.install_with_terminal("no")
+        self.assertIn(skip, result.stderr.splitlines())
+        self.assertIn('answer no, run "backbone down", then rerun the installer', prompt)
+        self.assertNotIn("stops the agents", prompt)
+        self.assertTrue(self.backbone.samefile(old))
+        self.assertFalse(actions.exists())
+        service.write_bytes(definition)
 
         # A known tool alongside an unrelated command or bundle stays intact.
         unknown = self.home / "Applications/Agent Backbone.app" if mac else self.backbone
@@ -953,7 +963,20 @@ esac''')
         self.assertIn(skip, result.stderr.splitlines())
         self.assertEqual(service.read_bytes(), definition)
         self.assertFalse(actions.exists())
-        self.command(manager, "exit 1")
+        if not mac:
+            self.command(manager, 'echo "Failed to connect to user bus" >&2; exit 1')
+            result, _ = self.install_with_terminal("yes")
+            self.assertIn(skip, result.stderr.splitlines())
+            self.assertNotIn("Rerun the installer", result.stderr)
+            self.assertNotIn("Removal of the earlier Agent Backbone did not finish", result.stderr)
+            self.assertTrue(self.backbone.samefile(old))
+            self.assertEqual(service.read_bytes(), definition)
+            self.assertFalse(actions.exists())
+        self.command(manager, '''case "$*" in
+    print*) printf '  path = %s\\n' "$TEST_SERVICE";;
+    *FragmentPath*) echo "$TEST_SERVICE";;
+    *) exit 1;;
+esac''')
         result, prompt = self.install_with_terminal("yes")
         self.assertIn("Removal of the earlier Agent Backbone did not finish", result.stderr)
         self.assertTrue(self.backbone.samefile(old))

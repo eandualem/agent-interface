@@ -469,10 +469,10 @@ earlier_uv_installation() {
             case $service_command in *' up') ;; *) return 1 ;; esac
             service_program=$(printf '%s\n' "${service_command% up}" | sed 's/\$\$/\$/g; s/%%/%/g')
             case $service_program in
-                \'*\') service_program=${service_program#\'}; service_program=${service_program%\'}
-                      # An apostrophe within shlex.quote's single-quoted path.
-                      service_program=$(printf '%s\n' "$service_program" | sed "s/'\"'\"'/'/g") ;;
-                \"*\") service_program=${service_program#\"}; service_program=${service_program%\"} ;;
+                \'*\') service_program=${service_program#\'}; service_program=${service_program%\'} ;;
+                \"*\") service_program=${service_program#\"}; service_program=${service_program%\"}
+                      # The unit uses JSON quoting for paths with apostrophes or backslashes.
+                      service_program=$(printf '%s\n' "$service_program" | sed 's/\\\(["\\]\)/\1/g') ;;
             esac
         fi
         [ "$service_program" = "$old" ] || [ "$service_program" = "$entry" ] || return 1
@@ -488,8 +488,11 @@ replace_earlier_backbone() (
     uv=$(command -v uv) || uv=$HOME/.local/bin/uv
     [ -x "$uv" ] && earlier_uv_installation || exit 1
     printf 'Found the earlier uv tool agent-backbone in %s.\n' "$tool" >&3
-    if [ -n "$service" ]; then printf 'Its login service is %s.\n' "$service" >&3; fi
-    printf '%s\n' 'Replacing it stops its running agents. Its data and profiles stay on disk.' >&3
+    if [ -n "$service" ]; then
+        printf 'Removing the login service at %s stops the agents it runs.\n' "$service" >&3
+    fi
+    printf '%s\n' 'If you started Backbone with "backbone up --detach", answer no, run "backbone down", then rerun the installer.' \
+        'Its data and profiles stay on disk.' >&3
     printf 'Remove the earlier installation and install the current Agent Backbone? [y/N] ' >&3
     IFS= read -r answer <&3 || exit 1
     case $answer in [Yy]|[Yy][Ee][Ss]) ;; *) exit 1 ;; esac
@@ -508,7 +511,7 @@ replace_earlier_backbone() (
         fi
         rm "$plist" || exit 10
     elif [ -n "$service" ]; then
-        definition=$(systemctl --user show --property=FragmentPath --value agent-backbone.service) || exit 10
+        definition=$(systemctl --user show --property=FragmentPath --value agent-backbone.service) || exit 1
         [ "$definition" -ef "$unit" ] || exit 1
         systemctl --user disable --now agent-backbone.service &&
             rm "$unit" && systemctl --user daemon-reload || exit 10
