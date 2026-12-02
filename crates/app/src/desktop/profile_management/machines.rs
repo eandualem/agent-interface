@@ -44,6 +44,8 @@ pub(super) struct Section {
     reading: bool,
     copied: bool,
     note: Option<String>,
+    /// The share whose answer is held until it is drawn.
+    unshown: Option<((String, Way), String)>,
     /// Redraw once the window, and the code, lapse.
     _window_expiry: Option<gpui::Task<()>>,
     _code_expiry: Option<gpui::Task<()>>,
@@ -80,6 +82,7 @@ impl Section {
             reading: false,
             copied: false,
             note: None,
+            unshown: None,
             _window_expiry: None,
             _code_expiry: None,
         }
@@ -164,26 +167,15 @@ impl Section {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             // A refusal settles the share whether or not the page is still
-            // open; an answer only once the page shows it, so a page opened
-            // again repeats it and shows it then. Either clears only this
-            // share's own ID, never a newer one.
-            let settle = move |cx: &mut gpui::App| {
-                let ids = &mut cx.default_global::<Unanswered>().0;
-                if ids.get(&slot) == Some(&key) {
-                    ids.remove(&slot);
-                }
-            };
-            let refused = result.as_ref().is_err_and(|e| !lost(e));
-            let settle = if refused {
-                cx.update(settle);
-                None
-            } else {
-                Some(settle)
-            };
+            // open; an answer only once the page draws it, so a page that is
+            // closed or hidden meanwhile repeats it and shows it then.
+            if result.as_ref().is_err_and(|e| !lost(e)) {
+                cx.update(|cx| settle(cx, &slot, &key));
+            }
             let _ = this.update(cx, |section, cx| {
                 section.busy = false;
-                if let (Ok(_), Some(settle)) = (&result, settle) {
-                    settle(cx);
+                if result.is_ok() {
+                    section.unshown = Some((slot, key));
                 }
                 match result {
                     Ok((until, code)) => {
@@ -201,6 +193,15 @@ impl Section {
             });
         })
         .detach();
+    }
+}
+
+/// Clear a share's request ID once its outcome is known, only while it is
+/// still this share's and not a newer one's.
+fn settle(cx: &mut gpui::App, slot: &(String, Way), key: &str) {
+    let ids = &mut cx.default_global::<Unanswered>().0;
+    if ids.get(slot).is_some_and(|stored| stored == key) {
+        ids.remove(slot);
     }
 }
 
@@ -312,6 +313,10 @@ fn standing(machine: &ProfileMachine) -> String {
 
 impl Render for Section {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Drawing the answer is what settles it.
+        if let Some((slot, key)) = self.unshown.take() {
+            settle(cx, &slot, &key);
+        }
         let (t, c) = (tokens(), colors());
         let meta =
             |text: SharedString| ui::text(div().text_color(c.muted), &t.text.meta).child(text);

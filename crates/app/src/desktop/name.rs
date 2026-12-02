@@ -116,7 +116,8 @@ impl Text {
             self.value[..range.start].chars().count() + self.value[range.end..].chars().count();
         // A field with its own limit, such as a join code's, takes a paste's
         // text without its surrounding spaces, though a typed space stays,
-        // and an edit that doesn't fit not at all, rather than cut.
+        // and an edit that doesn't fit empties the field rather than being
+        // cut, so what was there before isn't submitted in its place.
         let text = if self.limit.is_some() && text.chars().count() > 1 {
             text.trim()
         } else {
@@ -125,7 +126,9 @@ impl Text {
         if let Some(limit) = self.limit
             && remaining + text.chars().count() > limit
         {
-            return range.start..range.start;
+            self.value.clear();
+            (self.anchor, self.cursor, self.marked) = (0, 0, None);
+            return 0..0;
         }
         let inserted: String = text
             .chars()
@@ -994,6 +997,9 @@ mod tests {
         };
         text.replace(None, &"a".repeat(300), false);
         assert_eq!(text.value, "", "an edit that doesn't fit is refused whole");
+        text.replace(None, "abc", false);
+        text.replace(None, &"a".repeat(300), false);
+        assert_eq!(text.value, "", "and leaves nothing earlier to submit");
         text.replace(
             None,
             &format!("{}{}", " ".repeat(950), "c".repeat(120)),
