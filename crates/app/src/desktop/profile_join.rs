@@ -82,6 +82,9 @@ pub(super) struct Pane {
     leaving: bool,
     /// False once the join being followed ends or is left.
     following: Arc<AtomicBool>,
+    /// False once the person gave the join up: a confirmation not yet sent
+    /// is then not sent.
+    confirmable: Arc<AtomicBool>,
     /// False once the page closes: workers stop.
     live: Arc<AtomicBool>,
     sender: mpsc::UnboundedSender<(u64, Update)>,
@@ -94,6 +97,7 @@ impl Drop for Pane {
     /// A page closed with a join in progress, by another Settings tab or the
     /// window closing, gives it up, so nothing joins unseen.
     fn drop(&mut self) {
+        self.confirmable.store(false, Ordering::Release);
         self.following.store(false, Ordering::Release);
         self.live.store(false, Ordering::Release);
         if self.join_live()
@@ -131,6 +135,7 @@ impl Pane {
             cancelling: false,
             leaving: false,
             following: Arc::new(AtomicBool::new(false)),
+            confirmable: Arc::new(AtomicBool::new(true)),
             live: Arc::new(AtomicBool::new(true)),
             sender,
             focus: cx.focus_handle(),
@@ -289,11 +294,15 @@ impl Pane {
         self.busy = true;
         self.note = None;
         let shown = pending.clone();
-        let (sender, generation) = (self.sender.clone(), self.generation);
+        let (sender, generation, confirmable) = (
+            self.sender.clone(),
+            self.generation,
+            self.confirmable.clone(),
+        );
         cx.background_executor()
             .spawn(async move {
-                let _ = sender
-                    .unbounded_send((generation, Update::Confirmed(confirm(&machine, &shown))));
+                let confirmed = confirm(&machine, &shown, &|| confirmable.load(Ordering::Acquire));
+                let _ = sender.unbounded_send((generation, Update::Confirmed(confirmed)));
             })
             .detach();
         cx.notify();
@@ -304,6 +313,7 @@ impl Pane {
             return;
         }
         self.cancelling = true;
+        self.confirmable.store(false, Ordering::Release);
         self.note = Some("Cancelling…".into());
         self.ask(cx);
     }
@@ -312,7 +322,7 @@ impl Pane {
         // A join in progress is given up first; the page leaves once
         // Agent Backbone answers. Back again after a cancellation that got no
         // answer leaves anyway, and closing keeps trying in the background.
-        if self.join_live() && !(self.leaving && !self.busy) {
+        if self.join_live() && !self.leaving {
             self.leaving = true;
             self.cancel(cx);
         } else {
@@ -321,6 +331,7 @@ impl Pane {
     }
 
     fn leave(&mut self, cx: &mut Context<Self>) {
+        self.confirmable.store(false, Ordering::Release);
         self.following.store(false, Ordering::Release);
         self.live.store(false, Ordering::Release);
         cx.emit(Back);
@@ -338,9 +349,18 @@ impl Pane {
             }
             Update::Ran(ran) => {
                 self.busy = false;
-                match ran {
+                let answered = match ran {
                     Ok(event) => self.settle(*event),
-                    Err(message) => self.note = Some(message),
+                    Err(message) => {
+                        self.note = Some(message);
+                        false
+                    }
+                };
+                // A join still in progress that got no answer is asked
+                // again shortly, as a step the stream already showed won't
+                // show again.
+                if !answered && self.join_live() {
+                    self.retry_soon();
                 }
                 if !self.join_live() {
                     self.following.store(false, Ordering::Release);
@@ -396,8 +416,21 @@ impl Pane {
         cx.notify();
     }
 
-    /// Move to what a result says.
-    fn settle(&mut self, event: Event) {
+    /// Ask again after a pause, unless the page or join has moved on.
+    fn retry_soon(&self) {
+        let (following, sender, generation) =
+            (self.following.clone(), self.sender.clone(), self.generation);
+        let live = self.live.clone();
+        std::thread::spawn(move || {
+            let going = || live.load(Ordering::Acquire) && following.load(Ordering::Acquire);
+            if wait(ASK_AGAIN, &going) {
+                let _ = sender.unbounded_send((generation, Update::Changed(None)));
+            }
+        });
+    }
+
+    /// Move to what a result says; false when it said nothing new.
+    fn settle(&mut self, event: Event) -> bool {
         match after(event, &self.profile_name(), self.cancelling) {
             Ok(stage) => {
                 if !matches!(stage, Stage::Ended { .. }) && self.cancelling {
@@ -407,8 +440,12 @@ impl Pane {
                     self.note = None;
                 }
                 self.stage = stage;
+                true
             }
-            Err(note) => self.note = Some(note),
+            Err(note) => {
+                self.note = Some(note);
+                false
+            }
         }
     }
 
@@ -422,10 +459,19 @@ impl Pane {
 }
 
 /// Confirm `shown` only while this machine's service still waits for that
-/// very number of that exchange; otherwise ask the join again.
-fn confirm(machine: &Machine, shown: &Pending) -> Result<(), joining::Error> {
+/// very number of that exchange and profile, and while `confirmable`;
+/// otherwise ask the join again.
+fn confirm(
+    machine: &Machine,
+    shown: &Pending,
+    confirmable: &dyn Fn() -> bool,
+) -> Result<(), joining::Error> {
     let progress = machine.progress(&shown.join_id)?;
+    if !confirmable() {
+        return Err(joining::Error::NotAwaitingConfirmation);
+    }
     if progress.step != Step::AwaitingConfirmation
+        || progress.profile_id.as_deref() != Some(&shown.profile_id)
         || progress.number.as_deref() != Some(&shown.number)
         || progress.exchange.as_deref() != Some(&shown.exchange)
     {
@@ -534,25 +580,24 @@ impl Render for Pane {
                     format!("Joining {name}"),
                     "Asking its home for a number.",
                 ));
-                page = if self.busy {
-                    page.child(ui::group_note("Working…"))
-                } else {
-                    page.child(
-                        div()
-                            .flex()
-                            .gap(px(t.space.s8))
-                            .when(!self.cancelling, |row| {
-                                row.child(
-                                    ui::button("join-retry", "Try again", ui::Button::Secondary)
-                                        .on_click(cx.listener(|pane, _, _, cx| pane.ask(cx))),
-                                )
-                            })
-                            .child(
-                                ui::button("join-cancel", "Cancel", ui::Button::Secondary)
-                                    .on_click(cx.listener(|pane, _, _, cx| pane.cancel(cx))),
-                            ),
-                    )
-                };
+                if self.busy {
+                    page = page.child(ui::group_note("Working…"));
+                }
+                page = page.child(
+                    div()
+                        .flex()
+                        .gap(px(t.space.s8))
+                        .when(!self.busy && !self.cancelling, |row| {
+                            row.child(
+                                ui::button("join-retry", "Try again", ui::Button::Secondary)
+                                    .on_click(cx.listener(|pane, _, _, cx| pane.ask(cx))),
+                            )
+                        })
+                        .child(
+                            ui::button("join-cancel", "Cancel", ui::Button::Secondary)
+                                .on_click(cx.listener(|pane, _, _, cx| pane.cancel(cx))),
+                        ),
+                );
             }
             Stage::Confirm(pending) => {
                 let confirm = pending.clone();
@@ -659,7 +704,7 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
         ),
         Some(Outcome::Expired) => ended(
             "The request lapsed",
-            "It wasn't approved in time. Start again to get a new number.".into(),
+            "It lapsed before both machines finished. Start again to get a new number.".into(),
             false,
         ),
         Some(Outcome::Cancelled) => ended(
@@ -685,12 +730,21 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             let message = event
                 .message
                 .unwrap_or_else(|| "Agent Backbone couldn't go on.".into());
+            // Only a failure that rules out sending the request again ends
+            // the join; one that says nothing yet keeps it going.
+            let unsettled = matches!(
+                event.code.as_deref(),
+                Some("service_unavailable" | "outcome_unknown")
+            );
+            let final_failure = event.status == "failed"
+                && matches!(event.retry.as_deref(), Some("none" | "new_request"))
+                && !unsettled;
             if cancelling {
                 Err(format!("Not cancelled yet: {message}").into())
-            } else if event.retry.as_deref() == Some("same_request") {
-                Err(message.into())
-            } else {
+            } else if final_failure {
                 ended("Couldn't join", message, false)
+            } else {
+                Err(message.into())
             }
         }
     }

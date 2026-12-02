@@ -158,6 +158,8 @@ pub struct Pending {
     /// The join's ID, the request's own.
     pub join_id: String,
     /// The profile being joined.
+    pub profile_id: String,
+    /// Its name.
     pub profile_name: String,
     /// Six digits.
     pub number: String,
@@ -258,6 +260,10 @@ struct FailedData {
 struct JoinedData {
     backbone_dir: String,
     profile: Value,
+    #[allow(dead_code)]
+    service_state: String,
+    #[allow(dead_code)]
+    health: Value,
 }
 
 #[derive(Deserialize)]
@@ -396,6 +402,10 @@ impl Stream {
             (Action::Join, "pro_required") => Some(("failed", "none")),
             _ => None,
         };
+        // A result that says nothing yet is always sent again as it was.
+        if matches!(code, "service_unavailable" | "outcome_unknown") && retry != "same_request" {
+            return Err(Error::Invalid);
+        }
         match expected {
             Some(pair) if pair != (status, retry) => return Err(Error::Invalid),
             Some(_) => {}
@@ -420,8 +430,12 @@ impl Stream {
             {
                 return Err(Error::Invalid);
             }
+            if !valid_id(&data.profile_id) {
+                return Err(Error::Invalid);
+            }
             Ok(Pending {
                 join_id: data.join_id,
+                profile_id: data.profile_id,
                 profile_name: one_line(&data.profile_name),
                 number: data.number,
                 exchange: data.exchange,
@@ -448,10 +462,13 @@ impl Stream {
             "joined" => {
                 let joined: JoinedData = data(bytes)?;
                 // A profile served here is the one chosen.
+                let named = joined.profile["profile_id"].as_str();
                 let other = joined.profile.is_object()
-                    && self.profile_id.as_ref().is_some_and(|chosen| {
-                        joined.profile["profile_id"].as_str() != Some(chosen.as_str())
-                    });
+                    && (named.is_none_or(|id| !valid_id(id))
+                        || self
+                            .profile_id
+                            .as_ref()
+                            .is_some_and(|chosen| named != Some(chosen.as_str())));
                 if joined.backbone_dir.is_empty()
                     || other
                     || !(joined.profile.is_null() || joined.profile.is_object())

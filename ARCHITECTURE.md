@@ -2116,7 +2116,9 @@ joins alike and checks the process's exit against the result's status.
 
 A join by number stops twice for people. `confirmation_required` shows the
 six-digit number; once the person here checks that a machine of the profile
-shows the same one, the app confirms it on this machine's own service and asks
+shows the same one, the app reads the join on this machine's own service, and
+only while it still waits for that number, exchange and profile, and the person
+hasn't cancelled, confirms it there and asks
 setup again, which then answers `approval_required` until the owner decides.
 That service is reached through the roster crate's `joining` module at
 `<Backbone folder>/service.sock`, the folder found as Agent Backbone finds it
@@ -2134,14 +2136,16 @@ While a join waits for a person, the page follows `join.progress` on a thread
 of its own and asks setup again when the join's step or exchange changes. A
 change that arrives while a request runs is kept and asked about once it ends.
 A broken stream asks once and is followed again after a growing wait, up to 30
-seconds; with no service folder to follow, the page asks every five seconds.
+seconds; with no service folder to follow, the page asks every five seconds. A
+request that gets no answer is asked again five seconds later, since a step the
+stream already showed is not shown again.
 Every update a worker sends carries the search or join it belongs to, so a
 result of one the page has left changes nothing.
 
 Cancel, and Back while a join is in progress, record that the person gave the
 join up: every later ask is `cancel_join_profile` until it is answered, and
 Back leaves once it is, unless the join completed first, which the page then
-shows; Back again after a cancellation that got no answer leaves anyway. A page
+shows; Back again leaves at once. A page
 closed with a join in progress, by Back again, another Settings tab or the
 window, sends the cancellation from a thread of its own a few times. The join keeps no record
 across restarts: one left behind lapses at its deadline. Joining by a code the

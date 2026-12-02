@@ -15,6 +15,7 @@ fn event(outcome: Option<Outcome>, message: Option<&str>) -> Event {
 fn pending() -> Pending {
     Pending {
         join_id: "019a8f3e7c2b7d4e9a1f2b3c4d5e6f72".into(),
+        profile_id: "1a2b3c4d5e6f".into(),
         profile_name: "Team".into(),
         number: "042137".into(),
         exchange: "019a8f3e7c2b7d4e9a1f2b3c4d5e6f90".into(),
@@ -103,4 +104,23 @@ fn joined_without_serving_here_does_not_promise_agents_here() {
         panic!("not an ending");
     };
     assert!(!note.contains("agents"));
+}
+
+#[test]
+fn a_result_that_says_nothing_yet_keeps_the_join_going() {
+    for (status, code, retry) in [
+        ("failed", "service_unavailable", "same_request"),
+        ("action_required", "outcome_unknown", "same_request"),
+        ("unheard_of", "something_new", "none"),
+        ("failed", "something_new", "later"),
+    ] {
+        let mut result = event(Some(Outcome::Other), Some("not yet"));
+        result.status = status.into();
+        result.code = Some(code.into());
+        result.retry = Some(retry.into());
+        assert!(
+            after(result, "Team", false).is_err(),
+            "{status} {code} {retry}"
+        );
+    }
 }

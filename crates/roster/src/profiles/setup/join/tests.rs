@@ -377,3 +377,39 @@ fn a_number_for_another_profile_poisons_the_run() {
     .unwrap();
     assert!(outcome(&request, Action::Join, &line(CONFIRMATION)).is_err());
 }
+
+#[test]
+fn a_joined_result_without_its_fields_or_a_transient_one_with_another_retry_poisons_the_run() {
+    let request = by_number();
+    for (status, code, retry, data) in [
+        (
+            "completed",
+            "joined",
+            "none",
+            json!({"backbone_dir": "/b", "profile": null}),
+        ),
+        (
+            "completed",
+            "joined",
+            "none",
+            json!({"backbone_dir": "/b", "profile": {}, "service_state": "running", "health": "ok"}),
+        ),
+        ("failed", "service_unavailable", "none", json!({})),
+        (
+            "action_required",
+            "outcome_unknown",
+            "new_request",
+            json!({}),
+        ),
+    ] {
+        assert!(
+            outcome(
+                &request,
+                Action::Join,
+                &result("join_profile", status, code, retry, data)
+            )
+            .is_err(),
+            "{code} {retry}"
+        );
+    }
+}
