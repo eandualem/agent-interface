@@ -1,0 +1,130 @@
+//! The ended runs each profile's agents showed, kept across starts of the
+//! app: Agent Backbone lists only active runs, so after a restart they would
+//! be gone. Only their IDs are kept, newest first, one per line, in
+//! `$XDG_STATE_HOME/agent-interface/finished-runs/PROFILE_ID`, else under
+//! `~/.local/state`; the runs themselves are read again from the service.
+
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// The most a file is read: 32 IDs of 32 digits and their line ends, with room.
+const LIMIT: u64 = 4096;
+
+/// The IDs kept for `profile_id`, newest first; none when there is no file
+/// or it can't be read.
+pub(crate) fn load(profile_id: &str) -> Vec<String> {
+    directory().map_or_else(Vec::new, |directory| load_from(&directory, profile_id))
+}
+
+/// Keep `ids` for `profile_id`, replacing what was kept.
+pub(crate) fn save(profile_id: &str, ids: &[String]) -> io::Result<()> {
+    let directory = directory().ok_or_else(|| io::Error::other("no folder for app state"))?;
+    save_to(&directory, profile_id, ids)
+}
+
+/// Where the files go. Unit tests keep none, so they never touch the
+/// person's own.
+fn directory() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    let state = match std::env::var_os("XDG_STATE_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        Some(state) => state,
+        None => crate::library::location::user_home(None)?.join(".local/state"),
+    };
+    Some(state.join("agent-interface/finished-runs"))
+}
+
+/// The file for `profile_id`, only for an ID that is a plain file name.
+fn file(directory: &Path, profile_id: &str) -> Option<PathBuf> {
+    let plain = !profile_id.is_empty()
+        && profile_id.len() <= 64
+        && profile_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+    plain.then(|| directory.join(profile_id))
+}
+
+fn load_from(directory: &Path, profile_id: &str) -> Vec<String> {
+    let Some(path) = file(directory, profile_id) else {
+        return Vec::new();
+    };
+    let mut text = String::new();
+    match std::fs::File::open(path) {
+        Ok(file) => {
+            if file.take(LIMIT).read_to_string(&mut text).is_err() {
+                return Vec::new();
+            }
+        }
+        Err(_) => return Vec::new(),
+    }
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn save_to(directory: &Path, profile_id: &str, ids: &[String]) -> io::Result<()> {
+    let path = file(directory, profile_id)
+        .ok_or_else(|| io::Error::other("profile ID is not a file name"))?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)?;
+    // Each save writes its own new file, then renames it over the old one.
+    static SAVES: AtomicU32 = AtomicU32::new(0);
+    let temporary = directory.join(format!(
+        ".{profile_id}.{}.{}.new",
+        std::process::id(),
+        SAVES.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut text = ids.join("\n");
+    text.push('\n');
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)
+        .and_then(|mut file| {
+            file.write_all(text.as_bytes())
+                .and_then(|()| file.sync_all())
+        })
+        .and_then(|()| std::fs::rename(&temporary, &path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kept_ids_come_back_for_their_profile_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("finished-runs");
+        let ids = vec![
+            "0193a1b2c3d47e5f8a9b0c1d2e3f4a60".to_owned(),
+            "0193a1b2c3d47e5f8a9b0c1d2e3f4a61".to_owned(),
+        ];
+        assert!(load_from(&state, "0a1b2c3d4e5f").is_empty());
+        save_to(&state, "0a1b2c3d4e5f", &ids).unwrap();
+        assert_eq!(load_from(&state, "0a1b2c3d4e5f"), ids);
+        assert!(load_from(&state, "0a1b2c3d4e60").is_empty());
+        // A later save replaces what was kept.
+        save_to(&state, "0a1b2c3d4e5f", &ids[1..]).unwrap();
+        assert_eq!(load_from(&state, "0a1b2c3d4e5f"), ids[1..]);
+        // Only a plain file name is used.
+        assert!(save_to(&state, "../elsewhere", &ids).is_err());
+        assert!(load_from(&state, "../elsewhere").is_empty());
+        assert_eq!(std::fs::read_dir(&state).unwrap().count(), 1);
+    }
+}

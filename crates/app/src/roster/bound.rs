@@ -119,7 +119,10 @@ impl BoundRosterSource {
         let worker = thread::Builder::new()
             .name("bound roster polling".into())
             .spawn(move || {
-                let mut book = Book::default();
+                // Ended runs survive a restart only as the IDs kept here.
+                let profile = connection.identity().profile_id.clone();
+                let mut book = Book::recalling(super::finished_runs::load(&profile));
+                let mut kept = book.finished_ids();
                 let live = || wanted.load(Ordering::Relaxed);
                 // Publish the runs only when the book changed.
                 let show_runs = |runs: &Runs| {
@@ -186,6 +189,13 @@ impl BoundRosterSource {
                         show_runs(book.runs());
                         book.settle(&connection, gone, &live);
                         show_runs(book.runs());
+                        let ids = book.finished_ids();
+                        if ids != kept {
+                            if let Err(error) = super::finished_runs::save(&profile, &ids) {
+                                tracing::warn!(event = "finished_runs_not_kept", %error, "Ended runs not kept for the next start");
+                            }
+                            kept = ids;
+                        }
                     }
                     // A failed read is tried again soon: the stream's states
                     // wait for a good roster, and runs go stale 30 seconds

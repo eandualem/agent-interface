@@ -605,3 +605,54 @@ fn departed_runs_matches_order_and_cap_across_small_and_large_lists() {
         }
     }
 }
+
+#[test]
+fn ended_runs_kept_from_an_earlier_start_are_read_back_by_their_ids() {
+    let ended = |id: &str, at: &str| {
+        let mut run = fixture("run");
+        run["run_id"] = json!(id);
+        run["state"] = json!("finished");
+        run["finished_at"] = json!(at);
+        run
+    };
+    let (connection, server) = served(vec![
+        (200, ended(REVIEW, "2026-11-10T10:21:47Z")),
+        (
+            404,
+            json!({"detail": {"code": "not_found", "message": "No run."}}),
+        ),
+        (
+            503,
+            json!({"detail": {"code": "unavailable", "message": "Busy."}}),
+        ),
+        // Read again at the next round.
+        (200, ended(THIRD, "2026-11-10T10:25:00Z")),
+    ]);
+    let idle = roster(br#"{"items":[{"name":"worker","state":"idle","background":{"running":0,"queued":0,"processes":0}}]}"#);
+    let mut book = Book::recalling(vec![
+        REVIEW.into(),
+        BUILD.into(),
+        "../agents".into(),
+        THIRD.into(),
+        REVIEW.into(),
+    ]);
+    assert_eq!(book.finished_ids(), [REVIEW, BUILD, THIRD]);
+    follow(&mut book, &connection, &idle);
+    // The review came back; the build is gone from the service; the third
+    // couldn't be read and stays to read again.
+    assert_eq!(ids(&book.runs().finished), [REVIEW]);
+    assert_eq!(book.finished_ids(), [REVIEW, THIRD]);
+    follow(&mut book, &connection, &idle);
+    assert_eq!(ids(&book.runs().finished), [THIRD, REVIEW]);
+    assert_eq!(book.finished_ids(), [THIRD, REVIEW]);
+    // Nothing is left to read back, and nothing else is asked.
+    follow(&mut book, &connection, &idle);
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 5);
+    for (request, id) in requests[1..].iter().zip([REVIEW, BUILD, THIRD, THIRD]) {
+        assert!(
+            request.starts_with(&format!("GET /api/runs/{id} HTTP/1.1\r\n")),
+            "{request}"
+        );
+    }
+}

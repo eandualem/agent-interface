@@ -118,8 +118,8 @@ pub struct Review {
 pub struct Runs {
     /// Queued and running runs, as the last read listed them.
     pub active: Vec<Run>,
-    /// Runs that ended while the worker watched them, newest first. Empty
-    /// after the app starts, since the service lists only active runs.
+    /// Runs that ended while the worker watched them, newest first, and
+    /// those an earlier start of the app kept, once read back by their IDs.
     pub finished: Vec<Run>,
     /// The list has failed to read for a while, so `active` may no longer be
     /// what runs and isn't shown.
@@ -159,6 +159,9 @@ pub struct Book {
     listed_at: Option<Instant>,
     /// When ended runs with a view were last due to be read again.
     viewed_at: Option<Instant>,
+    /// IDs of ended runs an earlier start of the app kept, newest first,
+    /// still to read back: the service lists only active runs.
+    recalled: Vec<String>,
 }
 
 /// Runs that left the list at one read, to read by their IDs until `deadline`.
@@ -179,6 +182,40 @@ impl Gone {
 }
 
 impl Book {
+    /// A book that reads back, by their IDs, the ended runs an earlier start
+    /// of the app kept, newest first, as [`Self::finished_ids`] gave them.
+    pub fn recalling(run_ids: Vec<String>) -> Self {
+        let mut recalled: Vec<String> = Vec::new();
+        for id in run_ids {
+            if id.len() == 32 && is_uuid(&id) && !recalled.contains(&id) {
+                recalled.push(id);
+            }
+        }
+        recalled.truncate(FINISHED);
+        Self {
+            recalled,
+            ..Self::default()
+        }
+    }
+
+    /// The IDs of the ended runs kept, newest first, then those not yet read
+    /// back, for the next start of the app to recall.
+    pub fn finished_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .runs
+            .finished
+            .iter()
+            .map(|run| run.run_id.clone())
+            .collect();
+        for id in &self.recalled {
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        ids.truncate(FINISHED);
+        ids
+    }
+
     /// The runs as last read.
     pub fn runs(&self) -> &Runs {
         &self.runs
@@ -315,7 +352,46 @@ impl Book {
     /// ended runs whose views are due. Runs on an I/O worker.
     pub fn settle(&mut self, connection: &Connection, gone: Gone, live: &dyn Fn() -> bool) {
         self.settle_gone(connection, gone, live);
+        self.recall(connection, live);
         self.review_views(connection, Instant::now(), live);
+    }
+
+    /// Read back, as many as a round of lookups reads, the ended runs an
+    /// earlier start kept. One the service no longer knows, or that is
+    /// active, is dropped; one that can't be read now is tried again later,
+    /// unless the service has no runs.
+    fn recall(&mut self, connection: &Connection, live: &dyn Fn() -> bool) {
+        if self.unserved {
+            self.recalled.clear();
+        }
+        let deadline = Instant::now() + LOOKING;
+        let mut ended = Vec::new();
+        let mut asked = 0;
+        while asked < self.recalled.len() && asked < LOOKUPS {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || !live() {
+                break;
+            }
+            match connection.run_within(&self.recalled[asked], left.min(WAIT)) {
+                Ok(run) => {
+                    if !matches!(run.state.as_str(), "queued" | "running") {
+                        ended.push(run);
+                    }
+                    self.recalled.remove(asked);
+                }
+                Err(Error::Unsupported) => {
+                    self.recalled.clear();
+                    break;
+                }
+                Err(Error::Refused(404) | Error::Invalid) => {
+                    self.recalled.remove(asked);
+                }
+                Err(_) => asked += 1,
+            }
+        }
+        if !ended.is_empty() {
+            self.keep_ended(ended);
+        }
     }
 
     fn settle_gone(&mut self, connection: &Connection, gone: Gone, live: &dyn Fn() -> bool) {
@@ -335,6 +411,12 @@ impl Book {
                 ended.push(run);
             }
         }
+        self.keep_ended(ended);
+    }
+
+    /// Keep `ended` with the ended runs already kept, newest first, at most
+    /// [`FINISHED`].
+    fn keep_ended(&mut self, mut ended: Vec<Run>) {
         self.runs
             .finished
             .retain(|kept| ended.iter().all(|run| run.run_id != kept.run_id));
