@@ -5,6 +5,7 @@ mod invocation_file;
 mod recovery;
 
 pub mod controller;
+pub mod join;
 pub mod journal;
 pub mod lifecycle;
 pub mod selection;
