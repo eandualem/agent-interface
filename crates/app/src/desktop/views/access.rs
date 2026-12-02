@@ -833,12 +833,11 @@ impl Pane {
     }
 
     /// The waiting requests the requests view lists, for its agent filter.
-    fn listed_pending(&self) -> Vec<Request> {
+    fn listed_pending(&self) -> Vec<&Request> {
         self.model
             .iter()
             .flat_map(|model| &model.pending)
             .filter(|r| self.agent_filter.as_ref().is_none_or(|a| &r.agent == a))
-            .cloned()
             .collect()
     }
 

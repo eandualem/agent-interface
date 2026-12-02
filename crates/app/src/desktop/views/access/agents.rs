@@ -184,6 +184,8 @@ impl Pane {
             .border_r(px(t.size.hairline))
             .border_color(c.line)
             .overflow_y_scroll();
+        let asks_map = model::asks_by_agent(&model.pending);
+        let asks_for = |name: &str| asks_map.get(name).copied().unwrap_or(0);
         let mut first = true;
         if !groups.orchestrators.is_empty() {
             list = list.child(heading(
@@ -196,7 +198,7 @@ impl Pane {
                 groups
                     .orchestrators
                     .iter()
-                    .map(|a| self.agent_row(a, model, cx)),
+                    .map(|a| self.agent_row(a, asks_for(&a.name), cx)),
             );
         }
         if !groups.coordinators.is_empty() {
@@ -213,7 +215,7 @@ impl Pane {
                 groups
                     .coordinators
                     .iter()
-                    .map(|a| self.agent_row(a, model, cx)),
+                    .map(|a| self.agent_row(a, asks_for(&a.name), cx)),
             );
         }
         if !groups.main.is_empty() {
@@ -238,7 +240,7 @@ impl Pane {
             list = list.children(
                 main.iter()
                     .take(shown)
-                    .map(|a| self.agent_row(a, model, cx)),
+                    .map(|a| self.agent_row(a, asks_for(&a.name), cx)),
             );
             let more = main.len().saturating_sub(shown);
             if more > 0 {
@@ -301,8 +303,12 @@ impl Pane {
                         })),
                 );
                 if open {
-                    list =
-                        list.children(swarm.members.iter().map(|a| self.agent_row(a, model, cx)));
+                    list = list.children(
+                        swarm
+                            .members
+                            .iter()
+                            .map(|a| self.agent_row(a, asks_for(&a.name), cx)),
+                    );
                 }
             }
         }
@@ -316,15 +322,9 @@ impl Pane {
             .px(px(t.space.s8))
     }
 
-    fn agent_row(
-        &self,
-        agent: &Agent,
-        model: &model::Model,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    fn agent_row(&self, agent: &Agent, asks: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let (t, c) = (tokens(), colors());
         let selected = self.selected.as_deref() == Some(agent.name.as_str());
-        let asks = model::asks(&model.pending, &agent.name);
         let secrets = model::secrets(agent);
         let browsers = model::browsers(agent);
         let name = agent.name.clone();
@@ -483,22 +483,36 @@ impl Pane {
     }
 
     /// A menu's button and, while it is open, the menu below it.
+    /// `build_items` runs only when `has_items` is true and this menu is open.
     pub(super) fn with_menu(
         &self,
         menu: Menu,
         button: Stateful<Div>,
-        items: Vec<Stateful<Div>>,
+        has_items: bool,
+        build_items: impl FnOnce(&mut Context<Self>) -> Vec<Stateful<Div>>,
         cx: &mut Context<Self>,
     ) -> Div {
         let t = tokens();
         // A menu with nothing to choose is not opened.
-        if items.is_empty() {
+        if !has_items {
             return div()
                 .relative()
                 .flex_shrink_0()
                 .child(button.opacity(colors().pane_dim).cursor_default());
         }
         let open = self.menu == Some(menu);
+        let items = if open {
+            let built = build_items(cx);
+            if built.is_empty() {
+                return div()
+                    .relative()
+                    .flex_shrink_0()
+                    .child(button.opacity(colors().pane_dim).cursor_default());
+            }
+            Some(built)
+        } else {
+            None
+        };
         div()
             .relative()
             .flex_shrink_0()
@@ -512,7 +526,7 @@ impl Pane {
                 };
                 cx.notify();
             })))
-            .when(open, |el| {
+            .when_some(items, |el, items| {
                 el.child(
                     gpui::deferred(
                         ui::menu()
@@ -540,64 +554,6 @@ impl Pane {
         let c = colors();
         let role = agent.role.unwrap_or(Role::Unknown);
         let superior = agent.superior.clone();
-        let roles = Role::ALL
-            .into_iter()
-            .map(|choice| {
-                let (name, superior) = (agent.name.clone(), superior.clone());
-                ui::menu_item(
-                    SharedString::from(format!("access-role-{choice:?}")),
-                    (choice == role).then(|| ui::icon("check", tokens().size.icon, c.accent)),
-                    model::role_label(choice),
-                    None,
-                )
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.menu = None;
-                    if choice != role {
-                        pane.send(
-                            "access-role".into(),
-                            Change::Place(name.clone(), choice, superior.clone()),
-                            cx,
-                        );
-                    }
-                    cx.notify();
-                }))
-            })
-            .collect();
-        let others = std::iter::once(None).chain(
-            model
-                .overview
-                .agents
-                .iter()
-                .filter(|other| other.name != agent.name)
-                .map(|other| Some(other.name.clone())),
-        );
-        let superiors = others
-            .map(|choice| {
-                let name = agent.name.clone();
-                let current = choice == superior;
-                let label = choice.clone().unwrap_or_else(|| "you".into());
-                ui::menu_item(
-                    SharedString::from(format!("access-superior-{label}")),
-                    current.then(|| ui::icon("check", tokens().size.icon, c.accent)),
-                    label,
-                    None,
-                )
-                .when(choice.is_some(), |el| {
-                    el.font_family(tokens().font.mono.clone())
-                })
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.menu = None;
-                    if !current {
-                        pane.send(
-                            "access-superior".into(),
-                            Change::Place(name.clone(), role, choice.clone()),
-                            cx,
-                        );
-                    }
-                    cx.notify();
-                }))
-            })
-            .collect();
         section(
             "ROLE AND PLACE",
             None,
@@ -608,7 +564,39 @@ impl Pane {
                         "access-role",
                         dropdown("access-role".into(), model::role_label(role).into(), false),
                     ),
-                    roles,
+                    true,
+                    |cx| {
+                        Role::ALL
+                            .into_iter()
+                            .map(|choice| {
+                                let (name, superior) = (agent.name.clone(), superior.clone());
+                                ui::menu_item(
+                                    SharedString::from(format!("access-role-{choice:?}")),
+                                    (choice == role)
+                                        .then(|| ui::icon("check", tokens().size.icon, c.accent)),
+                                    model::role_label(choice),
+                                    None,
+                                )
+                                .on_click(cx.listener(
+                                    move |pane, _, _, cx| {
+                                        pane.menu = None;
+                                        if choice != role {
+                                            pane.send(
+                                                "access-role".into(),
+                                                Change::Place(
+                                                    name.clone(),
+                                                    choice,
+                                                    superior.clone(),
+                                                ),
+                                                cx,
+                                            );
+                                        }
+                                        cx.notify();
+                                    },
+                                ))
+                            })
+                            .collect()
+                    },
                     cx,
                 )))
                 .child(labelled(false, "Answers to").child(self.with_menu(
@@ -621,7 +609,47 @@ impl Pane {
                             superior.is_some(),
                         ),
                     ),
-                    superiors,
+                    true,
+                    |cx| {
+                        std::iter::once(None)
+                            .chain(
+                                model
+                                    .overview
+                                    .agents
+                                    .iter()
+                                    .filter(|other| other.name != agent.name)
+                                    .map(|other| Some(other.name.clone())),
+                            )
+                            .map(|choice| {
+                                let name = agent.name.clone();
+                                let current = choice == superior;
+                                let label = choice.clone().unwrap_or_else(|| "you".into());
+                                ui::menu_item(
+                                    SharedString::from(format!("access-superior-{label}")),
+                                    current
+                                        .then(|| ui::icon("check", tokens().size.icon, c.accent)),
+                                    label,
+                                    None,
+                                )
+                                .when(choice.is_some(), |el| {
+                                    el.font_family(tokens().font.mono.clone())
+                                })
+                                .on_click(cx.listener(
+                                    move |pane, _, _, cx| {
+                                        pane.menu = None;
+                                        if !current {
+                                            pane.send(
+                                                "access-superior".into(),
+                                                Change::Place(name.clone(), role, choice.clone()),
+                                                cx,
+                                            );
+                                        }
+                                        cx.notify();
+                                    },
+                                ))
+                            })
+                            .collect()
+                    },
                     cx,
                 ))),
         )

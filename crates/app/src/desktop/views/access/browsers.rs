@@ -717,18 +717,6 @@ impl Pane {
             .and_then(|at| model::time(at, &now))
             .map(|at| format!("since {}", at.format("%-d %b")));
         let id = browser.id.clone();
-        let more = vec![
-            ui::menu_item("access-browser-delete", None, "Delete", None)
-                .text_color(c.attention_text)
-                .on_click(cx.listener({
-                    let id = id.clone();
-                    move |pane, _, _, cx| {
-                        pane.menu = None;
-                        pane.browsing.deleting = Some(id.clone());
-                        cx.notify();
-                    }
-                })),
-        ];
         let header = ui::text(
             div()
                 .flex()
@@ -805,7 +793,21 @@ impl Pane {
         .child(self.with_menu(
             Menu::BrowserMore,
             ui::icon_button("access-browser-more", "ellipsis"),
-            more,
+            true,
+            |cx| {
+                vec![
+                    ui::menu_item("access-browser-delete", None, "Delete", None)
+                        .text_color(c.attention_text)
+                        .on_click(cx.listener({
+                            let id = id.clone();
+                            move |pane, _, _, cx| {
+                                pane.menu = None;
+                                pane.browsing.deleting = Some(id.clone());
+                                cx.notify();
+                            }
+                        })),
+                ]
+            },
             cx,
         ));
         let mut body = div()
@@ -1115,36 +1117,44 @@ impl Pane {
             );
             first = false;
         }
-        let given: Vec<&str> = detail.grants.iter().map(|g| g.agent.as_str()).collect();
-        let choices = model
+        let given: std::collections::HashSet<&str> =
+            detail.grants.iter().map(|g| g.agent.as_str()).collect();
+        let has_choices = model
             .overview
             .agents
             .iter()
-            .filter(|agent| !given.contains(&agent.name.as_str()))
-            .map(|agent| {
-                let grant = browser_grant(None, browser);
-                let name = agent.name.clone();
-                ui::menu_item(
-                    SharedString::from(format!("access-browser-give-{name}")),
-                    None,
-                    name.clone(),
-                    None,
-                )
-                .font_family(t.font.mono.clone())
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.menu = None;
-                    pane.send(
-                        format!("access-browser-grant-{name}"),
-                        Change::Grant(name.clone(), grant.clone()),
-                        cx,
-                    );
-                }))
-            })
-            .collect();
+            .any(|agent| !given.contains(agent.name.as_str()));
         card = card.child(self.with_menu(
             Menu::BrowserUser,
             add_line(first, "access-browser-give", "Let another agent use it"),
-            choices,
+            has_choices,
+            |cx| {
+                model
+                    .overview
+                    .agents
+                    .iter()
+                    .filter(|agent| !given.contains(agent.name.as_str()))
+                    .map(|agent| {
+                        let grant = browser_grant(None, browser);
+                        let name = agent.name.clone();
+                        ui::menu_item(
+                            SharedString::from(format!("access-browser-give-{name}")),
+                            None,
+                            name.clone(),
+                            None,
+                        )
+                        .font_family(t.font.mono.clone())
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.menu = None;
+                            pane.send(
+                                format!("access-browser-grant-{name}"),
+                                Change::Grant(name.clone(), grant.clone()),
+                                cx,
+                            );
+                        }))
+                    })
+                    .collect()
+            },
             cx,
         ));
         let n = detail.grants.len();
@@ -1205,34 +1215,12 @@ impl Pane {
             );
             first = false;
         }
-        let givers: Vec<&str> = detail.givers.iter().map(|g| g.agent.as_str()).collect();
-        let choices = model
-            .overview
-            .agents
-            .iter()
-            .filter(|agent| matches!(agent.role, Some(Role::Orchestrator | Role::Coordinator)))
-            .filter(|agent| !givers.contains(&agent.name.as_str()))
-            .map(|agent| {
-                let mut ceiling = agent.ceiling.clone();
-                ceiling.push(browser_grant(None, browser));
-                let name = agent.name.clone();
-                ui::menu_item(
-                    SharedString::from(format!("access-browser-may-give-{name}")),
-                    None,
-                    name.clone(),
-                    agent.role.map(|role| model::role_label(role).to_owned()),
-                )
-                .font_family(t.font.mono.clone())
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.menu = None;
-                    pane.send(
-                        format!("access-browser-giver-{name}"),
-                        Change::Browser(BrowserChange::Ceiling(name.clone(), ceiling.clone())),
-                        cx,
-                    );
-                }))
-            })
-            .collect();
+        let givers: std::collections::HashSet<&str> =
+            detail.givers.iter().map(|g| g.agent.as_str()).collect();
+        let has_choices = model.overview.agents.iter().any(|agent| {
+            matches!(agent.role, Some(Role::Orchestrator | Role::Coordinator))
+                && !givers.contains(agent.name.as_str())
+        });
         card = card.child(self.with_menu(
             Menu::BrowserGiver,
             add_line(
@@ -1240,7 +1228,41 @@ impl Pane {
                 "access-browser-add-giver",
                 "Let an orchestrator or coordinator give it out",
             ),
-            choices,
+            has_choices,
+            |cx| {
+                model
+                    .overview
+                    .agents
+                    .iter()
+                    .filter(|agent| {
+                        matches!(agent.role, Some(Role::Orchestrator | Role::Coordinator))
+                    })
+                    .filter(|agent| !givers.contains(agent.name.as_str()))
+                    .map(|agent| {
+                        let mut ceiling = agent.ceiling.clone();
+                        ceiling.push(browser_grant(None, browser));
+                        let name = agent.name.clone();
+                        ui::menu_item(
+                            SharedString::from(format!("access-browser-may-give-{name}")),
+                            None,
+                            name.clone(),
+                            agent.role.map(|role| model::role_label(role).to_owned()),
+                        )
+                        .font_family(t.font.mono.clone())
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.menu = None;
+                            pane.send(
+                                format!("access-browser-giver-{name}"),
+                                Change::Browser(BrowserChange::Ceiling(
+                                    name.clone(),
+                                    ceiling.clone(),
+                                )),
+                                cx,
+                            );
+                        }))
+                    })
+                    .collect()
+            },
             cx,
         ));
         section("WHO MAY GIVE IT OUT", Some("besides you".into()), card)
@@ -1745,30 +1767,13 @@ impl Pane {
                 })),
             );
         }
-        let others = model
+        let offered: std::collections::HashSet<&str> =
+            new.offered.iter().map(String::as_str).collect();
+        let has_others = model
             .overview
             .agents
             .iter()
-            .filter(|agent| !new.offered.contains(&agent.name))
-            .map(|agent| {
-                let name = agent.name.clone();
-                ui::menu_item(
-                    SharedString::from(format!("access-browser-another-{name}")),
-                    None,
-                    name.clone(),
-                    None,
-                )
-                .font_family(t.font.mono.clone())
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.menu = None;
-                    if let Some(new) = &mut pane.browsing.new {
-                        new.offered.push(name.clone());
-                        new.chosen.push(name.clone());
-                    }
-                    cx.notify();
-                }))
-            })
-            .collect();
+            .any(|agent| !offered.contains(agent.name.as_str()));
         chips = chips.child(
             self.with_menu(
                 Menu::BrowserAnother,
@@ -1791,7 +1796,35 @@ impl Pane {
                 )
                 .child(ui::icon("plus", t.size.icon - 2.0, c.muted))
                 .child("another agent"),
-                others,
+                has_others,
+                |cx| {
+                    model
+                        .overview
+                        .agents
+                        .iter()
+                        .filter(|agent| !offered.contains(agent.name.as_str()))
+                        .map(|agent| {
+                            let name = agent.name.clone();
+                            ui::menu_item(
+                                SharedString::from(format!("access-browser-another-{name}")),
+                                None,
+                                name.clone(),
+                                None,
+                            )
+                            .font_family(t.font.mono.clone())
+                            .on_click(cx.listener(
+                                move |pane, _, _, cx| {
+                                    pane.menu = None;
+                                    if let Some(new) = &mut pane.browsing.new {
+                                        new.offered.push(name.clone());
+                                        new.chosen.push(name.clone());
+                                    }
+                                    cx.notify();
+                                },
+                            ))
+                        })
+                        .collect()
+                },
                 cx,
             ),
         );
