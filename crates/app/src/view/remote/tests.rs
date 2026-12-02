@@ -281,3 +281,134 @@ fn an_abrupt_close_reads_as_a_lost_connection() {
     }
     assert_eq!(view.failure().as_deref(), Some(CONNECTION_LOST));
 }
+
+#[test]
+fn refused_inputs_do_not_dirty_or_wake_while_accepted_scroll_and_write_failure_still_publish() {
+    use agent_interface_term::input::Scroll;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // 1. Watch-only refused input produces PermissionDenied and zero wakes.
+    {
+        let (_dir, profile, server) = fixture("watch", |mut stream| {
+            stream
+                .get_mut()
+                .write_all(b"{\"type\":\"repaint_end\"}\n")
+                .unwrap();
+            let _ = stream
+                .get_mut()
+                .set_read_timeout(Some(Duration::from_secs(5)));
+            let mut buf = [0u8; 64];
+            let _ = stream.read(&mut buf);
+        });
+        let (mut stream, writer, _close) =
+            profile.connect().unwrap().open_terminal("worker").unwrap();
+        let state = Arc::new(Mutex::new(State::default()));
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wakes_bg = Arc::clone(&wakes);
+        let state_bg = Arc::clone(&state);
+        let (tx, rx) = mpsc::sync_channel(16);
+        let worker = thread::spawn(move || {
+            run(rx, writer, (80, 24), Access::Watch, &state_bg, &move || {
+                wakes_bg.fetch_add(1, Ordering::Relaxed);
+            })
+        });
+        tx.send(Work::Wire(stream.read())).unwrap();
+        let deadline = Instant::now() + WAIT;
+        while wakes.load(Ordering::Relaxed) == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(state.lock().unwrap().latest.take().is_some());
+        let wakes_before = wakes.load(Ordering::Relaxed);
+        for _ in 0..50 {
+            let (rtx, rrx) = mpsc::channel();
+            tx.send(Work::Input(Input::Paste("x".into()), rtx)).unwrap();
+            let err = rrx.recv().unwrap().unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        }
+        thread::sleep(Duration::from_millis(25));
+        assert_eq!(wakes.load(Ordering::Relaxed), wakes_before);
+        assert!(state.lock().unwrap().latest.is_none());
+        drop(tx);
+        let _ = worker.join().unwrap();
+        let _ = server.join();
+    }
+
+    // 2. Scrolled-up Type terminal where writer fails on input STILL publishes the
+    //    scroll-to-bottom viewport change, and subsequent post-write-failure refusals
+    //    do NOT trigger extra wakes.
+    {
+        let (_dir, profile, server) = fixture("type", |mut stream| {
+            // Emit 40 lines so the terminal has scrollback, then end repaint and close the peer
+            // so the next writer.input() fails with BrokenPipe.
+            let lines = (0..40).map(|i| format!("line-{i}\r\n")).collect::<String>();
+            let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, lines);
+            let frame = format!(
+                "{{\"type\":\"output\",\"data_b64\":\"{b64}\"}}\n{{\"type\":\"repaint_end\"}}\n"
+            );
+            stream.get_mut().write_all(frame.as_bytes()).unwrap();
+        });
+        let (mut stream, writer, _close) =
+            profile.connect().unwrap().open_terminal("worker").unwrap();
+        server.join().unwrap();
+        let state = Arc::new(Mutex::new(State::default()));
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wakes_bg = Arc::clone(&wakes);
+        let state_bg = Arc::clone(&state);
+        let (tx, rx) = mpsc::sync_channel(16);
+        let worker = thread::spawn(move || {
+            run(rx, writer, (80, 24), Access::Type, &state_bg, &move || {
+                wakes_bg.fetch_add(1, Ordering::Relaxed);
+            })
+        });
+        tx.send(Work::Wire(stream.read())).unwrap();
+        tx.send(Work::Wire(stream.read())).unwrap();
+        let deadline = Instant::now() + WAIT;
+        while wakes.load(Ordering::Relaxed) == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let _ = state.lock().unwrap().latest.take();
+        // Scroll up first.
+        let (rtx, rrx) = mpsc::channel();
+        tx.send(Work::Input(Input::Scroll(Scroll::Top), rtx))
+            .unwrap();
+        rrx.recv().unwrap().unwrap();
+        let deadline = Instant::now() + WAIT;
+        let scrolled = loop {
+            if let Some(update) = state.lock().unwrap().latest.take() {
+                break update;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(1));
+        };
+        assert!(!scrolled.screens[0].1.cursor_in_viewport());
+
+        // Now send Paste while peer is closed: writer.input fails, yet encode_input
+        // already scrolled to bottom so a publish MUST still happen.
+        let (rtx, rrx) = mpsc::channel();
+        tx.send(Work::Input(Input::Paste("x".into()), rtx)).unwrap();
+        assert!(rrx.recv().unwrap().is_err());
+        let deadline = Instant::now() + WAIT;
+        let snapped = loop {
+            if let Some(update) = state.lock().unwrap().latest.take() {
+                break update;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(1));
+        };
+        assert!(snapped.screens[0].1.cursor_in_viewport());
+
+        // Subsequent refused inputs after write_failure must NOT wake or publish again.
+        let wakes_after = wakes.load(Ordering::Relaxed);
+        for _ in 0..20 {
+            let (rtx, rrx) = mpsc::channel();
+            tx.send(Work::Input(Input::Paste("y".into()), rtx)).unwrap();
+            let err = rrx.recv().unwrap().unwrap_err();
+            assert_eq!(err.to_string(), "Remote terminal stopped accepting input");
+        }
+        thread::sleep(Duration::from_millis(25));
+        assert_eq!(wakes.load(Ordering::Relaxed), wakes_after);
+        assert!(state.lock().unwrap().latest.is_none());
+        drop(tx);
+        let _ = worker.join();
+    }
+}

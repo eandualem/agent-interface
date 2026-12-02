@@ -1623,18 +1623,27 @@ impl Grid {
         // the same ones joins the run without building its text style.
         let mut run_key = None;
         for col in 0..screen.cols() {
-            let Some((text, cell)) = screen.cell(row, col) else {
+            let Some((raw_text, cell)) = screen.cell(row, col) else {
                 break;
             };
             if matches!(cell.width, Width::Spacer | Width::WrapSpacer) {
                 continue;
             }
+            let undecorated_blank = is_undecorated_blank(raw_text, cell.style);
+            if !self.batch_ascii && undecorated_blank {
+                continue;
+            }
             let is_cursor = cursor.visible && cursor.row == row && cursor.col == col;
             let is_selected = selected.contains(&col);
-            let text = if text.is_empty() { " " } else { text };
+            let text = if raw_text.is_empty() { " " } else { raw_text };
             let plain = self.batch_ascii
                 && cell.width == Width::Narrow
                 && matches!(text.as_bytes(), [byte] if byte.is_ascii_graphic() || *byte == b' ');
+            if !(plain && !is_cursor) && undecorated_blank {
+                self.paint_run(&mut run, run_start, run_style.take(), x, y, window, cx);
+                run_key = None;
+                continue;
+            }
             let key = (cell.style, is_selected);
             if plain && !is_cursor && run_style.is_some() && run_key == Some(key) {
                 run.push_str(text);
@@ -1776,6 +1785,15 @@ impl Grid {
             Color::Rgb(r, g, b) => Some(rgb(r, g, b)),
         }
     }
+}
+
+/// Whether a single-cell draw of `raw_text` with `style` paints nothing:
+/// empty cells and single ASCII spaces without underline or strikethrough
+/// trim to empty in [`TerminalView::paint_run`].
+fn is_undecorated_blank(raw_text: &str, style: Style) -> bool {
+    (raw_text.is_empty() || raw_text == " ")
+        && style.underline == Underline::None
+        && !style.attributes.contains(Attributes::STRIKETHROUGH)
 }
 
 /// Returns entry `index` of the 256-colour palette.
@@ -2263,5 +2281,52 @@ mod tests {
         assert!(grid.selection.is_none());
         assert_eq!(grid.screens.len(), 2);
         assert!(!grid.screens.contains_key(&PaneId(3)));
+    }
+
+    #[test]
+    fn undecorated_blank_classification_preserves_decorated_and_non_ascii_spaces() {
+        let plain = Style::default();
+        assert!(is_undecorated_blank("", plain));
+        assert!(is_undecorated_blank(" ", plain));
+        // Bold / italic / inverse / colored blanks still paint no foreground glyph;
+        // background fills happen in paint_background.
+        for attributes in [Attributes::BOLD, Attributes::ITALIC, Attributes::INVERSE] {
+            let colored = Style {
+                foreground: Color::Rgb(255, 0, 0),
+                background: Color::Palette(4),
+                attributes,
+                ..Style::default()
+            };
+            assert!(is_undecorated_blank("", colored));
+            assert!(is_undecorated_blank(" ", colored));
+        }
+
+        // Decorated blanks MUST NOT be skipped.
+        for underline in [
+            Underline::Single,
+            Underline::Double,
+            Underline::Curly,
+            Underline::Dotted,
+            Underline::Dashed,
+        ] {
+            let style = Style {
+                underline,
+                ..Style::default()
+            };
+            assert!(!is_undecorated_blank("", style));
+            assert!(!is_undecorated_blank(" ", style));
+        }
+        let struck = Style {
+            attributes: Attributes::STRIKETHROUGH,
+            ..Style::default()
+        };
+        assert!(!is_undecorated_blank("", struck));
+        assert!(!is_undecorated_blank(" ", struck));
+
+        // Non-ASCII spaces and combining clusters MUST NOT be skipped.
+        assert!(!is_undecorated_blank("\u{a0}", plain));
+        assert!(!is_undecorated_blank(" \u{301}", plain));
+        assert!(!is_undecorated_blank("a", plain));
+        assert!(!is_undecorated_blank("  ", plain));
     }
 }
