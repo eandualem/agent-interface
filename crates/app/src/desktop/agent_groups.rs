@@ -52,6 +52,8 @@ pub(super) enum Glance {
     Reviews,
     Members,
     Browsers,
+    Running,
+    Queued,
 }
 
 /// The colour of a glance item.
@@ -67,10 +69,13 @@ pub(super) enum Tone {
 impl Counts {
     /// The items to draw, in order, each with the number it shows. Zero
     /// items are left out, and a single browser shows no number.
-    pub(super) fn items(&self) -> Vec<(Glance, Option<usize>, Tone)> {
+    pub(super) fn items(
+        &self,
+        runs: Option<agent_interface_roster::Background>,
+    ) -> Vec<(Glance, Option<u64>, Tone)> {
         let mut items = Vec::new();
         if self.reviews > 0 {
-            items.push((Glance::Reviews, Some(self.reviews), Tone::Accent));
+            items.push((Glance::Reviews, Some(self.reviews as u64), Tone::Accent));
         }
         if self.members > 0 {
             let tone = if self.members_need_you {
@@ -80,11 +85,19 @@ impl Counts {
             } else {
                 Tone::Muted
             };
-            items.push((Glance::Members, Some(self.members), tone));
+            items.push((Glance::Members, Some(self.members as u64), tone));
         }
         if self.browsers > 0 {
-            let shown = (self.browsers > 1).then_some(self.browsers);
+            let shown = (self.browsers > 1).then_some(self.browsers as u64);
             items.push((Glance::Browsers, shown, Tone::Muted));
+        }
+        if let Some(runs) = runs {
+            if runs.running > 0 {
+                items.push((Glance::Running, Some(runs.running), Tone::Accent));
+            }
+            if runs.queued > 0 {
+                items.push((Glance::Queued, Some(runs.queued), Tone::Muted));
+            }
         }
         items
     }
@@ -441,7 +454,7 @@ pub(super) fn relative_seen(seconds: f64) -> String {
 }
 
 /// Display name for a machine, sanitized and falling back to a short ID prefix.
-pub(super) fn machine_display_name(name: &str, id: &str) -> String {
+pub(crate) fn machine_display_name(name: &str, id: &str) -> String {
     let cleaned = one_line(name);
     if !cleaned.is_empty() {
         cleaned
@@ -621,7 +634,7 @@ mod tests {
 
     #[test]
     fn glance_counts_leave_out_zeros_and_colour_what_runs_or_needs_you() {
-        assert!(Counts::default().items().is_empty());
+        assert!(Counts::default().items(None).is_empty());
         let counts = Counts {
             reviews: 2,
             members: 8,
@@ -630,7 +643,7 @@ mod tests {
             browsers: 1,
         };
         assert_eq!(
-            counts.items(),
+            counts.items(None),
             [
                 (Glance::Reviews, Some(2), Tone::Accent),
                 (Glance::Members, Some(8), Tone::Accent),
@@ -644,7 +657,7 @@ mod tests {
             ..Counts::default()
         };
         assert_eq!(
-            quiet.items(),
+            quiet.items(None),
             [
                 (Glance::Members, Some(4), Tone::Muted),
                 (Glance::Browsers, Some(2), Tone::Muted),
@@ -657,8 +670,16 @@ mod tests {
             ..Counts::default()
         };
         assert_eq!(
-            waiting.items(),
-            [(Glance::Members, Some(1), Tone::Attention)]
+            waiting.items(Some(agent_interface_roster::Background {
+                running: 6,
+                queued: 2,
+                processes: 0,
+            })),
+            [
+                (Glance::Members, Some(1), Tone::Attention),
+                (Glance::Running, Some(6), Tone::Accent),
+                (Glance::Queued, Some(2), Tone::Muted),
+            ]
         );
     }
 

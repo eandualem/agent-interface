@@ -6,6 +6,7 @@
 use super::{
     components as ui,
     design::{colors, tokens},
+    name::{NameEvent, NameField},
     profile_management::Back,
 };
 use crate::profiles::{Client, join::Join};
@@ -104,6 +105,8 @@ pub(super) struct Pane {
     sender: mpsc::UnboundedSender<(u64, Update)>,
     /// Gives a join in progress up when the app quits.
     _quitting: gpui::Subscription,
+    /// The field a join code is typed in, once asked for.
+    code: Option<(gpui::Entity<NameField>, gpui::Subscription)>,
     pub focus: FocusHandle,
 }
 
@@ -153,6 +156,7 @@ impl Pane {
                 settle_cancellations(Duration::from_secs(3));
                 async {}
             }),
+            code: None,
             focus: cx.focus_handle(),
         };
         pane.look(cx);
@@ -218,18 +222,69 @@ impl Pane {
             cx.notify();
             return;
         };
+        self.begin(request, profile.profile_name.clone().into(), cx);
+    }
+
+    /// Start the join `request` to the profile called `name`.
+    fn begin(&mut self, request: Request, name: SharedString, cx: &mut Context<Self>) {
         self.generation += 1;
+        self.code = None;
         // A flag of its own, so a page that gave up an earlier join can
         // confirm this one, and that join's workers still see false.
         self.confirmable.store(false, Ordering::Release);
         self.confirmable = Arc::new(AtomicBool::new(true));
         self.join = Some(Arc::new(Join::new(&self.client, request)));
-        self.stage = Stage::Joining {
-            name: profile.profile_name.clone().into(),
-        };
+        self.stage = Stage::Joining { name };
         self.note = None;
         self.ask(cx);
         self.follow();
+    }
+
+    /// Show the field a join code is typed in.
+    fn ask_for_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.code.is_some() || self.join_live() {
+            return;
+        }
+        let field = cx.new(|cx| NameField::bare("", window, cx).with_limit(CODE_LIMIT));
+        window.focus(&field.read(cx).focus.clone(), cx);
+        let events = cx.subscribe(&field, |pane, _, event, cx| match event {
+            NameEvent::Save => pane.start_code(cx),
+            NameEvent::Cancel => {
+                pane.code = None;
+                pane.note = None;
+                cx.notify();
+            }
+            NameEvent::Changed(_) => {
+                if pane.note.take().is_some() {
+                    cx.notify();
+                }
+            }
+        });
+        self.code = Some((field, events));
+        cx.notify();
+    }
+
+    /// Join with the code typed: the code approves the join, so there is no
+    /// number to compare.
+    fn start_code(&mut self, cx: &mut Context<Self>) {
+        if !code_allowed(&self.stage) || self.join_live() || self.busy {
+            return;
+        }
+        let Some((field, _)) = &self.code else {
+            return;
+        };
+        let code = field.read(cx).value().trim().to_owned();
+        if code.is_empty() {
+            return;
+        }
+        let id = uuid::Uuid::now_v7().simple().to_string();
+        let Ok(request) = Request::join(&id, &Start::Code { code }) else {
+            self.note = Some("That isn\u{2019}t a join code.".into());
+            cx.notify();
+            return;
+        };
+        self.code = None;
+        self.begin(request, "the profile".into(), cx);
     }
 
     /// Send the join once, or its cancellation once the person gave it up;
@@ -562,7 +617,7 @@ fn wait(period: Duration, going: &dyn Fn() -> bool) -> bool {
 }
 
 impl Render for Pane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
         let mut page = div()
             .track_focus(&self.focus)
@@ -629,7 +684,7 @@ impl Render for Pane {
             Stage::Joining { name } => {
                 page = page.child(ui::group_title(
                     format!("Joining {name}"),
-                    "Asking its home for a number.",
+                    "Asking its home.",
                 ));
                 if self.busy {
                     page = page.child(ui::group_note("Working…"));
@@ -716,11 +771,56 @@ impl Render for Pane {
         if self.busy && matches!(self.stage, Stage::Confirm(_) | Stage::Waiting(_)) {
             page = page.child(ui::group_note("Working…"));
         }
+        if code_allowed(&self.stage) {
+            page = match &self.code {
+                None => page.child(
+                    div().flex().child(
+                        ui::button("join-with-code", "Join with a code", ui::Button::Secondary)
+                            .on_click(
+                                cx.listener(|pane, _, window, cx| pane.ask_for_code(window, cx)),
+                            ),
+                    ),
+                ),
+                Some((field, _)) => page
+                    .child(ui::group_note(
+                        "Enter the join code from a machine of the profile: Settings › Profiles, the profile, Get a join code.",
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s8))
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    ui::setup_field(field.read(cx).focus.is_focused(window))
+                                        .child(field.clone()),
+                                ),
+                            )
+                            .child(
+                                ui::button("join-code-start", "Join", ui::Button::Primary)
+                                    .on_click(cx.listener(|pane, _, _, cx| pane.start_code(cx))),
+                            ),
+                    ),
+            };
+        }
         if let Some(note) = &self.note {
             page = page.child(div().text_color(c.attention_text).child(note.clone()));
         }
         page
     }
+}
+
+/// The most the code field takes, well above the longest code `backbone
+/// setup` takes, 256 characters, so a longer paste shows and is refused as
+/// not a code rather than cut.
+const CODE_LIMIT: usize = 1024;
+
+/// Whether a join code may be entered: before any join starts.
+fn code_allowed(stage: &Stage) -> bool {
+    matches!(
+        stage,
+        Stage::Looking | Stage::Found(_) | Stage::LookFailed(_)
+    )
 }
 
 /// The stage a result leads to, or, for a result that ends nothing, the
@@ -778,6 +878,8 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             match reason.as_str() {
                 "home_unreachable" => format!("The home of {name} couldn't be reached."),
                 "refused" => format!("The home of {name} refused the request."),
+                "code_used" => "That join code was used already. Get a new one.".into(),
+                "code_expired" => "That join code lapsed. Get a new one.".into(),
                 _ => "The join couldn't finish. Start again.".into(),
             },
             false,

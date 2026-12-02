@@ -198,7 +198,18 @@ pub(super) fn list(bytes: &[u8]) -> Result<Vec<Item>, Error> {
     struct Catalog {
         profiles: Vec<Entry>,
     }
-    let catalog: Catalog = object(bytes)?;
+    /// What the earlier Agent Backbone's `profiles list` writes.
+    #[derive(Deserialize)]
+    struct Earlier {
+        #[serde(rename = "schema_version")]
+        _schema: u32,
+        #[serde(rename = "items")]
+        _items: Vec<serde::de::IgnoredAny>,
+    }
+    let catalog: Catalog = object(bytes).map_err(|error| match object::<Earlier>(bytes) {
+        Ok(_) => Error::Earlier,
+        Err(_) => error,
+    })?;
     let mut items = Vec::new();
     let mut ids = std::collections::HashSet::new();
     for entry in catalog.profiles {

@@ -24,6 +24,7 @@ pub mod runtime_context;
 pub mod secrets;
 mod served;
 pub mod setup;
+pub mod sharing;
 pub(crate) mod stream;
 pub mod terminal;
 
@@ -67,6 +68,10 @@ pub enum Error {
     Outdated(ReportedVersion),
     /// The service reported no version this app can read.
     VersionUnknown,
+    /// The earlier Agent Backbone, which speaks protocol 1, listed the
+    /// profiles. Its `backbone upgrade` doesn't reach protocol 2: it is
+    /// replaced instead.
+    Earlier,
 }
 
 /// The lowest Agent Backbone version this app works with, compared with the
@@ -601,7 +606,13 @@ impl Connection {
             "supersedes_id": null,
         }))
         .map_err(|_| Error::Invalid)?;
-        let response = self.write("POST", "/api/documents", Some(body), Some(request_id))?;
+        let response = self.write_within(
+            "POST",
+            "/api/documents",
+            Some(body),
+            Some(request_id),
+            crate::views::DOCUMENT_WAIT,
+        )?;
         // A server error leaves the outcome unknown, whatever its message says;
         // 503 and 507 refuse before anything is stored.
         if response.status >= 500 && !matches!(response.status, 503 | 507) {

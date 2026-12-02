@@ -351,6 +351,12 @@ pub(super) fn message(error: &Error) -> SharedString {
             )
             .into();
         }
+        Error::Profile(ProfileError::Earlier) => {
+            "This computer has the earlier Agent Backbone, which Agent Interface 0.3.0 \
+             installed and this app can\u{2019}t work with. Remove it and run the install \
+             command again, as the install guide\u{2019}s Upgrading from Agent Interface 0.3.0 \
+             says."
+        }
         Error::Profile(ProfileError::VersionUnknown) => {
             "This profile\u{2019}s Agent Backbone didn\u{2019}t report a version this app can \
              read. Run `backbone upgrade`, then try again."
