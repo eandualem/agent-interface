@@ -767,7 +767,7 @@ navigation panel and Team view (swarms fold under their initiator; machines are 
 states stale; remote agents still carrying `machine` from `/api/agents` keep their machine tag. Machine IDs are compared in full against the connected profile's local machine ID; names are display-only. The panel lists every agent in one tree (`agent_groups::tree`, a pure function of the roster, swarms and runs): an agent on another machine carries a tag with that machine's name, which reads `name · offline` when the machine is offline or not in the profile, with its last-seen age on hover; an offline agent, on this machine or another, keeps a row only while its active reviews or swarms need one, and on another machine it is a dimmed row sorted last unless something under it lifts it, and an agent's active review runs, its browser and its swarms with their members fold under it. The panel and Team view surface stale `state_source` observations with their evidence, and offer Start, Stop and Restart directly through the profile service, reporting the service's refusal reason when a machine cannot be reached.
 
 The same swarms response supplies optional integration stages. The roster
-decodes known stage codes independently of each swarm’s identity. On each poll,
+decodes known stage codes independently of each swarm’s identity. While the roster is current,
 `LiveAgents` formats and caches each swarm’s label from its stage, queue position,
 merge step, stall detail and elapsed time against the supplied limit. The sidebar
 reads the cached label. A change in the displayed time triggers a redraw even

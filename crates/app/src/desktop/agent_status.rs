@@ -655,17 +655,21 @@ impl LiveAgents {
             })
             .collect();
         let mut current = self.0.current.borrow_mut();
-        let swarm_labels = snapshot
-            .swarms
-            .iter()
-            .filter_map(|swarm| {
-                let stage = swarm.integration.as_ref()?;
-                Some((
-                    swarm.name.clone(),
-                    super::swarm_stage::label(stage, now).into(),
-                ))
-            })
-            .collect();
+        let swarm_labels = if snapshot.error.is_none() {
+            snapshot
+                .swarms
+                .iter()
+                .filter_map(|swarm| {
+                    let stage = swarm.integration.as_ref()?;
+                    Some((
+                        swarm.name.clone(),
+                        super::swarm_stage::label(stage, now).into(),
+                    ))
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
         let tick_changed =
             current.offline_tick != offline_tick || current.swarm_labels != swarm_labels;
         current.swarm_labels = swarm_labels;
@@ -1155,11 +1159,19 @@ mod tests {
             agents.swarm_label("billing").as_deref(),
             Some("Merging · final tests · 30m / 30m · <1m overdue")
         );
-        assert!(agents.replace_at(snapshot, at("2026-11-30T10:07:00Z")));
+        assert!(agents.replace_at(snapshot.clone(), at("2026-11-30T10:07:00Z")));
         assert_eq!(
             agents.swarm_label("search").as_deref(),
             Some("Developing · 2h 7m / 2h · 7m overdue")
         );
+        snapshot.unavailable();
+        snapshot.observed_at = Some(std::time::Instant::now());
+        agents.update(snapshot.clone());
+        assert!(agents.swarm_label("search").is_some());
+        snapshot.observed_at = std::time::Instant::now().checked_sub(TOLERANCE);
+        assert!(agents.update(snapshot.clone()));
+        assert!(agents.swarm_label("search").is_none());
+        assert!(!agents.replace_at(snapshot, at("2026-11-30T10:09:00Z")));
     }
 
     #[test]

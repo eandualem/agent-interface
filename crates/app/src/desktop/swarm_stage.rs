@@ -20,6 +20,7 @@ pub(super) fn label(integration: &Integration, now: DateTime<Utc>) -> String {
                 }
             }
             .to_owned();
+            let limit = integration.limit_seconds.filter(|&seconds| seconds > 0);
             if let Some(since) = integration
                 .since
                 .as_deref()
@@ -30,14 +31,14 @@ pub(super) fn label(integration: &Integration, now: DateTime<Utc>) -> String {
                     .to_std()
                     .unwrap_or_default();
                 label.push_str(&format!(" · {}", elapsed_label(elapsed.as_secs())));
-                if let Some(limit) = integration.limit_seconds {
+                if let Some(limit) = limit {
                     label.push_str(&format!(" / {}", duration(limit)));
                     let overdue = elapsed.saturating_sub(std::time::Duration::from_secs(limit));
                     if !overdue.is_zero() {
                         label.push_str(&format!(" · {} overdue", elapsed_label(overdue.as_secs())));
                     }
                 }
-            } else if let Some(limit) = integration.limit_seconds {
+            } else if let Some(limit) = limit {
                 label.push_str(&format!(" · {} limit", duration(limit)));
             }
             label
@@ -111,6 +112,11 @@ mod tests {
                 json!({"stage":"merging", "step":"new_step", "since":"invalid", "limit_seconds":90}),
                 "Merging · 90s limit",
             ),
+            (
+                json!({"stage":"developing", "since":"2026-11-30T09:53:00Z", "limit_seconds":0}),
+                "Developing · 7m",
+            ),
+            (json!({"stage":"merging", "limit_seconds":0}), "Merging"),
             (json!({"stage":"queued"}), "Ready to merge"),
             (
                 json!({"stage":"stalled", "stall":{"code":"lock_overrun"}}),
