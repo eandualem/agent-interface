@@ -2141,8 +2141,9 @@ result of one the page has left changes nothing.
 Cancel, and Back while a join is in progress, record that the person gave the
 join up: every later ask is `cancel_join_profile` until it is answered, and
 Back leaves once it is, unless the join completed first, which the page then
-shows. A page closed another way, by another Settings tab or the window, sends
-the cancellation from a thread of its own a few times. The join keeps no record
+shows; Back again after a cancellation that got no answer leaves anyway. A page
+closed with a join in progress, by Back again, another Settings tab or the
+window, sends the cancellation from a thread of its own a few times. The join keeps no record
 across restarts: one left behind lapses at its deadline. Joining by a code the
 owner issued is not offered yet.
 

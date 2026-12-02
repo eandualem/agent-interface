@@ -236,10 +236,15 @@ struct DiscoveredData {
 /// The profile a denied or lapsed join was for.
 #[derive(Deserialize)]
 struct EndedData {
-    #[allow(dead_code)]
     profile_id: String,
     #[allow(dead_code)]
     profile_name: String,
+}
+
+/// What a join refused for want of Pro names: the feature that needs it.
+#[derive(Deserialize)]
+struct ProData {
+    feature: String,
 }
 
 #[derive(Deserialize)]
@@ -251,7 +256,6 @@ struct FailedData {
 /// serves here, which is null when this machine joined without serving it.
 #[derive(Deserialize)]
 struct JoinedData {
-    #[allow(dead_code)]
     backbone_dir: String,
     profile: Value,
 }
@@ -443,20 +447,36 @@ impl Stream {
             "approval_required" => Outcome::AwaitApproval(pending(bytes)?),
             "joined" => {
                 let joined: JoinedData = data(bytes)?;
-                if !joined.profile.is_null() && !joined.profile.is_object() {
+                // A profile served here is the one chosen.
+                let other = joined.profile.is_object()
+                    && self.profile_id.as_ref().is_some_and(|chosen| {
+                        joined.profile["profile_id"].as_str() != Some(chosen.as_str())
+                    });
+                if joined.backbone_dir.is_empty()
+                    || other
+                    || !(joined.profile.is_null() || joined.profile.is_object())
+                {
                     return Err(Error::Invalid);
                 }
                 Outcome::Joined {
                     served: joined.profile.is_object(),
                 }
             }
-            "join_denied" => {
-                data::<EndedData>(bytes)?;
-                Outcome::Denied
-            }
-            "join_expired" => {
-                data::<EndedData>(bytes)?;
-                Outcome::Expired
+            "join_denied" | "join_expired" => {
+                let ended: EndedData = data(bytes)?;
+                if !valid_id(&ended.profile_id)
+                    || self
+                        .profile_id
+                        .as_ref()
+                        .is_some_and(|chosen| *chosen != ended.profile_id)
+                {
+                    return Err(Error::Invalid);
+                }
+                if code == "join_denied" {
+                    Outcome::Denied
+                } else {
+                    Outcome::Expired
+                }
             }
             "join_failed" => {
                 let failed: FailedData = data(bytes)?;
@@ -481,7 +501,12 @@ impl Stream {
                 }
                 Outcome::Cancelled
             }
-            "pro_required" => Outcome::ProRequired,
+            "pro_required" => {
+                if !token(&data::<ProData>(bytes)?.feature) {
+                    return Err(Error::Invalid);
+                }
+                Outcome::ProRequired
+            }
             _ => Outcome::Other,
         })
     }

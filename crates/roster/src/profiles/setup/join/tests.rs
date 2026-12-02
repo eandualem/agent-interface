@@ -333,6 +333,25 @@ fn a_known_code_with_the_wrong_status_retry_or_data_poisons_the_run() {
             "none",
             json!({"feature": "machines"}),
         ),
+        ("failed", "pro_required", "none", json!({})),
+        (
+            "failed",
+            "join_denied",
+            "new_request",
+            json!({"profile_id": "0a0b0c0d0e0f", "profile_name": "Other"}),
+        ),
+        (
+            "completed",
+            "joined",
+            "none",
+            json!({"backbone_dir": "", "profile": null}),
+        ),
+        (
+            "completed",
+            "joined",
+            "none",
+            json!({"backbone_dir": "/b", "profile": {"profile_id": "0a0b0c0d0e0f"}}),
+        ),
     ] {
         assert!(
             outcome(

@@ -129,5 +129,10 @@ fn the_machine_is_the_one_the_environment_names() {
     client
         .environment
         .push(("BACKBONE_DIR".into(), dir.path().as_os_str().to_owned()));
-    assert!(client.machine().is_some());
+    let machine = client.machine().unwrap();
+    // Its socket is the folder's, whatever the inherited environment said.
+    assert_eq!(
+        machine,
+        agent_interface_roster::joining::Machine::at(dir.path())
+    );
 }

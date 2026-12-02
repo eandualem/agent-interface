@@ -67,9 +67,10 @@ impl Client {
     /// This machine's own Backbone service, as its environment names it.
     pub fn machine(&self) -> Option<Machine> {
         Machine::from_env(&|name| {
+            // The last value is the one a command gets.
             self.environment
                 .iter()
-                .find(|(key, _)| key == name)
+                .rfind(|(key, _)| key == name)
                 .map(|(_, value)| value.clone())
         })
     }

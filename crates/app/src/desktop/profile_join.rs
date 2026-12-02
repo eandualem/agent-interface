@@ -57,8 +57,9 @@ enum Update {
     Looked(Result<Vec<Announced>, SharedString>),
     Ran(Result<Box<Event>, SharedString>),
     Confirmed(Result<(), joining::Error>),
-    /// The join changed on this machine's service.
-    Changed,
+    /// The join changed on this machine's service to this step and
+    /// exchange, or, from a timer, may have changed.
+    Changed(Option<(Step, Option<String>)>),
 }
 
 pub(super) struct Pane {
@@ -215,7 +216,9 @@ impl Pane {
                 let ran = join
                     .run(action, &|| live.load(Ordering::Acquire), &mut |_| {})
                     .map(Box::new)
-                    .map_err(|_| SharedString::from("Couldn't reach Agent Backbone on this Mac."));
+                    .map_err(|_| {
+                        SharedString::from("Couldn't reach Agent Backbone on this machine.")
+                    });
                 let _ = sender.unbounded_send((generation, Update::Ran(ran)));
             })
             .detach();
@@ -240,23 +243,33 @@ impl Pane {
         let generation = self.generation;
         std::thread::spawn(move || {
             let following = || live.load(Ordering::Acquire) && mine.load(Ordering::Acquire);
-            let changed = || sender.unbounded_send((generation, Update::Changed)).is_ok();
+            let changed = |seen: Option<(Step, Option<String>)>| {
+                sender
+                    .unbounded_send((generation, Update::Changed(seen)))
+                    .is_ok()
+            };
             let id = join.join_id().to_owned();
             let Some(machine) = join.machine() else {
-                while wait(ASK_AGAIN, &following) && changed() {}
+                while wait(ASK_AGAIN, &following) && changed(None) {}
                 return;
             };
             let mut last: Option<(Step, Option<String>)> = None;
             let mut backoff = Duration::from_secs(1);
             while following() {
+                let mut heard = false;
                 let _ = machine.watch(&following, &mut |progress| {
+                    heard = true;
                     let seen = Some((progress.step.clone(), progress.exchange.clone()));
                     if progress.join_id == id && last != seen {
-                        last = seen;
-                        changed();
+                        last = seen.clone();
+                        changed(seen);
                     }
                 });
-                if !following() || !changed() || !wait(backoff, &following) {
+                // A stream that worked waits the least before it is followed again.
+                if heard {
+                    backoff = Duration::from_secs(1);
+                }
+                if !following() || !changed(None) || !wait(backoff, &following) {
                     break;
                 }
                 backoff = (backoff * 2).min(RECONNECT);
@@ -269,7 +282,7 @@ impl Pane {
             return;
         }
         let Some(machine) = self.join.as_ref().and_then(|join| join.machine()) else {
-            self.note = Some("Couldn't find Agent Backbone on this Mac.".into());
+            self.note = Some("Couldn't find Agent Backbone on this machine.".into());
             cx.notify();
             return;
         };
@@ -297,8 +310,9 @@ impl Pane {
 
     fn back(&mut self, cx: &mut Context<Self>) {
         // A join in progress is given up first; the page leaves once
-        // Agent Backbone answers.
-        if self.join_live() {
+        // Agent Backbone answers. Back again after a cancellation that got no
+        // answer leaves anyway, and closing keeps trying in the background.
+        if self.join_live() && !(self.leaving && !self.busy) {
             self.leaving = true;
             self.cancel(cx);
         } else {
@@ -347,7 +361,10 @@ impl Pane {
                 match confirmed {
                     // Ask the join where it stands now: waiting for the owner,
                     // or a new number when this one was replaced.
-                    Ok(()) | Err(joining::Error::NotAwaitingConfirmation) => self.ask(cx),
+                    Ok(())
+                    | Err(joining::Error::NotAwaitingConfirmation | joining::Error::UnknownJoin) => {
+                        self.ask(cx)
+                    }
                     Err(joining::Error::Forbidden) => {
                         self.note = Some(
                             "Agent Backbone takes this only from Agent Interface opened as usual, not from an agent's terminal."
@@ -362,8 +379,16 @@ impl Pane {
                     self.ask(cx);
                 }
             }
-            Update::Changed => {
-                if self.join_live() {
+            Update::Changed(seen) => {
+                // A step the page already shows needs no new ask.
+                let shown = match (&self.stage, &seen) {
+                    (Stage::Confirm(pending), Some((Step::AwaitingConfirmation, exchange)))
+                    | (Stage::Waiting(pending), Some((Step::WaitingForApproval, exchange))) => {
+                        exchange.as_deref() == Some(pending.exchange.as_str())
+                    }
+                    _ => false,
+                };
+                if self.join_live() && !(shown && !self.cancelling) {
                     self.ask(cx);
                 }
             }
@@ -458,7 +483,7 @@ impl Render for Pane {
                 page = page
                     .child(ui::group_title(
                         "Join a profile",
-                        "Add this Mac to a profile another machine is home to.",
+                        "Add this machine to a profile another machine is home to.",
                     ))
                     .child(ui::group_note("Looking for profiles open for joining…"))
             }
@@ -516,10 +541,12 @@ impl Render for Pane {
                         div()
                             .flex()
                             .gap(px(t.space.s8))
-                            .child(
-                                ui::button("join-retry", "Try again", ui::Button::Secondary)
-                                    .on_click(cx.listener(|pane, _, _, cx| pane.ask(cx))),
-                            )
+                            .when(!self.cancelling, |row| {
+                                row.child(
+                                    ui::button("join-retry", "Try again", ui::Button::Secondary)
+                                        .on_click(cx.listener(|pane, _, _, cx| pane.ask(cx))),
+                                )
+                            })
                             .child(
                                 ui::button("join-cancel", "Cancel", ui::Button::Secondary)
                                     .on_click(cx.listener(|pane, _, _, cx| pane.cancel(cx))),
@@ -533,7 +560,7 @@ impl Render for Pane {
                     .child(ui::group_title(
                         format!("Joining {}", pending.profile_name),
                         format!(
-                            "Check that a machine of {} shows this number for this Mac, then confirm.",
+                            "Check that a machine of {} shows this number for this machine, then confirm.",
                             pending.profile_name
                         ),
                     ))
@@ -544,19 +571,16 @@ impl Render for Pane {
                             .gap(px(t.space.s8))
                             .child(
                                 ui::button("join-confirm", "The numbers match", ui::Button::Primary)
+                                    .when(self.busy || self.cancelling, |button| {
+                                        button.opacity(0.5)
+                                    })
                                     .on_click(cx.listener(move |pane, _, _, cx| {
-                                        if !pane.busy {
-                                            pane.confirm(&confirm, cx)
-                                        }
+                                        pane.confirm(&confirm, cx)
                                     })),
                             )
                             .child(
                                 ui::button("join-cancel", "Cancel", ui::Button::Secondary)
-                                    .on_click(cx.listener(|pane, _, _, cx| {
-                                        if !pane.busy {
-                                            pane.cancel(cx)
-                                        }
-                                    })),
+                                    .on_click(cx.listener(|pane, _, _, cx| pane.cancel(cx))),
                             ),
                     )
             }
@@ -572,13 +596,8 @@ impl Render for Pane {
                     .child(number(&pending.number))
                     .child(
                         div().flex().child(
-                            ui::button("join-cancel", "Cancel", ui::Button::Secondary).on_click(
-                                cx.listener(|pane, _, _, cx| {
-                                    if !pane.busy {
-                                        pane.cancel(cx)
-                                    }
-                                }),
-                            ),
+                            ui::button("join-cancel", "Cancel", ui::Button::Secondary)
+                                .on_click(cx.listener(|pane, _, _, cx| pane.cancel(cx))),
                         ),
                     )
             }
@@ -597,6 +616,9 @@ impl Render for Pane {
                     );
                 }
             }
+        }
+        if self.busy && matches!(self.stage, Stage::Confirm(_) | Stage::Waiting(_)) {
+            page = page.child(ui::group_note("Working…"));
         }
         if let Some(note) = &self.note {
             page = page.child(div().text_color(c.attention_text).child(note.clone()));
@@ -622,12 +644,12 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
         Some(Outcome::AwaitApproval(pending)) => Ok(Stage::Waiting(pending)),
         Some(Outcome::Joined { served: true }) => ended(
             "Joined",
-            format!("This Mac is now a machine of {name}. Its agents can work here."),
+            format!("This machine is now a machine of {name}. Its agents can work here."),
             true,
         ),
         Some(Outcome::Joined { served: false }) => ended(
             "Joined",
-            format!("This Mac is now a machine of {name}."),
+            format!("This machine is now a machine of {name}."),
             true,
         ),
         Some(Outcome::Denied) => ended(
@@ -642,7 +664,7 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
         ),
         Some(Outcome::Cancelled) => ended(
             "Join cancelled",
-            "Nothing changed on this Mac.".into(),
+            "Nothing changed on this machine.".into(),
             false,
         ),
         Some(Outcome::ProRequired) => ended(

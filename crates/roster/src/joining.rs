@@ -113,6 +113,7 @@ pub enum Error {
 }
 
 /// This machine's service: its socket, under the Backbone folder.
+#[derive(Debug, PartialEq, Eq)]
 pub struct Machine {
     socket: PathBuf,
 }
