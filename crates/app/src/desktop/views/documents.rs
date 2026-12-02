@@ -111,14 +111,6 @@ const GIT_WAIT: Duration = Duration::from_secs(8);
 /// How often an open Document checks for a newer revision while it can be seen.
 const NEWER_EVERY: Duration = Duration::from_secs(3);
 
-/// Fallback cadence for rechecking unlisted pinned documents when neither pins
-/// nor the Documents list changed.
-const PIN_REFRESH: Duration = Duration::from_secs(30);
-
-fn pins_due(dirty: bool, checked_at: Option<Instant>, now: Instant) -> bool {
-    dirty || checked_at.is_none_or(|at| now.saturating_duration_since(at) >= PIN_REFRESH)
-}
-
 /// The revision after the one read: its known correction, or else a newer
 /// revision the check found.
 fn next_revision(metadata: &DocumentMetadata, newest: Option<u64>) -> Option<u64> {
@@ -205,7 +197,6 @@ pub(super) fn wake(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     if !pane.visible.get() {
         return;
     }
-    pane.reports.pins_dirty = true;
     if let Some(document_id) = pane
         .documents
         .loaded
@@ -287,27 +278,55 @@ pub(super) fn item(metadata: DocumentMetadata) -> ReportItem {
     }
 }
 
+fn begin_pin_check(
+    pin_check: &mut Option<u64>,
+    pin_checks: &mut u64,
+    pin_check_again: &mut bool,
+) -> Option<u64> {
+    if pin_check.is_some() {
+        *pin_check_again = true;
+        return None;
+    }
+    *pin_check_again = false;
+    *pin_checks += 1;
+    let check = *pin_checks;
+    *pin_check = Some(check);
+    Some(check)
+}
+
+fn finish_pin_check(
+    pin_check: &mut Option<u64>,
+    pin_check_again: &mut bool,
+    check: u64,
+    can_recheck: bool,
+) -> bool {
+    if *pin_check != Some(check) {
+        return false;
+    }
+    *pin_check = None;
+    std::mem::take(pin_check_again) && can_recheck
+}
+
 /// After the Documents list's first page is read: keep what it shows of
 /// pinned documents, and read the newest revision of each pinned document
 /// not on it, so the list can show it at the top. A document Backbone no
 /// longer has loses its pin; one that cannot be read now is left out.
 pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    if !pane.visible.get() {
+        return;
+    }
     let (Some(connection), Some(super::Data::Reports(page))) = (&pane.connection, &pane.data)
     else {
         return;
     };
-    if pane.error.is_some()
-        || pane.reports.pin_check.is_some()
-        || !matches!(pane.reports.query, ReportQuery::Documents(None, _))
-    {
+    if pane.error.is_some() || !matches!(pane.reports.query, ReportQuery::Documents(None, _)) {
         return;
     }
-    let now = Instant::now();
-    if !pins_due(pane.reports.pins_dirty, pane.reports.pins_checked_at, now) {
+    if pane.reports.pin_check.is_some() {
+        pane.reports.pin_check_again = true;
         return;
     }
-    pane.reports.pins_dirty = false;
-    pane.reports.pins_checked_at = Some(now);
+    pane.reports.pin_check_again = false;
     let origin = connection.identity().clone();
     let mut listed = std::collections::HashSet::new();
     for item in &page.items {
@@ -330,9 +349,13 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
         show_pins(pane, Vec::new(), cx);
         return;
     }
-    pane.reports.pin_checks += 1;
-    let check = pane.reports.pin_checks;
-    pane.reports.pin_check = Some(check);
+    let Some(check) = begin_pin_check(
+        &mut pane.reports.pin_check,
+        &mut pane.reports.pin_checks,
+        &mut pane.reports.pin_check_again,
+    ) else {
+        return;
+    };
     let connection = connection.clone();
     let reads = cx.background_executor().spawn(async move {
         unlisted
@@ -350,7 +373,15 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
             if pane.reports.pin_check != Some(check) {
                 return;
             }
-            pane.reports.pin_check = None;
+            let can_recheck = pane.visible.get()
+                && pane.shown == super::Shown::Records
+                && pane.reports.open.is_none();
+            let replay = finish_pin_check(
+                &mut pane.reports.pin_check,
+                &mut pane.reports.pin_check_again,
+                check,
+                can_recheck,
+            );
             let mut shown = Vec::new();
             for (document_id, read) in reads {
                 match read {
@@ -370,6 +401,9 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
                 }
             }
             show_pins(pane, shown, cx);
+            if replay {
+                check_pins(pane, cx);
+            }
         });
     })
     .detach();
@@ -712,20 +746,94 @@ mod tests {
     }
 
     #[test]
-    fn pins_due_runs_on_initial_dirty_wake_or_fallback_interval() {
-        let now = Instant::now();
-        // Initial read (never checked) is always due.
-        assert!(pins_due(false, None, now));
-        // Clean check within fallback window is skipped.
-        assert!(!pins_due(false, Some(now), now + Duration::from_secs(5)));
-        assert!(!pins_due(
-            false,
-            Some(now),
-            now + PIN_REFRESH - Duration::from_millis(1)
+    fn in_flight_pin_check_replays_immediately_on_reveal_and_skips_when_rehidden() {
+        use crate::roster::content::tests::{Reply, provider};
+        use std::sync::mpsc;
+
+        let doc_id = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".to_owned();
+        let path = format!("/api/documents/{doc_id}/revisions?limit=1");
+        let rev = |id: u64| {
+            serde_json::json!({
+                "items": [{
+                    "revision_id": id.to_string(),
+                    "created_at": "2026-11-01T00:00:00Z",
+                    "author_name": "writer",
+                    "agent_name": null
+                }]
+            })
+        };
+        let (arrived1, reading1) = mpsc::channel();
+        let (release1, delayed1) = mpsc::channel();
+        let (arrived2, reading2) = mpsc::channel();
+        let (release2, delayed2) = mpsc::channel();
+        let (_dir, conn, server) = provider(
+            "a",
+            vec![
+                Reply {
+                    delay: Some((arrived1, delayed1)),
+                    ..Reply::ok(&path, rev(1))
+                },
+                Reply {
+                    delay: Some((arrived2, delayed2)),
+                    ..Reply::ok(&path, rev(2))
+                },
+            ],
+        );
+
+        let known = document(1, "<p>v1</p>").metadata;
+        let known = DocumentMetadata {
+            document_id: doc_id.clone(),
+            ..known
+        };
+        let (mut pin_check, mut pin_checks, mut pin_check_again) = (None, 0u64, false);
+
+        // 1. Start pin check #1.
+        let check1 =
+            begin_pin_check(&mut pin_check, &mut pin_checks, &mut pin_check_again).unwrap();
+        let c1 = conn.clone();
+        let k1 = known.clone();
+        let w1 = std::thread::spawn(move || content::newest_document(&c1, &k1));
+        reading1.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // Reveal while pin check #1 is in flight queues a replacement check.
+        assert!(begin_pin_check(&mut pin_check, &mut pin_checks, &mut pin_check_again).is_none());
+        assert!(pin_check_again);
+
+        release1.send(()).unwrap();
+        let r1 = w1.join().unwrap().unwrap().unwrap();
+        assert_eq!(r1.id, 1);
+        assert!(finish_pin_check(
+            &mut pin_check,
+            &mut pin_check_again,
+            check1,
+            true
         ));
-        // Dirty flag (pin toggle, list change, or return to visibility wake) triggers immediately.
-        assert!(pins_due(true, Some(now), now));
-        // Fallback cadence triggers once PIN_REFRESH elapses.
-        assert!(pins_due(false, Some(now), now + PIN_REFRESH));
+        assert!(pin_check.is_none());
+        assert!(!pin_check_again);
+
+        // 2. Replacement pin check #2 launches immediately on completion.
+        let check2 =
+            begin_pin_check(&mut pin_check, &mut pin_checks, &mut pin_check_again).unwrap();
+        let c2 = conn.clone();
+        let k2 = known.clone();
+        let w2 = std::thread::spawn(move || content::newest_document(&c2, &k2));
+        reading2.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // Rapid show->hide before completion drops the queued follow-up.
+        assert!(begin_pin_check(&mut pin_check, &mut pin_checks, &mut pin_check_again).is_none());
+        assert!(pin_check_again);
+        release2.send(()).unwrap();
+        let r2 = w2.join().unwrap().unwrap().unwrap();
+        assert_eq!(r2.id, 2);
+        assert!(!finish_pin_check(
+            &mut pin_check,
+            &mut pin_check_again,
+            check2,
+            false
+        ));
+        assert!(pin_check.is_none());
+        assert!(!pin_check_again);
+
+        server.join().unwrap();
     }
 }

@@ -223,7 +223,7 @@ pub(super) fn chain(agents: &[Agent], name: &str) -> Vec<String> {
     chain
 }
 
-/// Count waiting requests per agent in one pass (matching [`asks`]).
+/// Count waiting requests per agent in one pass.
 pub(super) fn asks_by_agent(pending: &[Request]) -> std::collections::HashMap<&str, usize> {
     let mut counts = std::collections::HashMap::with_capacity(pending.len());
     for request in pending {

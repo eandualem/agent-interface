@@ -38,10 +38,9 @@ pub(super) struct State {
     /// The check reading those, by number; a new list read drops it.
     pub(super) pin_check: Option<u64>,
     pub(super) pin_checks: u64,
-    /// Whether pinned documents should be rechecked on the next Documents list
-    /// read, before the fallback refresh interval expires.
-    pub(super) pins_dirty: bool,
-    pub(super) pins_checked_at: Option<std::time::Instant>,
+    /// A pin check requested while one was in flight, replayed on completion
+    /// while the visible Documents list is still shown.
+    pub(super) pin_check_again: bool,
 }
 
 impl State {

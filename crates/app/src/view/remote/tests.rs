@@ -367,7 +367,9 @@ fn refused_inputs_do_not_dirty_or_wake_while_accepted_scroll_and_write_failure_s
             thread::sleep(Duration::from_millis(1));
         }
         let _ = state.lock().unwrap().latest.take();
-        // Scroll up first.
+        // Scroll up first, pairing the consumed frame with its wake callback
+        // so the scroll wake cannot race with the snap-to-bottom check below.
+        let wakes_before_scroll = wakes.load(Ordering::Relaxed);
         let (rtx, rrx) = mpsc::channel();
         tx.send(Work::Input(Input::Scroll(Scroll::Top), rtx))
             .unwrap();
@@ -381,6 +383,10 @@ fn refused_inputs_do_not_dirty_or_wake_while_accepted_scroll_and_write_failure_s
             thread::sleep(Duration::from_millis(1));
         };
         assert!(!scrolled.screens[0].1.cursor_in_viewport());
+        while wakes.load(Ordering::Relaxed) == wakes_before_scroll && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(wakes.load(Ordering::Relaxed) > wakes_before_scroll);
 
         // Now send Paste while peer is closed: writer.input fails, yet encode_input
         // already scrolled to bottom so a publish MUST still happen.
@@ -402,6 +408,7 @@ fn refused_inputs_do_not_dirty_or_wake_while_accepted_scroll_and_write_failure_s
         while wakes.load(Ordering::Relaxed) == wakes_before_snap && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(1));
         }
+        assert!(wakes.load(Ordering::Relaxed) > wakes_before_snap);
 
         // Subsequent refused inputs after write_failure must NOT wake or publish again.
         let wakes_after = wakes.load(Ordering::Relaxed);

@@ -160,6 +160,9 @@ pub(super) struct Card {
     visible: Rc<Cell<bool>>,
     /// Seconds since the last read began; `u64::MAX` before the first.
     waited: u64,
+    /// A refresh requested while a read was in flight, replayed immediately
+    /// on completion if the card is still visible and shown.
+    pending_refresh: bool,
     /// Redraws the card when an age it shows changes.
     clock: super::Clock,
     _poll: Option<Task<()>>,
@@ -175,6 +178,29 @@ fn poll_cadence(section: AgentSection) -> u64 {
 
 fn should_poll(visible: bool, shown: bool, removal: Removal) -> bool {
     visible && shown && removal != Removal::Done
+}
+
+fn take_refresh_reader(
+    reader: &mut Option<Reader>,
+    pending_refresh: &mut bool,
+    can_poll: bool,
+) -> Option<Reader> {
+    if !can_poll {
+        *pending_refresh = false;
+        return None;
+    }
+    if let Some(reader) = reader.take() {
+        *pending_refresh = false;
+        Some(reader)
+    } else {
+        *pending_refresh = true;
+        None
+    }
+}
+
+fn finish_refresh(pending_refresh: &mut bool, section_changed: bool, can_poll: bool) -> bool {
+    let pending = std::mem::take(pending_refresh);
+    can_poll && (section_changed || pending)
 }
 
 impl Card {
@@ -211,6 +237,7 @@ impl Card {
             error: None,
             visible,
             waited: u64::MAX,
+            pending_refresh: false,
             clock: super::Clock::default(),
             _poll: None,
         };
@@ -363,6 +390,7 @@ impl Card {
             } else {
                 // Shown again, it is drawn afresh and asks again.
                 self._poll = None;
+                self.pending_refresh = false;
                 self.clock = super::Clock::default();
             }
         }
@@ -371,12 +399,15 @@ impl Card {
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
         if !self.can_poll() {
             self._poll = None;
+            self.pending_refresh = false;
             return;
         }
         // Restart the poll timer before checking whether a read is already in
         // flight, so waking during an in-flight read still resumes polling.
         self.ensure_polling(cx);
-        let Some(mut reader) = self.reader.take() else {
+        let Some(mut reader) =
+            take_refresh_reader(&mut self.reader, &mut self.pending_refresh, true)
+        else {
             return;
         };
         let section = self.section;
@@ -390,12 +421,16 @@ impl Card {
             let _ = this.update(cx, |card, cx| {
                 card.reader = Some(reader);
                 if card.removal == Removal::Done {
+                    card.pending_refresh = false;
                     return;
                 }
                 if card.section != section {
                     // The section changed while this read ran: read it now
                     // instead of showing another section's snapshot.
-                    card.refresh(cx);
+                    let can_poll = card.can_poll();
+                    if finish_refresh(&mut card.pending_refresh, true, can_poll) {
+                        card.refresh(cx);
+                    }
                     return;
                 }
                 let (snapshot, error) = match result {
@@ -425,6 +460,10 @@ impl Card {
                     if card.visible.get() && card.shown {
                         cx.notify();
                     }
+                }
+                let can_poll = card.can_poll();
+                if finish_refresh(&mut card.pending_refresh, false, can_poll) {
+                    card.refresh(cx);
                 }
             });
         })
