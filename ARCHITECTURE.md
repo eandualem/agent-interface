@@ -205,8 +205,11 @@ several, because tmux closes its output after the first. This unattached client
 receives exact bytes without invoking the user's `after-save-buffer` hook.
 A rebuild that does not finish tries to
 delete the buffers its line named, on a separate thread; this is best effort,
-and a process exit or a failing tmux can leave them. No other buffer is read
-or deleted. Version checks cover both the executable and the connected server
+and a process exit or a failing tmux can leave them. A pane whose session ends
+can take the server with it between a capture and that read; when the read
+fails, the rebuild waits up to 2 seconds for the control client to exit, and
+if it does, the output already received is drawn as for any client that
+exits during a rebuild. No other buffer is read or deleted. Version checks cover both the executable and the connected server
 before capture or input is enabled. tmux 3.4 is the minimum because it excludes
 named buffers from an ordinary paste; older servers are rejected rather than
 falling back to captures in the reply stream.
