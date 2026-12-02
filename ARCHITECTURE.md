@@ -935,10 +935,15 @@ pages show them in place.
 An open HTML reader remains uncached so native child creation is replayed when
 overlays close; native report lists retain their usual rendering cache.
 
-Only exact-document reads allow a response of `6 × 4 MiB + 8192` bytes, covering
+Only exact-document reads allow a response of `6 × 32 MiB + 8192` bytes, covering
 JSON escaping of the bounded UTF-8 HTML. The native adapter validates the decoded
 body size, metadata envelope, revision ID, byte count and SHA-256 before passing
-HTML to the same isolated system-webview surface. A missing list is an error, distinct from an empty catalog. No
+HTML to the same isolated system-webview surface. Reading a document and
+publishing one wait up to 95 seconds, since on a joined machine Agent Backbone
+may take up to 90 seconds to carry a large one from the home; the list waits
+the usual 15. A listed document larger than the app's limit stays in the list,
+so a limit Agent Backbone raises later never hides the rest of a page; it is
+not read, and the reader says to update the app. A missing list is an error, distinct from an empty catalog. No
 local artifact is automatically imported under an authenticated author name.
 
 A Document carries no code of its own. To show a change or a passage of code

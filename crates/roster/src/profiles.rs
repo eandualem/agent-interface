@@ -601,7 +601,13 @@ impl Connection {
             "supersedes_id": null,
         }))
         .map_err(|_| Error::Invalid)?;
-        let response = self.write("POST", "/api/documents", Some(body), Some(request_id))?;
+        let response = self.write_within(
+            "POST",
+            "/api/documents",
+            Some(body),
+            Some(request_id),
+            crate::views::DOCUMENT_WAIT,
+        )?;
         // A server error leaves the outcome unknown, whatever its message says;
         // 503 and 507 refuse before anything is stored.
         if response.status >= 500 && !matches!(response.status, 503 | 507) {
