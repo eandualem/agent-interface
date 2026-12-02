@@ -1,0 +1,446 @@
+//! Joining a profile another machine is home to, through `backbone setup`:
+//! the profiles open for joining on the local network (`discover_profiles`),
+//! the join itself (`join_profile`), sent again unchanged until it ends, and
+//! its cancellation (`cancel_join_profile`). The join's ID on this machine is
+//! the request's own ID. Its number is confirmed on this machine's service,
+//! as [`crate::joining`] does.
+
+use super::{
+    DataWire, EVENT_LIMIT, Error, LINE_LIMIT, OUTPUT_LIMIT, REQUEST_LIMIT, ResultWire,
+    SCHEMA_VERSION, StepWire, Wire, hex, one_line, request_id_form, token, unique_keys, valid_id,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+/// The setup actions of a join.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// List the profiles announced on the local network.
+    Discover,
+    /// Start the join, or ask again where it stands.
+    Join,
+    /// Give the join up.
+    Cancel,
+}
+
+impl Action {
+    fn name(self) -> &'static str {
+        match self {
+            Action::Discover => "discover_profiles",
+            Action::Join => "join_profile",
+            Action::Cancel => "cancel_join_profile",
+        }
+    }
+}
+
+/// How a join names the profile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Start {
+    /// A profile found on the local network: both machines then show a
+    /// six-digit number the person joining confirms and the owner approves.
+    Number {
+        /// The profile, as discovery listed it.
+        profile_id: String,
+        /// Its home, as discovery listed it.
+        home: String,
+    },
+    /// A join code the owner issued.
+    Code {
+        /// The code as typed.
+        code: String,
+    },
+}
+
+/// A profile announced on the local network.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Announced {
+    /// The profile's ID.
+    pub profile_id: String,
+    /// Its name.
+    pub profile_name: String,
+    /// The machine that is its home.
+    pub home: String,
+}
+
+/// A request's exact bytes. Retries and the cancellation send the same
+/// request ID, which is the join's ID.
+pub struct Request {
+    request_id: String,
+    first: Vec<u8>,
+    cancel: Option<Vec<u8>>,
+    action: Action,
+}
+
+impl Request {
+    /// Look for profiles open for joining.
+    pub fn discover(request_id: &str) -> Result<Self, Error> {
+        if !request_id_form(request_id) {
+            return Err(Error::Invalid);
+        }
+        let body = json!({"schema_version":SCHEMA_VERSION,"request_id":request_id,"action":"discover_profiles","service":"user"});
+        Ok(Self {
+            request_id: request_id.into(),
+            first: serde_json::to_vec(&body).map_err(|_| Error::Invalid)?,
+            cancel: None,
+            action: Action::Discover,
+        })
+    }
+
+    /// Join the profile `start` names, starting this machine's service if
+    /// it isn't running.
+    pub fn join(request_id: &str, start: &Start) -> Result<Self, Error> {
+        let join = match start {
+            Start::Number { profile_id, home } if valid_id(profile_id) && hex(home, 64) => {
+                json!({"by":"number","profile_id":profile_id,"home":home})
+            }
+            Start::Code { code } if valid_id(code) && code.len() <= 256 => {
+                json!({"by":"code","code":code})
+            }
+            _ => return Err(Error::Invalid),
+        };
+        if !request_id_form(request_id) {
+            return Err(Error::Invalid);
+        }
+        let mut body = json!({"schema_version":SCHEMA_VERSION,"request_id":request_id,"action":"join_profile","service":"user","join":join});
+        let first = serde_json::to_vec(&body).map_err(|_| Error::Invalid)?;
+        body["action"] = json!("cancel_join_profile");
+        let cancel = serde_json::to_vec(&body).map_err(|_| Error::Invalid)?;
+        if cancel.len() > REQUEST_LIMIT {
+            return Err(Error::Invalid);
+        }
+        Ok(Self {
+            request_id: request_id.into(),
+            first,
+            cancel: Some(cancel),
+            action: Action::Join,
+        })
+    }
+
+    /// The request's ID, which for a join is the join's ID.
+    pub fn request_id(&self) -> &str {
+        &self.request_id
+    }
+
+    /// The exact bytes of `action`; none for an action this request lacks.
+    pub fn bytes(&self, action: Action) -> Option<&[u8]> {
+        match (self.action, action) {
+            (made, wanted) if made == wanted => Some(&self.first),
+            (Action::Join, Action::Cancel) => self.cancel.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// A fresh decoder of one run of `action`.
+    pub fn stream(&self, action: Action) -> Stream {
+        Stream {
+            request_id: self.request_id.clone(),
+            action,
+            sequence: 0,
+            total: 0,
+            pending: Vec::new(),
+            result: None,
+            failed: false,
+        }
+    }
+}
+
+/// A number both machines show, once the join has one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pending {
+    /// The join's ID, the request's own.
+    pub join_id: String,
+    /// The profile being joined.
+    pub profile_name: String,
+    /// Six digits.
+    pub number: String,
+    /// The exchange the number belongs to, which the confirmation names.
+    pub exchange: String,
+    /// When the request lapses, in RFC 3339.
+    pub expires_at: String,
+}
+
+/// What a result says, for the results this app acts on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Profiles open for joining.
+    Discovered(Vec<Announced>),
+    /// Confirm the number on this machine, then send the request again.
+    ConfirmNumber(Pending),
+    /// The owner compares the number; send the request again for the answer.
+    AwaitApproval(Pending),
+    /// This machine is a member; `served` when it serves the profile too.
+    Joined {
+        /// Whether this machine now serves the profile.
+        served: bool,
+    },
+    /// The owner said no.
+    Denied,
+    /// The request lapsed.
+    Expired,
+    /// The join could not go on, for `reason`.
+    Failed {
+        /// Setup's reason, such as `home_unreachable` or `code_used`.
+        reason: String,
+    },
+    /// The join was given up.
+    Cancelled,
+    /// The home needs Agent Backbone Pro to add a machine.
+    ProRequired,
+    /// Any other result: its status, code and retry say what follows.
+    Other,
+}
+
+/// A validated progress step or result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Event {
+    /// Rising within one run.
+    pub sequence: u64,
+    /// The step, on progress only.
+    pub step: Option<String>,
+    /// As it came, including one this app doesn't know.
+    pub status: String,
+    /// A result's code.
+    pub code: Option<String>,
+    /// A result's retry policy, such as `same_request` or `new_request`.
+    pub retry: Option<String>,
+    /// A result's message as one bounded line.
+    pub message: Option<String>,
+    /// What a result says, on results only.
+    pub outcome: Option<Outcome>,
+}
+
+/// The `data` of a number waiting for its confirmation or approval.
+#[derive(Deserialize)]
+struct PendingData {
+    join_id: String,
+    profile_name: String,
+    number: String,
+    exchange: String,
+    expires_at: String,
+}
+
+#[derive(Deserialize)]
+struct DiscoveredData {
+    profiles: Vec<Announced>,
+}
+
+#[derive(Deserialize)]
+struct FailedData {
+    reason: String,
+}
+
+#[derive(Deserialize)]
+struct JoinedData {
+    #[serde(default)]
+    profile: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct CancelledData {
+    cancelled_request_id: String,
+    can_start_new_request: bool,
+}
+
+/// A bounded JSON-lines decoder of one run of one request and action. Any
+/// malformed, foreign or contradictory line poisons the run.
+pub struct Stream {
+    request_id: String,
+    action: Action,
+    sequence: u64,
+    total: usize,
+    pending: Vec<u8>,
+    result: Option<Event>,
+    failed: bool,
+}
+
+impl Stream {
+    /// Decode the complete lines in `bytes`, keeping a partial one.
+    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<Event>, Error> {
+        let result = self.push_inner(bytes);
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+
+    fn push_inner(&mut self, bytes: &[u8]) -> Result<Vec<Event>, Error> {
+        if self.failed {
+            return Err(Error::Invalid);
+        }
+        self.total = self.total.checked_add(bytes.len()).ok_or(Error::Invalid)?;
+        if self.total > OUTPUT_LIMIT {
+            return Err(Error::Invalid);
+        }
+        self.pending.extend_from_slice(bytes);
+        let mut events = Vec::new();
+        while let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
+            if end > LINE_LIMIT {
+                return Err(Error::Invalid);
+            }
+            let line: Vec<_> = self.pending.drain(..=end).collect();
+            events.push(self.line(&line)?);
+        }
+        if self.pending.len() > LINE_LIMIT {
+            return Err(Error::Invalid);
+        }
+        Ok(events)
+    }
+
+    fn line(&mut self, bytes: &[u8]) -> Result<Event, Error> {
+        if !unique_keys(bytes) {
+            return Err(Error::Invalid);
+        }
+        let wire: Wire = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
+        if wire.schema_version != SCHEMA_VERSION {
+            return Err(Error::Unsupported);
+        }
+        if wire.request_id != self.request_id
+            || wire.seq <= self.sequence
+            || wire.seq > EVENT_LIMIT
+            || self.result.is_some()
+        {
+            return Err(Error::Invalid);
+        }
+        let mut event = Event {
+            sequence: wire.seq,
+            step: None,
+            status: String::new(),
+            code: None,
+            retry: None,
+            message: None,
+            outcome: None,
+        };
+        match wire.kind.as_str() {
+            "step" => {
+                let step: StepWire = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
+                if !valid_id(&step.step) || !token(&step.status) {
+                    return Err(Error::Invalid);
+                }
+                event.step = Some(step.step);
+                event.status = step.status;
+            }
+            "result" => {
+                let result: ResultWire =
+                    serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
+                if result.action != self.action.name()
+                    || !token(&result.status)
+                    || !token(&result.code)
+                    || !token(&result.retry)
+                    || result.completed_steps.iter().any(|step| !valid_id(step))
+                    || !result.data.is_object()
+                {
+                    return Err(Error::Invalid);
+                }
+                event.outcome = Some(self.outcome(bytes, &result.status, &result.code)?);
+                event.status = result.status;
+                event.message = Some(one_line(&result.message)).filter(|line| !line.is_empty());
+                event.code = Some(result.code);
+                event.retry = Some(result.retry);
+                self.result = Some(event.clone());
+            }
+            _ => return Err(Error::Invalid),
+        }
+        self.sequence = wire.seq;
+        Ok(event)
+    }
+
+    /// What a result with `status` and `code` says; its `data` is read as
+    /// that code defines it.
+    fn outcome(&self, bytes: &[u8], status: &str, code: &str) -> Result<Outcome, Error> {
+        fn data<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, Error> {
+            serde_json::from_slice::<DataWire<T>>(bytes)
+                .map(|wire| wire.data)
+                .map_err(|_| Error::Invalid)
+        }
+        let pending = |bytes: &[u8]| -> Result<Pending, Error> {
+            let data: PendingData = data(bytes)?;
+            if data.join_id != self.request_id
+                || data.number.len() != 6
+                || !data.number.bytes().all(|byte| byte.is_ascii_digit())
+                || !hex(&data.exchange, 32)
+                || !valid_id(&data.expires_at)
+            {
+                return Err(Error::Invalid);
+            }
+            Ok(Pending {
+                join_id: data.join_id,
+                profile_name: one_line(&data.profile_name),
+                number: data.number,
+                exchange: data.exchange,
+                expires_at: data.expires_at,
+            })
+        };
+        Ok(match (self.action, status, code) {
+            (Action::Discover, "completed", "discovered") => {
+                let found: DiscoveredData = data(bytes)?;
+                let mut profiles = Vec::new();
+                for profile in found.profiles {
+                    if !valid_id(&profile.profile_id) || !hex(&profile.home, 64) {
+                        return Err(Error::Invalid);
+                    }
+                    profiles.push(Announced {
+                        profile_name: one_line(&profile.profile_name),
+                        ..profile
+                    });
+                }
+                Outcome::Discovered(profiles)
+            }
+            (Action::Join, "action_required", "confirmation_required") => {
+                Outcome::ConfirmNumber(pending(bytes)?)
+            }
+            (Action::Join, "action_required", "approval_required") => {
+                Outcome::AwaitApproval(pending(bytes)?)
+            }
+            (Action::Join | Action::Cancel, "completed", "joined") => {
+                let joined: JoinedData = data(bytes)?;
+                Outcome::Joined {
+                    served: joined.profile.is_some_and(|profile| !profile.is_null()),
+                }
+            }
+            (Action::Join | Action::Cancel, _, "join_denied") => Outcome::Denied,
+            (Action::Join | Action::Cancel, _, "join_expired") => Outcome::Expired,
+            (Action::Join | Action::Cancel, _, "join_failed") => {
+                let failed: FailedData = data(bytes)?;
+                if !token(&failed.reason) {
+                    return Err(Error::Invalid);
+                }
+                if failed.reason == "pro_required" {
+                    Outcome::ProRequired
+                } else {
+                    Outcome::Failed {
+                        reason: failed.reason,
+                    }
+                }
+            }
+            (Action::Join | Action::Cancel, _, "join_cancelled") => {
+                let cancelled: CancelledData = data(bytes)?;
+                // Only an answer about this very join confirms it.
+                if cancelled.cancelled_request_id != self.request_id
+                    || !cancelled.can_start_new_request
+                {
+                    return Err(Error::Invalid);
+                }
+                Outcome::Cancelled
+            }
+            (Action::Join, _, "pro_required") => Outcome::ProRequired,
+            _ => Outcome::Other,
+        })
+    }
+
+    /// The run's one result, once its output is whole. The process's exit
+    /// status is the caller's to check; the end of output alone is never a
+    /// result.
+    pub fn finish(mut self) -> Result<Event, Error> {
+        if self.failed {
+            return Err(Error::Invalid);
+        }
+        if !self.pending.is_empty() {
+            let line = std::mem::take(&mut self.pending);
+            self.line(&line)?;
+        }
+        self.result.ok_or(Error::Invalid)
+    }
+}
+
+#[cfg(test)]
+mod tests;

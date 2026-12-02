@@ -2,6 +2,7 @@
 //! Every event is checked against the request ID, and the result also
 //! against the action: events carry no other identity.
 
+pub mod join;
 mod outcome;
 mod recovery;
 pub mod start;
