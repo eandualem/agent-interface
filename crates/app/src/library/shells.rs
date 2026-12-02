@@ -54,7 +54,7 @@ fn lookup_in(root: &Path, uid: u32, resolved_directory: &Path) -> io::Result<Opt
 
 /// Register a running pre-binding server before its library moves, or refresh
 /// the recorded location of a server whose library has already moved.
-pub(super) fn remember_server(library: &Path) -> io::Result<()> {
+pub(crate) fn remember_server(library: &Path) -> io::Result<()> {
     let uid = uzers::get_current_uid();
     let root = socket_directory(uid);
     if private_socket_directory(&root, uid)? {

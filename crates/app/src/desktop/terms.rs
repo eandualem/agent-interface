@@ -13,6 +13,7 @@ use gpui::{
 use super::{
     components as ui,
     design::{colors, tokens},
+    earlier_folders::{Choice, Offer},
     onboarding::scene,
     settings::{self, Settings},
 };
@@ -50,7 +51,11 @@ pub fn pending() -> bool {
 /// Show the acceptance screen in a window of its own. Accept saves the
 /// version and time, then runs `then`, which opens the app as usual; Quit
 /// quits.
-pub fn show(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Result<(), String> {
+pub fn show(
+    earlier: std::io::Result<Option<Offer>>,
+    then: impl FnOnce(&mut App) + 'static,
+    cx: &mut App,
+) -> Result<(), String> {
     let t = tokens();
     let options = WindowOptions {
         app_id: Some(super::APP_ID.into()),
@@ -82,7 +87,26 @@ pub fn show(then: impl FnOnce(&mut App) + 'static, cx: &mut App) -> Result<(), S
         cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
+            let (earlier, recovery_problem) = match earlier {
+                Ok(offer) => (offer, None),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            let fresh_settings = earlier.as_ref().is_some_and(Offer::can_use_fresh_settings);
+            let recovery_status = earlier
+                .as_ref()
+                .filter(|o| o.resuming)
+                .map(Offer::recovery_status);
+            let move_problem = earlier
+                .as_ref()
+                .and_then(|offer| offer.move_problem().err())
+                .map(|e| e.to_string());
             Terms {
+                earlier,
+                recovery_problem,
+                fresh_settings,
+                recovery_status,
+                choice: None,
+                move_problem,
                 then: Some(Box::new(then)),
                 focus,
                 saving: false,
@@ -121,6 +145,12 @@ fn record(mut settings: Settings, at: chrono::DateTime<chrono::Utc>) -> Settings
 type Launch = Box<dyn FnOnce(&mut App)>;
 
 struct Terms {
+    recovery_problem: Option<String>,
+    fresh_settings: bool,
+    recovery_status: Option<String>,
+    earlier: Option<Offer>,
+    choice: Option<Choice>,
+    move_problem: Option<String>,
     then: Option<Launch>,
     /// Enter accepts, so the screen works from the keyboard.
     focus: gpui::FocusHandle,
@@ -131,29 +161,69 @@ struct Terms {
 }
 
 impl Terms {
+    fn cancel_move(&mut self, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let Some(offer) = self.earlier.clone() else {
+            return;
+        };
+        self.saving = true;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { offer.cancel() })
+                .await;
+            let _ = view.update(cx, |view, cx| match result {
+                Ok(()) => cx.quit(),
+                Err(error) => {
+                    view.saving = false;
+                    view.problem = Some(error.to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Save the acceptance, and open the app only once it is saved: a save
     /// that fails is shown here, and Accept tries again.
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving || self.then.is_none() {
+        if self.recovery_problem.is_some()
+            || self.saving
+            || self.then.is_none()
+            || (self.earlier.is_some() && self.choice.is_none())
+        {
             return;
         }
         self.saving = true;
         self.problem = None;
         cx.notify();
         let next = record(Settings::current(), chrono::Utc::now());
-        let (sender, saved) = futures::channel::oneshot::channel();
-        settings::save_in_background(next.clone(), move |result| {
-            let _ = sender.send(result.map_err(|error| error.to_string()));
-        });
         let handle = window.window_handle();
+        let decision = self.earlier.clone().zip(self.choice);
         cx.spawn(async move |view, cx| {
-            let result = saved
-                .await
-                .unwrap_or_else(|_| Err("the save did not finish".to_owned()));
+            let result = if let Some((offer, choice)) = decision {
+                cx.background_executor().spawn(async move {
+                    offer.apply(choice, next.terms.as_ref().expect("recorded acceptance"))?;
+                    let loaded = settings::load();
+                    if !accepted(&loaded) {
+                        return Err(std::io::Error::other("Could not read the saved acceptance. Reopen Agent Interface to retry"));
+                    }
+                    Ok(loaded)
+                }).await
+            } else {
+                let (sender, saved) = futures::channel::oneshot::channel();
+                settings::save_in_background(next.clone(), move |result| {
+                    let _ = sender.send(result);
+                });
+                saved.await.unwrap_or_else(|_| Err(std::io::Error::other("the save did not finish"))).map(|()| next)
+            };
             let _ = view.update(cx, |view, cx| {
                 view.saving = false;
                 match result {
-                    Ok(()) => {
+                    Ok(next) => {
                         next.apply();
                         PENDING.store(false, Ordering::Relaxed);
                         if let Some(then) = view.then.take() {
@@ -167,7 +237,7 @@ impl Terms {
                     }
                     Err(error) => {
                         tracing::warn!(event = "terms_save_failed", %error, "Terms acceptance not saved");
-                        view.problem = Some(error);
+                        view.problem = Some(error.to_string());
                     }
                 }
                 cx.notify();
@@ -221,22 +291,6 @@ impl Render for Terms {
                 ),
             )
             .child(
-                div().pt(px(t.space.s12)).flex().justify_center().child(
-                    ui::text_action("quit-terms", "Quit").on_click(|_, _, cx| cx.quit()),
-                ),
-            )
-            .when_some(self.problem.clone(), |body, problem| {
-                body.child(
-                    div().pt(px(t.space.s10)).flex().justify_center().text_center().child(
-                        ui::text(div().text_color(c.attention_text), &t.text.meta).child(
-                            SharedString::from(format!(
-                                "Your acceptance couldn\u{2019}t be saved: {problem}. Accept tries again."
-                            )),
-                        ),
-                    ),
-                )
-            })
-            .child(
                 div().pt(px(t.space.s12)).flex().justify_center().text_center().child(
                     ui::text(div().text_color(c.muted), &t.text.meta).child(SharedString::from(
                         format!(
@@ -245,12 +299,119 @@ impl Render for Terms {
                     )),
                 ),
             );
+        let mut title = "Before you start";
+        let mut line = "Agent Interface is a free preview.";
+        let mut body = body;
+        if let Some(offer) = &self.earlier {
+            if self.choice.is_none() {
+                title = "Your earlier library";
+                line = "Choose a folder before accepting the terms.";
+                body = div().w_full().flex().flex_col().gap(px(t.space.s10));
+                if let Some(status) = &self.recovery_status {
+                    body = body.child(status.clone()).child("Continue the move, or cancel the remaining steps and quit. Any folders already moved stay where they are.");
+                    if self.fresh_settings {
+                        body = body.child(
+                            ui::button(
+                                "use-moved",
+                                "Use moved library with fresh settings",
+                                ui::Button::Secondary,
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.choice = Some(Choice::FreshSettings);
+                                cx.notify()
+                            })),
+                        );
+                    }
+                    body = body.child(
+                        ui::text_action("cancel-move", "Cancel remaining move and quit")
+                            .on_click(cx.listener(|view, _, _, cx| view.cancel_move(cx))),
+                    );
+                } else {
+                    body = body.child(format!("Move the whole library folder from {} to {}.", offer.earlier.display(), offer.destination.display()))
+                        .when_some(offer.settings_move(), |body, (from,to)| body.child(format!("Move also takes your settings from {} to {}.", from.display(), to.display())))
+                        .child("Open in place keeps using the earlier library. Not now starts a new library.");
+                }
+                if let Some(problem) = &self.move_problem {
+                    body = body.child(format!("Move is unavailable: {problem}."));
+                } else {
+                    body = body.child(
+                        ui::setup_button("move-earlier", "Move folders", true, false).on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.choice = Some(Choice::Move);
+                                cx.notify()
+                            }),
+                        ),
+                    );
+                }
+                if !offer.resuming {
+                    body = body
+                        .child(
+                            ui::setup_button("open-earlier", "Open library in place", true, false)
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.choice = Some(Choice::InPlace);
+                                    cx.notify()
+                                })),
+                        )
+                        .child(
+                            ui::text_action("skip-earlier", "Not now").on_click(cx.listener(
+                                |view, _, _, cx| {
+                                    view.choice = Some(Choice::NotNow);
+                                    cx.notify()
+                                },
+                            )),
+                        );
+                }
+            } else if let Some(choice) = self.choice {
+                line = match choice {
+                    Choice::Move => "Accept to move the earlier folders.",
+                    Choice::InPlace => "Accept to keep using the earlier library in place.",
+                    Choice::NotNow => "Accept to start a new library.",
+                    Choice::FreshSettings => "Accept to use the moved library with fresh settings.",
+                };
+                body = body.when(!self.saving, |body| {
+                    body.child(
+                        ui::text_action("change-folder-choice", "Change folder choice").on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.choice = None;
+                                view.problem = None;
+                                cx.notify()
+                            }),
+                        ),
+                    )
+                });
+            }
+        }
+        if let Some(problem) = &self.recovery_problem {
+            title = "An earlier folder move needs attention";
+            line = "Your folders are still on disk.";
+            body = div().child(problem.clone());
+        }
+        body = body
+            .when_some(self.problem.clone(), |body, problem| {
+                body.child(
+                    ui::text(
+                        div().pt(px(t.space.s10)).text_color(c.attention_text),
+                        &t.text.meta,
+                    )
+                    .child(format!("Setup could not finish. {problem}")),
+                )
+                .when(self.choice.is_some() || self.earlier.is_none(), |body| {
+                    body.child("Choose Accept to try again.")
+                })
+            })
+            .child(
+                div()
+                    .pt(px(t.space.s12))
+                    .flex()
+                    .justify_center()
+                    .child(ui::text_action("quit-terms", "Quit").on_click(|_, _, cx| cx.quit())),
+            );
         let stage = ui::setup_stage(
             "terms",
             ui::setup_top(height),
             scene::mark(t.size.setup_mark, scene::Face::icon(), 1.0),
-            ui::setup_title("Before you start"),
-            ui::setup_line("Agent Interface is a free preview."),
+            ui::setup_title(title),
+            ui::setup_line(line),
             body,
         );
         let content = div()

@@ -478,6 +478,22 @@ both ask once, explicit library directories included. The documents are hosted
 on the website; the app only links to them, from Settings and, on macOS, the
 Help menu (the pinned GPUI does not draw application menus on Linux).
 
+On a default launch with both destination folders absent, the same screen offers
+a choice if the earlier library contains `layouts.db`. Discovery precedes
+diagnostic logging because the XDG state and data roots can coincide.
+Accept applies the folder choice before opening the library. Move registers
+the existing shell binding at the old path and renames whole directories with
+no replacement. A pending record beside the configuration folder identifies
+the source directories by device and inode so an interrupted second rename
+can finish after restart. The user can cancel the matching pending record or,
+once the library has moved, finish with fresh settings in a vacant destination.
+Open in place saves the original library path in the
+acceptance receipt. Default library lookup uses it after checking CLI and
+environment overrides. Not now creates a fresh configuration folder.
+For these three choices the version and time of acceptance go into a separate
+create-only receipt beside the settings, preserving any moved settings file.
+Subsequent settings saves include the accepted terms as usual.
+
 ### Limitations
 
 - The Git name and email are not part of the create request. Once the profile
