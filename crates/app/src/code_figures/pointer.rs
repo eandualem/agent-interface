@@ -114,12 +114,12 @@ pub(super) fn scan(html: &str, until: &Until, include_json: bool) -> Blocks {
                 open: None,
                 json: None,
                 containers: VecDeque::new(),
+                text_namespace: Namespace::Html,
                 json_left: if include_json { json::BLOCK_LIMIT } else { 0 },
                 found: Blocks::default(),
             }),
             end: Cell::new(0),
             foreign: Cell::new(0),
-            breakout_depth: Cell::new(0),
         },
         TokenizerOpts {
             discard_bom: false,
@@ -194,9 +194,6 @@ struct Sink<'a> {
     end: Cell<usize>,
     /// Open `svg` and `math` elements, where these elements are not raw text.
     foreign: Cell<u32>,
-    /// A browser may have left the authored SVG/MathML block on an HTML tag.
-    /// Its raw text must still be tokenized as text while views are withheld.
-    breakout_depth: Cell<u32>,
 }
 
 impl TokenSink for Sink<'_> {
@@ -210,13 +207,10 @@ impl TokenSink for Sink<'_> {
                 let name = &*tag.name;
                 let end = self.end.get();
                 let mut scan = self.scan.borrow_mut();
-                let integration = foreign > 0
-                    && scan.containers.iter().rev().any(|scope| {
-                        scope.foreign == foreign && foreign_integration_name(&scope.name)
-                    });
-                if foreign > 0 && !integration && foreign_breakout(&tag) {
-                    self.breakout_depth.set(foreign);
+                if scan.text_namespace != Namespace::Html && foreign_breakout(&tag) {
+                    scan.text_namespace = Namespace::Html;
                 }
+                let html_text = scan.text_namespace == Namespace::Html;
                 let closed_in = scan.container(&tag, end, foreign);
                 if closed_in == Close::Blocked {
                     // Still markup inside a candidate, even when it closes nothing.
@@ -229,7 +223,7 @@ impl TokenSink for Sink<'_> {
                 }
                 match tag.kind {
                     TagKind::StartTag => {
-                        if foreign == 0 || self.breakout_depth.get() == foreign || integration {
+                        if html_text {
                             result = match name {
                                 "script" => TokenSinkResult::RawData(RawKind::ScriptData),
                                 "style" | "xmp" | "iframe" | "noembed" | "noframes"
@@ -268,8 +262,9 @@ impl TokenSink for Sink<'_> {
                                     scan.containers.pop_back();
                                 }
                             }
-                            self.breakout_depth
-                                .set(self.breakout_depth.get().min(self.foreign.get()));
+                            if self.foreign.get() == 0 {
+                                scan.text_namespace = Namespace::Html;
+                            }
                             if closed_in != Close::Matched(0) {
                                 // This end tag belongs to foreign content or
                                 // has no matching tracked HTML start.
@@ -387,6 +382,8 @@ struct Scan<'a> {
     /// Recent container starts, including ones in foreign content that can
     /// shadow a surrounding HTML element with the same name.
     containers: VecDeque<Container>,
+    /// Tokenization of raw text can return to HTML inside an authored foreign block.
+    text_namespace: Namespace,
     json_left: usize,
     found: Blocks,
 }
@@ -395,31 +392,50 @@ struct Container {
     name: LocalName,
     end: usize,
     foreign: u32,
+    scope_boundary: bool,
+    /// Restore the enclosing text context when this transition closes.
+    parent_text: Option<Namespace>,
 }
 
-fn foreign_integration_name(name: &str) -> bool {
-    matches!(
-        name,
-        "foreignobject" | "desc" | "title" | "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml"
-    )
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Namespace {
+    Html,
+    Svg,
+    Math,
 }
 
-/// Bound recovery by HTML element scope. In uncertain foreign content,
-/// applying the HTML boundary conservatively leaves the source untouched.
-fn scope_boundary(name: &str, foreign: u32) -> bool {
-    matches!(
-        name,
-        "applet"
-            | "caption"
-            | "html"
-            | "table"
-            | "td"
-            | "th"
-            | "marquee"
-            | "object"
-            | "select"
-            | "template"
-    ) || (foreign > 0 && foreign_integration_name(name))
+impl Namespace {
+    fn scope_boundary(self, name: &str) -> bool {
+        match self {
+            Self::Html => matches!(
+                name,
+                "applet"
+                    | "caption"
+                    | "html"
+                    | "table"
+                    | "td"
+                    | "th"
+                    | "marquee"
+                    | "object"
+                    | "select"
+                    | "template"
+            ),
+            Self::Svg => matches!(name, "foreignobject" | "desc" | "title"),
+            Self::Math => matches!(name, "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml"),
+        }
+    }
+
+    fn integrates_html(self, tag: &Tag) -> bool {
+        if self == Self::Html || !self.scope_boundary(&tag.name) {
+            return false;
+        }
+        &*tag.name != "annotation-xml"
+            || tag.attrs.iter().any(|attr| {
+                &*attr.name.local == "encoding"
+                    && (attr.value.eq_ignore_ascii_case("text/html")
+                        || attr.value.eq_ignore_ascii_case("application/xhtml+xml"))
+            })
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -461,14 +477,6 @@ enum Step {
 impl Scan<'_> {
     /// The namespace depth of the opening tag matched by an end tag.
     fn container(&mut self, tag: &Tag, end: usize, foreign: u32) -> Close {
-        let boundary = scope_boundary(&tag.name, foreign);
-        if self.json_left == 0
-            && self.json.is_none()
-            && !boundary
-            && !matches!(&*tag.name, "figure" | "figcaption" | "svg" | "math")
-        {
-            return Close::Unmatched;
-        }
         // Track foreign roots and HTML block elements whose end tags can
         // close a pre. An inline or unmatched end tag keeps the fallback.
         const CONTAINERS: &[&str] = &[
@@ -514,13 +522,39 @@ impl Scan<'_> {
             "svg",
             "math",
         ];
-        if !boundary && !CONTAINERS.contains(&tag.name.as_ref()) {
-            return Close::Unmatched;
-        }
         if tag.kind == TagKind::StartTag {
+            let ns = self.text_namespace;
+            let boundary = ns.scope_boundary(&tag.name);
+            let annotation_child = ns == Namespace::Math
+                && self.containers.back().is_some_and(|parent| {
+                    parent.scope_boundary
+                        && &*parent.name == "annotation-xml"
+                        && parent.foreign == foreign
+                });
+            let json_container = (self.json_left > 0 || self.json.is_some())
+                && CONTAINERS.contains(&tag.name.as_ref());
+            // Track the direct child of an annotation even if it is otherwise
+            // uninteresting: only a direct SVG child switches namespace here.
+            if !json_container
+                && !boundary
+                && !annotation_child
+                && !matches!(&*tag.name, "figure" | "figcaption" | "svg" | "math")
+            {
+                return Close::Unmatched;
+            }
             if tag.self_closing && (foreign > 0 || matches!(&*tag.name, "svg" | "math")) {
                 return Close::Unmatched;
             }
+            let child_text = match (ns, &*tag.name) {
+                (Namespace::Html, "svg") => Namespace::Svg,
+                (Namespace::Html, "math") => Namespace::Math,
+                // SVG directly inside a MathML annotation starts an SVG subtree
+                // even when the annotation itself does not integrate HTML.
+                (Namespace::Math, "svg") if annotation_child => Namespace::Svg,
+                _ if ns.integrates_html(tag) => Namespace::Html,
+                _ => ns,
+            };
+            self.text_namespace = child_text;
             // Forgotten ancestors cannot establish a recovery boundary.
             // Explicit </pre> matching does not depend on this history.
             if self.containers.len() == 128 {
@@ -530,6 +564,8 @@ impl Scan<'_> {
                 name: tag.name.clone(),
                 end,
                 foreign,
+                scope_boundary: boundary,
+                parent_text: (child_text != ns).then_some(ns),
             });
             return Close::Unmatched;
         }
@@ -540,13 +576,29 @@ impl Scan<'_> {
         else {
             return Close::Unmatched;
         };
+        let matched = &self.containers[at];
+        let table_end = matched.foreign == 0
+            && matches!(
+                &*tag.name,
+                "table" | "caption" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th"
+            );
         if self.containers.range(at + 1..).any(|scope| {
-            scope_boundary(&scope.name, scope.foreign)
-                || (&*tag.name == "li" && matches!(&*scope.name, "ol" | "ul"))
+            if table_end {
+                // Table-structure ends can implicitly close a cell or row.
+                scope.scope_boundary && matches!(&*scope.name, "html" | "table" | "template")
+            } else {
+                scope.scope_boundary || (&*tag.name == "li" && matches!(&*scope.name, "ol" | "ul"))
+            }
         }) {
             return Close::Blocked;
         }
-        let matched = &self.containers[at];
+        if let Some(parent) = self
+            .containers
+            .range(at..)
+            .find_map(|scope| scope.parent_text)
+        {
+            self.text_namespace = parent;
+        }
         let depth = matched.foreign;
         if depth == 0
             && let Some(block) = &mut self.json

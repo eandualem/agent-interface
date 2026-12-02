@@ -457,6 +457,74 @@ mod tests {
     }
 
     #[test]
+    fn table_ends_close_omitted_cells_and_rows_before_later_views() {
+        let pre = r#"<pre data-backbone-json="1">[1]</pre>"#;
+        let view = transform(pre, &[], &later()).unwrap();
+        for table in [
+            "<table><tr><td>cell</table>",
+            "<table><thead><tr><th>cell</tr></thead></table>",
+            "<table><tbody><tr><td>cell</tbody></table>",
+        ] {
+            let fallback = format!(r#"<section>{table}<pre data-backbone-json="1">bad</section>"#);
+            assert_eq!(
+                transform(&format!("{fallback}{pre}"), &[], &later()),
+                Some(format!("{fallback}{view}"))
+            );
+        }
+    }
+
+    #[test]
+    fn closing_a_foreign_subtree_restores_the_parent_text_mode() {
+        let pre = "<pre data-backbone-json=1>[1]</pre>";
+        let view = transform(pre, &[], &later()).unwrap();
+        for region in [
+            "<svg><foreignObject><svg><p>x</p></svg></foreignObject><style/></svg>".to_owned(),
+            "<math><mtext><svg><p>x</p></svg></mtext><style/></math>".to_owned(),
+            format!("<svg><p>x</p><svg><p>y</p></svg><textarea></svg>{pre}</textarea></svg>"),
+        ] {
+            assert_eq!(
+                transform(&format!("{region}{pre}"), &[], &later()),
+                Some(format!("{region}{view}")),
+                "{region}"
+            );
+        }
+    }
+
+    #[test]
+    fn foreign_text_modes_respect_the_namespace_and_annotation_encoding() {
+        let pre = "<pre data-backbone-json=1>[1]</pre>";
+        let view = transform(pre, &[], &later()).unwrap();
+        for (root, element, attrs) in [
+            (
+                "math",
+                "annotation-xml",
+                " encoding='application/mathml-content+xml'",
+            ),
+            ("math", "annotation-xml", ""),
+            ("svg", "annotation-xml", " encoding='text/html'"),
+            ("math", "foreignObject", ""),
+            ("svg", "mtext", ""),
+        ] {
+            let region = format!("<{root}><{element}{attrs}><style/></{element}></{root}>");
+            assert_eq!(
+                transform(&format!("{region}{pre}"), &[], &later()),
+                Some(format!("{region}{view}")),
+                "{region}"
+            );
+        }
+        for encoding in ["TEXT/Html", "Application/XHTML+XML"] {
+            let region = format!(
+                "<math><annotation-xml encoding='{encoding}'><textarea></annotation-xml></math>{pre}</textarea></annotation-xml></math>"
+            );
+            assert_eq!(
+                transform(&format!("{region}{pre}"), &[], &later()),
+                Some(format!("{region}{view}")),
+                "{region}"
+            );
+        }
+    }
+
+    #[test]
     fn json_tree_decodes_html_and_preserves_keys_numbers_and_depth() {
         let start = "<p>é</p><PRE title='a>b' DATA-BACKBONE-JSON=&#49;>";
         let end = "</PRE ><p>after</p>";
