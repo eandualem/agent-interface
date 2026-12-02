@@ -1204,7 +1204,10 @@ build-time advisory exception are described below.
   wrapper multiplies each window's display scale by the chosen size and
   converts logical coordinates at the boundary, so views stay unaware of it.
   Text input handlers are registered through the same module, so input-method
-  candidate windows follow the caret. A window keeps the minimum size it opened with until reopened.
+  candidate windows follow the caret. The wrapper also sends a pointer move
+  before a file drag enters or drops on a window: GPUI treats nothing as
+  hovered while the last input was a key press, and does not count a file
+  drag as pointer input, so a drop just after typing would reach no pane. A window keeps the minimum size it opened with until reopened.
   The macOS artifact web view sits outside GPUI and is positioned and zoomed
   separately, and rounds its own bottom corners where they meet a pane card's.
 - **`raw-window-handle` 0.6.2:** the window handle traits that wrapper
