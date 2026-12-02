@@ -15,6 +15,7 @@ pub mod operations;
 use serde::Deserialize;
 
 pub mod accounts;
+pub mod join_requests;
 pub mod peers;
 pub mod presence;
 pub mod runs;

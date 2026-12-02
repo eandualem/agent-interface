@@ -220,6 +220,9 @@ fn landing_at(
     })
 }
 
+/// How many join requests the panel shows at once.
+const JOIN_REQUESTS_SHOWN: usize = 2;
+
 impl Browser {
     /// Apply a drop now, or once the save that is running finishes.
     pub(super) fn drop_reorder(&mut self, reorder: Reorder, cx: &mut Context<Self>) {
@@ -510,6 +513,7 @@ impl Browser {
             )
             .child(self.tab_list(cx))
             .children(self.agents_block(window, cx))
+            .children(self.join_requests_block(cx))
             .children(self.connections_block(cx))
             .child(self.switcher(width, cx))
             .child(
@@ -1477,6 +1481,130 @@ impl Browser {
         )
     }
 
+    /// Machines asking to join the workspace's profile, each with its number
+    /// and the owner's Approve and Deny; shown only while one waits or an
+    /// answer's outcome is fresh.
+    fn join_requests_block(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use super::join_requests::{lapses, spaced};
+        let space = self.connections_workspace()?;
+        let (_, entity, _) = self.join_requests.get(&space.id)?;
+        let requests = entity.read(cx);
+        if requests.waiting.is_empty() && requests.closed.is_none() && requests.refused.is_none() {
+            return None;
+        }
+        let (t, c) = (tokens(), colors());
+        // It gives way to the switcher in a short window: the cards scroll.
+        let mut section = div()
+            .flex_shrink(1.)
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .pb(px(t.space.s8))
+            .child(ui::section("JOIN REQUESTS"));
+        let mut cards = div()
+            .id("join-requests-cards")
+            .flex_shrink(1.)
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .overflow_y_scroll();
+        if let Some(refused) = requests.refused {
+            section = section.child(
+                ui::text(div().px(px(t.space.s18)).text_color(c.muted), &t.text.meta)
+                    .child(refused),
+            );
+        }
+        // The oldest first, a few at a time, so the panel keeps its switcher.
+        for request in requests.waiting.iter().take(JOIN_REQUESTS_SHOWN) {
+            let sending = requests.sending(&request.id);
+            let answer = |approve: bool| {
+                let (entity, id) = (entity.clone(), request.id.clone());
+                move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                    entity.update(cx, |requests, cx| requests.answer(&id, approve, cx));
+                }
+            };
+            let until = lapses(&request.expires_at)
+                .map(|at| format!("until {at}"))
+                .unwrap_or_default();
+            let buttons = div()
+                .flex()
+                .flex_wrap()
+                .gap(px(t.space.s8))
+                .when(sending, |el| el.opacity(0.5))
+                .child(
+                    ui::button(
+                        SharedString::from(format!("join-deny-{}", request.id)),
+                        "Deny",
+                        ui::Button::Secondary,
+                    )
+                    .when(!sending, |el| el.on_click(answer(false))),
+                )
+                .child(
+                    ui::button(
+                        SharedString::from(format!("join-approve-{}", request.id)),
+                        "Approve",
+                        ui::Button::Primary,
+                    )
+                    .when(!sending, |el| el.on_click(answer(true))),
+                );
+            let card = ui::info_card()
+                .mx(px(t.space.s8))
+                .mb(px(t.space.s4))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(t.space.s8))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .text_color(c.text)
+                                .child(format!("{} wants to join", request.machine_name)),
+                        )
+                        .child(
+                            ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
+                                .child(until),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .child(ui::mono(spaced(&request.number)).flex_shrink_0())
+                        .child(
+                            ui::text(div().text_color(c.muted), &t.text.meta)
+                                .child("Approve only if it shows this number."),
+                        ),
+                )
+                .children(requests.notes.get(&request.id).map(|note| {
+                    ui::text(div().text_color(c.attention_text), &t.text.meta).child(note.clone())
+                }))
+                .child(buttons);
+            cards = cards.child(card);
+        }
+        section = section.child(cards);
+        let more = requests.waiting.len().saturating_sub(JOIN_REQUESTS_SHOWN);
+        if more > 0 {
+            section = section.child(
+                ui::text(div().px(px(t.space.s18)).text_color(c.muted), &t.text.meta)
+                    .child(format!("{more} more waiting")),
+            );
+        }
+        if let Some(closed) = &requests.closed {
+            section = section.child(
+                ui::text(div().px(px(t.space.s18)).text_color(c.muted), &t.text.meta)
+                    .child(closed.clone()),
+            );
+        }
+        Some(section.into_any_element())
+    }
+
     fn connections_block(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         use super::views::peer_rows;
         let space = self.connections_workspace()?;
@@ -1680,6 +1808,10 @@ impl Browser {
                 let id = space.id.clone();
                 let current = model.selected == id;
                 let needs_you = self.workspace_needs_you(space)
+                    || self
+                        .join_requests
+                        .get(&id)
+                        .is_some_and(|(_, requests, _)| !requests.read(cx).waiting.is_empty())
                     || self
                         .peer_inboxes
                         .get(&id)

@@ -1555,3 +1555,58 @@ fn an_addition_refused_for_want_of_pro_says_where_to_sign_up() {
     let other = response(json!({"detail": {"code": "forbidden", "message": "Not allowed."}}));
     assert!(matches!(added(&other), Err(AddError::Refused(why)) if why == "Not allowed."));
 }
+
+#[test]
+fn a_join_request_is_answered_under_its_id_and_keeps_a_refusal() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
+    let id = "0190c3a2c1107a3b8c9d0e1f2a3b4c5e";
+    let key = "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71";
+    let closed: Value =
+        serde_json::from_str(include_str!("setup/fixtures/join-request-closed.json")).unwrap();
+    let list: Value =
+        serde_json::from_str(include_str!("setup/fixtures/join-requests.json")).unwrap();
+    let server = serve(
+        listener,
+        vec![
+            (200, identity),
+            (200, list),
+            (200, closed),
+            (
+                409,
+                json!({"detail": {"code": "conflict", "message": "The request closed already."}}),
+            ),
+            (
+                404,
+                json!({"detail": {"code": "not_found", "message": "No route."}}),
+            ),
+            (404, json!({})),
+            (404, json!({})),
+        ],
+    );
+    let connection = profile.connect().unwrap();
+    assert_eq!(connection.join_requests().unwrap()[0].number, "042917");
+    let answer = connection.answer_join_request(id, true, key).unwrap();
+    assert_eq!(answer.outcome, join_requests::Outcome::Approved);
+    assert_eq!(
+        connection.answer_join_request(id, false, key),
+        Err(AddError::Refused("The request closed already.".into()))
+    );
+    // A missing request keeps Backbone's reason; one without a reason, its status.
+    assert_eq!(
+        connection.answer_join_request(id, false, key),
+        Err(AddError::Refused("No route.".into()))
+    );
+    assert_eq!(
+        connection.answer_join_request(id, false, key),
+        Err(AddError::Connection(Error::Refused(404)))
+    );
+    assert_eq!(connection.join_requests(), Err(Error::Unsupported));
+    let requests = server.join().unwrap();
+    assert!(requests[1].starts_with("get /api/profile/join-requests "));
+    assert!(requests[2].starts_with(&format!("post /api/profile/join-requests/{id}/approve ")));
+    assert!(requests[3].starts_with(&format!("post /api/profile/join-requests/{id}/deny ")));
+    // An empty body, under the caller's request ID.
+    assert!(requests[2].ends_with("\r\n\r\n"));
+    assert!(requests[2].contains(&format!("\r\nx-backbone-request-id: {key}\r\n")));
+}

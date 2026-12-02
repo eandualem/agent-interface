@@ -2159,6 +2159,30 @@ anew, since a service that restarted reports nothing about a join it forgot. The
 across restarts: one left behind lapses at its deadline. Joining by a code the
 owner issued is not offered yet.
 
+### Approving join requests
+
+Every machine of a profile hears the machines asking to join it. The roster
+crate's `profiles::join_requests` module reads them on the profile socket
+(`GET /api/profile/join-requests`), answers one with `POST
+/api/profile/join-requests/{id}/approve` or `/deny`, an empty body and a
+request ID, and follows the push stream's `join.request`,
+`join.request.closed` and `resync` frames, each a moment to read the list
+again; a closure frame also says how the request closed. Backbone answers
+only the operator, never a caller inside an agent's terminal, and the app
+says so when the list is refused that way. `crates/app/src/desktop/join_requests.rs` keeps one list per
+verified profile connection, shared by every window, on a stream thread that
+reconnects after a growing wait while the service refuses it and stops for a
+service without the route. A failed read keeps the list shown and is tried
+again five seconds later; a read started before a closure is discarded and
+read again, so an answered request does not come back. An answer whose reply
+was lost keeps its request ID: pressing it again repeats the same request,
+and once its request is no longer listed it is sent again by itself, up to
+five times, which gets the first answer and so its outcome. A success reply
+that can't be read counts as lost. The other answer takes a new ID. A
+refusal shows Backbone's reason under the request. The sidebar draws the
+oldest two requests for the current workspace's profile, says how many more
+wait, and marks the workspace's slot while one waits.
+
 ### Verified profile selection
 
 Profile selection uses an explicit cancellable handoff in the app crate. Each attempt retains its discovery client and requested profile ID, reads one profile entry and authenticates its connection before exposing a selected result. Per-owner tickets reject superseded or cancelled completions, including repeated choices of the same ID. Entry labels and readiness confer no connection authority, and a failed choice supplies no replacement for existing workspace connections. This handoff performs no service or account changes; workspace activation consumes only that authenticated result.
