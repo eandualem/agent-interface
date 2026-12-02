@@ -1,0 +1,40 @@
+{
+  "schema_version": 3,
+  "request_id": "019a8f3e7c2b7d4e9a1f2b3c4d5e6f72",
+  "seq": 9,
+  "type": "result",
+  "action": "join_profile",
+  "status": "completed",
+  "code": "joined",
+  "message": "this machine joined Team, and serves it",
+  "data": {
+    "backbone_dir": "/home/user/.local/share/backbone",
+    "profile": {
+      "protocol_version": 2,
+      "backbone_version": "0.1.0",
+      "profile_id": "1a2b3c4d5e6f",
+      "display_name": "Team",
+      "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c6e",
+      "machine": {
+        "id": "7c1d3e5f9a2b4c68",
+        "name": "desktop"
+      },
+      "home": false,
+      "socket": "/home/user/.local/share/backbone/profiles/1a2b3c4d5e6f/api.sock",
+      "tmux_socket": "/home/user/.local/share/backbone/profiles/1a2b3c4d5e6f/tmux.sock",
+      "credential_reference": {
+        "type": "socket"
+      },
+      "accounts": "machine_user"
+    },
+    "service_state": "running",
+    "health": "healthy"
+  },
+  "completed_steps": [
+    "preflight",
+    "service",
+    "join",
+    "profile"
+  ],
+  "retry": "none"
+}

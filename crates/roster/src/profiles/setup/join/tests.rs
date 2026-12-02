@@ -208,7 +208,9 @@ fn reads_each_ending_of_a_join() {
             "pro_required",
             "none",
             json!({"feature": "machines"}),
-            Outcome::ProRequired,
+            Outcome::ProRequired {
+                feature: "machines".into(),
+            },
         ),
         (
             "failed",
@@ -255,7 +257,9 @@ fn reads_each_answer_to_a_cancellation() {
             "join_failed",
             "new_request",
             json!({"reason": "pro_required"}),
-            Outcome::ProRequired,
+            Outcome::ProRequired {
+                feature: "machines".into(),
+            },
         ),
         (
             "action_required",
@@ -412,4 +416,61 @@ fn a_joined_result_without_its_fields_or_a_transient_one_with_another_retry_pois
             "{code} {retry}"
         );
     }
+}
+
+#[test]
+fn reads_backbones_result_fixtures() {
+    let request = by_number();
+    for (action, fixture, expected) in [
+        (
+            Action::Join,
+            include_str!("../fixtures/setup-event-joined.json"),
+            Outcome::Joined { served: true },
+        ),
+        (
+            Action::Join,
+            include_str!("../fixtures/setup-event-join-denied.json"),
+            Outcome::Denied,
+        ),
+        (
+            Action::Join,
+            include_str!("../fixtures/setup-event-join-expired.json"),
+            Outcome::Expired,
+        ),
+        (
+            Action::Join,
+            include_str!("../fixtures/setup-event-join-cancelled.json"),
+            Outcome::Cancelled,
+        ),
+        (
+            Action::Join,
+            include_str!("../fixtures/setup-event-join-pro-required.json"),
+            Outcome::ProRequired {
+                feature: "machines".into(),
+            },
+        ),
+        (
+            Action::Cancel,
+            include_str!("../fixtures/setup-event-cancel-join-cancelled.json"),
+            Outcome::Cancelled,
+        ),
+        (
+            Action::Cancel,
+            include_str!("../fixtures/setup-event-cancel-join-outcome-unknown.json"),
+            Outcome::Other,
+        ),
+    ] {
+        assert_eq!(
+            outcome(&request, action, &line(fixture)).unwrap(),
+            expected,
+            "{fixture}"
+        );
+    }
+    let failed = outcome(
+        &request,
+        Action::Join,
+        &line(include_str!("../fixtures/setup-event-join-failed.json")),
+    )
+    .unwrap();
+    assert!(matches!(failed, Outcome::Failed { .. }), "{failed:?}");
 }

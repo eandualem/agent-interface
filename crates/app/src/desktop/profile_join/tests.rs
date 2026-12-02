@@ -53,7 +53,13 @@ fn every_ending_says_how_the_join_ended() {
         (Outcome::Denied, "Not approved", false),
         (Outcome::Expired, "The request lapsed", false),
         (Outcome::Cancelled, "Join cancelled", false),
-        (Outcome::ProRequired, "Needs Pro", false),
+        (
+            Outcome::ProRequired {
+                feature: "machines".into(),
+            },
+            "Needs Pro",
+            false,
+        ),
         (
             Outcome::Failed {
                 reason: "home_unreachable".into(),
@@ -239,4 +245,21 @@ fn confirms_nothing_once_cancelled_or_for_another_number_exchange_profile_or_ste
         // Only the read was sent.
         assert_eq!(served.join().unwrap().len(), 1);
     }
+}
+
+#[test]
+fn pro_for_a_second_profile_says_this_machine_needs_it() {
+    let stage = after(
+        event(
+            Some(Outcome::ProRequired {
+                feature: "second_profile".into(),
+            }),
+            None,
+        ),
+        "Team",
+        false,
+    );
+    assert!(
+        matches!(stage, Ok(Stage::Ended { note, .. }) if note.contains("serves a profile already"))
+    );
 }

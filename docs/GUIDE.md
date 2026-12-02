@@ -445,7 +445,8 @@ have checked it.
 The page follows the join and says how it ended: joined, not approved, lapsed,
 cancelled, or why it couldn't join. **Cancel**, or leaving the page with
 **Back**, gives a join in progress up. Adding a machine needs Pro on the
-profile's home.
+profile's home, and a machine that serves a profile already needs Pro to join
+another.
 
 ## Watch and use an agent's browser
 

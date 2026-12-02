@@ -763,9 +763,14 @@ fn after(event: Event, name: &str, cancelling: bool) -> Result<Stage, SharedStri
             "Nothing changed on this machine.".into(),
             false,
         ),
-        Some(Outcome::ProRequired) => ended(
+        Some(Outcome::ProRequired { feature }) => ended(
             "Needs Pro",
-            "Adding a machine to a profile needs Agent Backbone Pro on its home.".into(),
+            if feature == "second_profile" {
+                "This machine serves a profile already. Serving another one needs Agent Backbone Pro."
+            } else {
+                "Adding a machine to a profile needs Agent Backbone Pro on its home."
+            }
+            .into(),
             false,
         ),
         Some(Outcome::Failed { reason }) => ended(

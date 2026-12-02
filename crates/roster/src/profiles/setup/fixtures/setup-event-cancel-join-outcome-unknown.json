@@ -1,0 +1,13 @@
+{
+  "schema_version": 3,
+  "request_id": "019a8f3e7c2b7d4e9a1f2b3c4d5e6f72",
+  "seq": 2,
+  "type": "result",
+  "action": "cancel_join_profile",
+  "status": "action_required",
+  "code": "outcome_unknown",
+  "message": "the join has not ended yet: the profile's home may still hold its request, which may stay open there until it lapses; send this cancellation again to learn what came of it",
+  "data": {},
+  "completed_steps": [],
+  "retry": "same_request"
+}
