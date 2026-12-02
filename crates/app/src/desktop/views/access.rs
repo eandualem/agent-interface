@@ -323,11 +323,25 @@ impl Pane {
             _stream: stream,
             _fields: [changed, added, noted, named, opened],
         };
-        if pane.visible.get() {
-            pane.check_due = true;
-            pane.read(cx);
-            pane.ensure_polling(cx);
-        }
+        // Defer the initial read until after the caller applies the real window
+        // visibility: a pane created in a hidden window starts with visible = true
+        // provisionally until layout updates it.
+        pane._poll = Some(cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, |pane, cx| {
+                pane._poll = None;
+                if should_start_initial_read(
+                    pane.visible.get(),
+                    pane.reading,
+                    pane.model.is_some() || pane.error.is_some(),
+                ) {
+                    pane.check_due = true;
+                    pane.read(cx);
+                    pane.ensure_polling(cx);
+                } else if pane.visible.get() {
+                    pane.ensure_polling(cx);
+                }
+            });
+        }));
         pane
     }
 
@@ -1187,6 +1201,10 @@ impl Render for Pane {
     }
 }
 
+fn should_start_initial_read(visible: bool, reading: bool, has_result: bool) -> bool {
+    visible && !reading && !has_result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1336,5 +1354,16 @@ mod tests {
         let mut updated = HashMap::new();
         updated.insert("b1".to_owned(), Session { tabs: 3, ..session });
         assert!(replace(&mut model.newest, updated));
+    }
+
+    #[test]
+    fn deferred_initial_read_skips_hidden_window_and_duplicate_wake() {
+        // Hidden window: provisional visible=true cleared before deferred task runs -> 0 reads.
+        assert!(!should_start_initial_read(false, false, false));
+        // Visible window with no prior read -> starts initial read once.
+        assert!(should_start_initial_read(true, false, false));
+        // Already awakened before deferred task ran (in-flight or completed) -> no duplicate read.
+        assert!(!should_start_initial_read(true, true, false));
+        assert!(!should_start_initial_read(true, false, true));
     }
 }

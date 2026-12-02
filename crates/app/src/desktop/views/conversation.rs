@@ -1418,13 +1418,14 @@ impl Conversation {
     /// Open or close a document's panel as it was last left, before its
     /// reader shows it; a draft and the thread stay as they are. It leaves
     /// keyboard focus where it is: the reader may be in a pane not in use.
-    pub fn follow_panel(&mut self, cx: &mut Context<Self>) {
+    /// Returns `true` when it already requested a refresh for the shown thread.
+    pub fn follow_panel(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(document) = &self.document else {
-            return;
+            return false;
         };
         let open = panel_left_open(document);
         if open == self.open {
-            return;
+            return false;
         }
         self.open = open;
         self.return_focus = None;
@@ -1438,16 +1439,19 @@ impl Conversation {
                 })
                 .flatten();
         }
+        let mut refreshed = false;
         if open {
             self.scroll = ScrollHandle::new();
             if self.shown() {
                 self.refresh(cx);
+                refreshed = true;
             }
         }
         if self.shown() {
             self.start_polling(cx);
         }
         cx.notify();
+        refreshed
     }
 
     /// Note whether this document's panel is open, for its other panels.
@@ -3278,5 +3282,74 @@ mod tests {
             next_poll_wait(OPEN_POLL, Some(Duration::from_secs(3))),
             Duration::from_secs(2)
         );
+    }
+
+    #[test]
+    fn follow_panel_and_read_now_issue_single_refresh_while_preserving_pre_reveal_replay() {
+        use crate::roster::content::tests::provider;
+
+        let (_dir, connection, server) = provider("a", Vec::new());
+        let origin = connection.identity().clone();
+        let mut stored = Stored {
+            bound: stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
+            kind: Kind::Report,
+            supported: Some(true),
+            page: None,
+            fetched: Vec::new(),
+            earlier: Vec::new(),
+            earlier_cursor: None,
+            divider: None,
+            reading: false,
+            pending_refresh: false,
+            read_at: None,
+            marking: None,
+            mark_at: None,
+            redelivery: HashMap::new(),
+            turn: 0,
+        };
+
+        // Helper matching ViewPane::wake: follow_panel refreshes when opening a shown panel
+        // (returning true), and read_now runs only when follow_panel did not already refresh.
+        let simulate_reveal = |stored: &mut Stored, panel_opened: bool| -> (bool, bool) {
+            let mut started = false;
+            let follow_refreshed = if panel_opened {
+                started = stored.begin_refresh();
+                true
+            } else {
+                false
+            };
+            if !follow_refreshed {
+                started = stored.begin_refresh();
+            }
+            (follow_refreshed, started)
+        };
+
+        // Case 1: Idle reveal with panel newly opened in another pane -> single refresh, no replay.
+        let (follow_refreshed, started) = simulate_reveal(&mut stored, true);
+        assert!(follow_refreshed);
+        assert!(started);
+        assert!(stored.reading);
+        assert!(!stored.pending_refresh);
+        assert!(!stored.finish_refresh(true));
+
+        // Case 2: Pre-reveal read already in flight, then reveal with panel newly opened ->
+        // follow_panel queues pending_refresh and completion immediately replays once.
+        assert!(stored.begin_refresh());
+        let (follow_refreshed, started) = simulate_reveal(&mut stored, true);
+        assert!(follow_refreshed);
+        assert!(!started);
+        assert!(stored.pending_refresh);
+        assert!(stored.finish_refresh(true));
+        assert!(!stored.pending_refresh);
+
+        // Case 3: Idle reveal with panel state unchanged -> follow_panel returns false,
+        // read_now starts the single refresh, and completion does not replay.
+        let (follow_refreshed, started) = simulate_reveal(&mut stored, false);
+        assert!(!follow_refreshed);
+        assert!(started);
+        assert!(!stored.pending_refresh);
+        assert!(!stored.finish_refresh(true));
+
+        server.join().unwrap();
     }
 }

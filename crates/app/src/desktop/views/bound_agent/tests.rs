@@ -317,3 +317,15 @@ fn in_flight_same_section_reveal_replays_immediately_on_completion() {
 
     server.join().unwrap();
 }
+
+#[test]
+fn deferred_initial_read_respects_hidden_visibility_and_prior_wake() {
+    // Hidden window or covered/removed card -> deferred start dispatches zero reads.
+    assert!(!should_start_initial_read(false, false, false));
+    // Visible, shown, active card with no read yet -> dispatches initial read once.
+    assert!(should_start_initial_read(true, false, false));
+    // Already started or in flight via an earlier wake/section switch -> no duplicate read.
+    assert!(!should_start_initial_read(true, true, false));
+    assert!(!should_start_initial_read(true, false, true));
+    assert!(!should_start_initial_read(true, true, true));
+}

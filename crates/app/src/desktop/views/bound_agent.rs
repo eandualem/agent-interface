@@ -180,6 +180,10 @@ fn should_poll(visible: bool, shown: bool, removal: Removal) -> bool {
     visible && shown && removal != Removal::Done
 }
 
+fn should_start_initial_read(can_poll: bool, started: bool, in_flight: bool) -> bool {
+    can_poll && !started && !in_flight
+}
+
 fn take_refresh_reader(
     reader: &mut Option<Reader>,
     pending_refresh: &mut bool,
@@ -241,7 +245,23 @@ impl Card {
             clock: super::Clock::default(),
             _poll: None,
         };
-        card.refresh(cx);
+        // Defer the initial read until after the caller applies the real window
+        // visibility: a card created in a hidden window starts with visible = true
+        // provisionally until layout updates it.
+        card._poll = Some(cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, |card, cx| {
+                card._poll = None;
+                if should_start_initial_read(
+                    card.can_poll(),
+                    card.waited != u64::MAX,
+                    card.reader.is_none(),
+                ) {
+                    card.refresh(cx);
+                } else if card.can_poll() {
+                    card.ensure_polling(cx);
+                }
+            });
+        }));
         card
     }
 

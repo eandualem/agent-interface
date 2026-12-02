@@ -319,8 +319,10 @@ impl ViewPane {
         }
         cx.notify();
         // Its chat may have been opened or closed in another pane meanwhile.
+        let mut conversation_refreshed = false;
         if let Some(conversation) = &self.conversation {
-            conversation.update(cx, |conversation, cx| conversation.follow_panel(cx));
+            conversation_refreshed =
+                conversation.update(cx, |conversation, cx| conversation.follow_panel(cx));
         }
         if let Some(artifacts) = &self.artifacts {
             artifacts.update(cx, |artifacts, cx| {
@@ -348,7 +350,9 @@ impl ViewPane {
             Shown::Records => {}
         }
         // The open record's conversation, which polls every few seconds.
-        if let Some(conversation) = &self.conversation {
+        if let Some(conversation) = &self.conversation
+            && !conversation_refreshed
+        {
             conversation.update(cx, |conversation, cx| conversation.read_now(cx));
         }
         if let Some(card) = &self.bound_agent {
@@ -1553,7 +1557,7 @@ impl ViewPane {
                 if let Some(conversation) = conversation {
                     conversation.update(cx, |conversation, cx| {
                         if active {
-                            conversation.follow_panel(cx);
+                            let _ = conversation.follow_panel(cx);
                         }
                         conversation.set_active(active, cx);
                     });
