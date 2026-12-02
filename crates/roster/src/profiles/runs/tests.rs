@@ -677,3 +677,52 @@ fn runs_read_back_share_a_rounds_eight_lookups() {
     let requests = server.join().unwrap();
     assert_eq!(requests.len(), 11);
 }
+
+#[test]
+fn a_run_that_cant_be_read_waits_behind_the_others_and_keeps_its_place() {
+    let ended = |id: &str, at: &str| {
+        let mut run = fixture("run");
+        run["run_id"] = json!(id);
+        run["state"] = json!("finished");
+        run["finished_at"] = json!(at);
+        run
+    };
+    let busy = (
+        503,
+        json!({"detail": {"code": "unavailable", "message": "Busy."}}),
+    );
+    let (connection, server) = served(vec![
+        busy.clone(),
+        (200, ended(BUILD, "2026-11-10T10:20:00Z")),
+        busy,
+        (200, ended(REVIEW, "2026-11-10T10:25:00Z")),
+    ]);
+    let idle = roster(br#"{"items":[{"name":"worker","state":"idle","background":{"running":0,"queued":0,"processes":0}}]}"#);
+    let mut book = Book::recalling(vec![REVIEW.into(), BUILD.into()]);
+    follow(&mut book, &connection, &idle);
+    // The review couldn't be read: the build behind it still was, and the
+    // review keeps its place among the kept.
+    assert_eq!(ids(&book.runs().finished), [BUILD]);
+    assert_eq!(book.finished_ids(), [BUILD, REVIEW]);
+    follow(&mut book, &connection, &idle);
+    assert_eq!(book.finished_ids(), [BUILD, REVIEW]);
+    follow(&mut book, &connection, &idle);
+    assert_eq!(ids(&book.runs().finished), [REVIEW, BUILD]);
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 5);
+}
+
+#[test]
+fn nothing_is_read_back_while_the_list_cant_be_read() {
+    let (connection, server) = served(vec![(
+        503,
+        json!({"detail": {"code": "unavailable", "message": "Busy."}}),
+    )]);
+    let busy = roster(include_bytes!("fixtures/agents.json"));
+    let mut book = Book::recalling(vec![REVIEW.into()]);
+    follow(&mut book, &connection, &busy);
+    assert_eq!(book.finished_ids(), [REVIEW]);
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].starts_with("GET /api/runs HTTP/1.1\r\n"));
+}

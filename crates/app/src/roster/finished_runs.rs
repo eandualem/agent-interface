@@ -55,8 +55,20 @@ fn load_from(directory: &Path, profile_id: &str) -> Vec<String> {
     let Some(path) = file(directory, profile_id) else {
         return Vec::new();
     };
+    // Never follow a link or wait on a pipe left in its place.
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .and_then(|file| {
+            if file.metadata()?.is_file() {
+                Ok(file)
+            } else {
+                Err(io::Error::other("not a regular file"))
+            }
+        });
     let mut text = String::new();
-    match std::fs::File::open(path) {
+    match opened {
         Ok(file) => {
             if file.take(LIMIT).read_to_string(&mut text).is_err() {
                 return Vec::new();
@@ -126,5 +138,19 @@ mod tests {
         assert!(save_to(&state, "../elsewhere", &ids).is_err());
         assert!(load_from(&state, "../elsewhere").is_empty());
         assert_eq!(std::fs::read_dir(&state).unwrap().count(), 1);
+        // Owner-only, folder and file.
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&state), 0o700);
+        assert_eq!(mode(&state.join("0a1b2c3d4e5f")), 0o600);
+        // A link or a pipe in a file's place is not read.
+        std::os::unix::fs::symlink(state.join("0a1b2c3d4e5f"), state.join("linked")).unwrap();
+        assert!(load_from(&state, "linked").is_empty());
+        let made = std::process::Command::new("mkfifo")
+            .arg(state.join("piped"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert!(load_from(&state, "piped").is_empty());
     }
 }

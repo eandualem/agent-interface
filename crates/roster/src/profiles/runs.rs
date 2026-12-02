@@ -159,9 +159,13 @@ pub struct Book {
     listed_at: Option<Instant>,
     /// When ended runs with a view were last due to be read again.
     viewed_at: Option<Instant>,
-    /// IDs of ended runs an earlier start of the app kept, newest first,
-    /// still to read back: the service lists only active runs.
+    /// IDs of ended runs an earlier start of the app kept, still to read
+    /// back, in the order they are asked for: the service lists only active
+    /// runs.
     recalled: Vec<String>,
+    /// The IDs as that start kept them, newest first, so the order they are
+    /// kept in again doesn't change while some can't be read.
+    kept_order: Vec<String>,
 }
 
 /// Runs that left the list at one read, to read by their IDs until `deadline`.
@@ -193,7 +197,11 @@ impl Book {
         }
         recalled.truncate(FINISHED);
         Self {
+            kept_order: recalled.clone(),
             recalled,
+            // The runs read back are new: their views aren't read again
+            // until the usual interval has passed.
+            viewed_at: Some(Instant::now()),
             ..Self::default()
         }
     }
@@ -207,8 +215,8 @@ impl Book {
             .iter()
             .map(|run| run.run_id.clone())
             .collect();
-        for id in &self.recalled {
-            if !ids.contains(id) {
+        for id in &self.kept_order {
+            if self.recalled.contains(id) && !ids.contains(id) {
                 ids.push(id.clone());
             }
         }
@@ -351,10 +359,14 @@ impl Book {
     /// before the deadline or while `live`, is forgotten. Then read again the
     /// ended runs whose views are due. Runs on an I/O worker.
     pub fn settle(&mut self, connection: &Connection, gone: Gone, live: &dyn Fn() -> bool) {
-        // Runs read back share the round's lookups and its deadline.
+        // Runs read back share the round's lookups and its deadline, and
+        // wait while the list can't be read.
+        let missed = gone.missed;
         let deadline = gone.deadline.unwrap_or_else(|| Instant::now() + LOOKING);
         let asked = self.settle_gone(connection, gone, live);
-        self.recall(connection, deadline, LOOKUPS.saturating_sub(asked), live);
+        if !missed {
+            self.recall(connection, deadline, LOOKUPS.saturating_sub(asked), live);
+        }
         self.review_views(connection, Instant::now(), live);
     }
 
