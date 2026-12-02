@@ -17,6 +17,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     ops::Range,
 };
 
@@ -112,6 +113,7 @@ pub(super) fn scan(html: &str, until: &Until, include_json: bool) -> Blocks {
                 markup_end: 0,
                 open: None,
                 json: None,
+                containers: VecDeque::new(),
                 json_left: if include_json { json::BLOCK_LIMIT } else { 0 },
                 found: Blocks::default(),
             }),
@@ -202,6 +204,9 @@ impl TokenSink for Sink<'_> {
             Token::TagToken(tag) => {
                 let foreign = self.foreign.get();
                 let name = &*tag.name;
+                if foreign == 0 {
+                    self.scan.borrow_mut().container(&tag, self.end.get());
+                }
                 match tag.kind {
                     TagKind::StartTag => {
                         if foreign == 0 {
@@ -278,6 +283,9 @@ struct Scan<'a> {
     markup_end: usize,
     open: Option<Open>,
     json: Option<JsonBlock>,
+    /// Recent HTML block starts and their source offsets, for recovery from
+    /// a missing </pre> when an enclosing block closes.
+    containers: VecDeque<(LocalName, usize)>,
     json_left: usize,
     found: Blocks,
 }
@@ -312,6 +320,86 @@ enum Step {
 }
 
 impl Scan<'_> {
+    fn container(&mut self, tag: &Tag, end: usize) {
+        if self.json_left == 0 && self.json.is_none() {
+            return;
+        }
+        // These end tags can close a pre inside their matching element.
+        // Inline end tags and unmatched end tags leave the fallback intact.
+        const CONTAINERS: &[&str] = &[
+            "address",
+            "article",
+            "aside",
+            "blockquote",
+            "button",
+            "center",
+            "details",
+            "dialog",
+            "dir",
+            "div",
+            "dl",
+            "dd",
+            "dt",
+            "fieldset",
+            "figcaption",
+            "figure",
+            "footer",
+            "header",
+            "hgroup",
+            "li",
+            "listing",
+            "main",
+            "menu",
+            "nav",
+            "ol",
+            "pre",
+            "search",
+            "section",
+            "summary",
+            "ul",
+            "caption",
+            "table",
+            "td",
+            "th",
+            "tr",
+            "tbody",
+            "thead",
+            "tfoot",
+            "template",
+        ];
+        if !CONTAINERS.contains(&tag.name.as_ref()) {
+            return;
+        }
+        if tag.kind == TagKind::StartTag {
+            // Forgotten ancestors cannot establish a recovery boundary.
+            // Explicit </pre> matching does not depend on this history.
+            if self.containers.len() == 128 {
+                self.containers.pop_front();
+            }
+            self.containers.push_back((tag.name.clone(), end));
+        } else if let Some(at) = self
+            .containers
+            .iter()
+            .rposition(|(name, _)| *name == tag.name)
+        {
+            if let Some(block) = &mut self.json
+                && &*tag.name != "pre"
+            {
+                if self.containers[at].1 < block.content {
+                    self.json = None;
+                } else {
+                    let closed = self
+                        .containers
+                        .range(at..)
+                        .filter(|(name, _)| &**name == "pre")
+                        .count();
+                    block.nested = block.nested.saturating_sub(closed);
+                }
+            }
+            self.containers.truncate(at);
+        }
+    }
+
     /// Take one event; a tag, comment or doctype ends at `end`.
     fn event(&mut self, event: Event, end: usize) {
         if let Some(block) = &mut self.json {

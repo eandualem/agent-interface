@@ -161,48 +161,64 @@ type Answers = HashMap<(PathBuf, Question), Arc<Read>>;
 /// The session's answers and the memory they hold.
 static CACHE: LazyLock<Mutex<(Answers, usize)>> = LazyLock::new(Default::default);
 
-/// Cheap tag precheck. The tokenizer checks the context of an actual match.
-fn may_contain_tag(html: &str, tag: &[u8], until: &Until) -> bool {
+/// Search candidate starts in bounded chunks, with the rest of the page
+/// available to the predicate for a marker that straddles a chunk boundary.
+fn may_contain(
+    html: &str,
+    until: &Until,
+    first: impl Fn(u8) -> bool,
+    matches: impl Fn(&[u8]) -> bool,
+) -> bool {
     const CHUNK: usize = 256 * 1024;
-    if until.passed() {
-        return false;
-    }
     let bytes = html.as_bytes();
-    let mut pos = 0usize;
-    let mut next_check = CHUNK;
-    while pos < bytes.len() {
-        if pos >= next_check {
-            if until.passed() {
-                return false;
+    for (index, chunk) in bytes.chunks(CHUNK).enumerate() {
+        if until.passed() {
+            return false;
+        }
+        for (offset, &byte) in chunk.iter().enumerate() {
+            if first(byte) && matches(&bytes[index * CHUNK + offset..]) {
+                return true;
             }
-            next_check = pos + CHUNK;
         }
-        let end = next_check.min(bytes.len());
-        let Some(rel) = bytes[pos..end].iter().position(|&b| b == b'<') else {
-            pos = end;
-            continue;
-        };
-        let i = pos + rel;
-        if bytes
-            .get(i + 1..i + 1 + tag.len())
-            .is_some_and(|w| w.eq_ignore_ascii_case(tag))
-            && bytes
-                .get(i + 1 + tag.len())
-                .is_some_and(|b| matches!(b, b'\t' | b'\n' | b'\x0c' | b'\r' | b' ' | b'/' | b'>'))
-        {
-            return true;
-        }
-        pos = i + 1;
     }
     false
+}
+
+fn may_contain_figure(html: &str, until: &Until) -> bool {
+    may_contain(
+        html,
+        until,
+        |b| b == b'<',
+        |tail| {
+            tail.get(..7)
+                .is_some_and(|name| name.eq_ignore_ascii_case(b"<figure"))
+                && matches!(
+                    tail.get(7),
+                    Some(b'\t' | b'\n' | b'\x0c' | b'\r' | b' ' | b'/' | b'>')
+                )
+        },
+    )
+}
+
+fn may_contain_json(html: &str, until: &Until) -> bool {
+    const MARKER: &[u8] = b"data-backbone-json";
+    may_contain(
+        html,
+        until,
+        |b| matches!(b, b'd' | b'D'),
+        |tail| {
+            tail.get(..MARKER.len())
+                .is_some_and(|name| name.eq_ignore_ascii_case(MARKER))
+        },
+    )
 }
 
 /// Replace readable Git pointers and tagged JSON blocks, returning `None`
 /// for an unchanged page. Git uses the workspace and agent `folders`. The
 /// shared deadline and cancellation bound the work. Call this off the UI thread.
 pub fn transform(html: &str, folders: &[PathBuf], until: &Until) -> Option<String> {
-    let include_json = may_contain_tag(html, b"pre", until);
-    if !include_json && !may_contain_tag(html, b"figure", until) {
+    let include_json = may_contain_json(html, until);
+    if !include_json && !may_contain_figure(html, until) {
         return None;
     }
     let found = pointer::scan(html, until, include_json);
@@ -341,6 +357,29 @@ mod tests {
             ],
         );
         assert_eq!(transform(&html, &folders, &later()), None);
+    }
+
+    #[test]
+    fn closing_an_ancestor_of_an_unclosed_pre_spares_later_views() {
+        let root = tempfile::tempdir().unwrap();
+        let (_, head) = repository(root.path(), "https://github.com/owner/name");
+        let figure = format!(
+            r#"<figure data-backbone-code=1 data-repo="owner/name" data-commit="{head}" data-path="a.txt"></figure>"#
+        );
+        let pre = "<pre data-backbone-json=1>[]</pre>";
+        let folders = [root.path().to_owned()];
+        let siblings = format!("{pre}{figure}");
+        let expected = transform(&siblings, &folders, &later()).unwrap();
+        assert!(expected.contains("ai-json") && expected.contains("ai-git"));
+        // The first </section> closes a child. The stray </aside> closes
+        // nothing. Nested views are still part of the authored fallback.
+        let malformed = format!(
+            "<section><pre data-backbone-json=1>bad<section></section></aside>{siblings}</section>"
+        );
+        assert_eq!(
+            transform(&format!("{malformed}{siblings}"), &folders, &later()),
+            Some(format!("{malformed}{expected}"))
+        );
     }
 
     #[test]
@@ -600,9 +639,23 @@ mod tests {
     }
 
     #[test]
+    fn json_precheck_skips_plain_code_and_finds_a_split_mixed_case_marker() {
+        let until = later();
+        assert!(!may_contain_json(
+            "<pre><code>discuss data here</code></pre>",
+            &until
+        ));
+        let mut html = "<pre ".to_string();
+        html.push_str(&" ".repeat(256 * 1024 - html.len() - 5));
+        html.push_str("DaTa-BacKbOnE-JsOn=1>0</pre>");
+        assert!(may_contain_json(&html, &until));
+        assert!(transform(&html, &[], &until).is_some());
+        until.cancel();
+        assert!(!may_contain_json(&html, &until));
+    }
+
+    #[test]
     fn figure_precheck_matches_html5_tag_boundaries_and_deadline() {
-        let may_contain_figure =
-            |html: &str, until: &Until| may_contain_tag(html, b"figure", until);
         let until = later();
         assert!(!may_contain_figure(
             "<p>plain</p><figures></figures><fig>",
