@@ -220,7 +220,7 @@ fn table(out: &mut String, rows: &[Row], limit: usize) -> Option<()> {
 
 /// Append HTML-escaped `text` into `out`, copying plain spans in bulk and
 /// returning `false` as soon as `out.len()` would exceed `limit`.
-fn escape_limited(text: &str, out: &mut String, limit: usize) -> bool {
+pub(super) fn escape_limited(text: &str, out: &mut String, limit: usize) -> bool {
     let mut span_start = 0usize;
     for (i, &b) in text.as_bytes().iter().enumerate() {
         let rep = match b {

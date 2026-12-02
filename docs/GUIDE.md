@@ -721,6 +721,18 @@ backbone documents publish --file explanation.html --title "Explanation"
 backbone documents publish --file revised.html --title "Explanation" --supersedes 7
 ```
 
+To show collapsible JSON, put the JSON text inside a tagged `pre` element.
+Escape literal `&` and `<` in the HTML as `&amp;` and `&lt;`.
+
+```html
+<pre data-backbone-json="1">{"name": "app", "items": [1, 2, 3]}</pre>
+```
+
+The reader opens the first two levels and shows item counts. Select a summary
+to expand or collapse it. Other HTML viewers display the plain JSON. Keep each
+block within 1 MiB and use text only. Invalid blocks and blocks beyond the
+reader’s limits retain their original content.
+
 An Agent Backbone that can't provide Documents shows an explicit error. Rich HTML renders inside the app
 on macOS and Linux, including Windows through WSLg. Linux uses WebKitGTK 4.1
 and X11 (XWayland on Wayland desktops and WSLg).

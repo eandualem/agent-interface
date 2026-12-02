@@ -72,6 +72,7 @@ hr { border: 0 !important; height: 1px; background-color: var(--ai-line) !import
   background: var(--ai-background) !important;
   color: var(--ai-text) !important;
 }
+.ai-json.ai-json :where(*),
 .ai-git.ai-git :where(:not(.ai-git > summary.ai-git-caption *)) {
   all: revert !important;
   direction: ltr !important;
@@ -84,30 +85,40 @@ hr { border: 0 !important; height: 1px; background-color: var(--ai-line) !import
 .ai-git.ai-git > summary.ai-git-caption:dir(rtl) { direction: rtl !important; }
 /* A document adds no text to the view, and its disclosure markers are the
    browser's. */
+.ai-json.ai-json::before,
+.ai-json.ai-json::after,
+.ai-json.ai-json :where(*)::before,
+.ai-json.ai-json :where(*)::after,
 .ai-git.ai-git::before,
 .ai-git.ai-git::after,
 .ai-git.ai-git :where(:not(.ai-git > summary.ai-git-caption *))::before,
 .ai-git.ai-git :where(:not(.ai-git > summary.ai-git-caption *))::after {
   content: none !important;
 }
+.ai-json.ai-json summary::marker,
 .ai-git.ai-git summary::marker { all: revert !important; }
+.ai-json.ai-json summary::-webkit-details-marker,
 .ai-git.ai-git summary::-webkit-details-marker { all: revert !important; }
 /* What a details shows when open, which its parts inherit from; a WebKit
    that has no ::details-content drops these rules alone. The reset is only
    for an open details: the browser hides a closed one's content on this
    same slot, and a reset there shows it (measured in WebKit). A closed one
    is hidden here too, so a document's rule cannot show it. */
+.ai-json.ai-json details[open]::details-content,
 .ai-git.ai-git[open]::details-content,
 .ai-git.ai-git details[open]::details-content {
   all: revert !important;
   direction: ltr !important;
 }
+.ai-json.ai-json details:not([open])::details-content,
 .ai-git.ai-git:not([open])::details-content,
 .ai-git.ai-git details:not([open])::details-content {
   content-visibility: hidden !important;
   display: block !important;
 }
 /* The theme's selection, whatever the document's. */
+.ai-json.ai-json::selection,
+.ai-json.ai-json :where(*)::selection,
 .ai-git.ai-git::selection,
 .ai-git.ai-git :where(:not(.ai-git > summary.ai-git-caption *))::selection {
   all: revert !important;
@@ -167,3 +178,26 @@ hr { border: 0 !important; height: 1px; background-color: var(--ai-line) !import
 }
 .ai-git.ai-git .ai-git-lines tr.ai-git-add td.ai-git-s { color: var(--ai-diff-add-sign) !important; }
 .ai-git.ai-git .ai-git-lines tr.ai-git-remove td.ai-git-s { color: var(--ai-diff-remove-sign) !important; }
+
+/* JSON trees use the same disclosure and text protections as Git views. */
+.ai-json.ai-json {
+  all: initial !important;
+  display: block !important;
+  direction: ltr !important;
+  unicode-bidi: isolate !important;
+  font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace !important;
+  white-space: pre !important;
+  overflow-x: auto !important;
+  padding: 6px 10px !important;
+  background: var(--ai-block) !important;
+  color: var(--ai-text) !important;
+  -webkit-user-select: text !important;
+  user-select: text !important;
+}
+.ai-json.ai-json details > :is(details, div) { margin-left: 2ch !important; }
+.ai-json.ai-json summary { cursor: pointer !important; }
+.ai-json.ai-json .ai-json-key { color: var(--ai-info) !important; }
+.ai-json.ai-json .ai-json-string { color: var(--ai-code) !important; }
+.ai-json.ai-json .ai-json-number { color: var(--ai-violet) !important; }
+.ai-json.ai-json .ai-json-bool { color: var(--ai-ok) !important; }
+.ai-json.ai-json .ai-json-null { color: var(--ai-attention) !important; }
