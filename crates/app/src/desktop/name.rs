@@ -114,6 +114,19 @@ impl Text {
             .unwrap_or_else(|| self.selection());
         let remaining =
             self.value[..range.start].chars().count() + self.value[range.end..].chars().count();
+        // A field with its own limit, such as a join code's, takes a paste's
+        // text without its surrounding spaces, and an edit that doesn't fit
+        // not at all, rather than cut.
+        let text = if self.limit.is_some() {
+            text.trim()
+        } else {
+            text
+        };
+        if let Some(limit) = self.limit
+            && remaining + text.chars().count() > limit
+        {
+            return range.start..range.start;
+        }
         let inserted: String = text
             .chars()
             .filter(|ch| {
@@ -980,7 +993,13 @@ mod tests {
             ..Text::default()
         };
         text.replace(None, &"a".repeat(300), false);
-        assert_eq!(text.value.len(), 256);
+        assert_eq!(text.value, "", "an edit that doesn't fit is refused whole");
+        text.replace(
+            None,
+            &format!("{}{}", " ".repeat(950), "c".repeat(120)),
+            false,
+        );
+        assert_eq!(text.value, "c".repeat(120));
     }
 
     #[test]

@@ -26,14 +26,23 @@ pub struct Code {
 impl Connection {
     /// Open the profile for joining by number, under `key`.
     pub fn open_for_joining(&self, key: &str) -> Result<Window, AddError> {
-        self.share("/api/profile/join-window", key)
+        let window: Window = self.share("/api/profile/join-window", key)?;
+        if crate::views::epoch_seconds(&window.open_until).is_none() {
+            return Err(Error::Unavailable.into());
+        }
+        Ok(window)
     }
 
     /// Issue a join code, under `key`. It also opens the profile for joining.
     pub fn issue_join_code(&self, key: &str) -> Result<Code, AddError> {
         let code: Code = self.share("/api/profile/join-codes", key)?;
-        if !valid_id(&code.code) {
-            return Err(Error::Invalid.into());
+        // A reply without a usable code or deadline is read as lost: a
+        // repeat under the same key reads the first answer again.
+        if !valid_id(&code.code)
+            || code.code.len() > 256
+            || crate::views::epoch_seconds(&code.expires_at).is_none()
+        {
+            return Err(Error::Unavailable.into());
         }
         Ok(code)
     }

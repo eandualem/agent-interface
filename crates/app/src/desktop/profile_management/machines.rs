@@ -5,7 +5,7 @@ use super::ui;
 use crate::desktop::design::{colors, tokens};
 use agent_interface_roster::{
     MachineState, ProfileMachine,
-    profiles::{AddError, Connection, Error, Profile, sharing},
+    profiles::{AddError, Connection, Error, Profile},
 };
 use std::collections::HashMap;
 
@@ -26,31 +26,26 @@ enum Way {
     Code,
 }
 
-/// What sharing gave the person.
-enum Shared {
-    Window { until: String },
-    Code { code: String, until: String },
-}
+/// The request IDs of shares whose outcome is unknown, by profile and way.
+/// Kept while the app runs, so a page opened again repeats them rather than
+/// sharing twice.
+#[derive(Default)]
+struct Unanswered(HashMap<(String, Way), String>);
+impl gpui::Global for Unanswered {}
 
 pub(super) struct Section {
     connection: Option<Connection>,
     list: List,
-    shared: Option<Shared>,
-    /// Each share whose reply was lost, under the request ID a repeat reuses.
-    lost: HashMap<Way, String>,
+    /// Until when the profile is open for joining, as far as this page knows.
+    window: Option<String>,
+    /// The last code issued here and its deadline.
+    code: Option<(String, String)>,
     busy: bool,
+    reading: bool,
     copied: bool,
     note: Option<String>,
-    /// Redraws once what was shared lapses.
-    _expiry: Option<gpui::Task<()>>,
-}
-
-impl Shared {
-    fn until(&self) -> &str {
-        match self {
-            Self::Window { until } | Self::Code { until, .. } => until,
-        }
-    }
+    /// Redraw once each deadline passes.
+    _expiry: Vec<gpui::Task<()>>,
 }
 
 impl Section {
@@ -66,12 +61,7 @@ impl Section {
             let _ = this.update(cx, |section, cx| {
                 match read {
                     Ok((connection, machines)) => {
-                        section.list = match machines {
-                            Ok(machines) => List::Shown(machines),
-                            Err(_) => List::Unavailable(
-                                "Couldn\u{2019}t read the profile\u{2019}s machines.".into(),
-                            ),
-                        };
+                        section.list = listed(machines);
                         section.connection = Some(connection);
                     }
                     Err(error) => section.list = List::Unavailable(unconnected(error)),
@@ -83,13 +73,35 @@ impl Section {
         Self {
             connection: None,
             list: List::Loading,
-            shared: None,
-            lost: HashMap::new(),
+            window: None,
+            code: None,
             busy: false,
+            reading: false,
             copied: false,
             note: None,
-            _expiry: None,
+            _expiry: Vec::new(),
         }
+    }
+
+    /// Read the machines again, keeping what was shared.
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection.clone().filter(|_| !self.reading) else {
+            return;
+        };
+        self.reading = true;
+        cx.notify();
+        let work = cx
+            .background_executor()
+            .spawn(async move { connection.machines() });
+        cx.spawn(async move |this, cx| {
+            let machines = work.await;
+            let _ = this.update(cx, |section, cx| {
+                section.reading = false;
+                section.list = listed(machines);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Redraw when `until` passes, so a lapsed share stops showing as usable.
@@ -101,18 +113,32 @@ impl Section {
                     .to_std()
                     .ok()
             });
-        self._expiry = wait.map(|wait| {
-            cx.spawn(async move |this, cx| {
+        if let Some(wait) = wait {
+            self._expiry.push(cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(wait + std::time::Duration::from_secs(1))
                     .await;
                 let _ = this.update(cx, |_, cx| cx.notify());
-            })
-        });
+            }));
+        }
     }
 
-    /// Open the profile for joining, or issue a code. A share whose reply
-    /// was lost is repeated under the same request ID.
+    /// The window now open until `until`: a repeated answer never moves it
+    /// earlier than what is known.
+    fn open_until(&mut self, until: String, cx: &mut Context<Self>) {
+        if self
+            .window
+            .as_deref()
+            .is_none_or(|known| later(&until, known))
+        {
+            self.expire(&until, cx);
+            self.window = Some(until);
+        }
+    }
+
+    /// Open the profile for joining, or issue a code. A share whose outcome
+    /// is unknown is repeated under the same request ID, recorded before it
+    /// is sent, even from a page opened again.
     fn share(&mut self, way: Way, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -120,53 +146,69 @@ impl Section {
         let Some(connection) = self.connection.clone() else {
             return;
         };
-        let key = self
-            .lost
-            .get(&way)
-            .cloned()
-            .unwrap_or_else(|| uuid::Uuid::now_v7().simple().to_string());
+        let slot = (connection.identity().profile_id.clone(), way);
+        let key = cx
+            .default_global::<Unanswered>()
+            .0
+            .entry(slot.clone())
+            .or_insert_with(|| uuid::Uuid::now_v7().simple().to_string())
+            .clone();
         self.busy = true;
         self.note = None;
         cx.notify();
-        let sent = key.clone();
         let work = cx.background_executor().spawn(async move {
             match way {
-                Way::Window => connection.open_for_joining(&sent).map(|w| Shared::Window {
-                    until: w.open_until,
-                }),
-                Way::Code => {
-                    connection
-                        .issue_join_code(&sent)
-                        .map(|c: sharing::Code| Shared::Code {
-                            code: c.code,
-                            until: c.expires_at,
-                        })
-                }
+                Way::Window => connection
+                    .open_for_joining(&key)
+                    .map(|w| (w.open_until, None)),
+                Way::Code => connection
+                    .issue_join_code(&key)
+                    .map(|c| (c.expires_at, Some(c.code))),
             }
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
+            // Only an answer settles the share; a lost one keeps its ID.
+            if !result.as_ref().is_err_and(lost) {
+                cx.update(|cx| cx.default_global::<Unanswered>().0.remove(&slot));
+            }
             let _ = this.update(cx, |section, cx| {
                 section.busy = false;
-                // Only this share's outcome is now known.
-                section.lost.remove(&way);
                 match result {
-                    Ok(shared) => {
-                        section.expire(shared.until(), cx);
-                        section.shared = Some(shared);
-                        section.copied = false;
-                    }
-                    Err(error) => {
-                        if lost(&error) {
-                            section.lost.insert(way, key);
+                    Ok((until, code)) => {
+                        // A code also opens the profile for joining as long.
+                        section.open_until(until.clone(), cx);
+                        if let Some(code) = code {
+                            section.expire(&until, cx);
+                            section.code = Some((code, until));
+                            section.copied = false;
                         }
-                        section.note = Some(failure(error));
                     }
+                    Err(error) => section.note = Some(failure(error)),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+}
+
+fn listed(machines: Result<Vec<ProfileMachine>, Error>) -> List {
+    match machines {
+        Ok(machines) => List::Shown(machines),
+        Err(_) => List::Unavailable("Couldn\u{2019}t read the profile\u{2019}s machines.".into()),
+    }
+}
+
+/// Whether deadline `a` is later than `b`; one that can't be read is not.
+fn later(a: &str, b: &str) -> bool {
+    match (
+        chrono::DateTime::parse_from_rfc3339(a),
+        chrono::DateTime::parse_from_rfc3339(b),
+    ) {
+        (Ok(a), Ok(b)) => a > b,
+        (Ok(_), Err(_)) => true,
+        _ => false,
     }
 }
 
@@ -314,27 +356,16 @@ impl Render for Section {
                 .flex_wrap()
                 .gap(px(t.space.s8))
                 .child(button("machines-open", "Open for joining", Way::Window))
-                .child(button("machines-code", "Get a join code", Way::Code)),
+                .child(button("machines-code", "Get a join code", Way::Code))
+                .child(
+                    ui::button("machines-refresh", "Refresh", ui::Button::Secondary)
+                        .when(self.reading, |el| el.opacity(0.5))
+                        .on_click(cx.listener(|section, _, _, cx| section.reload(cx))),
+                ),
         );
-        match &self.shared {
-            Some(Shared::Window { until }) if lapsed(until) => {
-                body = body.child(
-                    ui::info_card()
-                        .child("The profile is no longer open for joining. Open it again if you need to."),
-                )
-            }
-            Some(Shared::Window { until }) => {
-                body = body.child(ui::info_card().child(format!(
-                    "Open for joining until {}. On the new machine, choose Settings › Profiles › Join a profile, then approve its request in the sidebar once the numbers match.",
-                    clock(until)
-                )))
-            }
-            Some(Shared::Code { until, .. }) if lapsed(until) => {
-                body = body.child(
-                    ui::info_card().child("That join code lapsed. Get a new one if you need it."),
-                )
-            }
-            Some(Shared::Code { code, until }) => {
+        let live_code = self.code.as_ref().filter(|(_, until)| !lapsed(until));
+        match (&self.code, live_code) {
+            (_, Some((code, until))) => {
                 let (copy, expiry) = (code.clone(), until.clone());
                 body = body.child(
                     ui::info_card()
@@ -363,10 +394,29 @@ impl Render for Section {
                                 ),
                         )
                         .child(format!(
-                            "Usable once, until {}. On the new machine, choose Settings › Profiles › Join a profile › Join with a code. Until then the profile is also open for joining on this network.",
+                            "Usable once, until {}. On the new machine, choose Settings › Profiles › Join a profile › Join with a code.",
                             clock(until)
                         )),
                 )
+            }
+            (Some(_), None) => {
+                body = body.child(
+                    ui::info_card().child("That join code lapsed. Get a new one if you need it."),
+                )
+            }
+            (None, None) => {}
+        }
+        match &self.window {
+            Some(until) if lapsed(until) => {
+                body = body.child(ui::info_card().child(
+                    "The profile is no longer open for joining. Open it again if you need to.",
+                ))
+            }
+            Some(until) => {
+                body = body.child(ui::info_card().child(format!(
+                    "Open for joining on this network until {}. On the new machine, choose Settings › Profiles › Join a profile, then approve its request in the sidebar once the numbers match.",
+                    clock(until)
+                )))
             }
             None => {}
         }
@@ -390,6 +440,14 @@ mod tests {
             joined_at: None,
             last_seen: last_seen.map(Into::into),
         }
+    }
+
+    #[test]
+    fn a_repeated_answer_never_moves_the_window_earlier() {
+        assert!(later("2026-11-10T12:15:00Z", "2026-11-10T12:00:00Z"));
+        assert!(!later("2026-11-10T12:00:00Z", "2026-11-10T12:15:00Z"));
+        assert!(!later("soon", "2026-11-10T12:00:00Z"));
+        assert!(later("2026-11-10T12:00:00Z", "soon"));
     }
 
     #[test]

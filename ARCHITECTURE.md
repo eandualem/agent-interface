@@ -2170,7 +2170,9 @@ for joining by number on the local network, and `POST
 /api/profile/join-codes` issues a code, usable once, which also opens the
 profile for joining by number; both last 15 minutes,
 take an empty body and a request ID, and answer only the operator. A share
-whose reply was lost keeps its request ID, so pressing it again repeats it;
+whose reply was lost keeps its request ID, recorded before it is sent and
+kept while the app runs, so pressing it again, even on a page opened again,
+repeats it;
 a refusal shows Backbone's reason, such as a want of Pro. A success reply
 that can't be read counts as lost. A code past its deadline is no longer
 shown, and the actions stay available when the list can't be read.
