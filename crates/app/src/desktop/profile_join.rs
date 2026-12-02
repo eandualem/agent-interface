@@ -245,16 +245,20 @@ impl Pane {
         if self.code.is_some() || self.join_live() {
             return;
         }
-        // A code is at most 256 characters, as `backbone setup` takes it.
         let field = cx.new(|cx| NameField::bare("", window, cx).with_limit(CODE_LIMIT));
         window.focus(&field.read(cx).focus.clone(), cx);
         let events = cx.subscribe(&field, |pane, _, event, cx| match event {
             NameEvent::Save => pane.start_code(cx),
             NameEvent::Cancel => {
                 pane.code = None;
+                pane.note = None;
                 cx.notify();
             }
-            NameEvent::Changed(_) => {}
+            NameEvent::Changed(_) => {
+                if pane.note.take().is_some() {
+                    cx.notify();
+                }
+            }
         });
         self.code = Some((field, events));
         cx.notify();
@@ -806,8 +810,10 @@ impl Render for Pane {
     }
 }
 
-/// The longest join code `backbone setup` takes.
-const CODE_LIMIT: usize = 256;
+/// The most the code field takes: room for spaces around the longest code
+/// `backbone setup` takes, 256 characters, so a longer paste is refused
+/// whole rather than cut.
+const CODE_LIMIT: usize = 1024;
 
 /// Whether a join code may be entered: before any join starts.
 fn code_allowed(stage: &Stage) -> bool {

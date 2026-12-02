@@ -273,3 +273,28 @@ fn a_code_is_entered_only_before_a_join_starts() {
         name: "Team".into()
     }));
 }
+
+#[test]
+fn a_used_or_lapsed_code_says_to_get_a_new_one() {
+    for reason in ["code_used", "code_expired"] {
+        let stage = after(
+            event(
+                Some(Outcome::Failed {
+                    reason: reason.into(),
+                }),
+                None,
+            ),
+            "the profile",
+            false,
+        );
+        assert!(
+            matches!(&stage, Ok(Stage::Ended { note, .. }) if note.contains("Get a new one")),
+            "{reason}"
+        );
+    }
+    assert!(!code_allowed(&Stage::Ended {
+        title: "Joined".into(),
+        note: "".into(),
+        joined: true
+    }));
+}

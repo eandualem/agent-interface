@@ -41,6 +41,16 @@ pub(super) struct Section {
     busy: bool,
     copied: bool,
     note: Option<String>,
+    /// Redraws once what was shared lapses.
+    _expiry: Option<gpui::Task<()>>,
+}
+
+impl Shared {
+    fn until(&self) -> &str {
+        match self {
+            Self::Window { until } | Self::Code { until, .. } => until,
+        }
+    }
 }
 
 impl Section {
@@ -64,12 +74,7 @@ impl Section {
                         };
                         section.connection = Some(connection);
                     }
-                    Err(_) => {
-                        section.list = List::Unavailable(
-                            "The profile can\u{2019}t be reached, so its machines can\u{2019}t be shown."
-                                .into(),
-                        )
-                    }
+                    Err(error) => section.list = List::Unavailable(unconnected(error)),
                 }
                 cx.notify();
             });
@@ -83,7 +88,27 @@ impl Section {
             busy: false,
             copied: false,
             note: None,
+            _expiry: None,
         }
+    }
+
+    /// Redraw when `until` passes, so a lapsed share stops showing as usable.
+    fn expire(&mut self, until: &str, cx: &mut Context<Self>) {
+        let wait = chrono::DateTime::parse_from_rfc3339(until)
+            .ok()
+            .and_then(|at| {
+                (at.with_timezone(&chrono::Utc) - chrono::Utc::now())
+                    .to_std()
+                    .ok()
+            });
+        self._expiry = wait.map(|wait| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(wait + std::time::Duration::from_secs(1))
+                    .await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+        });
     }
 
     /// Open the profile for joining, or issue a code. A share whose reply
@@ -127,6 +152,7 @@ impl Section {
                 section.lost.remove(&way);
                 match result {
                     Ok(shared) => {
+                        section.expire(shared.until(), cx);
                         section.shared = Some(shared);
                         section.copied = false;
                     }
@@ -163,7 +189,24 @@ fn failure(error: AddError) -> String {
         AddError::Connection(Error::Refused(status)) => {
             format!("Agent Backbone refused it (status {status}).")
         }
+        AddError::Connection(Error::BindingRequired | Error::BindingMismatch) => {
+            super::secrets::CHANGED.into()
+        }
         AddError::Connection(_) => "The reply wasn\u{2019}t valid.".into(),
+    }
+}
+
+/// Why the profile's machines can't be shown.
+fn unconnected(error: Error) -> String {
+    match error {
+        Error::BindingRequired | Error::BindingMismatch | Error::Unsupported => {
+            super::secrets::CHANGED.into()
+        }
+        Error::Outdated(_) | Error::VersionUnknown => {
+            crate::desktop::profile_picker::message(&crate::profiles::Error::Profile(error))
+                .to_string()
+        }
+        _ => "The profile can\u{2019}t be reached, so its machines can\u{2019}t be shown.".into(),
     }
 }
 
@@ -184,7 +227,15 @@ fn standing(machine: &ProfileMachine) -> String {
     let state = match machine.state {
         MachineState::Online => "Online".to_owned(),
         MachineState::Offline => match &machine.last_seen {
-            Some(at) => format!("Offline · last seen {}", clock(at)),
+            Some(at) => match agent_interface_roster::views::epoch_seconds(at) {
+                Some(at) => format!(
+                    "Offline · last seen {}",
+                    crate::desktop::agent_groups::relative_seen(
+                        chrono::Utc::now().timestamp() as f64 - at
+                    )
+                ),
+                None => "Offline".to_owned(),
+            },
             None => "Offline".to_owned(),
         },
         MachineState::Unknown => String::new(),
@@ -266,6 +317,12 @@ impl Render for Section {
                 .child(button("machines-code", "Get a join code", Way::Code)),
         );
         match &self.shared {
+            Some(Shared::Window { until }) if lapsed(until) => {
+                body = body.child(
+                    ui::info_card()
+                        .child("The profile is no longer open for joining. Open it again if you need to."),
+                )
+            }
             Some(Shared::Window { until }) => {
                 body = body.child(ui::info_card().child(format!(
                     "Open for joining until {}. On the new machine, choose Settings › Profiles › Join a profile, then approve its request in the sidebar once the numbers match.",
@@ -278,7 +335,7 @@ impl Render for Section {
                 )
             }
             Some(Shared::Code { code, until }) => {
-                let copy = code.clone();
+                let (copy, expiry) = (code.clone(), until.clone());
                 body = body.child(
                     ui::info_card()
                         .child(
@@ -294,10 +351,13 @@ impl Render for Section {
                                         ui::Button::Secondary,
                                     )
                                     .on_click(cx.listener(move |section, _, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            copy.clone(),
-                                        ));
-                                        section.copied = true;
+                                        // A code that lapsed since it was drawn is not copied.
+                                        if !lapsed(&expiry) {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                copy.clone(),
+                                            ));
+                                            section.copied = true;
+                                        }
                                         cx.notify();
                                     })),
                                 ),

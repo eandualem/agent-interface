@@ -1629,6 +1629,8 @@ fn sharing_opens_the_profile_or_issues_a_code_under_the_callers_id() {
                 403,
                 json!({"detail": {"code": "forbidden", "message": "Open it from a terminal."}}),
             ),
+            (404, json!({})),
+            (200, json!("not a window")),
         ],
     );
     let connection = profile.connect().unwrap();
@@ -1643,6 +1645,16 @@ fn sharing_opens_the_profile_or_issues_a_code_under_the_callers_id() {
     assert_eq!(
         connection.issue_join_code(key),
         Err(AddError::Refused("Open it from a terminal.".into()))
+    );
+    // A service without the route keeps its status; a reply that can't be
+    // read leaves the outcome unknown, as a lost one does.
+    assert_eq!(
+        connection.open_for_joining(key),
+        Err(AddError::Connection(Error::Refused(404)))
+    );
+    assert_eq!(
+        connection.open_for_joining(key),
+        Err(AddError::Connection(Error::Unavailable))
     );
     let requests = server.join().unwrap();
     assert!(requests[1].starts_with("post /api/profile/join-window "));
