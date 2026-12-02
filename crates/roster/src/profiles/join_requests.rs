@@ -77,7 +77,7 @@ impl Connection {
 
     /// Approve or deny request `id` under `key`, kept by the caller so a
     /// repeat after a lost reply gets the first answer. A refusal keeps the
-    /// service's reason, written for the person; a missing route or request
+    /// service's reason, written for the person, and one without a reason
     /// keeps its status.
     pub fn answer_join_request(
         &self,
@@ -91,7 +91,7 @@ impl Connection {
         let verb = if approve { "approve" } else { "deny" };
         let path = format!("{ROOT}/{}/{verb}", encode(id));
         let response = self.write("POST", &path, None, Some(key))?;
-        if (400..500).contains(&response.status) && response.status != 404 {
+        if (400..500).contains(&response.status) {
             added(&response)?;
         }
         successful(&response)?;
@@ -105,12 +105,13 @@ impl Connection {
     /// Follow this profile's push stream until `live` is false, calling
     /// `changed` when the stream opens and whenever a join request opens or
     /// closes or events were missed: each is a moment to read the requests
-    /// again. A service without the stream is `Unsupported`; a stream that
-    /// ends while `live` is an error. Blocks its caller, an I/O worker.
+    /// again. A request that closed comes with how, when the frame says it.
+    /// A service without the stream is `Unsupported`; a stream that ends
+    /// while `live` is an error. Blocks its caller, an I/O worker.
     pub fn watch_join_requests(
         &self,
         live: &dyn Fn() -> bool,
-        changed: &mut dyn FnMut(),
+        changed: &mut dyn FnMut(Option<Closed>),
     ) -> Result<(), Error> {
         let mut frames = Frames::default();
         local::stream(
@@ -121,9 +122,9 @@ impl Connection {
             QUIET,
             live,
             &mut |bytes| {
-                frames.push(bytes, &mut |kind, _| {
-                    if read_again(kind) {
-                        changed();
+                frames.push(bytes, &mut |kind, data| {
+                    if let Some(closed) = frame(kind, data) {
+                        changed(closed);
                     }
                 })
             },
@@ -136,12 +137,14 @@ impl Connection {
     }
 }
 
-/// Whether a frame of `kind` changes the waiting requests.
-fn read_again(kind: &[u8]) -> bool {
-    matches!(
-        kind,
-        b"hello" | b"join.request" | b"join.request.closed" | b"resync"
-    )
+/// What a frame of `kind` with `data` changes: none when it changes no
+/// request, else the closure it carries, if any.
+fn frame(kind: &[u8], data: &[u8]) -> Option<Option<Closed>> {
+    match kind {
+        b"hello" | b"join.request" | b"resync" => Some(None),
+        b"join.request.closed" => Some(serde_json::from_slice(data).ok()),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -181,25 +184,37 @@ mod tests {
     }
 
     #[test]
-    fn the_service_frames_ask_for_a_read() {
-        for fixture in [
-            include_str!("setup/fixtures/stream-join-request.json"),
-            include_str!("setup/fixtures/stream-join-request-closed.json"),
-        ] {
+    fn the_service_frames_ask_for_a_read_and_carry_closures() {
+        let read = |fixture: &str| {
             let event: Value = serde_json::from_str(fixture).unwrap();
-            let frame = format!(
+            let text = format!(
                 "id: {}\nevent: {}\ndata: {}\n\n",
                 event["id"].as_str().unwrap(),
                 event["event"].as_str().unwrap(),
                 event["data"]
             );
-            let mut kinds = Vec::new();
-            assert!(Frames::default().push(frame.as_bytes(), &mut |kind, _| {
-                kinds.push(read_again(kind))
+            let mut seen = Vec::new();
+            assert!(Frames::default().push(text.as_bytes(), &mut |kind, data| {
+                seen.push(frame(kind, data))
             }));
-            assert_eq!(kinds, [true]);
-        }
-        assert!(read_again(b"hello"));
-        assert!(!read_again(b"agent.state"));
+            assert_eq!(seen.len(), 1);
+            seen.into_iter().next().unwrap().unwrap()
+        };
+        assert_eq!(
+            read(include_str!("setup/fixtures/stream-join-request.json")),
+            None
+        );
+        assert_eq!(
+            read(include_str!(
+                "setup/fixtures/stream-join-request-closed.json"
+            )),
+            Some(Closed {
+                id: "0190c3a2c1107a3b8c9d0e1f2a3b4c5e".into(),
+                outcome: Outcome::Denied
+            })
+        );
+        assert_eq!(frame(b"hello", b"{}"), Some(None));
+        assert_eq!(frame(b"join.request.closed", b"nonsense"), Some(None));
+        assert_eq!(frame(b"agent.state", b"{}"), None);
     }
 }

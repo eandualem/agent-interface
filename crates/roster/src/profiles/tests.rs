@@ -1591,9 +1591,10 @@ fn a_join_request_is_answered_under_its_id_and_keeps_a_refusal() {
         connection.answer_join_request(id, false, key),
         Err(AddError::Refused("The request closed already.".into()))
     );
+    // A missing request keeps Backbone's reason; one without a reason, its status.
     assert_eq!(
         connection.answer_join_request(id, false, key),
-        Err(AddError::Connection(Error::Refused(404)))
+        Err(AddError::Refused("No route.".into()))
     );
     assert_eq!(connection.join_requests(), Err(Error::Unsupported));
     let requests = server.join().unwrap();

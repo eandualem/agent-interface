@@ -2167,16 +2167,20 @@ crate's `profiles::join_requests` module reads them on the profile socket
 /api/profile/join-requests/{id}/approve` or `/deny`, an empty body and a
 request ID, and follows the push stream's `join.request`,
 `join.request.closed` and `resync` frames, each a moment to read the list
-again. Backbone answers only the operator, never a caller inside an agent's
-terminal. `crates/app/src/desktop/join_requests.rs` keeps one list per
+again; a closure frame also says how the request closed. Backbone answers
+only the operator, never a caller inside an agent's terminal, and the app
+says so when the list is refused that way. `crates/app/src/desktop/join_requests.rs` keeps one list per
 verified profile connection, shared by every window, on a stream thread that
 reconnects after a growing wait while the service refuses it and stops for a
-service without the route. An answer whose reply was lost keeps its request
-ID, so pressing it again repeats the same request; the other answer takes a
-new one. A refusal shows Backbone's reason under the request; a failed read
-shows no requests, since the Connections section already reports a service
-out of reach. The sidebar draws the list for the current workspace's profile
-and marks the workspace's slot while one waits.
+service without the route. A failed read keeps the list shown and is tried
+again five seconds later; a read started before a closure is discarded and
+read again, so an answered request does not come back. An answer whose reply
+was lost keeps its request ID: pressing it again repeats the same request,
+and once its request is no longer listed it is sent again by itself, which
+gets the first answer and so its outcome. The other answer takes a new ID. A
+refusal shows Backbone's reason under the request. The sidebar draws the
+oldest two requests for the current workspace's profile, says how many more
+wait, and marks the workspace's slot while one waits.
 
 ### Verified profile selection
 

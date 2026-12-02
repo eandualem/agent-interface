@@ -220,6 +220,9 @@ fn landing_at(
     })
 }
 
+/// How many join requests the panel shows at once.
+const JOIN_REQUESTS_SHOWN: usize = 2;
+
 impl Browser {
     /// Apply a drop now, or once the save that is running finishes.
     pub(super) fn drop_reorder(&mut self, reorder: Reorder, cx: &mut Context<Self>) {
@@ -1486,7 +1489,7 @@ impl Browser {
         let space = self.connections_workspace()?;
         let (_, entity, _) = self.join_requests.get(&space.id)?;
         let requests = entity.read(cx);
-        if requests.waiting.is_empty() && requests.closed.is_none() {
+        if requests.waiting.is_empty() && requests.closed.is_none() && requests.refused.is_none() {
             return None;
         }
         let (t, c) = (tokens(), colors());
@@ -1496,7 +1499,14 @@ impl Browser {
             .flex_col()
             .pb(px(t.space.s8))
             .child(ui::section("JOIN REQUESTS"));
-        for request in &requests.waiting {
+        if let Some(refused) = requests.refused {
+            section = section.child(
+                ui::text(div().px(px(t.space.s18)).text_color(c.muted), &t.text.meta)
+                    .child(refused),
+            );
+        }
+        // The oldest first, a few at a time, so the panel keeps its switcher.
+        for request in requests.waiting.iter().take(JOIN_REQUESTS_SHOWN) {
             let sending = requests.sending(&request.id);
             let answer = |approve: bool| {
                 let (entity, id) = (entity.clone(), request.id.clone());
@@ -1509,6 +1519,7 @@ impl Browser {
                 .unwrap_or_default();
             let buttons = div()
                 .flex()
+                .flex_wrap()
                 .gap(px(t.space.s8))
                 .when(sending, |el| el.opacity(0.5))
                 .child(
@@ -1553,9 +1564,10 @@ impl Browser {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(px(t.space.s8))
-                        .child(ui::mono(spaced(&request.number)))
+                        .child(ui::mono(spaced(&request.number)).flex_shrink_0())
                         .child(
                             ui::text(div().text_color(c.muted), &t.text.meta)
                                 .child("Approve only if it shows this number."),
@@ -1566,6 +1578,13 @@ impl Browser {
                 }))
                 .child(buttons);
             section = section.child(card);
+        }
+        let more = requests.waiting.len().saturating_sub(JOIN_REQUESTS_SHOWN);
+        if more > 0 {
+            section = section.child(
+                ui::text(div().px(px(t.space.s18)).text_color(c.muted), &t.text.meta)
+                    .child(format!("{more} more waiting")),
+            );
         }
         if let Some(closed) = &requests.closed {
             section = section.child(

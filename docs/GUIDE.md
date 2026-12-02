@@ -456,6 +456,9 @@ lapses and its six-digit number. Check that the asking machine shows the same
 number, then choose **Approve**, or **Deny** to refuse it. Every machine of the
 profile shows the request, and it goes away on all of them once it is answered,
 lapses or the machine gives it up. The section then says briefly how it ended.
+The oldest two requests show at a time, with a count of the rest. Agent
+Backbone shows join requests only to an app you opened yourself, not one
+started from an agent's terminal; such an app says so instead.
 
 ## Watch and use an agent's browser
 

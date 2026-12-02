@@ -3,7 +3,7 @@
 //! closed, and the owner's approval or denial of each.
 use agent_interface_roster::profiles::{
     AddError, Connection, ConnectionKey, Error,
-    join_requests::{Outcome, Request},
+    join_requests::{Closed, Outcome, Request},
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, AppContext, Context, Entity, Global, Task, WeakEntity};
@@ -20,9 +20,14 @@ use std::{
 /// grow to while the service refuses it.
 const RETRY: u32 = 12;
 const RETRY_REFUSED_MAX: u32 = 240;
-/// How long what came of an answer stays shown.
+/// How long a failed read waits before it is tried again.
+const READ_AGAIN: Duration = Duration::from_secs(5);
+/// How long what came of a request stays shown.
 const SHOWN: Duration = Duration::from_secs(12);
 const NOT_ANSWERING: &str = "Agent Backbone isn\u{2019}t answering. Try again.";
+/// Backbone answers join requests only outside an agent's terminal.
+const OPERATOR_ONLY: &str = "Join requests can\u{2019}t be read here: open Agent Interface \
+                             yourself, not from an agent\u{2019}s terminal.";
 
 /// Sent whenever what is shown changes.
 pub(super) struct Updated;
@@ -36,24 +41,35 @@ impl Global for Sources {}
 struct Answering {
     approve: bool,
     key: String,
+    machine: String,
     /// Whether it is being sent now.
     sending: bool,
+    /// Whether its last reply was lost, so its outcome is unknown.
+    lost: bool,
 }
 
 pub(super) struct Requests {
-    /// The machines waiting for the owner, oldest first as the service lists them.
+    /// The machines waiting for the owner, as the service lists them.
     pub waiting: Vec<Request>,
-    /// What came of the last answer, or why it failed, by request ID.
+    /// Why the last answer to a waiting request failed, by request ID.
     pub notes: HashMap<String, String>,
-    /// What came of an answer to a request no longer waiting.
+    /// What came of a request that closed lately.
     pub closed: Option<String>,
+    /// Why the requests can't be read at all.
+    pub refused: Option<&'static str>,
     answering: HashMap<String, Answering>,
+    /// The machine each request seen came from, to word its closure.
+    names: HashMap<String, String>,
+    /// Counts the closures heard: a read started before the last one may
+    /// still list its request, so it is read again instead.
+    closures: u64,
     service: Connection,
     alive: Arc<AtomicBool>,
     reading: bool,
     dirty: bool,
     _events: Task<()>,
     _clear: Option<Task<()>>,
+    _read_again: Option<Task<()>>,
 }
 
 impl Drop for Requests {
@@ -86,7 +102,8 @@ impl Requests {
         let alive = Arc::new(AtomicBool::new(true));
         let running = alive.clone();
         let c = service.clone();
-        let (mut tx, mut rx) = mpsc::channel(1);
+        // Unbounded, so no closure is dropped while the window is busy.
+        let (tx, mut rx) = mpsc::unbounded::<Option<Closed>>();
         let _ = std::thread::Builder::new()
             .name("join-requests".into())
             .spawn(move || {
@@ -94,13 +111,13 @@ impl Requests {
                 let mut wait = RETRY;
                 while live() {
                     let mut opened = false;
-                    let watched = c.watch_join_requests(&live, &mut || {
+                    let watched = c.watch_join_requests(&live, &mut |closed| {
                         opened = true;
-                        let _ = tx.try_send(());
+                        let _ = tx.unbounded_send(closed);
                     });
                     if !live() || watched == Err(Error::Unsupported) {
                         // A service without join requests has none to show.
-                        let _ = tx.try_send(());
+                        let _ = tx.unbounded_send(None);
                         break;
                     }
                     let refused = watched.is_err_and(|e| e != Error::Unavailable);
@@ -108,7 +125,7 @@ impl Requests {
                         wait = RETRY;
                     }
                     // The list is read again once the stream opens again.
-                    let _ = tx.try_send(());
+                    let _ = tx.unbounded_send(None);
                     let quarters = wait;
                     if refused {
                         wait = (wait * 2).min(RETRY_REFUSED_MAX);
@@ -122,11 +139,12 @@ impl Requests {
                 }
             });
         let events = cx.spawn(async move |this, cx| {
-            while rx.next().await.is_some() {
-                if this
-                    .update(cx, |requests, cx| requests.refresh(cx))
-                    .is_err()
-                {
+            while let Some(closed) = rx.next().await {
+                let applied = this.update(cx, |requests, cx| match closed {
+                    Some(closed) => requests.closure(closed, cx),
+                    None => requests.refresh(cx),
+                });
+                if applied.is_err() {
                     break;
                 }
             }
@@ -135,43 +153,43 @@ impl Requests {
             waiting: Vec::new(),
             notes: HashMap::new(),
             closed: None,
+            refused: None,
             answering: HashMap::new(),
+            names: HashMap::new(),
+            closures: 0,
             service,
             alive,
             reading: false,
             dirty: false,
             _events: events,
             _clear: None,
+            _read_again: None,
         }
     }
 
-    /// Read the waiting requests again. A failed read shows none: the
-    /// Connections section already says when Backbone is out of reach.
+    /// Read the waiting requests again. A read that fails for a while keeps
+    /// the requests shown and is tried again shortly.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.reading {
             self.dirty = true;
             return;
         }
         self.reading = true;
+        self._read_again = None;
         let c = self.service.clone();
+        let started = self.closures;
         let read = cx
             .background_executor()
             .spawn(async move { c.join_requests() });
         cx.spawn(async move |this, cx| {
-            let waiting = read.await.unwrap_or_default();
+            let result = read.await;
             let _ = this.update(cx, |requests, cx| {
                 requests.reading = false;
-                if requests.waiting != waiting {
-                    // A request no longer waiting needs no answer of its own.
-                    requests
-                        .notes
-                        .retain(|id, _| waiting.iter().any(|r| &r.id == id));
-                    requests
-                        .answering
-                        .retain(|id, a| a.sending || waiting.iter().any(|r| &r.id == id));
-                    requests.waiting = waiting;
-                    cx.emit(Updated);
-                    cx.notify();
+                if requests.closures != started {
+                    // It may list a request that closed since it started.
+                    requests.dirty = true;
+                } else {
+                    requests.read(result, cx);
                 }
                 if std::mem::take(&mut requests.dirty) {
                     requests.refresh(cx);
@@ -179,6 +197,67 @@ impl Requests {
             });
         })
         .detach();
+    }
+
+    fn read(&mut self, result: Result<Vec<Request>, Error>, cx: &mut Context<Self>) {
+        let waiting = match result {
+            Ok(waiting) => waiting,
+            Err(Error::Unsupported) => Vec::new(),
+            Err(Error::Refused(403)) => {
+                self.waiting.clear();
+                self.refused = Some(OPERATOR_ONLY);
+                cx.emit(Updated);
+                cx.notify();
+                return;
+            }
+            Err(_) => {
+                self._read_again = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(READ_AGAIN).await;
+                    let _ = this.update(cx, |requests, cx| requests.refresh(cx));
+                }));
+                return;
+            }
+        };
+        self.refused = None;
+        for request in &waiting {
+            self.names
+                .insert(request.id.clone(), request.machine_name.clone());
+        }
+        let listed = |id: &str| waiting.iter().any(|r| r.id == id);
+        self.notes.retain(|id, _| listed(id));
+        // An answer whose reply was lost, for a request no longer waiting, is
+        // sent again under its request ID, which gets its first answer.
+        let replays: Vec<String> = self
+            .answering
+            .iter()
+            .filter(|(id, a)| a.lost && !a.sending && !listed(id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        self.answering
+            .retain(|id, a| a.sending || a.lost || listed(id));
+        if self.waiting != waiting {
+            self.waiting = waiting;
+            cx.emit(Updated);
+            cx.notify();
+        }
+        for id in replays {
+            self.send(&id, cx);
+        }
+    }
+
+    /// A request closed, as the stream or the reply to an answer says.
+    fn closure(&mut self, closed: Closed, cx: &mut Context<Self>) {
+        self.closures += 1;
+        self.waiting.retain(|r| r.id != closed.id);
+        self.notes.remove(&closed.id);
+        let answered = self.answering.remove(&closed.id).map(|a| a.machine);
+        // Only a request seen here is worded; another's closure just goes.
+        if let Some(machine) = answered.or_else(|| self.names.get(&closed.id).cloned()) {
+            self.show_closed(outcome(&machine, closed.outcome), cx);
+        }
+        cx.emit(Updated);
+        cx.notify();
+        self.refresh(cx);
     }
 
     /// Whether an answer to `id` is being sent.
@@ -189,17 +268,19 @@ impl Requests {
     /// Approve or deny request `id`. An answer whose reply was lost is sent
     /// again under the same request ID, so it is never applied twice.
     pub fn answer(&mut self, id: &str, approve: bool, cx: &mut Context<Self>) {
-        let Some(machine) = self.waiting.iter().find(|r| r.id == id) else {
+        let Some(request) = self.waiting.iter().find(|r| r.id == id) else {
             return;
         };
-        let machine = machine.machine_name.clone();
+        let machine = request.machine_name.clone();
         let answering = self
             .answering
             .entry(id.to_owned())
             .or_insert_with(|| Answering {
                 approve,
                 key: new_key(),
+                machine,
                 sending: false,
+                lost: false,
             });
         if answering.sending {
             return;
@@ -209,8 +290,16 @@ impl Requests {
             answering.approve = approve;
             answering.key = new_key();
         }
+        self.send(id, cx);
+    }
+
+    /// Send the answer to `id` as it stands.
+    fn send(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(answering) = self.answering.get_mut(id) else {
+            return;
+        };
         answering.sending = true;
-        let key = answering.key.clone();
+        let (approve, key) = (answering.approve, answering.key.clone());
         self.notes.remove(id);
         cx.notify();
         let c = self.service.clone();
@@ -221,36 +310,37 @@ impl Requests {
         let id = id.to_owned();
         cx.spawn(async move |this, cx| {
             let result = sent.await;
-            let _ = this.update(cx, |requests, cx| {
-                let lost = matches!(
-                    result,
-                    Err(AddError::Connection(
-                        Error::Unavailable | Error::Refused(500..=599)
-                    ))
-                );
-                if lost {
-                    // Its outcome is unknown: the next attempt repeats it.
-                    if let Some(answering) = requests.answering.get_mut(&id) {
-                        answering.sending = false;
-                    }
-                } else {
-                    requests.answering.remove(&id);
-                }
-                match result {
-                    Ok(closed) => {
-                        requests.notes.remove(&id);
-                        requests.show_closed(outcome(&machine, closed.outcome), cx);
-                        requests.refresh(cx);
-                    }
-                    Err(error) => {
-                        requests.notes.insert(id, failure(error));
-                    }
-                }
-                cx.emit(Updated);
-                cx.notify();
-            });
+            let _ = this.update(cx, |requests, cx| requests.sent(id, result, cx));
         })
         .detach();
+    }
+
+    fn sent(&mut self, id: String, result: Result<Closed, AddError>, cx: &mut Context<Self>) {
+        let error = match result {
+            Ok(closed) => return self.closure(closed, cx),
+            Err(error) => error,
+        };
+        let lost = lost(&error);
+        let machine = match self.answering.get_mut(&id) {
+            // Its outcome is unknown: the next attempt repeats it.
+            Some(answering) if lost => {
+                answering.sending = false;
+                answering.lost = true;
+                answering.machine.clone()
+            }
+            _ => match self.answering.remove(&id) {
+                Some(answering) => answering.machine,
+                None => return,
+            },
+        };
+        let note = failure(error);
+        if self.waiting.iter().any(|r| r.id == id) {
+            self.notes.insert(id, note);
+        } else {
+            self.show_closed(format!("{machine}: {note}"), cx);
+        }
+        cx.emit(Updated);
+        cx.notify();
     }
 
     fn show_closed(&mut self, text: String, cx: &mut Context<Self>) {
@@ -270,6 +360,14 @@ fn new_key() -> String {
     uuid::Uuid::now_v7().simple().to_string()
 }
 
+/// Whether the reply was lost, so the answer's outcome is unknown.
+fn lost(error: &AddError) -> bool {
+    matches!(
+        error,
+        AddError::Connection(Error::Unavailable | Error::Refused(500..=599))
+    )
+}
+
 /// What the person reads once a request closed.
 fn outcome(machine: &str, outcome: Outcome) -> String {
     match outcome {
@@ -286,10 +384,7 @@ fn outcome(machine: &str, outcome: Outcome) -> String {
 fn failure(error: AddError) -> String {
     match error {
         AddError::Refused(reason) => reason,
-        AddError::Connection(Error::Unavailable | Error::Refused(500..=599)) => {
-            NOT_ANSWERING.into()
-        }
-        AddError::Connection(Error::Refused(404)) => "That request no longer waits.".into(),
+        error if lost(&error) => NOT_ANSWERING.into(),
         AddError::Connection(Error::Refused(status)) => {
             format!("Agent Backbone refused the answer (status {status}).")
         }
@@ -324,6 +419,8 @@ mod tests {
 
     #[test]
     fn a_lost_answer_asks_for_another_try_and_a_refusal_keeps_its_reason() {
+        assert!(lost(&AddError::Connection(Error::Unavailable)));
+        assert!(!lost(&AddError::Refused("no".into())));
         assert_eq!(
             failure(AddError::Connection(Error::Unavailable)),
             NOT_ANSWERING
@@ -335,6 +432,10 @@ mod tests {
         assert_eq!(
             failure(AddError::Refused("The request closed already.".into())),
             "The request closed already."
+        );
+        assert_eq!(
+            failure(AddError::Connection(Error::Refused(404))),
+            "Agent Backbone refused the answer (status 404)."
         );
     }
 
