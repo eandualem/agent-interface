@@ -381,8 +381,8 @@ mod tests {
             Some(format!("{malformed}{expected}"))
         );
         for foreign in ["svg", "math"] {
-            // A foreign pre/section shadows the HTML element with that
-            // name. Neither it nor a stray end tag resumes the HTML scan.
+            // The reader excludes views inside the authored SVG/MathML block,
+            // including a pre that a browser would process back in HTML.
             let inside = format!("<{foreign}><section>{siblings}</section></aside>{siblings}");
             for (boundary, tail) in [("</pre>", "</section>"), ("</section>", "")] {
                 let malformed = format!("<section><pre data-backbone-json=1>{inside}{boundary}");
@@ -392,14 +392,66 @@ mod tests {
                     "{foreign} {boundary}"
                 );
             }
-            // There is no HTML pre or figure to close here. A complete
-            // foreign block cannot expose further tagged elements inside it.
+            // Neither stray close ends the authored foreign block.
             let other = if foreign == "svg" { "math" } else { "svg" };
             let excluded =
                 format!("<{foreign}></{other}></pre></figure>{siblings}{siblings}</{foreign}>");
             assert_eq!(
                 transform(&format!("{excluded}{siblings}"), &folders, &later()),
                 Some(format!("{excluded}{expected}"))
+            );
+        }
+    }
+
+    #[test]
+    fn raw_text_after_foreign_content_keeps_its_authored_bytes() {
+        let pre = "<pre data-backbone-json=1>[1]</pre>";
+        let view = transform(pre, &[], &later()).unwrap();
+        for (foreign, transition, close) in [
+            ("svg", "<p>x</p>", ""),
+            ("math", "<p>x</p>", ""),
+            ("svg", "<foreignObject>", "</foreignObject>"),
+            ("math", "<mtext>", "</mtext>"),
+        ] {
+            for raw in ["script", "textarea"] {
+                let region = format!(
+                    r#"<{foreign}>{transition}<{raw}>let a = "</{foreign}>{pre}";</{raw}>{close}</{foreign}>"#
+                );
+                assert_eq!(
+                    transform(&format!("{region}{pre}"), &[], &later()),
+                    Some(format!("{region}{view}")),
+                    "{region}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_scoped_out_end_tag_keeps_foreign_figures_as_authored() {
+        let root = tempfile::tempdir().unwrap();
+        let (_, head) = repository(root.path(), "https://github.com/owner/name");
+        let figure = format!(
+            r#"<figure data-backbone-code=1 data-repo="owner/name" data-commit="{head}" data-path="a.txt"></figure>"#
+        );
+        let folders = [root.path().to_owned()];
+        let siblings = format!("<pre data-backbone-json=1>[]</pre>{figure}");
+        let views = transform(&siblings, &folders, &later()).unwrap();
+        assert!(views.contains("ai-json") && views.contains("ai-git"));
+        for (before, after) in [
+            (
+                "<section><svg><foreignObject></section></foreignObject>",
+                "</svg></section>",
+            ),
+            (
+                "<section><table><tr><td><svg></section>",
+                "</svg></td></tr></table></section>",
+            ),
+        ] {
+            let region = format!("{before}{figure}{after}");
+            assert_eq!(
+                transform(&format!("{region}{siblings}"), &folders, &later()),
+                Some(format!("{region}{views}")),
+                "{region}"
             );
         }
     }

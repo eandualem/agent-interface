@@ -119,6 +119,7 @@ pub(super) fn scan(html: &str, until: &Until, include_json: bool) -> Blocks {
             }),
             end: Cell::new(0),
             foreign: Cell::new(0),
+            breakout_depth: Cell::new(0),
         },
         TokenizerOpts {
             discard_bom: false,
@@ -193,6 +194,9 @@ struct Sink<'a> {
     end: Cell<usize>,
     /// Open `svg` and `math` elements, where these elements are not raw text.
     foreign: Cell<u32>,
+    /// A browser may have left the authored SVG/MathML block on an HTML tag.
+    /// Its raw text must still be tokenized as text while views are withheld.
+    breakout_depth: Cell<u32>,
 }
 
 impl TokenSink for Sink<'_> {
@@ -206,10 +210,26 @@ impl TokenSink for Sink<'_> {
                 let name = &*tag.name;
                 let end = self.end.get();
                 let mut scan = self.scan.borrow_mut();
+                let integration = foreign > 0
+                    && scan.containers.iter().rev().any(|scope| {
+                        scope.foreign == foreign && foreign_integration_name(&scope.name)
+                    });
+                if foreign > 0 && !integration && foreign_breakout(&tag) {
+                    self.breakout_depth.set(foreign);
+                }
                 let closed_in = scan.container(&tag, end, foreign);
+                if closed_in == Close::Blocked {
+                    // Still markup inside a candidate, even when it closes nothing.
+                    if let Some(block) = &mut scan.json {
+                        block.text = None;
+                    }
+                    scan.open = None;
+                    scan.markup_end = end;
+                    return result;
+                }
                 match tag.kind {
                     TagKind::StartTag => {
-                        if foreign == 0 {
+                        if foreign == 0 || self.breakout_depth.get() == foreign || integration {
                             result = match name {
                                 "script" => TokenSinkResult::RawData(RawKind::ScriptData),
                                 "style" | "xmp" | "iframe" | "noembed" | "noframes"
@@ -226,7 +246,7 @@ impl TokenSink for Sink<'_> {
                     }
                     TagKind::EndTag => {
                         if foreign > 0 {
-                            if let Some(depth) = closed_in {
+                            if let Close::Matched(depth) = closed_in {
                                 // A matching HTML end tag can also close all
                                 // intervening SVG/MathML, including a missing
                                 // foreign end tag inside a tagged pre.
@@ -248,7 +268,9 @@ impl TokenSink for Sink<'_> {
                                     scan.containers.pop_back();
                                 }
                             }
-                            if closed_in != Some(0) {
+                            self.breakout_depth
+                                .set(self.breakout_depth.get().min(self.foreign.get()));
+                            if closed_in != Close::Matched(0) {
                                 // This end tag belongs to foreign content or
                                 // has no matching tracked HTML start.
                                 scan.markup_end = end;
@@ -293,6 +315,63 @@ impl TokenSink for Sink<'_> {
     }
 }
 
+/// HTML tags that can make a browser reprocess a foreign token in HTML.
+fn foreign_breakout(tag: &Tag) -> bool {
+    match tag.kind {
+        TagKind::EndTag => matches!(&*tag.name, "p" | "br"),
+        TagKind::StartTag if &*tag.name == "font" => tag
+            .attrs
+            .iter()
+            .any(|attr| matches!(&*attr.name.local, "color" | "face" | "size")),
+        TagKind::StartTag => matches!(
+            &*tag.name,
+            "b" | "big"
+                | "blockquote"
+                | "body"
+                | "br"
+                | "center"
+                | "code"
+                | "dd"
+                | "div"
+                | "dl"
+                | "dt"
+                | "em"
+                | "embed"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "head"
+                | "hr"
+                | "i"
+                | "img"
+                | "li"
+                | "listing"
+                | "menu"
+                | "meta"
+                | "nobr"
+                | "ol"
+                | "p"
+                | "pre"
+                | "ruby"
+                | "s"
+                | "small"
+                | "span"
+                | "strong"
+                | "strike"
+                | "sub"
+                | "sup"
+                | "table"
+                | "tt"
+                | "u"
+                | "ul"
+                | "var"
+        ),
+    }
+}
+
 /// HTML whitespace.
 fn is_space(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\x0c' | '\r' | ' ')
@@ -316,6 +395,38 @@ struct Container {
     name: LocalName,
     end: usize,
     foreign: u32,
+}
+
+fn foreign_integration_name(name: &str) -> bool {
+    matches!(
+        name,
+        "foreignobject" | "desc" | "title" | "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml"
+    )
+}
+
+/// Bound recovery by HTML element scope. In uncertain foreign content,
+/// applying the HTML boundary conservatively leaves the source untouched.
+fn scope_boundary(name: &str, foreign: u32) -> bool {
+    matches!(
+        name,
+        "applet"
+            | "caption"
+            | "html"
+            | "table"
+            | "td"
+            | "th"
+            | "marquee"
+            | "object"
+            | "select"
+            | "template"
+    ) || (foreign > 0 && foreign_integration_name(name))
+}
+
+#[derive(PartialEq, Eq)]
+enum Close {
+    Unmatched,
+    Blocked,
+    Matched(u32),
 }
 
 struct JsonBlock {
@@ -349,12 +460,14 @@ enum Step {
 
 impl Scan<'_> {
     /// The namespace depth of the opening tag matched by an end tag.
-    fn container(&mut self, tag: &Tag, end: usize, foreign: u32) -> Option<u32> {
+    fn container(&mut self, tag: &Tag, end: usize, foreign: u32) -> Close {
+        let boundary = scope_boundary(&tag.name, foreign);
         if self.json_left == 0
             && self.json.is_none()
+            && !boundary
             && !matches!(&*tag.name, "figure" | "figcaption" | "svg" | "math")
         {
-            return None;
+            return Close::Unmatched;
         }
         // Track foreign roots and HTML block elements whose end tags can
         // close a pre. An inline or unmatched end tag keeps the fallback.
@@ -401,12 +514,12 @@ impl Scan<'_> {
             "svg",
             "math",
         ];
-        if !CONTAINERS.contains(&tag.name.as_ref()) {
-            return None;
+        if !boundary && !CONTAINERS.contains(&tag.name.as_ref()) {
+            return Close::Unmatched;
         }
         if tag.kind == TagKind::StartTag {
             if tag.self_closing && (foreign > 0 || matches!(&*tag.name, "svg" | "math")) {
-                return None;
+                return Close::Unmatched;
             }
             // Forgotten ancestors cannot establish a recovery boundary.
             // Explicit </pre> matching does not depend on this history.
@@ -418,12 +531,21 @@ impl Scan<'_> {
                 end,
                 foreign,
             });
-            return None;
+            return Close::Unmatched;
         }
-        let at = self
+        let Some(at) = self
             .containers
             .iter()
-            .rposition(|scope| scope.name == tag.name)?;
+            .rposition(|scope| scope.name == tag.name)
+        else {
+            return Close::Unmatched;
+        };
+        if self.containers.range(at + 1..).any(|scope| {
+            scope_boundary(&scope.name, scope.foreign)
+                || (&*tag.name == "li" && matches!(&*scope.name, "ol" | "ul"))
+        }) {
+            return Close::Blocked;
+        }
         let matched = &self.containers[at];
         let depth = matched.foreign;
         if depth == 0
@@ -442,7 +564,7 @@ impl Scan<'_> {
             }
         }
         self.containers.truncate(at);
-        Some(depth)
+        Close::Matched(depth)
     }
 
     /// Take one event; a tag, comment or doctype ends at `end`.
