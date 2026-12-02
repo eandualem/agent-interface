@@ -29,7 +29,7 @@ use html5ever::{
     },
 };
 
-use super::Until;
+use super::{Until, json};
 
 /// The most pointers read from one Document; later ones stay as authored.
 pub const LIMIT: usize = 64;
@@ -94,56 +94,67 @@ pub struct Found {
 /// module describes, closed by `</figure>`.
 /// None are found once `until` passes.
 pub fn find(html: &str, until: &Until) -> Vec<Found> {
+    scan(html, until, false).pointers
+}
+
+/// Completed, non-overlapping blocks. Each list is in source order.
+#[derive(Default)]
+pub(super) struct Blocks {
+    pub pointers: Vec<Found>,
+    pub json: Vec<(Range<usize>, String)>,
+}
+
+pub(super) fn scan(html: &str, until: &Until, include_json: bool) -> Blocks {
     let tokenizer = Tokenizer::new(
-        Sink::default(),
+        Sink {
+            scan: RefCell::new(Scan {
+                html,
+                markup_end: 0,
+                open: None,
+                json: None,
+                json_left: if include_json { json::BLOCK_LIMIT } else { 0 },
+                found: Blocks::default(),
+            }),
+            end: Cell::new(0),
+            foreign: Cell::new(0),
+        },
         TokenizerOpts {
-            // Every chunk below is a separate feed; a BOM is only text here.
             discard_bom: false,
             ..TokenizerOpts::default()
         },
     );
     let queue = BufferQueue::default();
-    let mut scan = Scan {
-        html,
-        markup_end: 0,
-        open: None,
-        found: Vec::new(),
-    };
-    // The tokenizer reports no byte offsets, but every tag ends at a `>` and
-    // is emitted when that `>` is consumed. Feeding the page in chunks that
-    // each end at a `>` places the end of every tag, comment and doctype
-    // exactly at the end of the chunk that emitted it.
+    // Every tag is emitted just as its closing `>` is consumed. End a feed
+    // there so the sink knows the exact offset, even with quoted attributes.
     let mut start = 0;
-    while start < html.len() && scan.found.len() < LIMIT {
+    while start < html.len() {
         let end = html[start..]
             .find('>')
             .map_or(html.len(), |at| start + at + 1);
-        // In steps, so that even a tag that is slow to read holds the scan at
-        // most one step past `until`.
         let mut from = start;
         while from < end {
             if until.passed() {
-                return Vec::new();
+                return Blocks::default();
             }
-            // At most a step: back to the start of a character it splits.
             let mut to = (from + STEP).min(end);
             while !html.is_char_boundary(to) {
                 to -= 1;
             }
+            tokenizer.sink.end.set(to);
             queue.push_back(StrTendril::from_slice(&html[from..to]));
             let _ = tokenizer.feed(&queue);
             from = to;
         }
         if until.passed() {
-            return Vec::new();
+            return Blocks::default();
         }
-        for event in tokenizer.sink.events.take() {
-            scan.event(event, end);
+        let scan = tokenizer.sink.scan.borrow();
+        if scan.found.pointers.len() == LIMIT && scan.json_left == 0 && scan.json.is_none() {
+            break;
         }
         start = end;
     }
-    // A figure still open at the end is unclosed and stays as authored.
-    scan.found
+    tokenizer.sink.scan.into_inner().found
 }
 
 /// `html` with each range replaced by its view. Ranges come from [`find`]:
@@ -175,14 +186,14 @@ enum Event {
 
 /// Collects tokens and switches the tokenizer into the text states a browser's
 /// tree builder would, so markup inside a script, style or textarea is text.
-#[derive(Default)]
-struct Sink {
-    events: RefCell<Vec<Event>>,
+struct Sink<'a> {
+    scan: RefCell<Scan<'a>>,
+    end: Cell<usize>,
     /// Open `svg` and `math` elements, where these elements are not raw text.
     foreign: Cell<u32>,
 }
 
-impl TokenSink for Sink {
+impl TokenSink for Sink<'_> {
     type Handle = ();
 
     fn process_token(&self, token: Token, _line: u64) -> TokenSinkResult<()> {
@@ -223,17 +234,30 @@ impl TokenSink for Sink {
             }
             Token::CommentToken(_) => Event::Comment,
             Token::DoctypeToken(_) => Event::Doctype,
-            Token::CharacterTokens(text) => Event::Text(text.chars().all(is_space)),
-            Token::NullCharacterToken => Event::Text(false),
+            Token::CharacterTokens(text) => {
+                let mut scan = self.scan.borrow_mut();
+                if let Some(block) = &mut scan.json {
+                    if let Some(decoded) = &mut block.text {
+                        if decoded.len() + text.len() <= json::SOURCE_LIMIT {
+                            decoded.push_str(&text);
+                        } else {
+                            block.text = None;
+                        }
+                    }
+                } else if scan.open.is_some() {
+                    scan.event(Event::Text(text.chars().all(is_space)), self.end.get());
+                }
+                return result;
+            }
+            Token::NullCharacterToken => {
+                if let Some(block) = &mut self.scan.borrow_mut().json {
+                    block.text = None;
+                }
+                Event::Text(false)
+            }
             Token::EOFToken | Token::ParseError(_) => return result,
         };
-        let mut events = self.events.borrow_mut();
-        // A run of text is one event, however many tokens it took.
-        if let (Some(Event::Text(blank)), Event::Text(also)) = (events.last_mut(), &event) {
-            *blank &= *also;
-        } else {
-            events.push(event);
-        }
+        self.scan.borrow_mut().event(event, self.end.get());
         result
     }
 
@@ -253,7 +277,16 @@ struct Scan<'a> {
     /// it and the next one, so a tag's start is the first `<name` after it.
     markup_end: usize,
     open: Option<Open>,
-    found: Vec<Found>,
+    json: Option<JsonBlock>,
+    json_left: usize,
+    found: Blocks,
+}
+
+struct JsonBlock {
+    content: usize,
+    text: Option<String>,
+    /// A nested pre invalidates the block; keep its entire fallback intact.
+    nested: usize,
 }
 
 /// A pointer figure whose end tag has not been reached.
@@ -281,6 +314,30 @@ enum Step {
 impl Scan<'_> {
     /// Take one event; a tag, comment or doctype ends at `end`.
     fn event(&mut self, event: Event, end: usize) {
+        if let Some(block) = &mut self.json {
+            match &event {
+                Event::End(name) if &**name == "pre" && block.nested == 0 => {
+                    let block = self.json.take().unwrap();
+                    if let Some(text) = block.text
+                        && let Some(stop) = tag_start(self.html, self.markup_end, end, "</pre")
+                        && stop - block.content <= json::SOURCE_LIMIT
+                    {
+                        self.found.json.push((block.content..stop, text));
+                    }
+                }
+                Event::End(name) if &**name == "pre" => block.nested -= 1,
+                Event::Start(tag, _) if &*tag.name == "pre" => {
+                    block.nested += 1;
+                    block.text = None;
+                }
+                Event::Text(_) => {}
+                _ => block.text = None,
+            }
+            if !matches!(event, Event::Text(_)) {
+                self.markup_end = end;
+            }
+            return;
+        }
         if let Some(open) = self.open.take() {
             match self.step(open, &event, end) {
                 Step::Open(open) => self.open = Some(open),
@@ -293,13 +350,28 @@ impl Scan<'_> {
             }
         } else if let Event::Start(tag, true) = &event
             && &*tag.name == "figure"
-            && self.found.len() < LIMIT
+            && self.found.pointers.len() < LIMIT
             && let Some(pointer) = pointer(tag)
         {
             self.open = Some(Open {
                 pointer,
                 content: end,
                 caption: Caption::Before,
+            });
+        } else if let Event::Start(tag, true) = &event
+            && self.json_left > 0
+            && &*tag.name == "pre"
+            && !tag.had_duplicate_attributes
+            && tag
+                .attrs
+                .iter()
+                .any(|attr| &*attr.name.local == "data-backbone-json" && &*attr.value == "1")
+        {
+            self.json_left -= 1;
+            self.json = Some(JsonBlock {
+                content: end,
+                text: Some(String::new()),
+                nested: 0,
             });
         }
         if !matches!(event, Event::Text(_)) {
@@ -380,7 +452,7 @@ impl Scan<'_> {
                 let Some(stop) = tag_start(self.html, self.markup_end, end, "</figure") else {
                     return Step::Rejected;
                 };
-                self.found.push(Found {
+                self.found.pointers.push(Found {
                     pointer: open.pointer,
                     content: open.content..stop,
                     caption: match open.caption {
@@ -787,16 +859,6 @@ mod tests {
         let until = later();
         until.cancel();
         assert_eq!(find(&code(""), &until), vec![]);
-    }
-
-    #[test]
-    fn a_run_of_text_is_one_event() {
-        let sink = Sink::default();
-        for _ in 0..10_000 {
-            let _ = sink.process_token(Token::CharacterTokens(" ".into()), 1);
-            let _ = sink.process_token(Token::NullCharacterToken, 1);
-        }
-        assert!(matches!(&sink.events.borrow()[..], [Event::Text(false)]));
     }
 
     #[test]

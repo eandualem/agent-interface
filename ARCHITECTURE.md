@@ -977,6 +977,16 @@ not be read is never remembered.
   the slowest step measured, late in a 4 MiB tag of distinct attributes, took
   about 0.11 s. Such a page holds one background thread until the deadline,
   then it is served as stored; the reader is never blocked.
+- **Tagged JSON.** The same tokenizer pass collects decoded character tokens
+  for the first 16 HTML `pre` blocks tagged `data-backbone-json="1"`.
+  Comments and child elements disqualify a block. Each block is limited to
+  1 MiB of source and decoded text. The worker reads object members in order
+  and escapes raw JSON keys and scalar values, preserving duplicate names and
+  number spellings. Static nested `details` show each object's or array's
+  member count, with the root and its immediate children open. A tree beyond
+  depth 64 (root at 0) stays as authored. JSON uses at most 8 MiB of the
+  remaining 32 MiB page view budget after Git views. Replacements cover only
+  the inner source ranges. JSON-only pages skip checkout discovery.
 - **Finding a checkout.** The candidates are the saved folders of the
   window's panes, then the folders of the profile's agents as `/api/agents`
   reports them, each counted once, up to 64. Each resolves to its Git top
@@ -1275,7 +1285,7 @@ build-time advisory exception are described below.
   SHA-256 of each app build it launches. The `install` crate's tests use `sha2`
   0.11.1 to write the digests of fixture releases.
 - **`html5ever` 0.39.0:** MIT OR Apache-2.0, pinned exactly. Its tokenizer
-  finds Git pointers in Documents. `Cargo.lock` already listed it through
+  finds Git pointers and tagged JSON in Documents. `Cargo.lock` already listed it through
   Wry's Android target, so no version is added; macOS and Linux builds now
   also compile `markup5ever` 0.39.0, `tendril` 0.5.1, `web_atoms` 0.2.6,
   `string_cache` 0.9.0 and `string_cache_codegen` 0.6.1 (MIT OR Apache-2.0),

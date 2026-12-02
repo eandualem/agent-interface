@@ -1,7 +1,6 @@
-//! Git diffs and code shown inline in a Document. The Document holds only a
-//! pointer to commits; the app reads them from a local checkout and puts a
-//! static view in place of the pointer before the page is served. A pointer
-//! Git cannot answer stays exactly as authored. No GUI.
+//! Static inline views for Git pointers and tagged JSON in Documents. Git
+//! content comes from a local checkout; JSON comes from the Document itself.
+//! Only a completed view replaces its block's content before serving.
 
 use std::{
     collections::HashMap,
@@ -16,6 +15,7 @@ use std::{
 
 pub mod checkout;
 pub mod git;
+mod json;
 pub mod pointer;
 pub mod render;
 
@@ -161,11 +161,8 @@ type Answers = HashMap<(PathBuf, Question), Arc<Read>>;
 /// The session's answers and the memory they hold.
 static CACHE: LazyLock<Mutex<(Answers, usize)>> = LazyLock::new(Default::default);
 
-/// Fast ASCII case-insensitive `<figure` tag pre-check before instantiating
-/// the HTML5 tokenizer. May return true for `<figure` inside comments or raw
-/// text (which [`pointer::find`] handles accurately), but never misses a valid
-/// `<figure>` start tag.
-fn may_contain_figure(html: &str, until: &Until) -> bool {
+/// Cheap tag precheck. The tokenizer checks the context of an actual match.
+fn may_contain_tag(html: &str, tag: &[u8], until: &Until) -> bool {
     const CHUNK: usize = 256 * 1024;
     if until.passed() {
         return false;
@@ -187,10 +184,10 @@ fn may_contain_figure(html: &str, until: &Until) -> bool {
         };
         let i = pos + rel;
         if bytes
-            .get(i + 1..i + 7)
-            .is_some_and(|w| w.eq_ignore_ascii_case(b"figure"))
+            .get(i + 1..i + 1 + tag.len())
+            .is_some_and(|w| w.eq_ignore_ascii_case(tag))
             && bytes
-                .get(i + 7)
+                .get(i + 1 + tag.len())
                 .is_some_and(|b| matches!(b, b'\t' | b'\n' | b'\x0c' | b'\r' | b' ' | b'/' | b'>'))
         {
             return true;
@@ -200,22 +197,23 @@ fn may_contain_figure(html: &str, until: &Until) -> bool {
     false
 }
 
-/// `html` with a view in place of each pointer's content, or `None` when no
-/// pointer could be read. Checkouts are looked for in `folders`: workspace
-/// and agent folders. Git runs until `deadline` at the latest; a pointer not
-/// read by then stays as authored. This blocks; call it off the UI thread.
+/// Replace readable Git pointers and tagged JSON blocks, returning `None`
+/// for an unchanged page. Git uses the workspace and agent `folders`. The
+/// shared deadline and cancellation bound the work. Call this off the UI thread.
 pub fn transform(html: &str, folders: &[PathBuf], until: &Until) -> Option<String> {
-    if !may_contain_figure(html, until) {
+    let include_json = may_contain_tag(html, b"pre", until);
+    if !include_json && !may_contain_tag(html, b"figure", until) {
         return None;
     }
-    let found = pointer::find(html, until);
-    if found.is_empty() {
-        return None;
-    }
-    let checkouts = checkout::checkouts(folders, until);
+    let found = pointer::scan(html, until, include_json);
     let mut views = Vec::new();
     let mut added = 0;
-    for found in found {
+    let checkouts = if found.pointers.is_empty() {
+        Vec::new()
+    } else {
+        checkout::checkouts(folders, until)
+    };
+    for found in found.pointers {
         let Some(read) = answer(&found.pointer, &checkouts, until) else {
             continue;
         };
@@ -232,6 +230,14 @@ pub fn transform(html: &str, folders: &[PathBuf], until: &Until) -> Option<Strin
         added += view.len();
         views.push((found.content, view));
     }
+    let mut room = (VIEW_LIMIT - added).min(json::VIEW_LIMIT);
+    for (range, text) in found.json {
+        if let Some(view) = json::render(&text, room, until) {
+            room -= view.len();
+            views.push((range, view));
+        }
+    }
+    views.sort_unstable_by_key(|(range, _)| range.start);
     (!views.is_empty()).then(|| pointer::splice(html, &views))
 }
 
@@ -308,6 +314,12 @@ mod tests {
         assert!(!out.contains("<figcaption>"));
         // No script is added: the page's own is still the only one.
         assert_eq!(out.matches("<script").count(), 1);
+        let block = "<pre data-backbone-json=1>[123]</pre>";
+        let json = transform(block, &[], &later()).unwrap();
+        assert_eq!(
+            transform(&format!("{block}{html}{block}"), &folders, &later()),
+            Some(format!("{json}{out}{json}"))
+        );
         // An answer is kept: with the file's contents gone from the checkout,
         // only the cache can give the same page again. But only a checkout
         // at hand with the commits gives it.
@@ -329,6 +341,135 @@ mod tests {
             ],
         );
         assert_eq!(transform(&html, &folders, &later()), None);
+    }
+
+    #[test]
+    fn json_tree_decodes_html_and_preserves_keys_numbers_and_depth() {
+        let start = "<p>é</p><PRE title='a>b' DATA-BACKBONE-JSON=&#49;>";
+        let end = "</PRE ><p>after</p>";
+        let content = r#"{"z":1.2300E+004,"a":[{"&lt;x&gt;":"&amp;lt;"}],"z":-0,"\u0061":123456789012345678901234567890}"#;
+        let html = transform(&format!("{start}{content}{end}"), &[], &later()).unwrap();
+        assert!(html.starts_with(start) && html.ends_with(end));
+        assert!(html.contains("<details open><summary>{4}</summary>"));
+        assert!(html.contains(
+            "<details open><summary><span class=\"ai-json-key\">&quot;a&quot;</span>: [1]</summary>"
+        ));
+        assert!(html.contains("<details><summary>{1}</summary>"));
+        let tokens = [
+            "&quot;z&quot;",
+            "1.2300E+004",
+            "&quot;a&quot;",
+            "&quot;&lt;x&gt;&quot;",
+            "&quot;&amp;lt;&quot;",
+            "&quot;z&quot;",
+            "-0",
+            r#"&quot;\u0061&quot;"#,
+            "123456789012345678901234567890",
+        ];
+        let mut rest = html.as_str();
+        for token in tokens {
+            rest = rest.split_once(token).unwrap().1;
+        }
+        assert_eq!(html.matches("ai-json-key").count(), 5);
+        assert!(!html.contains("<x>"));
+        for (raw, expected) in [
+            ("true", "ai-json-bool"),
+            ("null", "ai-json-null"),
+            ("[]", "[0]</summary>"),
+            ("{}", "{0}</summary>"),
+        ] {
+            assert!(
+                transform(&format!("{start}{raw}{end}"), &[], &later())
+                    .unwrap()
+                    .contains(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn only_complete_text_blocks_in_html_are_replaced() {
+        let good = "<pre data-backbone-json=1>[]</pre>";
+        let mut skipped = String::new();
+        for (open, close) in [
+            ("<!--", "-->"),
+            ("<script>", "</script>"),
+            ("<style>", "</style>"),
+            ("<textarea>", "</textarea>"),
+            ("<title>", "</title>"),
+            ("<svg>", "</svg>"),
+            ("<math>", "</math>"),
+            ("<p title='", "'>"),
+            ("<pre data-backbone-json=1>", "</pre>"),
+        ] {
+            skipped.push_str(&format!("{open}{good}{close}"));
+        }
+        for content in [
+            "[1,]",
+            "true false",
+            "1<!-- -->",
+            "<code>1</code>",
+            "1\0",
+            "&quot;line\nbreak&quot;",
+        ] {
+            skipped.push_str(&format!("<pre data-backbone-json=1>{content}</pre>"));
+        }
+        skipped.push_str("<pre data-backbone-json=0>1</pre><pre>1</pre>");
+        let tail = "<pre data-backbone-json=1>1";
+        let expected = transform(good, &[], &later()).unwrap();
+        assert_eq!(
+            transform(&format!("{skipped}{good}{tail}"), &[], &later()),
+            Some(format!("{skipped}{expected}{tail}"))
+        );
+    }
+
+    #[test]
+    fn json_bounds_leave_whole_blocks_as_authored() {
+        let block = |s: &str| format!("<pre data-backbone-json=1>{s}</pre>");
+        let good = block("1");
+        let bad = block("not JSON");
+        let prefix = bad.repeat(json::BLOCK_LIMIT - 1);
+        let view = transform(&good, &[], &later()).unwrap();
+        assert_eq!(
+            transform(&format!("{prefix}{good}{good}"), &[], &later()),
+            Some(format!("{prefix}{view}{good}"))
+        );
+        let too_deep = format!("{}null{}", "[".repeat(65), "]".repeat(65));
+        // The authored entity bytes alone exceed the source limit.
+        let too_large = format!(r#""{}""#, "&amp;".repeat(json::SOURCE_LIMIT / 5 + 1));
+        for invalid in [too_large, too_deep] {
+            let skipped = block(&invalid);
+            assert_eq!(
+                transform(&format!("{skipped}{good}"), &[], &later()),
+                Some(format!("{skipped}{view}"))
+            );
+        }
+        let scalar = r#""<>&""#;
+        let fits = json::render(scalar, 1024, &later()).unwrap();
+        assert_eq!(
+            json::render(scalar, fits.len(), &later()),
+            Some(fits.clone())
+        );
+        assert_eq!(json::render(scalar, fits.len() - 1, &later()), None);
+        let cancelled = later();
+        cancelled.cancel();
+        assert_eq!(transform(&good, &[], &cancelled), None);
+        assert_eq!(json::render(scalar, 1024, &cancelled), None);
+    }
+
+    #[test]
+    fn json_views_share_their_page_allowance() {
+        // Each apostrophe is five bytes when escaped in the view. The page
+        // itself fits in 2 MiB, while all nine views together exceed 8 MiB.
+        let block = format!(
+            r#"<pre data-backbone-json=1>"{}"</pre>"#,
+            "'".repeat(200_000)
+        );
+        let small = "<pre data-backbone-json=1>null</pre>";
+        let small_view = transform(small, &[], &later()).unwrap();
+        let until = Until::new(Instant::now() + Duration::from_secs(30));
+        let out = transform(&format!("{}{small}", block.repeat(9)), &[], &until).unwrap();
+        assert_eq!(out.matches(r#"class="ai-json""#).count(), 9);
+        assert!(out.ends_with(&format!("{block}{small_view}")));
     }
 
     #[test]
@@ -460,6 +601,8 @@ mod tests {
 
     #[test]
     fn figure_precheck_matches_html5_tag_boundaries_and_deadline() {
+        let may_contain_figure =
+            |html: &str, until: &Until| may_contain_tag(html, b"figure", until);
         let until = later();
         assert!(!may_contain_figure(
             "<p>plain</p><figures></figures><fig>",
