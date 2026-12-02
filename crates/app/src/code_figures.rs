@@ -380,6 +380,28 @@ mod tests {
             transform(&format!("{malformed}{siblings}"), &folders, &later()),
             Some(format!("{malformed}{expected}"))
         );
+        for foreign in ["svg", "math"] {
+            // A foreign pre/section shadows the HTML element with that
+            // name. Neither it nor a stray end tag resumes the HTML scan.
+            let inside = format!("<{foreign}><section>{siblings}</section></aside>{siblings}");
+            for (boundary, tail) in [("</pre>", "</section>"), ("</section>", "")] {
+                let malformed = format!("<section><pre data-backbone-json=1>{inside}{boundary}");
+                assert_eq!(
+                    transform(&format!("{malformed}{siblings}{tail}"), &folders, &later()),
+                    Some(format!("{malformed}{expected}{tail}")),
+                    "{foreign} {boundary}"
+                );
+            }
+            // There is no HTML pre or figure to close here. A complete
+            // foreign block cannot expose further tagged elements inside it.
+            let other = if foreign == "svg" { "math" } else { "svg" };
+            let excluded =
+                format!("<{foreign}></{other}></pre></figure>{siblings}{siblings}</{foreign}>");
+            assert_eq!(
+                transform(&format!("{excluded}{siblings}"), &folders, &later()),
+                Some(format!("{excluded}{expected}"))
+            );
+        }
     }
 
     #[test]

@@ -204,9 +204,9 @@ impl TokenSink for Sink<'_> {
             Token::TagToken(tag) => {
                 let foreign = self.foreign.get();
                 let name = &*tag.name;
-                if foreign == 0 {
-                    self.scan.borrow_mut().container(&tag, self.end.get());
-                }
+                let end = self.end.get();
+                let mut scan = self.scan.borrow_mut();
+                let closed_in = scan.container(&tag, end, foreign);
                 match tag.kind {
                     TagKind::StartTag => {
                         if foreign == 0 {
@@ -225,13 +225,35 @@ impl TokenSink for Sink<'_> {
                         Event::Start(tag, foreign == 0)
                     }
                     TagKind::EndTag => {
-                        if foreign > 0 && matches!(name, "svg" | "math") {
-                            self.foreign.set(foreign - 1);
-                        }
-                        // SVG and MathML have no such elements, so a browser
-                        // closes any of their content still open here.
-                        if matches!(name, "figure" | "figcaption") {
-                            self.foreign.set(0);
+                        if foreign > 0 {
+                            if let Some(depth) = closed_in {
+                                // A matching HTML end tag can also close all
+                                // intervening SVG/MathML, including a missing
+                                // foreign end tag inside a tagged pre.
+                                self.foreign.set(depth);
+                            } else if matches!(name, "svg" | "math")
+                                && scan
+                                    .containers
+                                    .front()
+                                    .is_none_or(|first| first.foreign >= foreign)
+                            {
+                                // At extreme nesting the root itself may have
+                                // fallen out of the bounded start-tag history.
+                                self.foreign.set(foreign - 1);
+                                while scan
+                                    .containers
+                                    .back()
+                                    .is_some_and(|last| last.foreign >= foreign)
+                                {
+                                    scan.containers.pop_back();
+                                }
+                            }
+                            if closed_in != Some(0) {
+                                // This end tag belongs to foreign content or
+                                // has no matching tracked HTML start.
+                                scan.markup_end = end;
+                                return result;
+                            }
                         }
                         Event::End(tag.name)
                     }
@@ -283,11 +305,17 @@ struct Scan<'a> {
     markup_end: usize,
     open: Option<Open>,
     json: Option<JsonBlock>,
-    /// Recent HTML block starts and their source offsets, for recovery from
-    /// a missing </pre> when an enclosing block closes.
-    containers: VecDeque<(LocalName, usize)>,
+    /// Recent container starts, including ones in foreign content that can
+    /// shadow a surrounding HTML element with the same name.
+    containers: VecDeque<Container>,
     json_left: usize,
     found: Blocks,
+}
+
+struct Container {
+    name: LocalName,
+    end: usize,
+    foreign: u32,
 }
 
 struct JsonBlock {
@@ -320,12 +348,16 @@ enum Step {
 }
 
 impl Scan<'_> {
-    fn container(&mut self, tag: &Tag, end: usize) {
-        if self.json_left == 0 && self.json.is_none() {
-            return;
+    /// The namespace depth of the opening tag matched by an end tag.
+    fn container(&mut self, tag: &Tag, end: usize, foreign: u32) -> Option<u32> {
+        if self.json_left == 0
+            && self.json.is_none()
+            && !matches!(&*tag.name, "figure" | "figcaption" | "svg" | "math")
+        {
+            return None;
         }
-        // These end tags can close a pre inside their matching element.
-        // Inline end tags and unmatched end tags leave the fallback intact.
+        // Track foreign roots and HTML block elements whose end tags can
+        // close a pre. An inline or unmatched end tag keeps the fallback.
         const CONTAINERS: &[&str] = &[
             "address",
             "article",
@@ -366,38 +398,51 @@ impl Scan<'_> {
             "thead",
             "tfoot",
             "template",
+            "svg",
+            "math",
         ];
         if !CONTAINERS.contains(&tag.name.as_ref()) {
-            return;
+            return None;
         }
         if tag.kind == TagKind::StartTag {
+            if tag.self_closing && (foreign > 0 || matches!(&*tag.name, "svg" | "math")) {
+                return None;
+            }
             // Forgotten ancestors cannot establish a recovery boundary.
             // Explicit </pre> matching does not depend on this history.
             if self.containers.len() == 128 {
                 self.containers.pop_front();
             }
-            self.containers.push_back((tag.name.clone(), end));
-        } else if let Some(at) = self
+            self.containers.push_back(Container {
+                name: tag.name.clone(),
+                end,
+                foreign,
+            });
+            return None;
+        }
+        let at = self
             .containers
             .iter()
-            .rposition(|(name, _)| *name == tag.name)
+            .rposition(|scope| scope.name == tag.name)?;
+        let matched = &self.containers[at];
+        let depth = matched.foreign;
+        if depth == 0
+            && let Some(block) = &mut self.json
+            && &*tag.name != "pre"
         {
-            if let Some(block) = &mut self.json
-                && &*tag.name != "pre"
-            {
-                if self.containers[at].1 < block.content {
-                    self.json = None;
-                } else {
-                    let closed = self
-                        .containers
-                        .range(at..)
-                        .filter(|(name, _)| &**name == "pre")
-                        .count();
-                    block.nested = block.nested.saturating_sub(closed);
-                }
+            if matched.end < block.content {
+                self.json = None;
+            } else {
+                let closed = self
+                    .containers
+                    .range(at..)
+                    .filter(|scope| scope.foreign == 0 && &*scope.name == "pre")
+                    .count();
+                block.nested = block.nested.saturating_sub(closed);
             }
-            self.containers.truncate(at);
         }
+        self.containers.truncate(at);
+        Some(depth)
     }
 
     /// Take one event; a tag, comment or doctype ends at `end`.
@@ -414,7 +459,7 @@ impl Scan<'_> {
                     }
                 }
                 Event::End(name) if &**name == "pre" => block.nested -= 1,
-                Event::Start(tag, _) if &*tag.name == "pre" => {
+                Event::Start(tag, true) if &*tag.name == "pre" => {
                     block.nested += 1;
                     block.text = None;
                 }
