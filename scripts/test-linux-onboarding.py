@@ -334,10 +334,12 @@ with tempfile.TemporaryDirectory(prefix="onboarding-", dir="/tmp") as directory:
                 # read the machines and its tools, scroll down to it.
                 wait_for(lambda: machine_reads() > before, "the form's read of the machines", timeout=60)
                 scroll_to(r"Your\s+agent", "the loaded form")
-                scroll_to(r"linux-box", "the Machine row")
+                # The profile's Machines section above lists linux-box too:
+                # the form's row is the one after its heading, and the last.
+                scroll_to(r"(?s)Your\s+agent.*linux-box", "the Machine row")
                 value = text(window)
                 assert re.search(r"desktop\s+is\s+offline", value), value
-                click(window, "linux-box")
+                click(window, "linux-box", last=True)
                 wait_for(lambda: re.search(r"Checked", text(window)), "linux-box's tools", timeout=60)
                 # Tab reaches the name, then where it works on linux-box.
                 command("xdotool", "key", "--window", window, "Tab", "Tab")
