@@ -727,3 +727,40 @@ fn nothing_is_read_back_while_the_list_cant_be_read() {
     assert_eq!(requests.len(), 2);
     assert!(requests[1].starts_with("GET /api/runs HTTP/1.1\r\n"));
 }
+
+#[test]
+fn runs_that_end_now_come_before_those_kept_and_leave_fewer_lookups() {
+    let ended = |id: &str, at: &str| {
+        let mut run = fixture("run");
+        run["run_id"] = json!(id);
+        run["state"] = json!("finished");
+        run["finished_at"] = json!(at);
+        run
+    };
+    let busy_reply = (
+        503,
+        json!({"detail": {"code": "unavailable", "message": "Busy."}}),
+    );
+    let mut replies = vec![(200, fixture("runs"))];
+    replies.extend(std::iter::repeat_n(busy_reply.clone(), 8));
+    replies.push((200, json!({"items": []})));
+    replies.push((200, ended(REVIEW, "2026-11-10T10:21:47Z")));
+    replies.push((200, ended(BUILD, "2026-11-10T10:25:00Z")));
+    replies.extend(std::iter::repeat_n(busy_reply, 6));
+    let (connection, server) = served(replies);
+    let busy = roster(include_bytes!("fixtures/agents.json"));
+    let kept: Vec<String> = (0..31)
+        .map(|n| format!("0193a1b2c3d47e5f8a9b0c1d2e3f4b{n:02}"))
+        .collect();
+    let mut book = Book::recalling(kept.clone());
+    // The list, then 8 kept runs that can't be read yet.
+    follow(&mut book, &connection, &busy);
+    // The list, the two runs that left it, then 6 kept runs.
+    follow(&mut book, &connection, &busy);
+    let mut expected = vec![BUILD.to_owned(), REVIEW.to_owned()];
+    expected.extend(kept[..30].iter().cloned());
+    assert_eq!(book.finished_ids(), expected);
+    // The connection's own first request, then 9 and 9.
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 19);
+}

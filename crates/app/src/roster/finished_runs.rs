@@ -21,12 +21,12 @@ pub(crate) fn load(profile_id: &str) -> Vec<String> {
     directory().map_or_else(Vec::new, |directory| load_from(&directory, profile_id))
 }
 
-/// Keep `ids` for `profile_id`. `base` is what this worker last loaded or
-/// saved: an ID kept since by another window's worker stays, after `ids`.
-/// Returns what was kept, the next save's `base`.
-pub(crate) fn save(profile_id: &str, ids: &[String], base: &[String]) -> io::Result<Vec<String>> {
+/// Keep `ids` for `profile_id`. `known` is every ID this worker has loaded
+/// or kept: one it doesn't know, kept by another window's worker, stays,
+/// after `ids`.
+pub(crate) fn save(profile_id: &str, ids: &[String], known: &[String]) -> io::Result<()> {
     let directory = directory().ok_or_else(|| io::Error::other("no folder for app state"))?;
-    save_to(&directory, profile_id, ids, base)
+    save_to(&directory, profile_id, ids, known)
 }
 
 /// Where the files go. Unit tests keep none, so they never touch the
@@ -88,12 +88,7 @@ fn load_from(directory: &Path, profile_id: &str) -> Vec<String> {
         .collect()
 }
 
-fn save_to(
-    directory: &Path,
-    profile_id: &str,
-    ids: &[String],
-    base: &[String],
-) -> io::Result<Vec<String>> {
+fn save_to(directory: &Path, profile_id: &str, ids: &[String], known: &[String]) -> io::Result<()> {
     let path = file(directory, profile_id)
         .ok_or_else(|| io::Error::other("profile ID is not a file name"))?;
     std::fs::DirBuilder::new()
@@ -110,7 +105,7 @@ fn save_to(
     lock.lock()?;
     let mut kept = ids.to_vec();
     for id in load_from(directory, profile_id) {
-        if !base.contains(&id) && !kept.contains(&id) {
+        if !known.contains(&id) && !kept.contains(&id) {
             kept.push(id);
         }
     }
@@ -137,7 +132,7 @@ fn save_to(
     if written.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }
-    written.map(|()| kept)
+    written
 }
 
 #[cfg(test)]
@@ -153,7 +148,7 @@ mod tests {
             "0193a1b2c3d47e5f8a9b0c1d2e3f4a61".to_owned(),
         ];
         assert!(load_from(&state, "0a1b2c3d4e5f").is_empty());
-        save_to(&state, "0a1b2c3d4e5f", &ids, &[]).unwrap();
+        save_to(&state, "0a1b2c3d4e5f", &ids, &ids).unwrap();
         assert_eq!(load_from(&state, "0a1b2c3d4e5f"), ids);
         assert!(load_from(&state, "0a1b2c3d4e60").is_empty());
         // A later save replaces what was kept.
@@ -195,13 +190,20 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let state = directory.path().join("finished-runs");
         let id = |n: u8| format!("0193a1b2c3d47e5f8a9b0c1d2e3f4a{n:02}");
-        let loaded = save_to(&state, "0a1b2c3d4e5f", &[id(1)], &[]).unwrap();
+        save_to(&state, "0a1b2c3d4e5f", &[id(1)], &[]).unwrap();
         // Both windows loaded the one run; one keeps a new run, the other
         // drops the old one.
-        let first = save_to(&state, "0a1b2c3d4e5f", &[id(2), id(1)], &loaded).unwrap();
-        assert_eq!(first, [id(2), id(1)]);
-        let second = save_to(&state, "0a1b2c3d4e5f", &[id(3)], &loaded).unwrap();
-        assert_eq!(second, [id(3), id(2)]);
-        assert_eq!(load_from(&state, "0a1b2c3d4e5f"), second);
+        save_to(&state, "0a1b2c3d4e5f", &[id(2), id(1)], &[id(1), id(2)]).unwrap();
+        save_to(&state, "0a1b2c3d4e5f", &[id(3)], &[id(1), id(3)]).unwrap();
+        assert_eq!(load_from(&state, "0a1b2c3d4e5f"), [id(3), id(2)]);
+        // The other window's run stays through this one's later saves too.
+        save_to(
+            &state,
+            "0a1b2c3d4e5f",
+            &[id(4), id(3)],
+            &[id(1), id(3), id(4)],
+        )
+        .unwrap();
+        assert_eq!(load_from(&state, "0a1b2c3d4e5f"), [id(4), id(3), id(2)]);
     }
 }

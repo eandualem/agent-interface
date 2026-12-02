@@ -121,10 +121,11 @@ impl BoundRosterSource {
             .spawn(move || {
                 // Ended runs survive a restart only as the IDs kept here.
                 let profile = connection.identity().profile_id.clone();
-                let loaded = super::finished_runs::load(&profile);
-                let mut book = Book::recalling(loaded.clone());
+                // Every ID this worker has loaded or kept: only those may
+                // leave the file when it saves.
+                let mut known = super::finished_runs::load(&profile);
+                let mut book = Book::recalling(known.clone());
                 let mut kept = book.finished_ids();
-                let mut base = loaded;
                 let live = || wanted.load(Ordering::Relaxed);
                 // Publish the runs only when the book changed.
                 let show_runs = |runs: &Runs| {
@@ -194,11 +195,13 @@ impl BoundRosterSource {
                         // A failed save is tried again after the next read.
                         let ids = book.finished_ids();
                         if ids != kept {
-                            match super::finished_runs::save(&profile, &ids, &base) {
-                                Ok(saved) => {
-                                    kept = ids;
-                                    base = saved;
+                            for id in &ids {
+                                if !known.contains(id) {
+                                    known.push(id.clone());
                                 }
+                            }
+                            match super::finished_runs::save(&profile, &ids, &known) {
+                                Ok(()) => kept = ids,
                                 Err(error) => {
                                     tracing::warn!(event = "finished_runs_not_kept", %error, "Ended runs not kept for the next start");
                                 }
