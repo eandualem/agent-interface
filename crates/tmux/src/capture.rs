@@ -146,7 +146,7 @@ impl Attributes {
 pub fn rows<'a>(lines: impl IntoIterator<Item = &'a [u8]>) -> Result<Vec<Row>, Error> {
     let lines = lines.into_iter();
     let mut reader = Reader::default();
-    let mut rows = Vec::with_capacity(lines.size_hint().0);
+    let mut rows = Vec::with_capacity(lines.size_hint().0.min(16_384));
     let mut line = Vec::new();
     let mut text = Vec::new();
     for escaped in lines {

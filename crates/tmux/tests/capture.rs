@@ -401,4 +401,7 @@ fn plain_rows_inherit_style_link_and_line_drawing_and_preserve_edge_cases() {
 
     // Raw control byte without backslash still fails as malformed.
     assert!(capture::rows([&b"raw\x07bell"[..]]).is_err());
+
+    // A huge size_hint lower bound must not panic on Vec capacity overflow.
+    assert!(capture::rows(std::iter::repeat_n(&b"\x07"[..], usize::MAX)).is_err());
 }

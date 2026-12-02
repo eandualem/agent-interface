@@ -260,7 +260,7 @@ impl Screen {
         self.text.push(ch);
         self.cells.push(Cell {
             text_start,
-            text_len: (self.text.len() as u32) - text_start,
+            text_len: ch.len_utf8() as u32,
             width,
             style,
         });

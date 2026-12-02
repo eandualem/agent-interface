@@ -52,7 +52,10 @@ fn binding_check_treats_missing_and_null_profile_id_as_equal() {
         merged["workspaces"][0]["tabs"][0]["tree"]["cwd"],
         json!("/var/tmp")
     );
-    assert_eq!(merged["workspaces"][0]["profile_id"], Value::Null);
+    assert_eq!(
+        merged["workspaces"][0].get("profile_id"),
+        Some(&Value::Null)
+    );
 }
 
 #[test]

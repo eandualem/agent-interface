@@ -181,13 +181,17 @@ mod tests {
             line_drawing: true,
             text: "hello".into(),
         };
+        let saved_segment = capture::Segment {
+            text: "saved-primary".into(),
+            ..segment.clone()
+        };
         let snapshot = Snapshot {
             pane: PaneId(4),
             rows: vec![capture::Row {
-                segments: vec![segment.clone()],
+                segments: vec![segment],
             }],
             saved: vec![capture::Row {
-                segments: vec![segment],
+                segments: vec![saved_segment],
             }],
             state: recovery::PaneState {
                 left: 1,
