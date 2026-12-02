@@ -438,7 +438,7 @@ impl Connection {
         crate::transport::local::stream(
             self.socket.to_str().ok_or(Error::Invalid)?,
             "/api/stream?kinds=peer.connections.changed,resync",
-            &self.identity.profile_id,
+            Some(&self.identity.profile_id),
             resume.as_deref(),
             std::time::Duration::from_secs(45),
             live,

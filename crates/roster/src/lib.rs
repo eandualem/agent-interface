@@ -14,6 +14,7 @@ use serde_json::value::RawValue;
 pub mod conversations;
 pub mod feedback;
 pub mod interactions;
+pub mod joining;
 pub mod library_snapshots;
 pub mod lifecycle;
 pub mod plans;

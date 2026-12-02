@@ -1,0 +1,7 @@
+{
+  "detail": {
+    "code": "not_found",
+    "message": "no join 019a8f3e7c2b7d4e9a1f2b3c4d5e6f72 was started on this machine since its service started",
+    "join_id": "019a8f3e7c2b7d4e9a1f2b3c4d5e6f72"
+  }
+}

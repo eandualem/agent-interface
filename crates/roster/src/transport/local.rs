@@ -58,6 +58,22 @@ pub(crate) fn service_response(
     exchange(socket, "GET", path, auth, None, limit, timeout)
 }
 
+/// Change a route of this machine's own service, which names no profile,
+/// under `request_id` when one is given. An empty body sends no content.
+pub(crate) fn machine_write(
+    socket: &str,
+    path: &str,
+    request_id: Option<&str>,
+    limit: usize,
+    timeout: Duration,
+) -> Result<Response, Option<u16>> {
+    let auth = Authentication {
+        profile_id: None,
+        request_id,
+    };
+    exchange(socket, "POST", path, auth, None, limit, timeout)
+}
+
 /// Remove a resource on a verified profile connection.
 pub(crate) fn profile_delete(
     socket: &str,
@@ -206,11 +222,12 @@ fn exchange(
 /// Read a response body that never ends, such as Server-Sent Events, until
 /// `live` is false, handing each chunk to `chunk` as it arrives. An error is a
 /// refusal's status, or none when the stream broke, `chunk` returned false or
-/// nothing arrived for `quiet`.
+/// nothing arrived for `quiet`. A stream of this machine's own service names
+/// no profile.
 pub(crate) fn stream(
     socket: &str,
     path: &str,
-    profile_id: &str,
+    profile_id: Option<&str>,
     cursor: Option<&str>,
     quiet: Duration,
     live: &dyn Fn() -> bool,
@@ -231,12 +248,14 @@ pub(crate) fn stream(
             if stream.peer_cred().map_err(|_| None)?.uid() != uid {
                 return Err(None);
             }
-            let request = Request::builder()
+            let mut request = Request::builder()
                 .method("GET")
                 .uri(path)
                 .header("Host", "localhost")
-                .header("Accept", "text/event-stream")
-                .header("X-Backbone-Profile-ID", profile_id);
+                .header("Accept", "text/event-stream");
+            if let Some(id) = profile_id {
+                request = request.header("X-Backbone-Profile-ID", id);
+            }
             let request = if let Some(cursor) = cursor {
                 request.header("Last-Event-ID", cursor)
             } else {
