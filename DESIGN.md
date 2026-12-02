@@ -133,7 +133,7 @@ All in `components.rs`; each takes its look from the tokens.
 | `meter`, `stacked_meter`, `legend` | A bar filled to a share; a bar split by shares; a swatch, label and value |
 | `badge` | Small mono label, such as an agent's CLI |
 | `machine_tag` | Another machine an agent runs on: `server` icon and name on `field` with a `line_strong` border; `attention_text` and `name · offline` when that machine is offline or gone, with its last-seen time as the tooltip |
-| `glance_counts` | What an agent's row counts of everything under it, open or folded: running reviews (a still ring and dot), agents in its swarms (`users`), browsers (`globe`, no number for one). The sidebar appends the agent’s own running (`agent-play`) and queued (`clock`) counts. These give way first as the panel narrows. `accent_text` while it runs, `attention_text` when it needs the person, `muted` otherwise; zero items are not drawn |
+| `glance_counts` | What an agent's row counts of everything under it, open or folded: running reviews (a still ring and dot), agents in its swarms (`users`), browsers (`globe`, no number for one). The sidebar appends the agent's own running (`agent-play`) and queued (`clock`) counts. These give way first as the panel narrows. `accent_text` while it runs, `attention_text` when it needs the person, `muted` otherwise; zero items are not drawn |
 | `review_symbol` | A review run: running turns like a working `agent_symbol` with a dot at its centre; queued is a still `faint` ring and dot |
 | `view_choice` | A row of the new-pane views list: icon tile, label, description, scope |
 | `fact` | A label and value, one line of an agent's card |

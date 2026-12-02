@@ -1128,7 +1128,9 @@ impl Browser {
                                 .flex()
                                 .min_w_0()
                                 .overflow_hidden()
-                                .when(offline, |tag| tag.flex_shrink_0().max_w_full())
+                                .when(offline && runs.is_some(), |tag| {
+                                    tag.flex_shrink_0().max_w_full()
+                                })
                                 .child(ui::machine_tag(&machine.name, offline))
                                 .when_some(tip, |tag, tip| {
                                     tag.tooltip(move |_, cx| {
