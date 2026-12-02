@@ -344,7 +344,8 @@ with tempfile.TemporaryDirectory(prefix="onboarding-", dir="/tmp") as directory:
                 # Tab reaches the name, then where it works on linux-box.
                 command("xdotool", "key", "--window", window, "Tab", "Tab")
                 command("xdotool", "type", "--window", window, "--delay", "50", "acme/app")
-                wait_for(lambda: re.search(r"Start\s+app", text(window)), "the name from the repository")
+                # The form's Start button sits below the fold: scroll to it.
+                scroll_to(r"Start\s+app", "the name from the repository")
                 value = capture(window, "add-agent-elsewhere")
                 assert "Claude Code" in value, value
                 click(window, "Start", last=True)
