@@ -638,8 +638,9 @@ how many runs (reviews, builds, tests) and processes it has in the
 background; an older service has neither field, and the app then shows what
 it showed before. The shared sidebar row for agents and swarm members shows the
 agent's nonzero running and queued counts from its roster entry. The counts are
-independent of the foreground state symbol and hidden for stale or offline
-agents. After publishing each roster, the worker reads the active
+still current when only the foreground state is stale. An offline row or an
+unavailable roster suppresses them. Each icon and number fits or hides as a
+unit, and a fresh idle agent with runs has a dot inside its ring at any width. After publishing each roster, the worker reads the active
 runs with `GET /api/runs`, but only while an agent reports queued or running
 runs or some were active at the last read, so an older service is never asked;
 a 404 stops the asking for the worker's life. The new list is published at

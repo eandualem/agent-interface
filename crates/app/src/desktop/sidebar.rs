@@ -1103,6 +1103,7 @@ impl Browser {
                         let target = browser.agent_target(name);
                         let status = browser.active_agents().map(|agents| agents.get(name));
                         let stale = status.as_ref().is_some_and(|status| status.stale);
+                        let runs = status.as_ref().and_then(|status| status.sidebar_runs);
                         let calm = matches!(
                             state,
                             AgentState::Idle | AgentState::Unknown | AgentState::Offline
@@ -1195,6 +1196,24 @@ impl Browser {
                                     },
                                 )),
                             );
+                        let shown = ui::shown_state(state, stale);
+                        let symbol = if shown == AgentState::Idle && runs.is_some() {
+                            // A still ring with a dot remains visible even if neither count fits.
+                            ui::review_symbol(false)
+                        } else {
+                            ui::agent_symbol(shown)
+                        };
+                        let symbol = symbol
+                            .id(SharedString::from(format!("agent-state-{id}")))
+                            .when_some(runs, |symbol, counts| {
+                                symbol.tooltip(move |_, cx| {
+                                    let label = format!(
+                                        "{} running, {} queued",
+                                        counts.running, counts.queued
+                                    );
+                                    cx.new(|_| ui::Tip::new(label)).into()
+                                })
+                            });
                         ui::row(SharedString::from(id.clone()), false)
                             .relative()
                             .group(group)
@@ -1218,7 +1237,7 @@ impl Browser {
                                     },
                                 ),
                             )
-                            .child(ui::agent_symbol(ui::shown_state(state, stale)))
+                            .child(symbol)
                             // The name and what is beside it share one place with
                             // no gap between them; the name takes the room it needs.
                             .child(
@@ -1235,23 +1254,7 @@ impl Browser {
                                             .text_color(if calm { c.muted } else { c.text })
                                             .child(label.to_owned()),
                                     )
-                                    .children(
-                                        status.as_ref().and_then(|s| s.sidebar_runs.clone()).map(
-                                            |runs| {
-                                                ui::text(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .max_w(gpui::relative(0.55))
-                                                        .pl(px(t.space.s4))
-                                                        .overflow_hidden()
-                                                        .text_ellipsis()
-                                                        .text_color(c.text_2),
-                                                    &t.text.meta,
-                                                )
-                                                .child(runs)
-                                            },
-                                        ),
-                                    )
+                                    .children(runs.map(ui::sidebar_run_counts))
                                     .children(beside),
                             )
                             .children(chevron)
