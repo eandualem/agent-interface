@@ -27,6 +27,8 @@ const SHOWN: Duration = Duration::from_secs(12);
 /// How many times an answer whose reply was lost, for a request no longer
 /// listed, is sent again to learn its outcome.
 const REPLAYS: u32 = 5;
+/// How many machine names are kept for closures still to come.
+const NAMES: usize = 64;
 const NOT_ANSWERING: &str = "Agent Backbone isn\u{2019}t answering. Try again.";
 /// Backbone answers join requests only outside an agent's terminal.
 const OPERATOR_ONLY: &str = "Join requests can\u{2019}t be read here: open Agent Interface \
@@ -229,9 +231,12 @@ impl Requests {
         let replays = replays(&self.answering, &listed);
         self.answering
             .retain(|id, a| a.sending || a.lost || listed(id));
-        // Names only of requests that may still close here.
-        self.names
-            .retain(|id, _| listed(id) || self.answering.contains_key(id));
+        // A request just gone may still close, as its frame says, so names
+        // are kept until there are many.
+        if self.names.len() > NAMES {
+            self.names
+                .retain(|id, _| listed(id) || self.answering.contains_key(id));
+        }
         for request in &waiting {
             self.names
                 .insert(request.id.clone(), request.machine_name.clone());
@@ -247,20 +252,18 @@ impl Requests {
 
     /// A request closed, as the stream or the reply to an answer says.
     fn closure(&mut self, closed: Closed, cx: &mut Context<Self>) {
-        let listed = self.waiting.iter().any(|r| r.id == closed.id);
+        // Every closure discards a read already under way, which may list
+        // the request still, even one this app has no name for yet.
+        self.closures += 1;
+        self.waiting.retain(|r| r.id != closed.id);
+        self.notes.remove(&closed.id);
         let answered = self.answering.remove(&closed.id).map(|a| a.machine);
         let known = self.names.remove(&closed.id);
-        // A request never seen here, or one whose closure was heard already,
-        // as both the answer's reply and the stream tell it, changes nothing.
-        let Some(machine) = answered.or(known) else {
-            return;
-        };
-        self.closures += 1;
-        if listed {
-            self.waiting.retain(|r| r.id != closed.id);
+        // Worded once, for a request seen here: the answer's reply and the
+        // stream both tell it.
+        if let Some(machine) = answered.or(known) {
+            self.show_closed(outcome(&machine, closed.outcome), cx);
         }
-        self.notes.remove(&closed.id);
-        self.show_closed(outcome(&machine, closed.outcome), cx);
         cx.notify();
         self.refresh(cx);
     }
@@ -366,11 +369,20 @@ impl Requests {
         if self.waiting.iter().any(|r| r.id == id) {
             self.notes.insert(id, failure(error));
         } else if lost {
-            // No button is left to press: try again by itself shortly.
-            self._replay = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(READ_AGAIN).await;
-                let _ = this.update(cx, |requests, cx| requests.replay(&id, cx));
-            }));
+            // No button is left to press: try again by itself shortly, with
+            // every other such answer.
+            if self._replay.is_none() {
+                self._replay = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(READ_AGAIN).await;
+                    let _ = this.update(cx, |requests, cx| {
+                        requests._replay = None;
+                        let listed = |id: &str| requests.waiting.iter().any(|r| r.id == id);
+                        for id in replays(&requests.answering, &listed) {
+                            requests.replay(&id, cx);
+                        }
+                    });
+                }));
+            }
         } else {
             self.names.remove(&id);
             self.show_closed(format!("{machine}: {}", failure(error)), cx);

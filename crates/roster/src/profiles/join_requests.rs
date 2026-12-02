@@ -95,7 +95,10 @@ impl Connection {
             added(&response)?;
         }
         successful(&response)?;
-        let closed: Closed = serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
+        // A reply that can't be read leaves the answer's outcome unknown, as
+        // a lost one does: a repeat under the same key reads it again.
+        let closed: Closed =
+            serde_json::from_slice(&response.body).map_err(|_| Error::Unavailable)?;
         if closed.id != id {
             return Err(Error::BindingMismatch.into());
         }

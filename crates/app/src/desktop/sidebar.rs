@@ -1493,12 +1493,21 @@ impl Browser {
             return None;
         }
         let (t, c) = (tokens(), colors());
+        // It gives way to the switcher in a short window: the cards scroll.
         let mut section = div()
-            .flex_shrink_0()
+            .flex_shrink(1.)
+            .min_h(px(0.))
             .flex()
             .flex_col()
             .pb(px(t.space.s8))
             .child(ui::section("JOIN REQUESTS"));
+        let mut cards = div()
+            .id("join-requests-cards")
+            .flex_shrink(1.)
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .overflow_y_scroll();
         if let Some(refused) = requests.refused {
             section = section.child(
                 ui::text(div().px(px(t.space.s18)).text_color(c.muted), &t.text.meta)
@@ -1577,8 +1586,9 @@ impl Browser {
                     ui::text(div().text_color(c.attention_text), &t.text.meta).child(note.clone())
                 }))
                 .child(buttons);
-            section = section.child(card);
+            cards = cards.child(card);
         }
+        section = section.child(cards);
         let more = requests.waiting.len().saturating_sub(JOIN_REQUESTS_SHOWN);
         if more > 0 {
             section = section.child(
