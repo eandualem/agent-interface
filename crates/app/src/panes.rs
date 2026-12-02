@@ -37,6 +37,11 @@ const HELD_LIMIT: usize = 1024 * 1024;
 /// How long geometry must stay quiet before a snapshot, matching the quiet
 /// interval exercised by the resize fidelity harness.
 const SETTLE: Duration = Duration::from_millis(100);
+/// How long a failed pane recovery waits for the control client to exit
+/// before it fails the panes. A pane whose session ends can take its tmux
+/// server with it between a capture and the read of its buffers; the exit
+/// then explains the failed read, and the output held so far is drawn.
+const EXIT_WAIT: Duration = Duration::from_secs(2);
 
 /// How much of the client's output the reader reads at a time.
 const READ_SIZE: usize = 64 * 1024;
@@ -1574,6 +1579,24 @@ fn work(
                 }
                 Ok(None) => {}
                 Err(error) => {
+                    if had_recovery && state.transport_failure.is_none() {
+                        let until = Instant::now() + EXIT_WAIT;
+                        while !state.closed && Instant::now() < until {
+                            state = shared
+                                .changed
+                                .wait_timeout(
+                                    state,
+                                    until.saturating_duration_since(Instant::now()),
+                                )
+                                .unwrap_or_else(|e| e.into_inner())
+                                .0;
+                        }
+                        if state.closed {
+                            state.transport_failure.get_or_insert_with(|| {
+                                "control client exited during pane recovery".into()
+                            });
+                        }
+                    }
                     if state.transport_failure.is_some() {
                         // Recovery can no longer issue commands, but other
                         // panes may still have valid final output queued.
@@ -2740,7 +2763,13 @@ mod tests {
 
     /// A hidden pane stale from a resize, on a fresh fixture server.
     fn hidden_after_resize(command: &str) -> (TmuxServer, Panes, mpsc::Receiver<()>, PaneId) {
-        let server = TmuxServer::start().unwrap();
+        hidden_after_resize_on(TmuxServer::start().unwrap(), command)
+    }
+
+    fn hidden_after_resize_on(
+        server: TmuxServer,
+        command: &str,
+    ) -> (TmuxServer, Panes, mpsc::Receiver<()>, PaneId) {
         server
             .run(&["respawn-pane", "-k", "-t", TmuxServer::SESSION, command])
             .unwrap();
@@ -2814,6 +2843,46 @@ mod tests {
             .run(&["send-keys", "-t", TmuxServer::SESSION, "Enter"])
             .unwrap();
         wait_for_row(&panes, &woken, pane, "done");
+    }
+
+    #[test]
+    fn final_output_is_drawn_when_the_server_exits_before_a_capture_is_read() {
+        // The pane prints, then ends its session, and with it the server,
+        // only once the capture its output asked for is about to be read.
+        let server = TmuxServer::start().unwrap();
+        let go = server.shell_command(&["wait-for", "go"]);
+        let command = format!("exec sh -c 'stty -echo; read x; printf done; {go}'");
+        let (server, panes, woken, pane) = hidden_after_resize_on(server, &command);
+        let socket = socket(&server);
+        let signal = server.shell_command(&["wait-for", "-S", "go"]);
+        let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let gone = socket.clone();
+        let hook_ran = ran.clone();
+        crate::seed::BEFORE_READ.lock().unwrap().push((
+            socket.clone(),
+            Box::new(move || {
+                hook_ran.store(true, std::sync::atomic::Ordering::SeqCst);
+                let _ = std::process::Command::new("/bin/sh")
+                    .args(["-c", &signal])
+                    .status();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while gone.exists() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }),
+        ));
+        server
+            .run(&["send-keys", "-t", TmuxServer::SESSION, "Enter"])
+            .unwrap();
+        wait_for_row(&panes, &woken, pane, "done");
+        assert!(
+            ran.load(std::sync::atomic::Ordering::SeqCst),
+            "no capture was read"
+        );
+        crate::seed::BEFORE_READ
+            .lock()
+            .unwrap()
+            .retain(|(ours, _)| *ours != socket);
     }
 
     #[test]
