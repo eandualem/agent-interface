@@ -194,12 +194,34 @@ impl Book {
         self.list_at(connection, roster, Instant::now())
     }
 
+    /// Read active runs using scalar roster facts captured under the source
+    /// lock, avoiding a full [`Snapshot`] clone when only staleness timestamp
+    /// and whether any agent reports background work are needed.
+    pub fn list_for(
+        &mut self,
+        connection: &Connection,
+        observed_at: Option<Instant>,
+        reported: bool,
+    ) -> Gone {
+        self.list_for_at(connection, observed_at, reported, Instant::now())
+    }
+
     fn list_at(&mut self, connection: &Connection, roster: &Snapshot, now: Instant) -> Gone {
         let reported = roster
             .details
             .values()
             .filter_map(|details| details.background)
             .any(|counts| counts.running.saturating_add(counts.queued) > 0);
+        self.list_for_at(connection, roster.observed_at, reported, now)
+    }
+
+    fn list_for_at(
+        &mut self,
+        connection: &Connection,
+        observed_at: Option<Instant>,
+        reported: bool,
+        now: Instant,
+    ) -> Gone {
         if self.unserved || (!reported && self.runs.active.is_empty()) {
             return Gone::default();
         }
@@ -222,7 +244,7 @@ impl Book {
                 };
             }
         };
-        self.listed_at = Some(roster.observed_at.unwrap_or(now));
+        self.listed_at = Some(observed_at.unwrap_or(now));
         self.runs.stale = false;
         let previous = std::mem::replace(&mut self.runs.active, listed);
         let runs = departed_runs(previous, &self.runs.active);
