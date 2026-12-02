@@ -39,6 +39,7 @@ mod pane_drag;
 mod pane_motion;
 mod peer_inbox;
 mod pro_banner;
+mod profile_join;
 mod profile_management;
 mod profile_picker;
 mod profile_shells;
