@@ -429,6 +429,24 @@ A remote agent's pane is drawn natively like any other terminal. It shows
 what the profile allows. While it connects the pane shows **Connecting…**; after
 a failure it shows the reason with **Open again** and **Detach**.
 
+### Join a profile from this machine
+
+To add this machine to a profile another machine is home to, first open that
+profile for joining on one of its machines. Then, on this machine, choose
+**Settings → Profiles → Join a profile**. It lists the profiles open for joining
+on the local network; **Look again** searches again.
+
+Choose the profile. Both machines then show the same six-digit number. Check
+that a machine of the profile shows this number for this machine, then choose
+**The numbers match**. The owner approves the request on a machine of the
+profile after comparing the number there too. Nothing joins until both sides
+have checked it.
+
+The page follows the join and says how it ended: joined, not approved, lapsed,
+cancelled, or why it couldn't join. **Cancel**, or leaving the page with
+**Back**, gives a join in progress up. Adding a machine needs Pro on the
+profile's home.
+
 ## Watch and use an agent's browser
 
 An agent that drives a browser with

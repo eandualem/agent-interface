@@ -2099,6 +2099,43 @@ unknown. The last-7-days banner reads the status when the app opens and every
 six hours, in the background; an Agent Backbone without the `pro` commands, or
 none, shows no banner and a Pro page that says so.
 
+### Joining a profile from this machine
+
+Settings › Profiles › Join a profile (`crates/app/src/desktop/profile_join.rs`)
+adds this machine to a profile another machine is home to. The join itself runs
+as `backbone setup` requests, which the roster crate's `profiles::setup::join`
+module builds and reads: `discover_profiles` lists the profiles announced on the
+local network, `join_profile` names one by its profile and home, and
+`cancel_join_profile` is the same request with only its action changed. The
+request's ID is the join's ID on this machine, so every retry and the
+cancellation send the same bytes. Each result is read by its code, and its
+`data` only as that code defines it; a number for another join, or a
+cancellation of another request, poisons the run. The app's setup runner,
+`execute` in `crates/app/src/profiles/setup.rs`, runs first-agent setup and
+joins alike and checks the process's exit against the result's status.
+
+A join by number stops twice for people. `confirmation_required` shows the
+six-digit number; once the person here checks that a machine of the profile
+shows the same one, the app confirms it on this machine's own service and asks
+setup again, which then answers `approval_required` until the owner decides.
+That service is reached through the roster crate's `joining` module at
+`<Backbone folder>/service.sock`, the folder found as Agent Backbone finds it
+(`BACKBONE_DIR`, else `XDG_DATA_HOME/backbone`, else
+`~/.local/share/backbone`). Its routes name no profile, since none is joined
+yet: `GET /api/machine/joins/{join_id}`, `POST
+/api/machine/joins/{join_id}/confirm?exchange=…` with an empty body and a
+request ID, and the push stream's `join.progress` events. The service answers
+only its own user and refuses a caller inside an agent's terminal. A
+confirmation names the number's exchange, so one shown before the service
+restarted can't confirm a newer exchange; a refused confirmation
+(`not_awaiting_confirmation`) asks setup again for the number it has now.
+
+While a join waits for a person, the page follows `join.progress` and asks setup
+again when the join's step changes; if the stream can't be followed it asks
+again every five seconds. Leaving the page cancels a join that hasn't ended. The
+join keeps no record of its own across restarts: one left behind lapses at its
+deadline. Joining by a code the owner issued is not offered yet.
+
 ### Verified profile selection
 
 Profile selection uses an explicit cancellable handoff in the app crate. Each attempt retains its discovery client and requested profile ID, reads one profile entry and authenticates its connection before exposing a selected result. Per-owner tickets reject superseded or cancelled completions, including repeated choices of the same ID. Entry labels and readiness confer no connection authority, and a failed choice supplies no replacement for existing workspace connections. This handoff performs no service or account changes; workspace activation consumes only that authenticated result.
