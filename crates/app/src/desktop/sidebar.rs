@@ -1103,6 +1103,7 @@ impl Browser {
                         let target = browser.agent_target(name);
                         let status = browser.active_agents().map(|agents| agents.get(name));
                         let stale = status.as_ref().is_some_and(|status| status.stale);
+                        let runs = status.as_ref().and_then(|status| status.sidebar_runs);
                         let calm = matches!(
                             state,
                             AgentState::Idle | AgentState::Unknown | AgentState::Offline
@@ -1127,6 +1128,9 @@ impl Browser {
                                 .flex()
                                 .min_w_0()
                                 .overflow_hidden()
+                                .when(offline && runs.is_some(), |tag| {
+                                    tag.flex_shrink_0().max_w_full()
+                                })
                                 .child(ui::machine_tag(&machine.name, offline))
                                 .when_some(tip, |tag, tip| {
                                     tag.tooltip(move |_, cx| {
@@ -1137,7 +1141,7 @@ impl Browser {
                         });
                         // Beside the name, what gives way before it does; drawn
                         // only when there is something to show.
-                        let glance = ui::glance_counts(&counts);
+                        let glance = ui::glance_counts(&counts, runs);
                         // Its space from the name is inside it, so once the name
                         // has squeezed it to nothing it costs the name nothing.
                         let beside = (tag.is_some() || glance.is_some()).then(|| {
@@ -1195,6 +1199,24 @@ impl Browser {
                                     },
                                 )),
                             );
+                        let shown = ui::shown_state(state, stale);
+                        let symbol = if status.as_ref().is_some_and(|s| s.idle_with_runs()) {
+                            // A still ring with a dot remains visible even if neither count fits.
+                            ui::review_symbol(false)
+                        } else {
+                            ui::agent_symbol(shown)
+                        };
+                        let symbol = symbol
+                            .id(SharedString::from(format!("agent-state-{id}")))
+                            .when_some(runs, |symbol, counts| {
+                                symbol.tooltip(move |_, cx| {
+                                    let label = format!(
+                                        "{} running, {} queued",
+                                        counts.running, counts.queued
+                                    );
+                                    cx.new(|_| ui::Tip::new(label)).into()
+                                })
+                            });
                         ui::row(SharedString::from(id.clone()), false)
                             .relative()
                             .group(group)
@@ -1218,7 +1240,7 @@ impl Browser {
                                     },
                                 ),
                             )
-                            .child(ui::agent_symbol(ui::shown_state(state, stale)))
+                            .child(symbol)
                             // The name and what is beside it share one place with
                             // no gap between them; the name takes the room it needs.
                             .child(

@@ -498,11 +498,14 @@ pub fn machine_tag(name: &str, offline: bool) -> Div {
 
 /// What an agent's row counts of everything under it: each item an icon and
 /// a number, drawn open or folded. Where the row is too narrow, whole items
-/// give way, browsers first and reviews last; a number is never cut.
-pub fn glance_counts(counts: &super::agent_groups::Counts) -> Option<Div> {
+/// give way from the end, starting with its own background runs.
+pub fn glance_counts(
+    counts: &super::agent_groups::Counts,
+    runs: Option<agent_interface_roster::Background>,
+) -> Option<Div> {
     use super::agent_groups::{Glance, Tone};
     let (t, c) = (tokens(), colors());
-    let items = counts.items();
+    let items = counts.items(runs);
     if items.is_empty() {
         return None;
     }
@@ -533,6 +536,8 @@ pub fn glance_counts(counts: &super::agent_groups::Counts) -> Option<Div> {
             let mark = match glance {
                 Glance::Reviews => review_mark(color).into_any_element(),
                 Glance::Members => icon("users", size, color).into_any_element(),
+                Glance::Running => icon("agent-play", size, color).into_any_element(),
+                Glance::Queued => icon("clock", size, color).into_any_element(),
                 Glance::Browsers => icon("globe", size, color).into_any_element(),
             };
             div()

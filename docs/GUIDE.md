@@ -115,6 +115,11 @@ each with a state symbol. Click an agent to show the tab holding its session,
 in this workspace or another one of the same profile;
 an agent on another machine without a pane opens in a new tab named after it,
 and clicking an offline agent opens its menu with **Resume** and **Start new**.
+Beside an agent or swarm member, a triangle counts running background runs
+and a clock counts queued runs. An idle ring with a dot means the agent has
+background work between turns. If the panel is too narrow for a count, hover
+over the state symbol to read both counts. A stale state symbol can still
+have current run counts. Offline rows and agents with no runs show neither count.
 What an agent started sits under it: its reviews, running or queued, its
 other runs that Agent Backbone keeps a view of, such as research, its
 browser by its page's site, and its swarms with their members, each member

@@ -87,6 +87,8 @@ pub(super) struct Status {
     pub reason: Option<String>,
     /// What it waits on and how many runs it has, when the service says.
     pub line: Option<String>,
+    /// This agent's nonzero background run counts beside its sidebar name.
+    pub sidebar_runs: Option<agent_interface_roster::Background>,
     /// Why its deliveries are held, when the service says they are.
     pub held: Option<&'static str>,
     /// Its own restart while it is under way.
@@ -104,6 +106,7 @@ impl Status {
             since: None,
             reason: None,
             line: None,
+            sidebar_runs: None,
             held: None,
             restart: None,
         }
@@ -121,6 +124,11 @@ impl Status {
             };
         }
         status
+    }
+
+    /// Whether the sidebar adds a dot to the idle ring.
+    pub fn idle_with_runs(&self) -> bool {
+        self.state == AgentState::Idle && !self.stale && self.sidebar_runs.is_some()
     }
 
     pub fn rank(&self) -> u8 {
@@ -229,7 +237,7 @@ fn waits_and_runs(details: &agent_interface_roster::AgentDetails) -> Option<Stri
     });
     let runs = details
         .background
-        .and_then(|counts| counted(counts.running, counts.queued, ", "));
+        .and_then(|b| counted(b.running, b.queued, ", "));
     match (waiting, runs) {
         (Some(waiting), Some(runs)) => Some(format!("{waiting} · {runs}")),
         (waiting, runs) => waiting.or(runs),
@@ -678,6 +686,10 @@ impl LiveAgents {
                                 format!("{} · stale", status.label)
                             };
                         }
+                        status.sidebar_runs = details.background.filter(|counts| {
+                            status.state != AgentState::Offline
+                                && (counts.running > 0 || counts.queued > 0)
+                        });
                         status.line = match (waits_and_runs(details), status.stale_reason.as_ref())
                         {
                             (Some(line), Some(stale)) => Some(format!("{line} · {stale}")),
@@ -1233,6 +1245,54 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_run_counts_follow_each_agents_background_work() {
+        let agents = LiveAgents::default();
+        let mut snapshot = Snapshot::default();
+        snapshot.update(
+            br#"{"items":[
+            {"name":"worker","state":"idle","background":{"running":6,"queued":1}},
+            {"name":"other","state":"idle"},
+            {"name":"stale","state":"idle","state_source":"stale","background":{"running":4}},
+            {"name":"offline","state":"offline","background":{"running":4}}
+        ]}"#,
+        );
+        agents.update(snapshot.clone());
+        let worker = agents.get("worker");
+        assert_eq!(worker.state, AgentState::Idle);
+        assert!(worker.idle_with_runs());
+        assert_eq!(
+            worker.sidebar_runs.map(|b| (b.running, b.queued)),
+            Some((6, 1))
+        );
+        assert_eq!(agents.get("other").sidebar_runs, None);
+        let stale = agents.get("stale");
+        assert!(stale.stale);
+        assert!(!stale.idle_with_runs());
+        assert_eq!(stale.sidebar_runs.map(|b| b.running), Some(4));
+        let offline = agents.get("offline");
+        assert_eq!(offline.state, AgentState::Offline);
+        assert_eq!(offline.sidebar_runs, None);
+
+        snapshot
+            .update(br#"{"items":[{"name":"worker","state":"idle","background":{"queued":2}}]}"#);
+        assert!(agents.update(snapshot.clone()));
+        assert_eq!(
+            agents
+                .get("worker")
+                .sidebar_runs
+                .map(|b| (b.running, b.queued)),
+            Some((0, 2))
+        );
+
+        snapshot.update(br#"{"items":[{"name":"worker","state":"idle","background":{"running":0,"queued":0,"processes":3}}]}"#);
+        assert!(agents.update(snapshot));
+        let worker = agents.get("worker");
+        assert_eq!(worker.state, AgentState::Idle);
+        assert_eq!(worker.sidebar_runs, None);
+        assert!(!worker.idle_with_runs());
+    }
+
+    #[test]
     fn the_list_line_and_the_profile_counts_come_from_the_roster() {
         let agents = LiveAgents::default();
         let mut snapshot = Snapshot::default();
@@ -1243,6 +1303,7 @@ mod tests {
             Some("waits on build slot · 1 running, 1 queued")
         );
         assert_eq!(agents.get("worker").label, "needs you · permission");
+        assert!(!agents.get("worker").idle_with_runs());
         assert_eq!(agents.get("reviewer").line, None);
         assert_eq!(agents.background().as_deref(), Some("1 running · 1 queued"));
         snapshot.update(
@@ -1268,6 +1329,7 @@ mod tests {
         snapshot.observed_at = std::time::Instant::now().checked_sub(TOLERANCE);
         agents.update(snapshot);
         assert_eq!(agents.background(), None);
+        assert_eq!(agents.get("worker").sidebar_runs, None);
     }
 
     #[test]

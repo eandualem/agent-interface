@@ -1721,7 +1721,7 @@ impl NewPane {
                         .child(member.map(folder).unwrap_or_default()),
                     )
                     .children(tag(machine))
-                    .children(ui::glance_counts(counts))
+                    .children(ui::glance_counts(counts, None))
                     .child(ui::text(
                         ui::agent_status_text(&status).flex_shrink_0(),
                         &t.text.meta,
