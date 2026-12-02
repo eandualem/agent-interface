@@ -64,6 +64,7 @@ impl<T> Line<T> {
 pub(super) struct Rail<T> {
     pub lines: Vec<Line<T>>,
     anchors: Vec<(f32, f64)>,
+    monotonic: bool,
     pub height: f32,
 }
 
@@ -114,15 +115,32 @@ impl<T> Rail<T> {
             anchors.push((y, line.oldest));
             at = line.oldest;
         }
+        let monotonic = anchors.iter().all(|&(_, time)| !time.is_nan())
+            && anchors.windows(2).all(|w| w[0].1 >= w[1].1);
         Self {
             lines,
             anchors,
+            monotonic,
             height: y,
         }
     }
 
     /// Upper edge of a time, before any labels or same-second rows.
     pub fn upper(&self, at: f64) -> f32 {
+        if !self.monotonic || at.is_nan() {
+            return self.upper_linear(at);
+        }
+        let i = self.anchors.partition_point(|&(_, time)| time > at);
+        if i == self.anchors.len() {
+            self.height
+        } else if i == 0 {
+            self.anchors[0].0
+        } else {
+            interpolate(self.anchors[i - 1], self.anchors[i], at)
+        }
+    }
+
+    fn upper_linear(&self, at: f64) -> f32 {
         for (i, &(y, time)) in self.anchors.iter().enumerate() {
             if time <= at {
                 return if i == 0 {
@@ -137,6 +155,23 @@ impl<T> Rail<T> {
 
     /// Lower edge includes stationary labels so adjacent bands stay continuous.
     pub fn lower(&self, at: f64) -> f32 {
+        if !self.monotonic || at.is_nan() {
+            return self.lower_linear(at);
+        }
+        let p = self.anchors.partition_point(|&(_, time)| time >= at);
+        if p == 0 {
+            0.
+        } else {
+            let i = p - 1;
+            if i + 1 == self.anchors.len() {
+                self.anchors[i].0
+            } else {
+                interpolate(self.anchors[i], self.anchors[i + 1], at)
+            }
+        }
+    }
+
+    fn lower_linear(&self, at: f64) -> f32 {
         for (i, &(y, time)) in self.anchors.iter().enumerate().rev() {
             if time >= at {
                 return if i + 1 == self.anchors.len() {
@@ -220,6 +255,77 @@ mod tests {
         let row = &rail.lines[2];
         assert_eq!(row.mark(90.), 3.);
         assert_eq!(row.mark(20.), 37.);
+    }
+
+    #[test]
+    fn rail_partition_point_matches_linear_scan_bit_for_bit_including_edge_cases() {
+        let monotonic_rail = Rail::new(
+            vec![
+                Line::new((), Time::Label, 34.),
+                Line::new((), Time::Point(600.), 36.),
+                Line::new((), Time::Point(600.), 36.),
+                Line::new((), Time::Label, 34.),
+                Line::new((), Time::Point(480.), 36.),
+                Line::new(
+                    (),
+                    Time::Span {
+                        newest: 400.,
+                        oldest: 200.,
+                    },
+                    48.,
+                ),
+                Line::new((), Time::Label, 34.),
+            ],
+            650.,
+        );
+        assert!(monotonic_rail.monotonic);
+        let non_monotonic_rail = Rail::new(
+            vec![
+                Line::new((), Time::Point(700.), 36.),
+                Line::new((), Time::Point(500.), 36.),
+            ],
+            650.,
+        );
+        assert!(!non_monotonic_rail.monotonic);
+        let empty_rail: Rail<()> = Rail::new(vec![], 100.);
+        let single_rail = Rail::new(vec![Line::new((), Time::Label, 20.)], 100.);
+        let queries = [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            750.,
+            700.,
+            650.,
+            625.,
+            600.,
+            540.,
+            480.,
+            440.,
+            400.,
+            300.,
+            200.,
+            100.,
+            0.,
+        ];
+        for rail in [
+            &monotonic_rail,
+            &non_monotonic_rail,
+            &empty_rail,
+            &single_rail,
+        ] {
+            for q in queries {
+                assert_eq!(
+                    rail.upper(q).to_bits(),
+                    rail.upper_linear(q).to_bits(),
+                    "upper({q})"
+                );
+                assert_eq!(
+                    rail.lower(q).to_bits(),
+                    rail.lower_linear(q).to_bits(),
+                    "lower({q})"
+                );
+            }
+        }
     }
 }
 

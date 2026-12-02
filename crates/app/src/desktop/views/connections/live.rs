@@ -2238,19 +2238,20 @@ fn thread(history: &api::History) -> Vec<ThreadItem<'_>> {
         .events
         .iter()
         .filter(|e| e.kind != EventKind::Unknown)
+        .map(|e| (epoch(&e.at).unwrap_or(f64::MIN), e))
         .peekable();
-    let mut items = Vec::new();
+    let mut items = Vec::with_capacity(history.items.len() + history.events.len());
     for m in &history.items {
         let sent = epoch(&m.submitted_at).unwrap_or(f64::MAX);
         // An event without a readable time never holds back the ones after it.
-        while let Some(e) = events.next_if(|e| epoch(&e.at).unwrap_or(f64::MIN) < sent) {
+        while let Some((_, e)) = events.next_if(|&(at, _)| at < sent) {
             items.push(ThreadItem::Event(e));
         }
         if !(m.state == "revision_requested" && sent_back.contains(m.message_id.as_str())) {
             items.push(ThreadItem::Message(m));
         }
     }
-    items.extend(events.map(ThreadItem::Event));
+    items.extend(events.map(|(_, e)| ThreadItem::Event(e)));
     items
 }
 

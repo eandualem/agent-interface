@@ -43,6 +43,125 @@ impl Observation {
     }
 }
 
+/// Emit quad geometry `(x, y, w, h)` relative to `origin` for an observation
+/// band, conservatively culled against `mask` (expanded by 2 device pixels per
+/// edge) while preserving the exact original drawing grid and recurrence.
+#[allow(clippy::too_many_arguments)]
+fn emit_observation_band(
+    state: Observation,
+    vertical: bool,
+    origin: (f32, f32),
+    length: f32,
+    cross: f32,
+    width: f32,
+    hairline: f32,
+    s2: f32,
+    s4: f32,
+    mask: Option<(f32, f32, f32, f32)>,
+    scale: f32,
+    mut emit: impl FnMut(f32, f32, f32, f32),
+) {
+    let thickness = match state {
+        Observation::Idle | Observation::Offline => hairline * 2.,
+        _ => width,
+    }
+    .min(cross);
+    let offset = (cross - thickness) / 2.;
+    let (vis_lo, vis_hi) = if let Some((mx, my, mw, mh)) = mask {
+        let pad = 2.0 / scale.max(0.25);
+        let (o_axial, o_cross, m_axial_lo, m_axial_hi, m_cross_lo, m_cross_hi) = if vertical {
+            (origin.1, origin.0, my, my + mh, mx, mx + mw)
+        } else {
+            (origin.0, origin.1, mx, mx + mw, my, my + mh)
+        };
+        if o_cross + offset + thickness <= m_cross_lo - pad || o_cross + offset >= m_cross_hi + pad
+        {
+            return;
+        }
+        let lo = ((m_axial_lo - pad) - o_axial).max(0.0);
+        let hi = ((m_axial_hi + pad) - o_axial).min(length);
+        if hi <= lo {
+            return;
+        }
+        (lo, hi)
+    } else {
+        (0.0, length)
+    };
+    let mut draw = |start: f32, run: f32, across: f32, thick: f32| {
+        let (x, y, w, h) = if vertical {
+            (across, start, thick, run)
+        } else {
+            (start, across, run, thick)
+        };
+        emit(x, y, w, h);
+    };
+    match state {
+        Observation::Working | Observation::Idle => {
+            draw(0., length, offset, thickness);
+        }
+        Observation::Offline | Observation::Blocked => {
+            let dash = if state == Observation::Offline {
+                s2
+            } else {
+                s4 - hairline
+            };
+            let period = dash + s2;
+            let exact_step = period.is_finite()
+                && period > 0.0
+                && (period * 4.0).fract() == 0.0
+                && length <= 4_194_304.0;
+            let mut at = if exact_step && vis_lo > dash {
+                ((vis_lo - dash) / period).floor().max(0.0) * period
+            } else {
+                let mut at = 0.;
+                while at < length && at + dash <= vis_lo {
+                    at += period;
+                }
+                at
+            };
+            while at < length && at < vis_hi {
+                let run = dash.min(length - at);
+                if at + run > vis_lo {
+                    draw(at, run, offset, thickness);
+                }
+                at += period;
+            }
+        }
+        Observation::Unknown => {
+            // Diagonal hatching, clipped to this band, on both axes.
+            let period = s4;
+            let exact_step = period.is_finite()
+                && period > 0.0
+                && (period * 4.0).fract() == 0.0
+                && (thickness * 4.0).fract() == 0.0
+                && length <= 4_194_304.0;
+            let mut at = if exact_step && vis_lo > hairline {
+                -thickness + ((vis_lo - hairline) / period).floor().max(0.0) * period
+            } else {
+                let mut at = -thickness;
+                while at < length && at + thickness + hairline <= vis_lo {
+                    at += period;
+                }
+                at
+            };
+            while at < length && at < vis_hi {
+                let mut x = 0.;
+                while x < thickness {
+                    let y = at + x;
+                    if y >= 0. && y < length {
+                        let run = hairline.min(length - y);
+                        if y < vis_hi && y + run > vis_lo {
+                            draw(y, run, offset + x, hairline.min(thickness - x));
+                        }
+                    }
+                    x += hairline;
+                }
+                at += period;
+            }
+        }
+    }
+}
+
 /// One horizontal or vertical state segment, sized by its caller's time map.
 pub fn observation_band(state: Observation, vertical: bool) -> AnyElement {
     let (t, c) = (tokens(), colors());
@@ -60,11 +179,6 @@ pub fn observation_band(state: Observation, vertical: bool) -> AnyElement {
             } else {
                 bounds.size.height
             });
-            let thickness = match state {
-                Observation::Idle | Observation::Offline => t.size.hairline * 2.,
-                _ => width,
-            }
-            .min(cross);
             let color = match state {
                 Observation::Working => c.accent,
                 Observation::Idle => c.line_strong,
@@ -72,57 +186,32 @@ pub fn observation_band(state: Observation, vertical: bool) -> AnyElement {
                 Observation::Offline => c.muted,
                 Observation::Unknown => c.faint,
             };
-            let draw =
-                |start: f32, run: f32, across: f32, thick: f32, window: &mut gpui::Window| {
-                    let (x, y, w, h) = if vertical {
-                        (across, start, thick, run)
-                    } else {
-                        (start, across, run, thick)
-                    };
+            let mask_bounds = window.content_mask().bounds;
+            let mask = (
+                f32::from(mask_bounds.origin.x),
+                f32::from(mask_bounds.origin.y),
+                f32::from(mask_bounds.size.width),
+                f32::from(mask_bounds.size.height),
+            );
+            emit_observation_band(
+                state,
+                vertical,
+                (f32::from(bounds.origin.x), f32::from(bounds.origin.y)),
+                length,
+                cross,
+                width,
+                t.size.hairline,
+                t.space.s2,
+                t.space.s4,
+                Some(mask),
+                window.scale_factor(),
+                |x, y, w, h| {
                     window.paint_quad(fill(
                         Bounds::new(bounds.origin + point(px(x), px(y)), size(px(w), px(h))),
                         color,
                     ));
-                };
-            let offset = (cross - thickness) / 2.;
-            match state {
-                Observation::Working | Observation::Idle => {
-                    draw(0., length, offset, thickness, window)
-                }
-                Observation::Offline | Observation::Blocked => {
-                    let dash = if state == Observation::Offline {
-                        t.space.s2
-                    } else {
-                        t.space.s4 - t.size.hairline
-                    };
-                    let mut at = 0.;
-                    while at < length {
-                        draw(at, dash.min(length - at), offset, thickness, window);
-                        at += dash + t.space.s2;
-                    }
-                }
-                Observation::Unknown => {
-                    // Diagonal hatching, clipped to this band, on both axes.
-                    let mut at = -thickness;
-                    while at < length {
-                        let mut x = 0.;
-                        while x < thickness {
-                            let y = at + x;
-                            if y >= 0. && y < length {
-                                draw(
-                                    y,
-                                    t.size.hairline.min(length - y),
-                                    offset + x,
-                                    t.size.hairline.min(thickness - x),
-                                    window,
-                                );
-                            }
-                            x += t.size.hairline;
-                        }
-                        at += t.space.s4;
-                    }
-                }
-            }
+                },
+            );
         },
     )
     .size_full()
@@ -335,4 +424,93 @@ pub fn interaction_icon_button(
     label: impl Into<SharedString>,
 ) -> Stateful<Div> {
     interaction_button(super::icon_button(id, icon), label.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Simulate GPUI's pixel snapping for quads (nearest pixel) vs content mask
+    /// (outward floor/ceil) and return whether a quad survives clipping.
+    fn survives_gpui_mask(
+        origin: (f32, f32),
+        quad: (f32, f32, f32, f32),
+        mask: (f32, f32, f32, f32),
+        scale: f32,
+    ) -> bool {
+        let qx0 = ((origin.0 + quad.0) * scale).round();
+        let qy0 = ((origin.1 + quad.1) * scale).round();
+        let qx1 = ((origin.0 + quad.0 + quad.2) * scale).round();
+        let qy1 = ((origin.1 + quad.1 + quad.3) * scale).round();
+        let mx0 = (mask.0 * scale).floor();
+        let my0 = (mask.1 * scale).floor();
+        let mx1 = ((mask.0 + mask.2) * scale).ceil();
+        let my1 = ((mask.1 + mask.3) * scale).ceil();
+        qx0.max(mx0) < qx1.min(mx1) && qy0.max(my0) < qy1.min(my1)
+    }
+
+    #[test]
+    fn conservative_observation_band_culling_preserves_every_visible_quad() {
+        for vertical in [false, true] {
+            for state in [
+                Observation::Offline,
+                Observation::Blocked,
+                Observation::Unknown,
+            ] {
+                for scale in [1.0f32, 1.25, 1.5, 2.0] {
+                    for &(hairline, s2, s4) in &[(1.0f32, 2.0f32, 4.0f32), (1.1, 2.3, 4.7)] {
+                        for &(origin, mask) in &[
+                            ((0.0, 0.0), (0.75, 0.0, 0.5, 20.0)),
+                            ((-250.25, -120.5), (10.3, 15.7, 60.4, 80.2)),
+                            ((5.0, 10.0), (150.0, 150.0, 25.0, 25.0)),
+                            ((0.0, 0.0), (0.0, 0.0, 400.0, 400.0)),
+                        ] {
+                            let mut full = Vec::new();
+                            emit_observation_band(
+                                state,
+                                vertical,
+                                origin,
+                                500.0,
+                                8.0,
+                                6.0,
+                                hairline,
+                                s2,
+                                s4,
+                                None,
+                                scale,
+                                |x, y, w, h| full.push((x, y, w, h)),
+                            );
+                            let mut culled = Vec::new();
+                            emit_observation_band(
+                                state,
+                                vertical,
+                                origin,
+                                500.0,
+                                8.0,
+                                6.0,
+                                hairline,
+                                s2,
+                                s4,
+                                Some(mask),
+                                scale,
+                                |x, y, w, h| culled.push((x, y, w, h)),
+                            );
+                            let visible_full: Vec<_> = full
+                                .into_iter()
+                                .filter(|&q| survives_gpui_mask(origin, q, mask, scale))
+                                .collect();
+                            let visible_culled: Vec<_> = culled
+                                .into_iter()
+                                .filter(|&q| survives_gpui_mask(origin, q, mask, scale))
+                                .collect();
+                            assert_eq!(
+                                visible_culled, visible_full,
+                                "mismatch for vertical={vertical} state={state:?} scale={scale} tokens=({hairline},{s2},{s4}) origin={origin:?} mask={mask:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

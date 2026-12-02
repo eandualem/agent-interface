@@ -495,11 +495,10 @@ impl Render for Pane {
                 let had_focus = root_focus.contains_focused(window, cx);
                 let changed = entity
                     .update(cx, |this, _| {
+                        let before_fit = this.header_fit();
                         let mut changed = false;
-                        let folded = this.header_fit().gates == peers::Gates::Folded;
                         if (this.pane_width - pixels).abs() >= 1.0 {
                             this.pane_width = pixels;
-                            changed = true;
                         }
                         if this.width != width {
                             // A narrower list starts minimised again.
@@ -508,9 +507,13 @@ impl Render for Pane {
                             this.menu = Menu::None;
                             changed = true;
                         }
+                        let after_fit = this.header_fit();
+                        if before_fit != after_fit {
+                            changed = true;
+                        }
                         // Unfolding the gates takes away their menu.
-                        if folded
-                            && this.header_fit().gates != peers::Gates::Folded
+                        if before_fit.gates == peers::Gates::Folded
+                            && after_fit.gates != peers::Gates::Folded
                             && this.menu == Menu::Gates
                         {
                             this.menu = Menu::None;

@@ -1,7 +1,10 @@
 //! Usage: tokens by agent, model or CLI over a recent range, as each CLI
 //! recorded them. An agent row opens into its sessions.
 
-use std::collections::BTreeMap;
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 use agent_interface_roster::views::{Range, Session, Tokens, Usage, epoch_seconds};
 use gpui::{AnyElement, Context, Rgba, SharedString, div, prelude::*, px, relative};
@@ -13,14 +16,72 @@ use crate::desktop::{
 };
 
 struct Row<'a> {
-    key: String,
+    key: Cow<'a, str>,
     runtimes: Vec<&'a str>,
     models: Vec<&'a str>,
-    sessions: Vec<&'a Session>,
+    sessions: Vec<(&'a Session, Option<f64>)>,
     tokens: Tokens,
     usd: f64,
     priced: bool,
     coverage: &'a str,
+}
+
+fn summarize_usage<'a>(usage: &'a Usage, by: UsageBy) -> (Vec<Row<'a>>, usize) {
+    let mut groups: HashMap<Cow<'a, str>, Row<'a>> = HashMap::new();
+    let mut agents: HashSet<&'a str> = HashSet::new();
+    for session in &usage.sessions {
+        agents.insert(session.agent.as_str());
+        let key: Cow<'a, str> = match by {
+            UsageBy::Agent => Cow::Borrowed(session.agent.as_str()),
+            UsageBy::Cli => Cow::Borrowed(session.runtime.as_str()),
+            UsageBy::Model if session.models.is_empty() => Cow::Borrowed("unknown model"),
+            UsageBy::Model if session.models.len() == 1 => {
+                Cow::Borrowed(session.models[0].as_str())
+            }
+            // Backbone counts a session's tokens as a whole, so a session that
+            // used several models is its own group rather than counted twice.
+            UsageBy::Model => Cow::Owned(session.models.join(" + ")),
+        };
+        let row = if let Some(row) = groups.get_mut(key.as_ref()) {
+            row
+        } else {
+            groups.entry(key.clone()).or_insert_with(|| Row {
+                key,
+                runtimes: Vec::new(),
+                models: Vec::new(),
+                sessions: Vec::new(),
+                tokens: Tokens::default(),
+                usd: 0.0,
+                priced: false,
+                coverage: &session.coverage,
+            })
+        };
+        let usd = session
+            .estimated_usd
+            .as_deref()
+            .and_then(|usd| usd.parse::<f64>().ok());
+        row.sessions.push((session, usd));
+        row.tokens += session.tokens;
+        if let Some(usd) = usd {
+            row.usd += usd;
+            row.priced = true;
+        }
+        if !row.runtimes.contains(&session.runtime.as_str()) {
+            row.runtimes.push(&session.runtime);
+        }
+        for model in &session.models {
+            if !row.models.contains(&model.as_str()) {
+                row.models.push(model);
+            }
+        }
+        // The weakest coverage of a group's sessions is its coverage.
+        if rank(&session.coverage) > rank(row.coverage) {
+            row.coverage = &session.coverage;
+        }
+    }
+    let mut rows: Vec<_> = groups.into_values().collect();
+    rows.sort_by(|a, b| b.tokens.total.cmp(&a.tokens.total).then(a.key.cmp(&b.key)));
+    (rows, agents.len())
 }
 
 /// The range and grouping controls, drawn with or without data so a range
@@ -131,58 +192,8 @@ pub(super) fn body(pane: &ViewPane, usage: &Usage, cx: &mut Context<ViewPane>) -
     let (t, c) = (tokens(), colors());
     let header = ui::view_header("chart-line", "Usage").child("tokens as each CLI recorded them");
 
-    let mut groups: BTreeMap<String, Row<'_>> = BTreeMap::new();
-    for session in &usage.sessions {
-        let key = match pane.usage_by {
-            UsageBy::Agent => session.agent.clone(),
-            UsageBy::Cli => session.runtime.clone(),
-            UsageBy::Model if session.models.is_empty() => "unknown model".into(),
-            // Backbone counts a session's tokens as a whole, so a session that
-            // used several models is its own group rather than counted twice.
-            UsageBy::Model => session.models.join(" + "),
-        };
-        let row = groups.entry(key.clone()).or_insert_with(|| Row {
-            key,
-            runtimes: Vec::new(),
-            models: Vec::new(),
-            sessions: Vec::new(),
-            tokens: Tokens::default(),
-            usd: 0.0,
-            priced: false,
-            coverage: &session.coverage,
-        });
-        row.sessions.push(session);
-        row.tokens += session.tokens;
-        if let Some(usd) = session
-            .estimated_usd
-            .as_deref()
-            .and_then(|usd| usd.parse::<f64>().ok())
-        {
-            row.usd += usd;
-            row.priced = true;
-        }
-        if !row.runtimes.contains(&session.runtime.as_str()) {
-            row.runtimes.push(&session.runtime);
-        }
-        for model in &session.models {
-            if !row.models.contains(&model.as_str()) {
-                row.models.push(model);
-            }
-        }
-        // The weakest coverage of a group's sessions is its coverage.
-        if rank(&session.coverage) > rank(row.coverage) {
-            row.coverage = &session.coverage;
-        }
-    }
-    let mut rows: Vec<_> = groups.into_values().collect();
-    rows.sort_by(|a, b| b.tokens.total.cmp(&a.tokens.total).then(a.key.cmp(&b.key)));
+    let (rows, agents) = summarize_usage(usage, pane.usage_by);
     let largest = rows.first().map_or(1, |row| row.tokens.total.max(1));
-    let agents = usage
-        .sessions
-        .iter()
-        .map(|s| s.agent.as_str())
-        .collect::<std::collections::HashSet<_>>()
-        .len();
 
     let totals = usage.totals;
     let total_usd = usage
@@ -242,8 +253,8 @@ pub(super) fn body(pane: &ViewPane, usage: &Usage, cx: &mut Context<ViewPane>) -
         }),
     ));
     for row in &rows {
-        let open = pane.expanded.contains(&row.key);
-        let key = row.key.clone();
+        let open = pane.expanded.contains(row.key.as_ref());
+        let key = row.key.to_string();
         let fraction = row.tokens.total as f32 / largest as f32;
         let mark = if open { "▾ " } else { "▸ " };
         table = table.child(
@@ -294,8 +305,8 @@ pub(super) fn body(pane: &ViewPane, usage: &Usage, cx: &mut Context<ViewPane>) -
         );
         if open {
             let mut sessions = row.sessions.clone();
-            sessions.sort_by_key(|session| std::cmp::Reverse(session.tokens.total));
-            for session in sessions {
+            sessions.sort_by_key(|(session, _)| std::cmp::Reverse(session.tokens.total));
+            for (session, usd) in sessions {
                 let short: String = session.id.chars().take(6).collect();
                 let label = match &session.parent {
                     Some(_) => format!("   ↳ subagent {short}"),
@@ -305,10 +316,6 @@ pub(super) fn body(pane: &ViewPane, usage: &Usage, cx: &mut Context<ViewPane>) -
                         if session.current { " · current" } else { "" }
                     ),
                 };
-                let usd = session
-                    .estimated_usd
-                    .as_deref()
-                    .and_then(|usd| usd.parse::<f64>().ok());
                 table = table.child(
                     columns(
                         div()
@@ -455,4 +462,72 @@ fn columns(row: gpui::Div, cells: [AnyElement; 6]) -> gpui::Div {
         });
     }
     row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summarize_usage_preserves_grouping_order_coverage_and_unpriced_state() {
+        let usage = Usage {
+            sessions: vec![
+                Session {
+                    id: "s1".into(),
+                    agent: "alpha".into(),
+                    runtime: "claude".into(),
+                    models: vec!["m1".into(), "m2".into()],
+                    tokens: Tokens {
+                        total: 100,
+                        ..Tokens::default()
+                    },
+                    estimated_usd: None,
+                    coverage: "measured".into(),
+                    parent: None,
+                    first_seen: "2026-11-23T00:00:00Z".into(),
+                    current: false,
+                },
+                Session {
+                    id: "s2".into(),
+                    agent: "alpha".into(),
+                    runtime: "codex".into(),
+                    models: vec![],
+                    tokens: Tokens {
+                        total: 200,
+                        ..Tokens::default()
+                    },
+                    estimated_usd: Some("0.50".into()),
+                    coverage: "partial".into(),
+                    parent: None,
+                    first_seen: "2026-11-23T00:01:00Z".into(),
+                    current: true,
+                },
+            ],
+            totals: Tokens {
+                total: 300,
+                ..Tokens::default()
+            },
+            estimated_usd: Some("0.50".into()),
+            coverage: "partial".into(),
+            unmeasured: Vec::new(),
+            more: false,
+        };
+        let (rows, agents) = summarize_usage(&usage, UsageBy::Agent);
+        assert_eq!(agents, 1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key.as_ref(), "alpha");
+        assert_eq!(rows[0].runtimes, vec!["claude", "codex"]);
+        assert_eq!(rows[0].models, vec!["m1", "m2"]);
+        assert_eq!(rows[0].coverage, "partial");
+        assert!(rows[0].priced);
+        let (model_rows, _) = summarize_usage(&usage, UsageBy::Model);
+        assert_eq!(
+            model_rows
+                .iter()
+                .map(|r| r.key.as_ref())
+                .collect::<Vec<_>>(),
+            vec!["unknown model", "m1 + m2"]
+        );
+        assert!(!model_rows[1].priced);
+    }
 }
