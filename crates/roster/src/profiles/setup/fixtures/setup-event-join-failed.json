@@ -1,0 +1,18 @@
+{
+  "schema_version": 3,
+  "request_id": "019a8f3e7c2b7d4e9a1f2b3c4d5e6f72",
+  "seq": 6,
+  "type": "result",
+  "action": "join_profile",
+  "status": "failed",
+  "code": "join_failed",
+  "message": "the profile's home could not be reached: the machine could not be reached; nothing was sent",
+  "data": {
+    "reason": "home_unreachable"
+  },
+  "completed_steps": [
+    "preflight",
+    "service"
+  ],
+  "retry": "new_request"
+}

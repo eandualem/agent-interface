@@ -194,8 +194,12 @@ pub enum Outcome {
     },
     /// The join was given up.
     Cancelled,
-    /// The home needs Agent Backbone Pro to add a machine.
-    ProRequired,
+    /// Agent Backbone Pro is needed: `machines` for the home to add a
+    /// machine, `second_profile` for this machine to serve another profile.
+    ProRequired {
+        /// What needed Pro.
+        feature: String,
+    },
     /// Any other result: its status, code and retry say what follows.
     Other,
 }
@@ -501,7 +505,9 @@ impl Stream {
                     return Err(Error::Invalid);
                 }
                 if failed.reason == "pro_required" {
-                    Outcome::ProRequired
+                    Outcome::ProRequired {
+                        feature: "machines".into(),
+                    }
                 } else {
                     Outcome::Failed {
                         reason: failed.reason,
@@ -519,10 +525,11 @@ impl Stream {
                 Outcome::Cancelled
             }
             "pro_required" => {
-                if !token(&data::<ProData>(bytes)?.feature) {
+                let feature = data::<ProData>(bytes)?.feature;
+                if !token(&feature) {
                     return Err(Error::Invalid);
                 }
-                Outcome::ProRequired
+                Outcome::ProRequired { feature }
             }
             _ => Outcome::Other,
         })
