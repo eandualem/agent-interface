@@ -1235,6 +1235,23 @@ impl Browser {
                                             .text_color(if calm { c.muted } else { c.text })
                                             .child(label.to_owned()),
                                     )
+                                    .children(
+                                        status.as_ref().and_then(|s| s.sidebar_runs.clone()).map(
+                                            |runs| {
+                                                ui::text(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .max_w(gpui::relative(0.55))
+                                                        .pl(px(t.space.s4))
+                                                        .overflow_hidden()
+                                                        .text_ellipsis()
+                                                        .text_color(c.text_2),
+                                                    &t.text.meta,
+                                                )
+                                                .child(runs)
+                                            },
+                                        ),
+                                    )
                                     .children(beside),
                             )
                             .children(chevron)

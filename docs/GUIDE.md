@@ -115,6 +115,9 @@ each with a state symbol. Click an agent to show the tab holding its session,
 in this workspace or another one of the same profile;
 an agent on another machine without a pane opens in a new tab named after it,
 and clicking an offline agent opens its menu with **Resume** and **Start new**.
+Beside each agent's name, including a swarm member's, **6 running** or
+**2 queued** tells you how many background runs it has, even between turns
+when its state symbol shows idle. The counts disappear when both reach zero.
 What an agent started sits under it: its reviews, running or queued, its
 other runs that Agent Backbone keeps a view of, such as research, its
 browser by its page's site, and its swarms with their members, each member
