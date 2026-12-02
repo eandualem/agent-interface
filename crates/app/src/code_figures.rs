@@ -300,8 +300,10 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    /// Far enough off that a loaded machine running every test at once
+    /// still finishes the largest page well before it.
     fn later() -> Until {
-        Until::new(Instant::now() + Duration::from_secs(10))
+        Until::new(Instant::now() + Duration::from_secs(120))
     }
 
     #[test]
