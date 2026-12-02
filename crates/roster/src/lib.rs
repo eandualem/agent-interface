@@ -352,7 +352,8 @@ impl Snapshot {
         }
     }
 
-    /// Apply one swarms response without marking agent states stale on failure.
+    /// Apply one swarms response. A failed read clears the swarm list and
+    /// leaves the freshness of agent states unchanged.
     pub fn update_swarms(&mut self, response: Option<&[u8]>) {
         let (swarms, complete) = response.and_then(decode_swarms).unwrap_or_default();
         self.swarms_read = complete;

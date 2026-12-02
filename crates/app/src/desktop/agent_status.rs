@@ -1122,6 +1122,17 @@ mod tests {
             "../../../roster/tests/fixtures/swarms-integration.json"
         )));
         let at = |time: &str| time.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+        assert!(agents.replace_at(snapshot.clone(), at("2026-11-30T08:00:00Z")));
+        assert_eq!(
+            agents.swarm_label("search").as_deref(),
+            Some("Developing · <1m / 2h")
+        );
+        assert!(!agents.replace_at(snapshot.clone(), at("2026-11-30T08:00:59Z")));
+        assert!(agents.replace_at(snapshot.clone(), at("2026-11-30T08:01:00Z")));
+        assert_eq!(
+            agents.swarm_label("search").as_deref(),
+            Some("Developing · 1m / 2h")
+        );
         let now = at("2026-11-30T09:50:00Z");
         assert!(agents.replace_at(snapshot.clone(), now));
         for (name, label) in [
@@ -1142,12 +1153,12 @@ mod tests {
         assert!(agents.replace_at(snapshot.clone(), at("2026-11-30T09:50:01Z")));
         assert_eq!(
             agents.swarm_label("billing").as_deref(),
-            Some("Merging · final tests · 30m / 30m · overdue")
+            Some("Merging · final tests · 30m / 30m · <1m overdue")
         );
         assert!(agents.replace_at(snapshot, at("2026-11-30T10:07:00Z")));
         assert_eq!(
             agents.swarm_label("search").as_deref(),
-            Some("Developing · 2h 7m / 2h · overdue")
+            Some("Developing · 2h 7m / 2h · 7m overdue")
         );
     }
 

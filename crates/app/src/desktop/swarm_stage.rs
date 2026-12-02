@@ -29,13 +29,16 @@ pub(super) fn label(integration: &Integration, now: DateTime<Utc>) -> String {
                     .signed_duration_since(since)
                     .to_std()
                     .unwrap_or_default();
-                label.push_str(&format!(" · {}", duration(elapsed.as_secs())));
+                label.push_str(&format!(" · {}", elapsed_label(elapsed.as_secs())));
                 if let Some(limit) = integration.limit_seconds {
                     label.push_str(&format!(" / {}", duration(limit)));
-                    if elapsed > std::time::Duration::from_secs(limit) {
-                        label.push_str(" · overdue");
+                    let overdue = elapsed.saturating_sub(std::time::Duration::from_secs(limit));
+                    if !overdue.is_zero() {
+                        label.push_str(&format!(" · {} overdue", elapsed_label(overdue.as_secs())));
                     }
                 }
+            } else if let Some(limit) = integration.limit_seconds {
+                label.push_str(&format!(" · {} limit", duration(limit)));
             }
             label
         }
@@ -66,7 +69,18 @@ pub(super) fn label(integration: &Integration, now: DateTime<Utc>) -> String {
     }
 }
 
+fn elapsed_label(seconds: u64) -> String {
+    if seconds < 60 {
+        "<1m".to_owned()
+    } else {
+        duration(seconds / 60 * 60)
+    }
+}
+
 fn duration(seconds: u64) -> String {
+    if !seconds.is_multiple_of(60) {
+        return format!("{seconds}s");
+    }
     let minutes = seconds / 60;
     match (minutes / 60, minutes % 60) {
         (0, 0) => format!("{seconds}s"),
@@ -94,8 +108,8 @@ mod tests {
                 "Merging · resolving conflict",
             ),
             (
-                json!({"stage":"merging", "step":"new_step", "since":"invalid"}),
-                "Merging",
+                json!({"stage":"merging", "step":"new_step", "since":"invalid", "limit_seconds":90}),
+                "Merging · 90s limit",
             ),
             (json!({"stage":"queued"}), "Ready to merge"),
             (
