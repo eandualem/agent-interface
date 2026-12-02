@@ -644,7 +644,8 @@ fn ended_runs_kept_from_an_earlier_start_are_read_back_by_their_ids() {
     assert_eq!(book.finished_ids(), [REVIEW, THIRD]);
     follow(&mut book, &connection, &idle);
     assert_eq!(ids(&book.runs().finished), [THIRD, REVIEW]);
-    assert_eq!(book.finished_ids(), [THIRD, REVIEW]);
+    // What is kept again keeps the earlier start's order.
+    assert_eq!(book.finished_ids(), [REVIEW, THIRD]);
     // Nothing is left to read back, and nothing else is asked.
     follow(&mut book, &connection, &idle);
     let requests = server.join().unwrap();
@@ -701,11 +702,11 @@ fn a_run_that_cant_be_read_waits_behind_the_others_and_keeps_its_place() {
     let mut book = Book::recalling(vec![REVIEW.into(), BUILD.into()]);
     follow(&mut book, &connection, &idle);
     // The review couldn't be read: the build behind it still was, and the
-    // review keeps its place among the kept.
+    // review keeps its place as the newest kept.
     assert_eq!(ids(&book.runs().finished), [BUILD]);
-    assert_eq!(book.finished_ids(), [BUILD, REVIEW]);
+    assert_eq!(book.finished_ids(), [REVIEW, BUILD]);
     follow(&mut book, &connection, &idle);
-    assert_eq!(book.finished_ids(), [BUILD, REVIEW]);
+    assert_eq!(book.finished_ids(), [REVIEW, BUILD]);
     follow(&mut book, &connection, &idle);
     assert_eq!(ids(&book.runs().finished), [REVIEW, BUILD]);
     let requests = server.join().unwrap();

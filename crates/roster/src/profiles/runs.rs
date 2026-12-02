@@ -206,17 +206,21 @@ impl Book {
         }
     }
 
-    /// The IDs of the ended runs kept, newest first, then those not yet read
-    /// back, for the next start of the app to recall.
+    /// The IDs of the ended runs kept, newest first, for the next start of
+    /// the app to recall: those that ended since this start, then those an
+    /// earlier start kept, in the order it kept them, whether read back yet
+    /// or not.
     pub fn finished_ids(&self) -> Vec<String> {
+        let finished = |id: &String| self.runs.finished.iter().any(|run| &run.run_id == id);
         let mut ids: Vec<String> = self
             .runs
             .finished
             .iter()
             .map(|run| run.run_id.clone())
+            .filter(|id| !self.kept_order.contains(id))
             .collect();
         for id in &self.kept_order {
-            if self.recalled.contains(id) && !ids.contains(id) {
+            if finished(id) || self.recalled.contains(id) {
                 ids.push(id.clone());
             }
         }
@@ -364,35 +368,42 @@ impl Book {
         let missed = gone.missed;
         let deadline = gone.deadline.unwrap_or_else(|| Instant::now() + LOOKING);
         let asked = self.settle_gone(connection, gone, live);
-        if !missed {
-            self.recall(connection, deadline, LOOKUPS.saturating_sub(asked), live);
+        let recalled = if missed {
+            0
+        } else {
+            self.recall(connection, deadline, LOOKUPS.saturating_sub(asked), live)
+        };
+        // Views wait for a round with no runs read back.
+        if recalled == 0 {
+            self.review_views(connection, Instant::now(), live);
         }
-        self.review_views(connection, Instant::now(), live);
     }
 
     /// Read back, at most `lookups` of them by `deadline`, the ended runs an
     /// earlier start kept. One the service no longer knows, that doesn't
     /// decode or that is active is dropped; one that can't be read now goes
     /// to the back, to be tried again after the next roster read, unless the
-    /// service has no runs.
+    /// service has no runs. Returns how many it asked for.
     fn recall(
         &mut self,
         connection: &Connection,
         deadline: Instant,
         lookups: usize,
         live: &dyn Fn() -> bool,
-    ) {
+    ) -> usize {
         if self.unserved {
             self.recalled.clear();
         }
         let mut ended = Vec::new();
         let mut retry = Vec::new();
+        let mut asked = 0;
         for _ in 0..lookups {
             let left = deadline.saturating_duration_since(Instant::now());
             if self.recalled.is_empty() || left.is_zero() || !live() {
                 break;
             }
             let id = self.recalled.remove(0);
+            asked += 1;
             match connection.run_within(&id, left.min(WAIT)) {
                 Ok(run) => {
                     if !matches!(run.state.as_str(), "queued" | "running") {
@@ -412,6 +423,7 @@ impl Book {
         if !ended.is_empty() {
             self.keep_ended(ended);
         }
+        asked
     }
 
     /// Returns how many runs it asked for.

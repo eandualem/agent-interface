@@ -12,16 +12,21 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// The most a file is read: 32 IDs of 32 digits and their line ends, with room.
 const LIMIT: u64 = 4096;
 
+/// The most IDs kept, as many as the run book keeps.
+const FINISHED: usize = 32;
+
 /// The IDs kept for `profile_id`, newest first; none when there is no file
 /// or it can't be read.
 pub(crate) fn load(profile_id: &str) -> Vec<String> {
     directory().map_or_else(Vec::new, |directory| load_from(&directory, profile_id))
 }
 
-/// Keep `ids` for `profile_id`, replacing what was kept.
-pub(crate) fn save(profile_id: &str, ids: &[String]) -> io::Result<()> {
+/// Keep `ids` for `profile_id`. `base` is what this worker last loaded or
+/// saved: an ID kept since by another window's worker stays, after `ids`.
+/// Returns what was kept, the next save's `base`.
+pub(crate) fn save(profile_id: &str, ids: &[String], base: &[String]) -> io::Result<Vec<String>> {
     let directory = directory().ok_or_else(|| io::Error::other("no folder for app state"))?;
-    save_to(&directory, profile_id, ids)
+    save_to(&directory, profile_id, ids, base)
 }
 
 /// Where the files go. Unit tests keep none, so they never touch the
@@ -83,13 +88,33 @@ fn load_from(directory: &Path, profile_id: &str) -> Vec<String> {
         .collect()
 }
 
-fn save_to(directory: &Path, profile_id: &str, ids: &[String]) -> io::Result<()> {
+fn save_to(
+    directory: &Path,
+    profile_id: &str,
+    ids: &[String],
+    base: &[String],
+) -> io::Result<Vec<String>> {
     let path = file(directory, profile_id)
         .ok_or_else(|| io::Error::other("profile ID is not a file name"))?;
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(directory)?;
+    // One save for the profile at a time, so none loses another's.
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(directory.join(format!(".{profile_id}.lock")))?;
+    lock.lock()?;
+    let mut kept = ids.to_vec();
+    for id in load_from(directory, profile_id) {
+        if !base.contains(&id) && !kept.contains(&id) {
+            kept.push(id);
+        }
+    }
+    kept.truncate(FINISHED);
     // Each save writes its own new file, then renames it over the old one.
     static SAVES: AtomicU32 = AtomicU32::new(0);
     let temporary = directory.join(format!(
@@ -97,7 +122,7 @@ fn save_to(directory: &Path, profile_id: &str, ids: &[String]) -> io::Result<()>
         std::process::id(),
         SAVES.fetch_add(1, Ordering::Relaxed)
     ));
-    let mut text = ids.join("\n");
+    let mut text = kept.join("\n");
     text.push('\n');
     let written = std::fs::OpenOptions::new()
         .write(true)
@@ -112,7 +137,7 @@ fn save_to(directory: &Path, profile_id: &str, ids: &[String]) -> io::Result<()>
     if written.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }
-    written
+    written.map(|()| kept)
 }
 
 #[cfg(test)]
@@ -128,16 +153,27 @@ mod tests {
             "0193a1b2c3d47e5f8a9b0c1d2e3f4a61".to_owned(),
         ];
         assert!(load_from(&state, "0a1b2c3d4e5f").is_empty());
-        save_to(&state, "0a1b2c3d4e5f", &ids).unwrap();
+        save_to(&state, "0a1b2c3d4e5f", &ids, &[]).unwrap();
         assert_eq!(load_from(&state, "0a1b2c3d4e5f"), ids);
         assert!(load_from(&state, "0a1b2c3d4e60").is_empty());
         // A later save replaces what was kept.
-        save_to(&state, "0a1b2c3d4e5f", &ids[1..]).unwrap();
+        save_to(&state, "0a1b2c3d4e5f", &ids[1..], &ids).unwrap();
         assert_eq!(load_from(&state, "0a1b2c3d4e5f"), ids[1..]);
         // Only a plain file name is used.
-        assert!(save_to(&state, "../elsewhere", &ids).is_err());
+        assert!(save_to(&state, "../elsewhere", &ids, &[]).is_err());
         assert!(load_from(&state, "../elsewhere").is_empty());
-        assert_eq!(std::fs::read_dir(&state).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::read_dir(&state)
+                .unwrap()
+                .filter(|entry| !entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".lock"))
+                .count(),
+            1
+        );
         // Owner-only, folder and file.
         use std::os::unix::fs::PermissionsExt;
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
@@ -152,5 +188,20 @@ mod tests {
             .unwrap();
         assert!(made.success());
         assert!(load_from(&state, "piped").is_empty());
+    }
+
+    #[test]
+    fn a_save_keeps_what_another_window_kept_since() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("finished-runs");
+        let id = |n: u8| format!("0193a1b2c3d47e5f8a9b0c1d2e3f4a{n:02}");
+        let loaded = save_to(&state, "0a1b2c3d4e5f", &[id(1)], &[]).unwrap();
+        // Both windows loaded the one run; one keeps a new run, the other
+        // drops the old one.
+        let first = save_to(&state, "0a1b2c3d4e5f", &[id(2), id(1)], &loaded).unwrap();
+        assert_eq!(first, [id(2), id(1)]);
+        let second = save_to(&state, "0a1b2c3d4e5f", &[id(3)], &loaded).unwrap();
+        assert_eq!(second, [id(3), id(2)]);
+        assert_eq!(load_from(&state, "0a1b2c3d4e5f"), second);
     }
 }
