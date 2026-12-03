@@ -42,6 +42,14 @@ struct Identity {
 }
 
 impl Identity {
+    fn matches_remount(self, current: Self) -> bool {
+        self.device != current.device
+            && self.directory == current.directory
+            && self.database == current.database
+            && self.created.is_some()
+            && self.created == current.created
+    }
+
     fn existing(library: &Path) -> io::Result<Option<Self>> {
         match Self::read(library) {
             Ok(identity) => Ok(Some(identity)),
@@ -187,6 +195,27 @@ impl Owner {
 
     fn witness_name(&self) -> String {
         format!("{}.witness", self.token.simple())
+    }
+
+    fn verify_remount(&self, root: &Path, identity: Identity) -> io::Result<()> {
+        let uid = uzers::get_current_uid();
+        let dir = self.witness_dir(root)?;
+        if !self.identity.matches_remount(identity) || !super::private_socket_directory(&dir, uid)?
+        {
+            return Err(io::Error::other("Cannot verify the remounted library"));
+        }
+        let witness = fs::symlink_metadata(dir.join(self.witness_name()))?;
+        let marker = fs::symlink_metadata(self.path().join(MARKER))?;
+        if !witness.is_file()
+            || !marker.is_file()
+            || witness.uid() != uid
+            || marker.uid() != uid
+            || witness.dev() != identity.device
+            || (witness.dev(), witness.ino()) != (marker.dev(), marker.ino())
+        {
+            return Err(io::Error::other("Invalid shell-server witness"));
+        }
+        Ok(())
     }
 
     // A missing pathname alone cannot establish a move. A renamed original
@@ -381,16 +410,38 @@ fn recovery_key(
     root: &Path,
     records: &Registry,
     former: &Path,
+    library: &Path,
     identity: Identity,
     marked: Option<(&Marker, &Owner)>,
     leaves: &[String],
 ) -> io::Result<String> {
+    if former == library
+        && let Some((marker, owner)) = marked
+        && owner.path() == library
+        && owner.identity.device != identity.device
+    {
+        owner.verify_remount(root, identity)?;
+        return live_match(root, &marker.key, leaves)?
+            .then(|| marker.key.clone())
+            .ok_or_else(|| io::Error::other("No saved shell matches that library's server"));
+    }
     let legacy = legacy_socket_key(root, former)?;
     if let Some((key, _)) = records.iter().find(|(_, o)| {
         o.identity == identity && o.recovered_from.as_deref() == Some(former.as_os_str().as_bytes())
     }) && live_match(root, key, leaves)?
     {
         return Ok(key.clone());
+    }
+    // On a remount the original still holds its marker. Missing or replaced
+    // evidence must not fall through to the copy-and-remove or legacy paths.
+    if former == library
+        && records
+            .values()
+            .any(|o| o.path() == library && o.identity.device != identity.device)
+    {
+        return Err(io::Error::other(
+            "Cannot verify the remounted library's marker",
+        ));
     }
     let eligible = |key: &str, owner: Option<&Owner>| -> io::Result<bool> {
         if let Some(owner) = owner
@@ -484,7 +535,7 @@ pub(super) fn bind(root: &Path, library: &Path, mode: Use<'_>) -> io::Result<Opt
             .map(|o| (m, o))
     });
     let key = if let Use::Recover(former) = mode {
-        let key = recovery_key(root, &records, former, identity, marked, &leaves)?;
+        let key = recovery_key(root, &records, former, library, identity, marked, &leaves)?;
         if let Some(owned) = current.filter(|owned| owned != &key) {
             if let Some(socket) = existing_socket_in(
                 root,
@@ -589,4 +640,20 @@ pub(super) fn bind(root: &Path, library: &Path, mode: Use<'_>) -> io::Result<Opt
         let _ = fs::remove_file(path);
     }
     Ok(Some(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Identity;
+
+    #[test]
+    fn matching_inodes_without_a_database_creation_time_cannot_prove_a_remount() {
+        let old = Identity {
+            device: 1,
+            directory: 2,
+            database: 3,
+            created: None,
+        };
+        assert!(!old.matches_remount(Identity { device: 4, ..old }));
+    }
 }
