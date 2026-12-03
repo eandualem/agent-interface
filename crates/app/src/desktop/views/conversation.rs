@@ -15,7 +15,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet, VecDeque},
     rc::Rc,
     sync::Arc,
     time::Duration,
@@ -167,13 +167,21 @@ pub(super) struct Conversation {
     draft_images: Vec<images::Picked>,
     loading_images: usize,
     image_note: Option<String>,
-    /// Images stored messages carry, by ID, read one at a time.
+    /// Images stored messages carry, by ID, read one at a time: the
+    /// thread's newest, and older ones the person asked for, most recent
+    /// last. `wanted_images` is what the thread keeps as last drawn.
     shown_images: HashMap<String, images::Shown>,
     reading_image: bool,
+    requested_images: VecDeque<String>,
+    wanted_images: HashSet<String>,
     /// The image shown at full size over the window, which opening counts,
     /// and its focus.
     viewing: Option<images::Viewing>,
     viewing_generation: u64,
+    /// Whether the full view is being read, and the image chosen since,
+    /// read next: one read at a time, only the latest choice waiting.
+    viewer_reading: bool,
+    viewer_next: Option<images::Original>,
     /// Images no longer drawn, such as a full view closed without the
     /// window, to release from its atlas when it can.
     retired: Vec<Arc<gpui::RenderImage>>,
@@ -187,6 +195,18 @@ pub(super) struct Conversation {
     _viewer_blur: Subscription,
     _release: Subscription,
 }
+
+/// Whether an image covers the window in this frame. No thread behind it
+/// counts as read until it closes.
+#[derive(Default)]
+pub struct ImageCover(pub bool);
+
+impl gpui::Global for ImageCover {}
+
+/// The newest images a thread keeps thumbnails of, and how many older ones
+/// the person asked to see besides; others are read when chosen.
+const SHOWN_IMAGES: usize = 48;
+const REQUESTED_IMAGES: usize = 8;
 
 /// A conversation as Backbone keeps it.
 struct Stored {
@@ -951,8 +971,19 @@ impl Conversation {
                 }
             },
         );
+        // Only what the draft has room for is copied from the clipboard.
         let paste = cx.subscribe(&field, |conversation, _, PastedImages(item), cx| {
-            conversation.attach(images::sources(item), cx)
+            if !conversation.attachable() {
+                return;
+            }
+            match conversation.image_room() {
+                0 => {
+                    let most = stored::IMAGES_PER_MESSAGE;
+                    conversation.image_note = Some(format!("A message can carry {most} images."));
+                    cx.notify();
+                }
+                room => conversation.attach(images::sources(item, room + 1), cx),
+            }
         });
         let viewer_focus = cx.focus_handle();
         // Focus moved elsewhere, such as to another pane, closes the full
@@ -1003,8 +1034,12 @@ impl Conversation {
             image_note: None,
             shown_images: HashMap::new(),
             reading_image: false,
+            requested_images: VecDeque::new(),
+            wanted_images: HashSet::new(),
             viewing: None,
             viewing_generation: 0,
+            viewer_reading: false,
+            viewer_next: None,
             retired: Vec::new(),
             viewer_focus,
             attaching: None,
@@ -1083,6 +1118,7 @@ impl Conversation {
         self.active = active;
         if !active {
             self.rest();
+            self.release_hidden(cx);
         }
         if active && !was {
             self.refresh(cx);
@@ -1307,7 +1343,8 @@ impl Conversation {
 
     /// A painted frame reached this entry; never include a later poll.
     fn mark_read(&mut self, painted_last: u64, cx: &mut Context<Self>) {
-        if !(self.open && self.shown()) {
+        let covered = self.viewing.is_some() || cx.try_global::<ImageCover>().is_some_and(|c| c.0);
+        if !(self.open && self.shown()) || covered {
             return;
         }
         self.painted = self.painted.max(Some(painted_last));
@@ -1454,17 +1491,12 @@ impl Conversation {
                         conversation.add_entry(*entry);
                         Delivery::Stored
                     }
-                    stored::Outcome::Refused { message, .. } if uncertain => {
-                        Delivery::Unconfirmed(message)
-                    }
-                    // An image no longer kept goes up again on a retry, which
-                    // is then a new request: the refused one named the old.
-                    stored::Outcome::Refused { error, message } => {
-                        if error == "unknown_attachment" {
-                            upload_again(&mut conversation.messages[index]);
-                        }
-                        Delivery::NotSent(message)
-                    }
+                    stored::Outcome::Refused { error, message } => refused(
+                        &mut conversation.messages[index],
+                        &error,
+                        message,
+                        uncertain,
+                    ),
                     // Nothing was stored under this ID, so sending again takes a new one.
                     stored::Outcome::Conflict => {
                         conversation.messages[index].request_id =
@@ -1852,7 +1884,7 @@ impl Conversation {
             return;
         }
         let most = stored::IMAGES_PER_MESSAGE;
-        let room = most.saturating_sub(self.draft_images.len() + self.loading_images);
+        let room = self.image_room();
         self.image_note =
             (sources.len() > room).then(|| format!("A message can carry {most} images."));
         let sources: Vec<images::Source> = sources.into_iter().take(room).collect();
@@ -1909,18 +1941,18 @@ impl Conversation {
         .detach();
     }
 
-    /// Read the next image a stored message carries that isn't here yet,
-    /// one at a time and only while the thread is in view, so a long
-    /// thread never crowds Backbone's readers. The newest come first, as
-    /// the thread opens at its end. Only its thumbnail is kept.
-    fn read_images(&mut self, cx: &mut Context<Self>) {
-        if self.reading_image || !self.open || !self.shown() {
-            return;
-        }
+    /// How many more images the draft can take.
+    fn image_room(&self) -> usize {
+        stored::IMAGES_PER_MESSAGE.saturating_sub(self.draft_images.len() + self.loading_images)
+    }
+
+    /// The images whose thumbnails the thread keeps: those the person
+    /// asked for, latest first, then the thread's newest.
+    fn wanted_images(&self) -> Vec<String> {
         let Some(stored) = self.stored.as_ref().filter(|stored| stored.live()) else {
-            return;
+            return Vec::new();
         };
-        let wanted = stored
+        let held: Vec<&str> = stored
             .earlier
             .iter()
             .chain(stored.page.iter().flat_map(|page| &page.entries))
@@ -1930,8 +1962,38 @@ impl Conversation {
             })
             .flatten()
             .rev()
-            .find(|attachment| !self.shown_images.contains_key(&attachment.attachment_id))
-            .map(|attachment| attachment.attachment_id.clone());
+            .map(|attachment| attachment.attachment_id.as_str())
+            .collect();
+        kept_images(&held, &self.requested_images)
+    }
+
+    /// Read image `id`'s thumbnail before others, as the person asked.
+    fn request_image(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.requested_images.retain(|requested| requested != id);
+        if self.requested_images.len() == REQUESTED_IMAGES {
+            self.requested_images.pop_front();
+        }
+        self.requested_images.push_back(id.to_owned());
+        self.wanted_images.insert(id.to_owned());
+        if matches!(self.shown_images.get(id), Some(images::Shown::Failed)) {
+            self.shown_images.remove(id);
+        }
+        self.read_images(cx);
+        cx.notify();
+    }
+
+    /// Read the next image the thread keeps that isn't here yet, one at a
+    /// time and only while the thread is in view, so a long thread never
+    /// crowds Backbone's readers: those asked for first, then the newest,
+    /// as the thread opens at its end. Only its thumbnail is kept.
+    fn read_images(&mut self, cx: &mut Context<Self>) {
+        if self.reading_image || !self.open || !self.shown() {
+            return;
+        }
+        let wanted = self
+            .wanted_images()
+            .into_iter()
+            .find(|id| !self.shown_images.contains_key(id));
         let (Some(id), Some(target)) = (wanted, self.target()) else {
             return;
         };
@@ -1972,12 +2034,27 @@ impl Conversation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = self.target();
         self.release_view(window);
         self.viewing = Some(images::Viewing::Loading);
         self.viewing_generation += 1;
-        let generation = self.viewing_generation;
+        self.viewer_next = Some(original);
         window.focus(&self.viewer_focus, cx);
+        self.read_view(cx);
+        cx.notify();
+    }
+
+    /// Read the image chosen for the full view, unless one is being read:
+    /// then it waits, and only the latest choice is read after it.
+    fn read_view(&mut self, cx: &mut Context<Self>) {
+        if self.viewer_reading {
+            return;
+        }
+        let Some(original) = self.viewer_next.take() else {
+            return;
+        };
+        self.viewer_reading = true;
+        let generation = self.viewing_generation;
+        let target = self.target();
         let worker = cx.background_executor().spawn(async move {
             let bytes = match original {
                 images::Original::Bytes(bytes) => bytes,
@@ -1988,15 +2065,16 @@ impl Conversation {
         cx.spawn(async move |this, cx| {
             let image = worker.await;
             let _ = this.update(cx, |conversation, cx| {
+                conversation.viewer_reading = false;
                 if conversation.viewing_generation == generation && conversation.viewing.is_some() {
                     conversation.viewing =
                         Some(image.map_or(images::Viewing::Failed, images::Viewing::Ready));
                     cx.notify();
                 }
+                conversation.read_view(cx);
             });
         })
         .detach();
-        cx.notify();
     }
 
     /// Whether an image covers the window, so native pages must be hidden.
@@ -2004,8 +2082,10 @@ impl Conversation {
         self.open && self.shown() && self.viewing.is_some()
     }
 
-    /// Let go of the full view's pixels, in the window's atlas too.
+    /// Let go of the full view's pixels, in the window's atlas too, and of
+    /// an image chosen but not yet read.
     fn release_view(&mut self, window: &mut Window) {
+        self.viewer_next = None;
         if let Some(images::Viewing::Ready(image)) = self.viewing.take() {
             let _ = window.drop_image(image);
         }
@@ -2014,33 +2094,49 @@ impl Conversation {
         }
     }
 
-    /// Drop the thumbnails of images the thread no longer holds, such as
-    /// after moving to another document, so they don't pile up.
+    /// Drop the thumbnails the thread no longer keeps, such as older ones
+    /// or those after moving to another document, so they don't pile up.
     fn forget_images(&mut self, window: &mut Window) {
-        let Some(stored) = self.stored.as_ref().filter(|stored| stored.live()) else {
+        if !self.stored_live() {
             return;
-        };
-        let held: std::collections::HashSet<&str> = stored
-            .earlier
-            .iter()
-            .chain(stored.page.iter().flat_map(|page| &page.entries))
-            .filter_map(|entry| match &entry.body {
-                Body::Message { attachments, .. } => Some(attachments),
-                _ => None,
-            })
-            .flatten()
-            .map(|attachment| attachment.attachment_id.as_str())
-            .collect();
+        }
+        self.wanted_images = self.wanted_images().into_iter().collect();
         let gone: Vec<String> = self
             .shown_images
             .keys()
-            .filter(|id| !held.contains(id.as_str()))
+            .filter(|id| !self.wanted_images.contains(id.as_str()))
             .cloned()
             .collect();
         for id in gone {
             if let Some(images::Shown::Ready(image)) = self.shown_images.remove(&id) {
                 let _ = window.drop_image(image);
             }
+        }
+    }
+
+    /// Let go of a hidden conversation's pixels: they are read again when it
+    /// shows. Released once the window is done drawing, so from it too.
+    fn release_hidden(&mut self, cx: &mut Context<Self>) {
+        self.viewer_next = None;
+        let viewed = match self.viewing.take() {
+            Some(images::Viewing::Ready(image)) => Some(image),
+            _ => None,
+        };
+        let released: Vec<Arc<gpui::RenderImage>> = std::mem::take(&mut self.shown_images)
+            .into_values()
+            .filter_map(|shown| match shown {
+                images::Shown::Ready(image) => Some(image),
+                _ => None,
+            })
+            .chain(self.retired.drain(..))
+            .chain(viewed)
+            .collect();
+        if !released.is_empty() {
+            cx.defer(move |cx| {
+                for image in released {
+                    cx.drop_image(image, None);
+                }
+            });
         }
     }
 
@@ -2116,11 +2212,25 @@ impl Conversation {
                     .child("Try again")
                     .on_click(cx.listener(move |conversation, _, _, cx| {
                         if let images::Original::Stored(id) = &original {
-                            conversation.shown_images.remove(id);
-                            conversation.read_images(cx);
+                            conversation.request_image(id, cx);
                         }
-                        cx.notify();
                     })),
+                None if matches!(&original, images::Original::Stored(id)
+                    if !self.wanted_images.contains(id)) =>
+                {
+                    ui::text(frame, &t.text.meta)
+                        .text_color(c.muted)
+                        .text_center()
+                        .cursor_pointer()
+                        .role(gpui::accesskit::Role::Button)
+                        .aria_label("Show image")
+                        .child("Show image")
+                        .on_click(cx.listener(move |conversation, _, _, cx| {
+                            if let images::Original::Stored(id) = &original {
+                                conversation.request_image(id, cx);
+                            }
+                        }))
+                }
                 _ => frame.child(ui::sending_spinner(SharedString::from(format!(
                     "{key}-image-{at}-reading"
                 )))),
@@ -2235,6 +2345,40 @@ fn images_busy(loading: usize, messages: &[Message]) -> Option<&'static str> {
         Some("Sending images…")
     } else {
         None
+    }
+}
+
+/// The images a thread keeps thumbnails of, from those it `held`, newest
+/// first: the ones `requested` still there, latest first, then the newest,
+/// up to [`SHOWN_IMAGES`].
+fn kept_images(held: &[&str], requested: &VecDeque<String>) -> Vec<String> {
+    let mut kept: Vec<String> = requested
+        .iter()
+        .rev()
+        .filter(|id| held.contains(&id.as_str()))
+        .cloned()
+        .collect();
+    for id in held.iter().take(SHOWN_IMAGES) {
+        if !kept.iter().any(|known| known == id) {
+            kept.push((*id).to_owned());
+        }
+    }
+    kept
+}
+
+/// What Backbone's refusal of `message` means for it. An image no longer
+/// kept goes up again on a retry, which is then a new request: the refused
+/// one named the old. Backbone answers a repeated request as it first did,
+/// so that refusal says the message was never stored, even after an
+/// unknown outcome (`uncertain`), which any other refusal leaves unknown.
+fn refused(message: &mut Message, error: &str, why: String, uncertain: bool) -> Delivery {
+    if error == "unknown_attachment" {
+        upload_again(message);
+        Delivery::NotSent(why)
+    } else if uncertain {
+        Delivery::Unconfirmed(why)
+    } else {
+        Delivery::NotSent(why)
     }
 }
 
@@ -3581,6 +3725,33 @@ mod tests {
         upload_again(&mut message);
         assert_eq!(message.images[0].uploaded, None);
         assert_ne!(message.request_id, "first");
+        // Even after an unknown outcome: that refusal says nothing was stored.
+        let mut message = with_image(Delivery::Unconfirmed("lost".into()));
+        let delivery = refused(&mut message, "unknown_attachment", "gone".into(), true);
+        assert_eq!(delivery, Delivery::NotSent("gone".into()));
+        assert_eq!(message.images[0].uploaded, None);
+        // Any other refusal after an unknown outcome stays unknown, same request.
+        let mut message = with_image(Delivery::Unconfirmed("lost".into()));
+        let delivery = refused(&mut message, "rate_limited", "later".into(), true);
+        assert_eq!(delivery, Delivery::Unconfirmed("later".into()));
+        assert_eq!(message.request_id, "first");
+    }
+
+    #[test]
+    fn a_thread_keeps_thumbnails_of_its_newest_images_and_those_asked_for() {
+        let ids: Vec<String> = (0..60).map(|n| format!("i{n}")).collect();
+        let held: Vec<&str> = ids.iter().rev().map(String::as_str).collect();
+        let kept = kept_images(&held, &VecDeque::new());
+        assert_eq!(kept.len(), SHOWN_IMAGES);
+        assert_eq!(
+            (kept[0].as_str(), kept[SHOWN_IMAGES - 1].as_str()),
+            ("i59", "i12")
+        );
+        // Older images asked for come first, latest first; gone ones drop.
+        let requested = VecDeque::from(["i0".to_owned(), "gone".to_owned(), "i3".to_owned()]);
+        let kept = kept_images(&held, &requested);
+        assert_eq!(&kept[..3], ["i3", "i0", "i59"]);
+        assert_eq!(kept.len(), SHOWN_IMAGES + 2);
     }
 
     fn page(ids: &[u64], older: Option<&str>) -> stored::Conversation {

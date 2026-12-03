@@ -917,17 +917,23 @@ go up first (`POST …/attachments`, the raw bytes with their type, each at most
 message then names their IDs; an image kept without its answer is one no
 message names, which Backbone removes after a day. The view keeps each image's
 ID once kept, so a retry names it instead of sending it again, and uploads it
-again only when Backbone no longer knows it, under a new request ID. Send waits while
+again only when Backbone no longer knows it, under a new request ID; since
+Backbone answers a repeated request ID as it first did, that refusal means
+nothing was stored, even after an unknown outcome. Send waits while
 images are read or an earlier message's images go up, and Retry while an
 earlier message's images go up, so messages keep their order. A stored message's images are read back (`GET …/attachments/{id}`)
-one at a time while its panel is shown, newest first, and only a thumbnail is
-kept, released from the window's atlas once the thread no longer holds it.
+one at a time while its panel is shown, those the person chose first, then the
+newest. Only thumbnails are kept, of the thread's 48 newest images and up to
+8 older ones chosen; others show a button that reads them. Thumbnails leave the
+window's atlas once the thread no longer keeps them or the conversation is no
+longer shown. Read marks wait while a full view covers the window.
 `conversation/images.rs` turns pasted or chosen files into PNG, JPEG, GIF or
 WebP, converting other formats the `image` crate reads to PNG, and decodes every
 image itself, within dimension and memory limits, to one still frame of bounded
 size, turned upright as its orientation says: GPUI never decodes an image from a
 file or from Backbone. The full view is decoded when opened, read again from
-Backbone if stored, and released from the window's atlas when closed or when
+Backbone if stored, one read at a time with only the latest choice waiting, and
+released from the window's atlas when closed or when
 focus moves elsewhere. While it covers the window, the desktop hides native
 pages as it does for popovers. Feedback verifies the author and
 submits on that same binding, with no automatic retry after an unknown result.
