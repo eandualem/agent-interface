@@ -1668,10 +1668,16 @@ layout's program once it is placed, else the link's target; a
 program the installer does not own is never run. The marker is written before
 the renames, so an interruption leaves either no program or an owned one. On
 macOS an owned link that is missing or leads to a missing program counts as no
-installed version, which a rerun completes. A program, link or bundle the
-installer does not own, or a defined login service of the earlier Backbone
-(`~/Library/LaunchAgents/dev.agent-backbone.plist`, or the systemd user unit
-`agent-backbone.service`), is left in place and Backbone is not installed.
+installed version, which a rerun completes. An unmanaged program, link or
+bundle, or an earlier Backbone login service, blocks the signed install.
+On that refusal the shell installer can recognize the 0.3.0 uv tool by
+its receipt and linked entry point. If its user service is present
+(`dev.agent-backbone.plist` or `agent-backbone.service`), the service's
+program must match the tool. With affirmative consent on the controlling
+terminal the installer rechecks those paths, stops and removes the per-user
+service through launchd or systemd, uninstalls the uv tool by package name
+and reruns the app's ownership check before downloading the signed release.
+The earlier data and profile registry stay in place.
 Each outcome has its own exit status for the installer to report. A refusal
 or failure leaves the app installed, and the installer still exits 0, since
 the app's installation succeeded. `--archive` installs only the given app
