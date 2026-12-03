@@ -917,13 +917,14 @@ struct Browser {
     /// connection of the profile it sets.
     presence_menu: Option<(String, agent_interface_roster::profiles::Connection)>,
     /// Profiles whose presence choice is on its way; another choice for
-    /// one of them is ignored until its answer.
+    /// one of them, over any connection, is ignored until its answer, so
+    /// a late answer never overwrites a newer choice.
     presence_writing: std::collections::HashSet<String>,
     /// Whether the picker was open when the press on the pill began, so
     /// that press closes it rather than opening it again.
     presence_press_closes: bool,
-    /// Why a presence choice failed, with the workspace and profile it was
-    /// made for.
+    /// Why a presence choice failed, with the workspace and connection it
+    /// was made for.
     presence_notice: Option<status::PresenceNotice>,
     chooser: Option<Attaching>,
     // A failed proposed edit remains detached until its transaction succeeds.

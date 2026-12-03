@@ -1256,3 +1256,14 @@ fn coalesced_wakes_preserve_in_flight_sse_replay_and_mid_burst_takes() {
     let _ = push_tx.send(String::new());
     server.join().unwrap();
 }
+
+#[test]
+fn a_worker_remembers_its_runs_and_only_the_latest_dropped() {
+    let ids = |range: std::ops::Range<usize>| range.map(|n| n.to_string()).collect::<Vec<_>>();
+    let mut known = ids(0..100);
+    remember(&mut known, &ids(90..110));
+    // The 64 most recently dropped, then the ones kept now.
+    assert_eq!(known, [ids(26..90), ids(90..110)].concat());
+    remember(&mut known, &ids(90..110));
+    assert_eq!(known.len(), DROPPED + 20);
+}

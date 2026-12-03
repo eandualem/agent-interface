@@ -12,10 +12,11 @@ use super::{
     workspace_profiles::Route,
 };
 
-/// Why a presence choice failed, shown while its workspace shows its profile.
+/// Why a presence choice failed, shown while its workspace is bound over the
+/// connection it was made on.
 pub(super) struct PresenceNotice {
     workspace: String,
-    profile: String,
+    connection: agent_interface_roster::profiles::ConnectionKey,
     text: String,
 }
 
@@ -394,24 +395,22 @@ impl Browser {
         menu
     }
 
-    /// The workspace shown now, when it is bound to the profile `connection`
-    /// connects to.
+    /// The workspace shown now, when it is bound through `connection` itself:
+    /// a connection replaced since, even to the same profile, is not.
     pub(super) fn presence_workspace(
         &self,
         connection: &agent_interface_roster::profiles::Connection,
     ) -> Option<String> {
         let space = self.layout.as_ref()?.model().workspace()?;
         match self.workspace_profiles.route(space) {
-            Route::Bound(current)
-                if current.identity().profile_id == connection.identity().profile_id =>
-            {
+            Route::Bound(current) if current.connection_key() == connection.connection_key() => {
                 Some(space.id.clone())
             }
             _ => None,
         }
     }
 
-    /// Whether `notice`'s workspace is shown, bound to its profile.
+    /// Whether `notice`'s workspace is shown, bound over its connection.
     fn presence_notice_shown(&self, notice: &PresenceNotice) -> bool {
         let Some(space) = self
             .layout
@@ -423,12 +422,12 @@ impl Browser {
         space.id == notice.workspace
             && matches!(
                 self.workspace_profiles.route(space),
-                Route::Bound(current) if current.identity().profile_id == notice.profile
+                Route::Bound(current) if current.connection_key() == notice.connection
             )
     }
 
-    /// Whether `workspace` is shown, bound to the profile `connection`
-    /// connects to, and that profile has a presence to show.
+    /// Whether `workspace` is shown, bound over `connection`, and its
+    /// profile has a presence to show.
     pub(super) fn presence_shown(
         &self,
         workspace: &str,
@@ -452,6 +451,7 @@ impl Browser {
         };
         self.close_menus();
         cx.notify();
+        let key = connection.connection_key();
         let profile = connection.identity().profile_id.clone();
         if self.presence_writing.contains(&profile) || !self.presence_shown(&workspace, &connection)
         {
@@ -469,12 +469,13 @@ impl Browser {
                 match result {
                     Ok(_) => {
                         if browser.presence_notice.as_ref().is_some_and(|notice| {
-                            notice.workspace == workspace && notice.profile == profile
+                            notice.workspace == workspace && notice.connection == key
                         }) {
                             browser.presence_notice = None;
                         }
                     }
-                    // Said only while that workspace still shows that profile.
+                    // Said only while that workspace is still bound over that
+                    // connection.
                     Err(_)
                         if browser.presence_workspace(&answered).as_deref()
                             != Some(workspace.as_str()) => {}
@@ -485,7 +486,7 @@ impl Browser {
                         };
                         browser.presence_notice = Some(PresenceNotice {
                             workspace,
-                            profile,
+                            connection: key,
                             text: format!("Presence not changed: {why}"),
                         });
                     }

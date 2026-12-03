@@ -151,9 +151,11 @@ at most 1,024, within its inherited hard limit. Each retained local terminal
 client needs two pipes even while hidden. Other starting limits are preserved.
 
 A window always acts as the person, even when opened from an agent's shell.
-When the desktop mode starts with any `BACKBONE_*` variable other than
-`BACKBONE_DIR`, it replaces itself with the same program and arguments
-without the agent's session: those `BACKBONE_*` variables, `TMUX`,
+When the desktop mode starts with one of an agent session's own markers,
+`BACKBONE_AGENT`, `BACKBONE_SOCKET`, `BACKBONE_STATE_DIR`,
+`BACKBONE_REGISTRATION_ID` or `BACKBONE_LAUNCH_ID`, it replaces itself with
+the same program and arguments without the agent's session: every
+`BACKBONE_*` variable other than `BACKBONE_DIR`, `TMUX`,
 `TMUX_PANE`, `GH_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_TOKEN`,
 `GITHUB_ENTERPRISE_TOKEN`, `GH_CONFIG_DIR`, `GIT_ASKPASS`, `GIT_CONFIG*`,
 `SSH_AUTH_SOCK`, `SSH_ASKPASS`, a profile's `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, and `AGENT_BROWSER_*`.
@@ -162,8 +164,9 @@ probe would see that agent's restricted identity and accounts, new shells
 would reach the agent's SSH keys, and attaching would use the agent's tmux
 server.
 `BACKBONE_DIR` and `TMUX_TMPDIR` stay, so a private test instance still uses
-its own Backbone and tmux server. A launch from the person's own shell, and
-the command-line modes, keep their environment.
+its own Backbone and tmux server. A launch from the person's own shell, even
+one setting `BACKBONE_DATA_DIR` or `BACKBONE_PROFILE_ID`, and the
+command-line modes, keep their environment.
 
 Before attaching, the app reads the selected session’s layout and then its
 window list in separate tmux queries, so output from a user's hooks cannot mix
@@ -674,7 +677,8 @@ within 5 seconds of the list read starting, each runs read waiting at most 3
 seconds. To keep it across a restart, the worker writes the kept runs' IDs,
 newest first, to `${XDG_STATE_HOME:-~/.local/state}/agent-interface/finished-runs/`,
 one owner-only file per profile, whenever they change; under a lock, a save
-keeps the IDs another window's worker kept that this one never held, and
+keeps the IDs another window's worker kept that this one neither holds nor
+dropped among its last 64, and
 a save that finds the lock busy waits for the next roster read. At its next start it
 reads each of them again by its ID, within the lookups and seconds the list
 read leaves and not while the list can't be read, keeps those that ended, drops one the service answers 404 for, and
@@ -979,7 +983,8 @@ last read. After each read of the list's first page, each pinned document not on
 it is checked through the same metadata-only history, which brings the kept
 revision, time and author names up to date without reading HTML. The history
 lists no title or size, so those stay as last read until the document is on a
-page read or opened. A document Backbone answers
+page read or opened; a size too large to open is not carried to a newer
+revision, whose own is checked when it is read. A document Backbone answers
 404 for loses its pin. Pinned items lead the first page, newest first; older
 pages show them in place.
 An open HTML reader remains uncached so native child creation is replayed when

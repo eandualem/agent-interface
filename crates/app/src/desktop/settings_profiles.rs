@@ -242,12 +242,25 @@ impl Render for Profiles {
                     "Agent Backbone is not installed, so there are no profiles.",
                 ))
             }
+            // Joining starts the profile's service itself, so it is offered
+            // even when the list could not be read.
             List::Failed(message) => {
                 page = page.child(ui::group_note(message.clone())).child(
-                    div().flex().child(
-                        ui::button("profiles-retry", "Check again", ui::Button::Secondary)
-                            .on_click(cx.listener(|page, _, _, cx| page.refresh(cx))),
-                    ),
+                    div()
+                        .flex()
+                        .gap(px(t.space.s8))
+                        .child(
+                            ui::button("profiles-retry", "Check again", ui::Button::Secondary)
+                                .on_click(cx.listener(|page, _, _, cx| page.refresh(cx))),
+                        )
+                        .child(
+                            ui::button(
+                                "settings-join-profile",
+                                "Join a profile",
+                                ui::Button::Secondary,
+                            )
+                            .on_click(cx.listener(|page, _, window, cx| page.join(window, cx))),
+                        ),
                 )
             }
             List::Ready(items) => {

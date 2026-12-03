@@ -9,6 +9,9 @@ use super::{Api, ReportContent, ReportItem, ReportPage, ReportQuery, UNAVAILABLE
 
 /// Maximum decoded UTF-8 document size, including inline assets.
 pub const DOCUMENT_HTML_LIMIT: usize = 32 * 1024 * 1024;
+/// Why a Document larger than [`DOCUMENT_HTML_LIMIT`] is not shown, when
+/// its size is learned only by reading it.
+pub const TOO_LARGE: &str = "This document is larger than this version of Agent Interface opens. Update Agent Interface to read it.";
 /// How long reading or publishing a Document waits. On a joined machine,
 /// Agent Backbone may take up to 90 s to carry a large one from the home.
 pub const DOCUMENT_WAIT: std::time::Duration = std::time::Duration::from_secs(95);
@@ -238,7 +241,9 @@ fn decode_newest(body: &[u8]) -> Result<Option<Newest>, &'static str> {
 }
 
 /// `known` brought up to `newest`: its revision, time and author names. The
-/// title, size and digest stay as last read, since the history lists none.
+/// title, size and digest stay as last read, since the history lists none,
+/// except a size too large to open: the new revision's own is read when it
+/// is opened.
 pub(super) fn advance(known: &DocumentMetadata, newest: &Newest) -> DocumentMetadata {
     let mut metadata = known.clone();
     metadata.author_name = newest.author_name.clone();
@@ -248,6 +253,9 @@ pub(super) fn advance(known: &DocumentMetadata, newest: &Newest) -> DocumentMeta
         metadata.created_at = newest.created_at.clone();
         metadata.supersedes_id = None;
         metadata.superseded_by = None;
+        if !metadata.openable() {
+            metadata.content_bytes = 0;
+        }
     }
     metadata
 }
@@ -280,9 +288,10 @@ fn decode(body: &[u8], id: u64) -> Result<DocumentRevision, &'static str> {
         return Err(UNREADABLE);
     };
     value["html"] = serde_json::Value::String(String::new());
-    if html.len() > DOCUMENT_HTML_LIMIT
-        || serde_json::to_vec(&value).map_err(|_| UNREADABLE)?.len() > METADATA_LIMIT
-    {
+    if html.len() > DOCUMENT_HTML_LIMIT {
+        return Err(TOO_LARGE);
+    }
+    if serde_json::to_vec(&value).map_err(|_| UNREADABLE)?.len() > METADATA_LIMIT {
         return Err(UNREADABLE);
     }
     let metadata: DocumentMetadata = serde_json::from_value(value).map_err(|_| UNREADABLE)?;
@@ -326,6 +335,16 @@ mod tests {
         let mut oversized = record("ok");
         oversized["extra"] = serde_json::json!("x".repeat(METADATA_LIMIT));
         assert!(decode(&serde_json::to_vec(&oversized).unwrap(), 7).is_err());
+    }
+
+    #[test]
+    fn a_document_larger_than_this_app_opens_says_so() {
+        // Learned only by reading it.
+        let larger = record(&"x".repeat(DOCUMENT_HTML_LIMIT + 1));
+        assert_eq!(
+            decode(&serde_json::to_vec(&larger).unwrap(), 7).err(),
+            Some(TOO_LARGE)
+        );
     }
 
     #[test]
@@ -411,6 +430,12 @@ mod tests {
             (advanced.title.as_str(), advanced.superseded_by),
             ("Saved result", None)
         );
+        // A newer revision of one too large to open is not taken as large.
+        let large = DocumentMetadata {
+            content_bytes: DOCUMENT_HTML_LIMIT + 1,
+            ..known
+        };
+        assert!(advance(&large, &newest).openable());
     }
 
     #[test]

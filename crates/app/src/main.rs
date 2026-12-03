@@ -87,21 +87,28 @@ fn person_environment(
     })
 }
 
-/// The same test decides whether to start again and what to drop, so the
-/// second start never finds a session to drop.
+/// What only an agent's session carries. A person may set other Backbone
+/// variables, such as `BACKBONE_DATA_DIR`, in their own shell. Each is also
+/// dropped, so the second start never finds a session to drop.
 fn backbone_session(name: &OsStr) -> bool {
-    name.to_str()
-        .is_some_and(|name| name.starts_with("BACKBONE_") && name != "BACKBONE_DIR")
+    name.to_str().is_some_and(|name| {
+        matches!(
+            name,
+            "BACKBONE_AGENT"
+                | "BACKBONE_SOCKET"
+                | "BACKBONE_STATE_DIR"
+                | "BACKBONE_REGISTRATION_ID"
+                | "BACKBONE_LAUNCH_ID"
+        )
+    })
 }
 
 fn agent_session(name: &OsStr) -> bool {
-    if backbone_session(name) {
-        return true;
-    }
     let Some(name) = name.to_str() else {
         return false;
     };
-    name.starts_with("GIT_CONFIG")
+    (name.starts_with("BACKBONE_") && name != "BACKBONE_DIR")
+        || name.starts_with("GIT_CONFIG")
         || name.starts_with("AGENT_BROWSER_")
         || matches!(
             name,
@@ -252,7 +259,9 @@ mod tests {
             "BACKBONE_SOCKET",
             "BACKBONE_REGISTRATION_ID",
             "BACKBONE_STATE_DIR",
+            "BACKBONE_LAUNCH_ID",
             "BACKBONE_PROFILE_ID",
+            "BACKBONE_DATA_DIR",
             "TMUX",
             "TMUX_PANE",
             "GH_TOKEN",
@@ -276,14 +285,31 @@ mod tests {
         assert_eq!(cleaned, Some(variables(&kept)));
         // The second start keeps what it has.
         assert_eq!(person_environment(cleaned.unwrap().into_iter()), None);
-        // Any one of the agent's Backbone variables is enough.
-        let socket_only = variables(&["BACKBONE_SOCKET", "HOME"]);
-        assert_eq!(
-            person_environment(socket_only.into_iter()),
-            Some(variables(&["HOME"]))
-        );
-        // The person's own shell, even inside tmux with a GitHub token.
-        let person = variables(&["BACKBONE_DIR", "TMUX", "GH_TOKEN", "HOME"]);
+        // Any one of the agent's session markers is enough.
+        for marker in [
+            "BACKBONE_AGENT",
+            "BACKBONE_SOCKET",
+            "BACKBONE_STATE_DIR",
+            "BACKBONE_REGISTRATION_ID",
+            "BACKBONE_LAUNCH_ID",
+        ] {
+            let only = variables(&[marker, "HOME"]);
+            assert_eq!(
+                person_environment(only.into_iter()),
+                Some(variables(&["HOME"])),
+                "{marker}"
+            );
+        }
+        // The person's own shell, even inside tmux with a GitHub token and
+        // their own Backbone settings.
+        let person = variables(&[
+            "BACKBONE_DIR",
+            "BACKBONE_DATA_DIR",
+            "BACKBONE_PROFILE_ID",
+            "TMUX",
+            "GH_TOKEN",
+            "HOME",
+        ]);
         assert_eq!(person_environment(person.into_iter()), None);
     }
 
