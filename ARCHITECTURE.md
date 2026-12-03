@@ -667,10 +667,18 @@ some were active at the last read, so an older service is never asked; a 404
 stops the asking for the worker's life. The new list is published at
 once; then each run that has left it is read once by its ID, and kept when
 it has ended, newest first by end time and at most 32. The service lists
-only active runs, so the finished history starts empty when the app starts
-and holds only runs the app saw queued or running and then read after they
-ended: at most 8 lookups per list read, all within 5 seconds of the list
-read starting, each runs read waiting at most 3 seconds. A run that starts
+only active runs, so the history holds only runs the app saw queued or
+running and then read after they ended: at most 8 lookups per list read, all
+within 5 seconds of the list read starting, each runs read waiting at most 3
+seconds. To keep it across a restart, the worker writes the kept runs' IDs,
+newest first, to `${XDG_STATE_HOME:-~/.local/state}/agent-interface/finished-runs/`,
+one owner-only file per profile, whenever they change; under a lock, a save
+keeps the IDs another window's worker kept that this one never held, and
+a save that finds the lock busy waits for the next roster read. At its next start it
+reads each of them again by its ID, within the lookups and seconds the list
+read leaves and not while the list can't be read, keeps those that ended, drops one the service answers 404 for, and
+tries one that couldn't be read again after the next roster read, keeping
+its place in the file. A run that starts
 and ends between two reads is not recorded. Once the list has not been
 read for 30 seconds, whichever read failed, its active runs are no longer
 shown; the 30 seconds run from the roster read that the last good list
@@ -1671,10 +1679,16 @@ layout's program once it is placed, else the link's target; a
 program the installer does not own is never run. The marker is written before
 the renames, so an interruption leaves either no program or an owned one. On
 macOS an owned link that is missing or leads to a missing program counts as no
-installed version, which a rerun completes. A program, link or bundle the
-installer does not own, or a defined login service of the earlier Backbone
-(`~/Library/LaunchAgents/dev.agent-backbone.plist`, or the systemd user unit
-`agent-backbone.service`), is left in place and Backbone is not installed.
+installed version, which a rerun completes. An unmanaged program, link or
+bundle, or an earlier Backbone login service, blocks the signed install.
+On that refusal the shell installer can recognize the 0.3.0 uv tool by
+its receipt and linked entry point. If its user service is present
+(`dev.agent-backbone.plist` or `agent-backbone.service`), the service's
+program must match the tool. With affirmative consent on the controlling
+terminal the installer rechecks those paths, stops and removes the per-user
+service through launchd or systemd, uninstalls the uv tool by package name
+and reruns the app's ownership check before downloading the signed release.
+The earlier data and profile registry stay in place.
 Each outcome has its own exit status for the installer to report. A refusal
 or failure leaves the app installed, and the installer still exits 0, since
 the app's installation succeeded. `--archive` installs only the given app

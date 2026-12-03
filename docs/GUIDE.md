@@ -260,7 +260,9 @@ plans or Interactions, and reads again at once when you return to them. A pane
 that opens on Current plans reads a list once, for its agent filter.
 An agent's card rereads its overview and connections every three
 seconds, its usage every 15 and its skills and policies every 30. Its
-Background section lists the agent's runs, such as reviews and builds. A run
+Background section lists the agent's runs, such as reviews and builds. Runs
+that ended stay listed after the app restarts, while Agent Backbone still
+has them. A run
 that Agent Backbone keeps a view of shows **View** when the agent runs on this
 machine. It opens the run's output read-only in a pane beside the card. A view
 lasts about 30 minutes after the run's output ends; then the pane says it has
