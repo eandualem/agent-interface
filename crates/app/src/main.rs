@@ -96,6 +96,7 @@ fn backbone_session(name: &OsStr) -> bool {
             name,
             "BACKBONE_AGENT"
                 | "BACKBONE_SOCKET"
+                | "BACKBONE_STATE_DIR"
                 | "BACKBONE_REGISTRATION_ID"
                 | "BACKBONE_LAUNCH_ID"
         )
@@ -282,12 +283,15 @@ mod tests {
         assert_eq!(cleaned, Some(variables(&kept)));
         // The second start keeps what it has.
         assert_eq!(person_environment(cleaned.unwrap().into_iter()), None);
-        // Any one of the agent's Backbone variables is enough.
-        let socket_only = variables(&["BACKBONE_SOCKET", "HOME"]);
-        assert_eq!(
-            person_environment(socket_only.into_iter()),
-            Some(variables(&["HOME"]))
-        );
+        // Any one of the agent's session markers is enough.
+        for marker in ["BACKBONE_SOCKET", "BACKBONE_STATE_DIR"] {
+            let only = variables(&[marker, "HOME"]);
+            assert_eq!(
+                person_environment(only.into_iter()),
+                Some(variables(&["HOME"])),
+                "{marker}"
+            );
+        }
         // The person's own shell, even inside tmux with a GitHub token and
         // their own Backbone settings.
         let person = variables(&[

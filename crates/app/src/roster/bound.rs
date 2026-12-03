@@ -22,6 +22,9 @@ const STREAMED: Duration = Duration::from_secs(15);
 /// Between reads while no window shows the roster: the same, so it is never
 /// stale when a window shows again, and that window reads at once.
 const HIDDEN: Duration = STREAMED;
+/// How many of the finished runs it dropped a worker remembers, so it does
+/// not keep another window's stale copy of one.
+const DROPPED: usize = 64;
 
 use agent_interface_roster::Snapshot;
 use agent_interface_roster::profiles::{
@@ -201,11 +204,15 @@ impl BoundRosterSource {
                                 }
                             }
                             match super::finished_runs::save(&profile, &ids, &known) {
-                                // What the file now holds of this worker's is
-                                // all it can drop later, so the rest is
-                                // forgotten rather than kept for good.
+                                // What the file now holds of this worker's,
+                                // and the runs it dropped most recently, so
+                                // another window's stale copy of one is not
+                                // kept; older ones are forgotten.
                                 Ok(()) => {
-                                    known.clone_from(&ids);
+                                    known.retain(|id| !ids.contains(id));
+                                    let older = known.len().saturating_sub(DROPPED);
+                                    known.drain(..older);
+                                    known.extend(ids.iter().cloned());
                                     kept = ids;
                                 }
                                 Err(error) => {

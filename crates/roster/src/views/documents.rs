@@ -9,6 +9,9 @@ use super::{Api, ReportContent, ReportItem, ReportPage, ReportQuery, UNAVAILABLE
 
 /// Maximum decoded UTF-8 document size, including inline assets.
 pub const DOCUMENT_HTML_LIMIT: usize = 32 * 1024 * 1024;
+/// Why a Document larger than [`DOCUMENT_HTML_LIMIT`] is not shown, when
+/// its size is learned only by reading it.
+pub const TOO_LARGE: &str = "This document is larger than this version of Agent Interface opens. Update Agent Interface to read it.";
 /// How long reading or publishing a Document waits. On a joined machine,
 /// Agent Backbone may take up to 90 s to carry a large one from the home.
 pub const DOCUMENT_WAIT: std::time::Duration = std::time::Duration::from_secs(95);
@@ -280,9 +283,10 @@ fn decode(body: &[u8], id: u64) -> Result<DocumentRevision, &'static str> {
         return Err(UNREADABLE);
     };
     value["html"] = serde_json::Value::String(String::new());
-    if html.len() > DOCUMENT_HTML_LIMIT
-        || serde_json::to_vec(&value).map_err(|_| UNREADABLE)?.len() > METADATA_LIMIT
-    {
+    if html.len() > DOCUMENT_HTML_LIMIT {
+        return Err(TOO_LARGE);
+    }
+    if serde_json::to_vec(&value).map_err(|_| UNREADABLE)?.len() > METADATA_LIMIT {
         return Err(UNREADABLE);
     }
     let metadata: DocumentMetadata = serde_json::from_value(value).map_err(|_| UNREADABLE)?;
@@ -326,6 +330,13 @@ mod tests {
         let mut oversized = record("ok");
         oversized["extra"] = serde_json::json!("x".repeat(METADATA_LIMIT));
         assert!(decode(&serde_json::to_vec(&oversized).unwrap(), 7).is_err());
+        // One larger than this app opens, learned only by reading it, says
+        // so.
+        let larger = record(&format!("{html}x"));
+        assert_eq!(
+            decode(&serde_json::to_vec(&larger).unwrap(), 7).err(),
+            Some(TOO_LARGE)
+        );
     }
 
     #[test]
