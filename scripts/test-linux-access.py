@@ -70,7 +70,7 @@ class Records:
         self.browsers = browser_fixture("browsers")
         # The requests that wait for each browser made here, until it is saved.
         self.asking = {}
-        # The site each browser made here is signed in to once it is checked.
+        # The site each browser made here is signed in to once it is saved.
         self.signing = {}
         self.calls = []
 
@@ -94,10 +94,9 @@ class Records:
         detail["browser"] = copy.deepcopy(browser)
         holder = browser.get("holder")
         detail["holder"] = holder and dict(holder, session=41, agent_browser_session=holder["agent"])
-        # No Chrome runs in this check. A browser waiting for its sign-in is
-        # served an endpoint, as Backbone serves one while its window is open,
-        # so the app checks it; nothing connects to it.
-        detail["devtools"] = "ws://127.0.0.1:9/devtools/browser/fixture" if id in self.signing else None
+        # No Chrome runs in this check, and as in Backbone a browser signing
+        # in serves no DevTools endpoint.
+        detail["devtools"] = None
         detail["signed_in_to"] = [dict(domain=d, account=d, note=None) for d in browser["signed_in_to"]]
         if id != "youtube":
             detail["requests"] = self.asking.get(id, [])
@@ -114,8 +113,9 @@ class Records:
             wanted = [w for w in self.browsers["wanted"] if w["browser"] == id]
             self.browsers["wanted"] = [w for w in self.browsers["wanted"] if w["browser"] != id]
             host = body["opens_at"].removeprefix("https://").strip("/")
-            # As in Backbone, its sign-in is found only when it is checked; the
-            # person's sign-in itself is not part of this check.
+            # As in Backbone, its sign-in is read only when it is saved, after
+            # its window quits; the person's sign-in itself is not part of
+            # this check.
             self.signing[id] = host
             self.browsers["items"].append(dict(
                 id=id, name=body["name"], machine="5f2c9e0d1b7a4e38", machine_name="laptop",
@@ -139,10 +139,10 @@ class Records:
             grants = body.get("grants", [])
             browser.update(name=body.get("name") or browser["name"], agents=len(grants), asks=0,
                            state="given" if grants else "nobody")
+            if browser["id"] in self.signing:
+                browser["signed_in_to"] = [self.signing.pop(browser["id"])]
             self.asking.pop(browser["id"], None)
             return self.detail(browser["id"])
-        if action == "check" and browser["id"] in self.signing:
-            browser["signed_in_to"] = [self.signing.pop(browser["id"])]
         if action in ("window", "check", "policies"):
             return self.detail(browser["id"])
         return 404, {"detail": {"code": "not_found", "message": "No such route in this check."}}
@@ -534,11 +534,9 @@ with tempfile.TemporaryDirectory(prefix="access-smoke-", dir="/tmp") as director
             wait_for(sent(lambda method, path, body: method == "POST" and path == "/api/browsers"
                           and body == dict(name="Telegram", opens_at="web.telegram.org")),
                      "the new browser created")
-            # The pane checks the sign-in while the sheet waits for one.
-            wait_for(sent(lambda method, path, _: method == "POST"
-                          and path == "/api/browsers/telegram/check"), "the sign-in checked")
-            # "Signed in to", which only a found sign-in shows.
-            wait_for(lambda: find("Signed"), "the site found signed in")
+            # The sheet asks to sign in and then save, and nothing checks the
+            # browser meanwhile: a check would close its sign-in window.
+            wait_for(lambda: find("then"), "the step to sign in, then save")
             wait_for(lambda: find("Choose"), "who may use it")
             wait_for(lambda: containing("uploader"), "the agent that asked, offered")
             capture("new-browser")
@@ -554,6 +552,8 @@ with tempfile.TemporaryDirectory(prefix="access-smoke-", dir="/tmp") as director
                           and path == "/api/browsers/telegram/save"
                           and body["grants"] == ["uploader"] and body["name"] == "Telegram"),
                      "the new browser saved for the agent that asked")
+            assert not sent(lambda method, path, _: path == "/api/browsers/telegram/check")(), \
+                "the pane checked a browser that was signing in"
             wait_for(lambda: containing("WHO"), "the saved browser's detail")
             capture("browser-saved")
         finally:
