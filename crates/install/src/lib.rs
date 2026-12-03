@@ -427,48 +427,33 @@ fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<Stri
 }
 
 /// Whether `archive` passes the checks `install` makes as it unpacks it,
-/// unpacked into a folder of its own that is then removed. With the
-/// launcher layout, its program must run and report `release`, and an
-/// existing [`Places::programs`] must be this account's alone, as
-/// [`stage_program`] requires.
+/// staged where `install` stages it and then removed, so a destination
+/// that cannot take it is refused before anything is replaced.
 fn unpacks(
     places: &Places,
     archive: &[u8],
     layout: Layout,
     release: &Version,
 ) -> Result<(), Failure> {
-    let folder = tempfile::tempdir().map_err(Failure::failed)?;
     match layout {
         Layout::Program => {
-            let mut program =
-                File::create(folder.path().join("backbone")).map_err(Failure::failed)?;
-            unpack(archive, &mut program)?;
+            fs::create_dir_all(&places.bin).map_err(Failure::failed)?;
+            let mut program = tempfile::Builder::new()
+                .prefix(".backbone.")
+                .tempfile_in(&places.bin)
+                .map_err(Failure::failed)?;
+            unpack(archive, program.as_file_mut())?;
         }
         Layout::Bundle | Layout::Launcher => {
-            if unpack_bundle(archive, folder.path())?.1 == Layout::Launcher {
-                let own = fs::metadata(folder.path()).map_err(Failure::failed)?.uid();
-                let programs = match fs::metadata(&places.programs) {
-                    Ok(metadata) => Some(metadata),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                    Err(error) => return Err(unreadable(&places.programs, &error)),
-                };
-                if let Some(programs) = programs
-                    && (programs.uid() != own || programs.mode() & 0o022 != 0)
-                {
-                    return Err(Failure::failed(format_args!(
-                        "other accounts can change {}; make it yours alone or set BACKBONE_DIR to another folder",
-                        places.programs.display()
-                    )));
-                }
-                let program = folder.path().join("backbone");
-                fs::set_permissions(&program, fs::Permissions::from_mode(0o755))
-                    .map_err(Failure::failed)?;
-                let reported = version(&program)?;
-                if reported != *release {
-                    return Err(Failure::Refused(format!(
-                        "Agent Backbone's archive was refused: its program reports {reported}, not {release}."
-                    )));
-                }
+            for directory in [&places.bin, &places.applications] {
+                fs::create_dir_all(directory).map_err(Failure::failed)?;
+            }
+            let staging = tempfile::Builder::new()
+                .prefix(STAGING)
+                .tempdir_in(&places.applications)
+                .map_err(Failure::failed)?;
+            if unpack_bundle(archive, staging.path())?.1 == Layout::Launcher {
+                stage_program(places, &staging.path().join("backbone"), release)?;
             }
         }
     }
@@ -2714,6 +2699,25 @@ mod tests {
             assert_eq!(failure.status(), status::FAILED, "{failure}");
             assert!(failure.to_string().contains("other accounts"), "{failure}");
         }
+        fixture.assert_bundle("0.2.0");
+    }
+
+    #[test]
+    fn a_program_folder_that_cannot_take_it_is_refused_before_replacing() {
+        let fixture = Fixture::new();
+        fixture.install_bundle("0.2.0");
+        fs::create_dir_all(&fixture.places.programs).unwrap();
+        fs::set_permissions(&fixture.places.programs, fs::Permissions::from_mode(0o555)).unwrap();
+        let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
+        let failure = fixture.run(&verify_only(&release)).unwrap_err();
+        assert_eq!(failure.status(), status::FAILED, "{failure}");
+        fs::set_permissions(&fixture.places.programs, fs::Permissions::from_mode(0o755)).unwrap();
+        fixture.assert_bundle("0.2.0");
+        // Verifying stages it there, then leaves nothing behind.
+        let applications = names(&fixture.places.applications);
+        assert!(fixture.run(&verify_only(&release)).is_ok());
+        assert_eq!(names(&fixture.places.programs), Vec::<String>::new());
+        assert_eq!(names(&fixture.places.applications), applications);
         fixture.assert_bundle("0.2.0");
     }
 

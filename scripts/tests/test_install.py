@@ -1028,15 +1028,16 @@ esac''')
         for name in ("backbone-release-manifest", "backbone-release-manifest.minisig"):
             shutil.copyfile(self.releases / "backbone-v0.2.0" / name, self.releases / "backbone-latest" / name)
         # An installation that changes after the person agreed is not removed.
-        self.env["TEST_CHANGE"] = str(tool / "uv-receipt.toml")
-        result, prompt = self.install_with_terminal("yes")
-        del self.env["TEST_CHANGE"]
-        self.assertIn("earlier uv tool agent-backbone", prompt)
-        self.assertIn(skip, result.stderr.splitlines())
-        self.assertNotIn("Installed Agent Backbone", result.stdout)
-        self.assertTrue(self.backbone.samefile(old))
-        self.assertEqual(service.read_bytes(), definition)
-        self.assertFalse(actions.exists())
+        for changed in (tool / "uv-receipt.toml", old):
+            self.env["TEST_CHANGE"] = str(changed)
+            result, prompt = self.install_with_terminal("yes")
+            del self.env["TEST_CHANGE"]
+            self.assertIn("earlier uv tool agent-backbone", prompt)
+            self.assertIn(skip, result.stderr.splitlines())
+            self.assertNotIn("Installed Agent Backbone", result.stdout)
+            self.assertTrue(self.backbone.samefile(old))
+            self.assertEqual(service.read_bytes(), definition)
+            self.assertFalse(actions.exists())
         (self.root / "downloads").unlink(missing_ok=True)
         result, prompt = self.install_with_terminal("yes")
         self.assertIn("earlier uv tool agent-backbone", prompt)

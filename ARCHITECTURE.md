@@ -1587,13 +1587,15 @@ its manifest changed.
 2. `verify-manifest` verifies the manifest's signature against the release key
    built into the app, refuses a version older than the installed one, and
    prints the version and this target's archive name. Given the archive as
-   well, it also checks the archive's SHA-256 and unpacks it into a throwaway
-   folder with the checks `install` makes: the launcher layout's program must
-   run and report the release, and its folder must be this account's alone.
+   well, it also checks the archive's SHA-256 and stages it where `install`
+   would, with the checks `install` makes, then removes what it staged: the
+   launcher layout's program must be placed, run and report the release, in
+   a folder that is this account's alone.
    It allows an earlier Backbone still in place, which only `check` and
    `install` refuse; `check` refuses an unusable `BACKBONE_DIR` first. The
-   installer records the earlier installation before asking, and removes it
-   only if it is unchanged after the download. The two files of
+   installer records the earlier installation before asking (its places, its
+   tool folder and the contents of its program, receipt and service), and
+   removes it only if it is unchanged after the download. The two files of
    `backbone-latest` are replaced one after the other, so a signature that does
    not hold, or a missing file, gets one more download five seconds later.
 3. `install` verifies the manifest again, checks the archive's SHA-256 against
