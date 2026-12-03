@@ -958,7 +958,8 @@ impl Conversation {
         // view, which would otherwise cover the window and miss Escape.
         let viewer_blur = cx.on_blur(&viewer_focus, window, |conversation, window, cx| {
             conversation.release_view(window);
-            cx.notify();
+            // Told while the window draws, the view would not be drawn again.
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
         });
         // GPUI keeps an image's pixels until told to drop them.
         let release = cx.on_release_in(window, |conversation, window, _| {

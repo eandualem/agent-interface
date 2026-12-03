@@ -643,9 +643,13 @@ fn uploaded(response: Result<crate::transport::local::Response, Error>) -> Uploa
         .as_str()
         .or_else(|| refusal["detail"]["code"].as_str());
     match (response.status, code) {
-        (413, _) | (_, Some("too_large")) => {
-            Upload::Refused("An image can be at most 10 MB.".into())
-        }
+        // This app sends no image over 10 MB, the most Backbone takes, so a
+        // smaller limit or a body refused as not text is an Agent Backbone
+        // from before images.
+        (413, _) | (422, Some("invalid_request")) => Upload::Refused(
+            "This Agent Backbone cannot take images. Update it to send them.".into(),
+        ),
+        (_, Some("too_large")) => Upload::Refused("An image can be at most 10 MB.".into()),
         (415, _) | (_, Some("unsupported_type")) => {
             Upload::Refused("Only whole PNG, JPEG, GIF and WebP images can be sent.".into())
         }
@@ -924,9 +928,15 @@ mod tests {
             ),
             Upload::Kept("019a7c3e5b2a7d419c3e2f1b6a8d4e11".into())
         );
+        // An Agent Backbone from before images refuses an image's body as
+        // too large for its smaller limit, or as not text.
         assert!(matches!(
-            answer(413, r#"{"detail":{"code":"too_large","message":"At most 10485760 bytes."}}"#),
-            Upload::Refused(why) if why.contains("10 MB")
+            answer(413, r#"{"detail":{"code":"too_large","message":"At most 1048576 bytes."}}"#),
+            Upload::Refused(why) if why.contains("Update it")
+        ));
+        assert!(matches!(
+            answer(422, r#"{"detail":{"code":"invalid_request","message":"Not UTF-8."}}"#),
+            Upload::Refused(why) if why.contains("Update it")
         ));
         assert!(matches!(
             answer(415, r#"{"result":"refused","error":"unsupported_type","message":"No."}"#),
