@@ -566,6 +566,7 @@ mod tests {
         let uid = uzers::get_current_uid();
         let leaf = create_saved_shell(&library);
         let stale = creation_in(&root, uid, &library, &leaf, false).unwrap();
+        let _stale_server = expose_private_server(&root, &stale, &leaf);
         change_recorded_device(
             &root.join("library-shell-owners.json"),
             binding::socket_key(&stale).unwrap(),
@@ -581,6 +582,16 @@ mod tests {
         }
         fs::remove_dir_all(&library).unwrap();
         fs::rename(restore, &library).unwrap();
+        let marker = library.join(".shell-server.json");
+        let parked = base.path().join("saved-marker");
+        fs::rename(&marker, &parked).unwrap();
+        assert_eq!(
+            creation_in(&root, uid, &library, &leaf, true)
+                .unwrap_err()
+                .to_string(),
+            binding::RECOVERY
+        );
+        fs::rename(parked, marker).unwrap();
         let key = binding::bind(&root, &library, binding::Use::Recover(&library)).unwrap();
         assert_eq!(key.as_deref(), binding::socket_key(&current));
         assert_eq!(lookup_in(&root, uid, &library).unwrap(), Some(current));
@@ -610,10 +621,16 @@ mod tests {
             recover().unwrap_err().to_string(),
             "No saved shell matches that library's server"
         );
-        let _server = expose_private_server(&root, &socket, &leaf);
         let marker = former.join(".shell-server.json");
         let parked = base.path().join("saved-marker");
         fs::rename(&marker, &parked).unwrap();
+        // A dead registration still bars an unregistered legacy socket.
+        let _legacy = expose_private_server(&root, &root.join(socket_name(&former)), &leaf);
+        assert_eq!(
+            recover().unwrap_err().to_string(),
+            "No saved shell matches that library's server"
+        );
+        let _server = expose_private_server(&root, &socket, &leaf);
         assert_eq!(recover().unwrap_err().to_string(), binding::REMOUNT_REFUSED);
         fs::rename(parked, marker).unwrap();
         assert_eq!(

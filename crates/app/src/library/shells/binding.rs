@@ -16,6 +16,7 @@ use std::{
 
 const MARKER: &str = ".shell-server.json";
 const REGISTRY: &str = "library-shell-owners.json";
+const NO_SAVED_SHELL: &str = "No saved shell matches that library's server";
 pub(super) const RECOVERY: &str = "Existing shells may belong to this library. To reconnect them, use --reconnect-shells-from with the former library folder. Choose Open terminal for a separate shell server.";
 pub(super) const REMOUNT_RECOVERY: &str = "To reconnect the original shells, use the library's physical folder path for both --data-dir and --reconnect-shells-from before choosing Open terminal. Open terminal starts fresh shells and replaces the original shell marker.";
 pub(super) const REMOUNT_REFUSED: &str = "The volume changed and the original library could not be verified at this path. Its old shells cannot be reconnected here. Open terminal starts fresh shells.";
@@ -403,6 +404,7 @@ fn unclaimed_recovery(
     // do not participate. Apply ownership to the final socket, including when
     // an old path-named alias points at it.
     let mut visited = BTreeSet::new();
+    let mut remount_guidance = None;
     for entry in fs::read_dir(root)? {
         let name = entry?.file_name();
         let path = Path::new(&name);
@@ -424,13 +426,16 @@ fn unclaimed_recovery(
         }
         // Unknown ownership and an exact live match require explicit recovery.
         if sessions_match(&socket, leaves)? {
-            return Ok(Some(match owner {
-                Some(o) if o.changed_device_at(library, identity) => o.remount_refusal(root),
-                _ => RECOVERY,
-            }));
+            let Some(owner) = owner.filter(|o| o.changed_device_at(library, identity)) else {
+                return Ok(Some(RECOVERY));
+            };
+            // A later socket may allow ordinary recovery at this path.
+            if remount_guidance != Some(COPIED_VOLUME) {
+                remount_guidance = Some(owner.remount_refusal(root));
+            }
         }
     }
-    Ok(None)
+    Ok(remount_guidance)
 }
 
 // Several generations of a library can have occupied the same folder.
@@ -484,7 +489,7 @@ fn recovery_key(
     {
         return eligible(&marker.key, Some(owner))?
             .then(|| marker.key.clone())
-            .ok_or_else(|| io::Error::other("No saved shell matches that library's server"));
+            .ok_or_else(|| io::Error::other(NO_SAVED_SHELL));
     }
     let legacy = legacy_socket_key(root, former)?;
     if let Some((key, _)) = records.iter().find(|(_, o)| {
@@ -532,7 +537,15 @@ fn recovery_key(
         return Ok(key);
     }
     if remount_at_former {
-        return Err(io::Error::other(REMOUNT_REFUSED));
+        for (key, owner) in records {
+            if owner.changed_device_at(library, identity)
+                && let Some(socket) = candidate_socket(root, &format!("{key}-terminals.sock"))?
+                && sessions_match(&socket, leaves)?
+            {
+                return Err(io::Error::other(REMOUNT_REFUSED));
+            }
+        }
+        return Err(io::Error::other(NO_SAVED_SHELL));
     }
     // A same-volume rename followed by an offline cross-volume move may
     // leave no record of the intermediate folder. Honor an eligible marker
@@ -548,9 +561,7 @@ fn recovery_key(
     {
         return Ok(marker.key.clone());
     }
-    Err(io::Error::other(
-        "No saved shell matches that library's server",
-    ))
+    Err(io::Error::other(NO_SAVED_SHELL))
 }
 
 /// Serialize ownership changes across windows. The private registry is the
