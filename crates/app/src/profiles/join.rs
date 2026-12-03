@@ -82,20 +82,29 @@ impl Client {
         request_id: &str,
         live: &dyn Fn() -> bool,
     ) -> Result<Vec<Announced>, Error> {
+        match self.discover_result(request_id, live)?.outcome {
+            Some(Outcome::Discovered(profiles)) => Ok(profiles),
+            _ => Err(Error::CommandFailed),
+        }
+    }
+
+    /// The full discovery result, including setup's reason if the login service
+    /// could not start. First run uses that service step to resume a profile.
+    pub fn discover_result(
+        &self,
+        request_id: &str,
+        live: &dyn Fn() -> bool,
+    ) -> Result<Event, Error> {
         let request = Request::discover(request_id).map_err(Error::Profile)?;
         let bytes = request.bytes(Action::Discover).ok_or(Error::Invalid)?;
-        let event = execute(
+        execute(
             self,
             bytes,
             request.stream(Action::Discover),
             live,
             &mut |_| {},
             LOOKING,
-        )?;
-        match event.outcome {
-            Some(Outcome::Discovered(profiles)) => Ok(profiles),
-            _ => Err(Error::CommandFailed),
-        }
+        )
     }
 }
 

@@ -414,23 +414,13 @@ impl Onboarding {
         let mut request = self.setup_request.take();
         let saved = self.resume.clone();
         let work = cx.background_executor().spawn(async move {
-            let saved = saved.as_deref();
             let result = match saved {
-                // The profile carried on with answers, whatever else does.
-                Some(id) if probe::answers(probe.client(), Some(id)) == Backbone::Running => Ok(()),
-                None if probe.backbone == Backbone::Running => Ok(()),
-                // Gone from a service that lists profiles: first run carries
-                // on without it, and asks for the profile again.
-                Some(id) if gone(&probe, id) => Ok(()),
-                // The computer has its first profile, which setup keeps;
-                // then the one carried on with must answer, unless setup
-                // says it is gone.
-                _ => set_up(&probe, &mut request, saved, flow::FIRST_NAME).and_then(|first| {
-                    match saved {
-                        Some(id) if id != first.id && gone(&probe, id) => Ok(()),
-                        _ => ready(&probe, saved, saved.unwrap_or(&first.id)),
-                    }
-                }),
+                Some(id) => resume_profile(&probe, &mut request, &id),
+                // An earlier version saved a create request rather than a profile.
+                None if probe.backbone == Backbone::Running => Ok(Resume::Ready),
+                None => set_up(&probe, &mut request, None, flow::FIRST_NAME)
+                    .and_then(|first| ready(&probe, None, &first.id))
+                    .map(|()| Resume::Ready),
             };
             (result, request)
         });
@@ -439,7 +429,13 @@ impl Onboarding {
             let _ = view.update(cx, |view, cx| {
                 view.setup_request = request;
                 match result {
-                    Ok(()) => {
+                    Ok(resume) => {
+                        if resume == Resume::Gone
+                            && let Some(id) = view.resume.take()
+                        {
+                            view.resume_identity = None;
+                            remember(|settings| forget_profile(settings, &id));
+                        }
                         view.service = Service::Ready;
                         view.start_service(cx);
                     }
@@ -535,12 +531,7 @@ impl Onboarding {
             // A restart doesn't carry on with a profile that is gone.
             flow::Event::Gone(id) => {
                 let id = id.clone();
-                remember(|settings| {
-                    if settings.setup_profile.as_ref() == Some(&id) {
-                        settings.setup_profile = None;
-                        settings.setup_identity = None;
-                    }
-                });
+                remember(|settings| forget_profile(settings, &id));
             }
             flow::Event::Close => {}
         });
@@ -1124,50 +1115,89 @@ fn set_up(
         .ok_or_else(|| "Agent Backbone's setup didn't say which profile it set up.".to_owned())
 }
 
-/// Whether the service lists its profiles, without `id`. Blocks.
-fn gone(probe: &Probe, id: &str) -> bool {
-    probe.client().is_some_and(|client| {
-        client
-            .list(&|| true)
-            .is_ok_and(|items| items.iter().all(|item| item.profile_id != id))
-    })
+/// Forget the saved identity only if it belongs to the removed profile.
+fn forget_profile(settings: &mut Settings, id: &str) {
+    if settings.setup_profile.as_deref() == Some(id) {
+        settings.setup_profile = None;
+        settings.setup_identity = None;
+    }
 }
 
-/// Wait until the profile `id` answers, or say why it doesn't. Blocks; runs
-/// off the UI thread.
+#[derive(Debug, PartialEq, Eq)]
+enum Resume {
+    Ready,
+    Gone,
+}
+
+/// Resume this ID, even when another profile answers first. Discovery starts
+/// the login service without creating a profile. Its LAN list is never used.
+fn resume_profile(probe: &Probe, request: &mut Option<String>, id: &str) -> Result<Resume, String> {
+    let client = probe
+        .client()
+        .ok_or("Agent Backbone couldn't be reached.")?;
+    let mut state = probe::answers(Some(client.clone()), Some(id));
+    if state == Backbone::ListUnavailable {
+        let key = request.get_or_insert_with(|| uuid::Uuid::now_v7().simple().to_string());
+        let result = client
+            .discover_result(key, &|| true)
+            .map_err(|error| super::profile_picker::message(&error).to_string())?;
+        // A loopback-only service can be running without LAN discovery.
+        if !matches!(
+            result.code.as_deref(),
+            Some("discovered" | "discovery_unavailable")
+        ) {
+            if result.retry.as_deref() != Some("same_request") {
+                *request = None;
+            }
+            let reason = result.message.or(result.code).unwrap_or_default();
+            return Err(probe::saved_failure(Some(client), Some(id))
+                .unwrap_or_else(|| format!("Agent Backbone's setup stopped: {reason}")));
+        }
+        *request = None;
+        state = probe::answers(Some(client), Some(id));
+    }
+    match wait_for_profile(probe, id, state, true) {
+        Backbone::Running => Ok(Resume::Ready),
+        Backbone::Gone => Ok(Resume::Gone),
+        Backbone::Failed(reason) | Backbone::Outdated(reason) => Err(reason),
+        _ => Err(wait_failure(probe, id, None)),
+    }
+}
+
+/// A newly initialized profile gets the full time to appear.
 fn ready(probe: &Probe, saved: Option<&str>, id: &str) -> Result<(), String> {
-    // The profile's own reason, then the saved one's when that is another.
-    let failure = |otherwise: String| {
-        probe::saved_failure(probe.client(), Some(id))
-            .or_else(|| {
-                saved
-                    .filter(|saved| *saved != id)
-                    .and_then(|saved| probe::saved_failure(probe.client(), Some(saved)))
-            })
-            .unwrap_or(otherwise)
-    };
-    match answered(probe, id) {
-        Some(Backbone::Running) => Ok(()),
-        // An older service answers too, and can't run this app's agents.
-        Some(Backbone::Outdated(reason)) => Err(reason),
-        _ => Err(failure(format!(
+    let state = probe::answers(probe.client(), Some(id));
+    match wait_for_profile(probe, id, state, false) {
+        Backbone::Running => Ok(()),
+        Backbone::Outdated(reason) => Err(reason),
+        _ => Err(wait_failure(probe, id, saved)),
+    }
+}
+
+/// The profile's own reason, then the saved one's when that is another.
+fn wait_failure(probe: &Probe, id: &str, saved: Option<&str>) -> String {
+    probe::saved_failure(probe.client(), Some(id))
+        .or_else(|| saved.filter(|saved| *saved != id)
+            .and_then(|saved| probe::saved_failure(probe.client(), Some(saved))))
+        .unwrap_or_else(|| format!(
             "Agent Backbone was set up but did not answer (waited {} s). Its log is service.log in Agent Backbone's directory.",
             SERVICE_WAIT.as_secs()
-        ))),
-    }
+        ))
 }
 
-/// Wait for the profile `id` to answer, for up to [`SERVICE_WAIT`], asked
-/// with the client the first profile is bound with.
-fn answered(probe: &Probe, id: &str) -> Option<Backbone> {
+/// Check only this ID. On resume the profile existed before; a readable
+/// listing can confirm its removal or failure as soon as it is available.
+fn wait_for_profile(probe: &Probe, id: &str, mut state: Backbone, resuming: bool) -> Backbone {
     let deadline = Instant::now() + SERVICE_WAIT;
-    while Instant::now() < deadline {
-        match probe::answers(probe.client(), Some(id)) {
-            answer @ (Backbone::Running | Backbone::Outdated(_)) => return Some(answer),
+    loop {
+        match state {
+            Backbone::Running | Backbone::Outdated(_) => return state,
+            Backbone::Gone | Backbone::Failed(_) if resuming => return state,
+            _ if Instant::now() >= deadline => return state,
             _ => std::thread::sleep(SERVICE_POLL),
         }
+        state = probe::answers(probe.client(), Some(id));
     }
-    None
 }
 
 /// What this computer is missing for terminals and agents: tmux, Git.
@@ -1208,23 +1238,14 @@ mod tests {
         assert!(!wsl_named("NVIDIA GeForce RTX 3060 NVIDIA"));
     }
 
-    #[test]
-    fn a_failed_setup_shows_the_failed_profiles_reason() {
+    fn fake_backbone(root: &std::path::Path, script: &str) -> Probe {
         use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let failed = serde_json::json!({"state": "failed", "profile_id": "0a1b2c3d4e5f",
-            "code": "start_failed", "reason": "Its folder is not readable."});
         // Executing a file that any process holds open for writing fails on Linux
         // with ETXTBSY, and a child another test thread forks while this one writes
         // inherits the descriptor. So `cp` writes the executed file, in its own
         // process, and this process never opens it for writing.
         let source = root.join("backbone.sh");
-        std::fs::write(
-            &source,
-            format!("#!/bin/sh\ncase \"$1 $2\" in\n  'profiles show') printf '%s' '{failed}';;\n  *) exit 1;;\nesac\n"),
-        )
-        .unwrap();
+        std::fs::write(&source, script).unwrap();
         let backbone = root.join("backbone");
         let copied = std::process::Command::new("/bin/cp")
             .arg(&source)
@@ -1233,11 +1254,168 @@ mod tests {
             .unwrap();
         assert!(copied.success());
         std::fs::set_permissions(&backbone, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let probe = Probe::with_backbone(backbone, "/usr/bin:/bin".into());
+        Probe::with_backbone(backbone, "/usr/bin:/bin".into())
+    }
+
+    #[test]
+    fn a_failed_setup_shows_the_failed_profiles_reason() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let failed = serde_json::json!({"state": "failed", "profile_id": "0a1b2c3d4e5f",
+            "code": "start_failed", "reason": "Its folder is not readable."});
+        let probe = fake_backbone(
+            &root,
+            &format!(
+                "#!/bin/sh\ncase \"$1 $2\" in\n  'profiles show') printf '%s' '{failed}';;\n  *) exit 1;;\nesac\n"
+            ),
+        );
         assert_eq!(
             set_up(&probe, &mut None, Some("0a1b2c3d4e5f"), "Default").map(|_| ()),
             Err("Its folder is not readable.".into())
         );
+    }
+
+    /// Starts stopped. Only a discovery request may make the local list readable.
+    /// The first list after startup can still fail while the service comes up.
+    fn stopped_backbone(root: &std::path::Path) -> Probe {
+        fake_backbone(
+            root,
+            r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+case "$1 $2" in
+  'profiles list')
+    test -f started || exit 3
+    if test -f delay; then rm delay; exit 3; fi
+    cat local-list
+    ;;
+  'setup --file')
+    cat "$3" >> requests
+    echo >> requests
+    id=$(sed 's/.*"request_id":"\([^"]*\)".*/\1/' "$3")
+    if grep -q '"action":"discover_profiles"' "$3"; then
+      touch started
+      sed "s/REQUEST_ID/$id/g" discovery
+      exit "$(cat exit-code)"
+    fi
+    printf '{"schema_version":3,"request_id":"%s","seq":1,"type":"result","action":"initialize","status":"completed","code":"initialized","retry":"none","message":"","completed_steps":["profile"],"data":{"profile":{"profile_id":"0583415dee05"}}}\n' "$id"
+    ;;
+  *) exit 1 ;;
+esac
+"#,
+        )
+    }
+
+    fn discovery(
+        root: &std::path::Path,
+        status: &str,
+        code: &str,
+        retry: &str,
+        message: &str,
+        exit: i32,
+    ) {
+        let result = serde_json::json!({
+            "schema_version": 3, "request_id": "REQUEST_ID", "seq": 1, "type": "result",
+            "action": "discover_profiles", "status": status, "code": code, "retry": retry,
+            "message": message, "completed_steps": [], "data": {"profiles":[]}
+        });
+        std::fs::write(root.join("discovery"), result.to_string()).unwrap();
+        std::fs::write(root.join("exit-code"), exit.to_string()).unwrap();
+    }
+
+    #[test]
+    fn resuming_a_removed_profile_creates_only_with_the_chosen_name() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let probe = stopped_backbone(&root);
+        discovery(&root, "completed", "discovered", "same_request", "", 0);
+        std::fs::write(root.join("local-list"), r#"{"profiles":[]}"#).unwrap();
+        assert_eq!(
+            resume_profile(&probe, &mut None, "0a1b2c3d4e5f"),
+            Ok(Resume::Gone)
+        );
+        let sent = || {
+            std::fs::read_to_string(root.join("requests"))
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let before = sent();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0]["action"], "discover_profiles");
+        assert_eq!(before[0]["service"], "user");
+        let first = set_up(&probe, &mut None, None, "Workshop").unwrap();
+        assert!(!first.kept);
+        let after = sent();
+        assert_eq!(after.len(), 2);
+        assert_eq!(after[1]["action"], "initialize");
+        assert_eq!(after[1]["profile_name"], "Workshop");
+    }
+
+    #[test]
+    fn saved_profile_removal_ends_the_wait_when_the_local_list_appears() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let probe = stopped_backbone(&root);
+        discovery(
+            &root,
+            "failed",
+            "discovery_unavailable",
+            "new_request",
+            "Local network discovery is unavailable.",
+            1,
+        );
+        std::fs::write(root.join("delay"), "").unwrap();
+        std::fs::write(
+            root.join("local-list"),
+            r#"{"profiles":[{"profile_id":"0583415dee05","state":"failed"}]}"#,
+        )
+        .unwrap();
+        let start = Instant::now();
+        assert_eq!(
+            resume_profile(&probe, &mut None, "0a1b2c3d4e5f"),
+            Ok(Resume::Gone)
+        );
+        assert!(!root.join("delay").exists());
+        assert!(start.elapsed() < SERVICE_WAIT);
+    }
+
+    #[test]
+    fn resuming_a_listed_profile_returns_its_own_failure_after_discovery() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let probe = stopped_backbone(&root);
+        discovery(&root, "completed", "discovered", "same_request", "", 0);
+        let saved = "0a1b2c3d4e5f";
+        let reason = "Its settings are not readable.";
+        let listed = serde_json::json!({"profiles": [
+            {"profile_id": "0583415dee05", "state": "failed", "reason": "Another failure."},
+            {"profile_id": saved, "state": "failed", "reason": reason}
+        ]});
+        std::fs::write(root.join("local-list"), listed.to_string()).unwrap();
+        assert_eq!(resume_profile(&probe, &mut None, saved), Err(reason.into()));
+    }
+
+    #[test]
+    fn service_start_failure_keeps_the_reason_and_retry_id() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let probe = stopped_backbone(&root);
+        discovery(
+            &root,
+            "action_required",
+            "service_unavailable",
+            "same_request",
+            "The service could not start.",
+            3,
+        );
+        let mut request = Some("019a8f3e7c2b7d4e9a1f2b3c4d5e6f72".to_string());
+        let id = request.clone();
+        assert_eq!(
+            resume_profile(&probe, &mut request, "0a1b2c3d4e5f"),
+            Err("Agent Backbone's setup stopped: The service could not start.".into())
+        );
+        assert_eq!(request, id);
     }
 
     #[test]
