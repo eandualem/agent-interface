@@ -18,7 +18,7 @@ const MARKER: &str = ".shell-server.json";
 const REGISTRY: &str = "library-shell-owners.json";
 pub(super) const RECOVERY: &str = "Existing shells may belong to this library. To reconnect them, use --reconnect-shells-from with the former library folder. Choose Open terminal for a separate shell server.";
 pub(super) const REMOUNT_RECOVERY: &str = "To reconnect the original shells, use the library's physical folder path for both --data-dir and --reconnect-shells-from before choosing Open terminal. Open terminal starts fresh shells and replaces the original shell marker.";
-const REMOUNT_REFUSED: &str = "The volume changed and the original library could not be verified at this path. Its old shells cannot be reconnected here. Open terminal starts fresh shells.";
+pub(super) const REMOUNT_REFUSED: &str = "The volume changed and the original library could not be verified at this path. Its old shells cannot be reconnected here. Open terminal starts fresh shells.";
 pub(super) const COPIED_VOLUME: &str = "The volume changed and the original library could not be verified at this path. If you copied it to a replacement volume, move the library folder to a different path and try --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER. Open terminal starts fresh shells.";
 
 #[derive(Serialize, Deserialize)]
@@ -445,12 +445,35 @@ fn recovery_key(
     marked: Option<(&Marker, &Owner)>,
     leaves: &[String],
 ) -> io::Result<String> {
+    let eligible = |key: &str, owner: Option<&Owner>| -> io::Result<bool> {
+        if let Some(owner) = owner {
+            // A historical marker can lead here through a different former
+            // name. The physical destination still determines the proof.
+            if owner.changed_device_at(library, identity) {
+                if marked.is_none_or(|(marker, _)| marker.key != key)
+                    || !live_match(root, key, leaves)?
+                {
+                    return Ok(false);
+                }
+                owner.verify_remount(root, identity)?;
+                if former != library {
+                    return Err(io::Error::other(REMOUNT_RECOVERY));
+                }
+                return Ok(true);
+            }
+            if owner.identity != identity
+                && (owner.at_recorded_path()? || owner.original_removed(root)? == Some(false))
+            {
+                return Ok(false);
+            }
+        }
+        live_match(root, key, leaves)
+    };
     if former == library
         && let Some((marker, owner)) = marked
         && owner.changed_device_at(library, identity)
     {
-        owner.verify_remount(root, identity)?;
-        return live_match(root, &marker.key, leaves)?
+        return eligible(&marker.key, Some(owner))?
             .then(|| marker.key.clone())
             .ok_or_else(|| io::Error::other("No saved shell matches that library's server"));
     }
@@ -464,21 +487,12 @@ fn recovery_key(
     // On a remount the original still holds its marker. Missing or replaced
     // evidence must not fall through to the copy-and-remove or legacy paths.
     if former == library
-        && let Some(owner) = records
+        && records
             .values()
-            .find(|o| o.changed_device_at(library, identity))
+            .any(|o| o.changed_device_at(library, identity))
     {
-        return Err(io::Error::other(owner.remount_refusal(root)));
+        return Err(io::Error::other(REMOUNT_REFUSED));
     }
-    let eligible = |key: &str, owner: Option<&Owner>| -> io::Result<bool> {
-        if let Some(owner) = owner
-            && owner.identity != identity
-            && (owner.at_recorded_path()? || owner.original_removed(root)? == Some(false))
-        {
-            return Ok(false);
-        }
-        live_match(root, key, leaves)
-    };
     if let Some((marker, owner)) = marked
         && owner.path() == former
         && eligible(&marker.key, Some(owner))?

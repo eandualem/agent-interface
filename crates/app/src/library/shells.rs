@@ -522,6 +522,17 @@ mod tests {
             assert!(recover().is_err());
             return;
         }
+        // A historical name cannot turn a verified remount into a move.
+        let alias = base.path().join("alias");
+        std::os::unix::fs::symlink(&library, &alias).unwrap();
+        for historical in [alias, base.path().join("old-folder")] {
+            assert_eq!(
+                binding::bind(&root, &library, binding::Use::Recover(&historical))
+                    .unwrap_err()
+                    .to_string(),
+                binding::REMOUNT_RECOVERY
+            );
+        }
         let separate = creation_in(&root, uid, &library, &leaf, false).unwrap();
         let separate_server = expose_private_server(&root, &separate, &leaf);
         assert!(recover().is_err()); // The new server has its own marker.
@@ -557,7 +568,6 @@ mod tests {
         let leaf = create_saved_shell(&former);
         let socket = creation_in(&root, uid, &former, &leaf, false).unwrap();
         let key = binding::socket_key(&socket).unwrap();
-        let _server = expose_private_server(&root, &socket, &leaf);
         change_recorded_device(&root.join("library-shell-owners.json"), key);
 
         fs::create_dir(&destination).unwrap();
@@ -566,18 +576,24 @@ mod tests {
         }
         fs::remove_dir_all(&former).unwrap();
         fs::rename(&destination, &former).unwrap();
+        let recover = || binding::bind(&root, &former, binding::Use::Recover(&former));
+        assert_eq!(
+            recover().unwrap_err().to_string(),
+            "No saved shell matches that library's server"
+        );
+        let _server = expose_private_server(&root, &socket, &leaf);
+        let marker = former.join(".shell-server.json");
+        let parked = base.path().join("saved-marker");
+        fs::rename(&marker, &parked).unwrap();
+        assert_eq!(recover().unwrap_err().to_string(), binding::REMOUNT_REFUSED);
+        fs::rename(parked, marker).unwrap();
         assert_eq!(
             creation_in(&root, uid, &former, &leaf, true)
                 .unwrap_err()
                 .to_string(),
             binding::COPIED_VOLUME
         );
-        assert_eq!(
-            binding::bind(&root, &former, binding::Use::Recover(&former))
-                .unwrap_err()
-                .to_string(),
-            binding::COPIED_VOLUME
-        );
+        assert_eq!(recover().unwrap_err().to_string(), binding::COPIED_VOLUME);
         fs::rename(&former, &destination).unwrap();
         let recovered = binding::bind(&root, &destination, binding::Use::Recover(&former)).unwrap();
         assert_eq!(recovered.as_deref(), Some(key));
