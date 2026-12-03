@@ -69,9 +69,7 @@ impl Error {
             Self::Stale { .. } => {
                 "A newer revision exists. Your draft is retained; review the new revision before explicitly reapplying it."
             }
-            Self::RequestConflict => {
-                "This retry key already belongs to different content. Keep the draft and inspect the original operation."
-            }
+            Self::RequestConflict => "This request was not sent. You can send it again.",
             Self::Refused(404) => "This workbook is unavailable.",
             Self::Refused(401 | 403) => {
                 "Agent Backbone refused this operation with the current identity."

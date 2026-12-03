@@ -345,26 +345,23 @@ impl Stored {
 
     /// After a read that began at `started` and returned `returned`: forget
     /// redeliveries queued before it whose entries it returned, since it shows
-    /// their state, and notes for entries Backbone no longer reports failed.
+    /// their state. A later read that sees the entry recover also settles an
+    /// unconfirmed retry. Notes disappear once the shown entry stops failing.
     fn settle(&mut self, started: std::time::Instant, returned: &[u64]) {
         if self.redelivery.is_empty() {
             return;
         }
-        if self
-            .redelivery
-            .values()
-            .any(|state| matches!(state, Redelivery::Queued(at) if *at < started))
-        {
-            let returned_set: std::collections::HashSet<u64> = returned.iter().copied().collect();
-            self.redelivery.retain(|id, state| {
-                !matches!(state, Redelivery::Queued(at) if *at < started && returned_set.contains(id))
-            });
-        }
+        let returned_set: std::collections::HashSet<u64> = returned.iter().copied().collect();
+        self.redelivery.retain(|id, state| {
+            !matches!(state, Redelivery::Queued(at) if *at < started && returned_set.contains(id))
+        });
         let mut noted: std::collections::HashSet<u64> = std::collections::HashSet::new();
         let mut min_id = u64::MAX;
         let mut max_id = 0u64;
         for (&id, state) in &self.redelivery {
-            if matches!(state, Redelivery::Note(_)) {
+            if matches!(state, Redelivery::Note(_))
+                || matches!(state, Redelivery::Unconfirmed { since, .. } if *since < started && returned_set.contains(&id))
+            {
                 min_id = min_id.min(id);
                 max_id = max_id.max(id);
                 noted.insert(id);
@@ -382,14 +379,18 @@ impl Stored {
                 continue;
             }
             if noted.remove(&entry.id) {
-                let failed = matches!(
-                    entry.body,
-                    Body::Message {
-                        delivery: Some(stored::Delivery::Failed),
-                        ..
+                use stored::Delivery::{Delivered, Failed, Held, Pending};
+                let delivery = match &entry.body {
+                    Body::Message { delivery, .. } => *delivery,
+                    _ => None,
+                };
+                let settled = match self.redelivery.get(&entry.id) {
+                    Some(Redelivery::Unconfirmed { .. }) => {
+                        matches!(delivery, Some(Pending | Held | Delivered))
                     }
-                );
-                if !failed {
+                    _ => delivery != Some(Failed),
+                };
+                if settled {
                     self.redelivery.remove(&entry.id);
                 }
                 if noted.is_empty() {
@@ -420,8 +421,50 @@ enum Redelivery {
     /// Backbone queued it at this time; a read from before then may still
     /// say failed, so only a later one settles it.
     Queued(std::time::Instant),
+    /// No confirmed answer. A retry repeats this entry's exact request.
+    Unconfirmed {
+        request: String,
+        since: std::time::Instant,
+    },
     /// What Backbone said when it did not queue it.
     Note(String),
+}
+
+impl Redelivery {
+    fn begin(states: &mut HashMap<u64, Self>, entry: u64) -> Option<String> {
+        let request = match states.get(&entry) {
+            Some(Self::Asking | Self::Queued(_)) => return None,
+            Some(Self::Unconfirmed { request, .. }) => request.clone(),
+            _ => uuid::Uuid::now_v7().simple().to_string(),
+        };
+        states.insert(entry, Self::Asking);
+        Some(request)
+    }
+
+    fn send(
+        target: &stored::Client,
+        entry: u64,
+        request: String,
+    ) -> (Self, Option<Box<stored::Entry>>) {
+        match target.redeliver(entry, &request) {
+            stored::Outcome::Accepted(entry) => {
+                (Self::Queued(std::time::Instant::now()), Some(entry))
+            }
+            stored::Outcome::AlreadyPending => (Self::Queued(std::time::Instant::now()), None),
+            stored::Outcome::Refused { message, .. } => (Self::Note(message), None),
+            stored::Outcome::Conflict => (
+                Self::Note("Agent Backbone did not take the retry. Try again.".into()),
+                None,
+            ),
+            stored::Outcome::Unknown => (
+                Self::Unconfirmed {
+                    request,
+                    since: std::time::Instant::now(),
+                },
+                None,
+            ),
+        }
+    }
 }
 
 thread_local! {
@@ -1319,33 +1362,18 @@ impl Conversation {
         let Some(stored) = self.stored.as_mut() else {
             return;
         };
-        if stored.redelivery.get(&entry) == Some(&Redelivery::Asking) {
+        let Some(request) = Redelivery::begin(&mut stored.redelivery, entry) else {
             return;
-        }
-        stored.redelivery.insert(entry, Redelivery::Asking);
-        let request = uuid::Uuid::now_v7().simple().to_string();
+        };
         let worker = cx
             .background_executor()
-            .spawn(async move { target.redeliver(entry, &request) });
+            .spawn(async move { Redelivery::send(&target, entry, request) });
         cx.spawn(async move |this, cx| {
-            let outcome = worker.await;
+            let (state, accepted) = worker.await;
             let _ = this.update(cx, |conversation, cx| {
-                let state = match outcome {
-                    stored::Outcome::Accepted(stored) => {
-                        conversation.add_entry(*stored);
-                        Redelivery::Queued(std::time::Instant::now())
-                    }
-                    stored::Outcome::AlreadyPending => {
-                        Redelivery::Queued(std::time::Instant::now())
-                    }
-                    stored::Outcome::Refused { message, .. } => Redelivery::Note(message),
-                    stored::Outcome::Conflict => {
-                        Redelivery::Note("Agent Backbone did not take the retry. Try again.".into())
-                    }
-                    stored::Outcome::Unknown => {
-                        Redelivery::Note("Agent Backbone did not confirm the retry.".into())
-                    }
-                };
+                if let Some(accepted) = accepted {
+                    conversation.add_entry(*accepted);
+                }
                 if let Some(stored) = conversation.stored.as_mut() {
                     stored.redelivery.insert(entry, state);
                 }
@@ -2083,6 +2111,9 @@ impl Conversation {
                             ui::message_meta()
                                 .text_color(c.attention_text)
                                 .child(match redelivery {
+                                    Some(Redelivery::Unconfirmed { .. }) => {
+                                        "Agent Backbone did not confirm the retry.".to_owned()
+                                    }
                                     Some(Redelivery::Note(why)) => format!("Not sent: {why}"),
                                     _ => "Not sent".to_owned(),
                                 })
@@ -2843,6 +2874,59 @@ mod tests {
     }
 
     #[test]
+    fn redelivery_repeats_only_the_unconfirmed_entrys_request() {
+        use crate::roster::content::tests::{Reply, provider};
+        use serde_json::json;
+
+        let (capture, requests) = std::sync::mpsc::channel();
+        let reply = |entry, status, body| Reply {
+            capture: Some(capture.clone()),
+            ..Reply::post(
+                &format!("/api/conversations/report/1/messages/{entry}/redeliver"),
+                status,
+                body,
+            )
+        };
+        let (_dir, connection, server) = provider(
+            "a",
+            vec![
+                Reply {
+                    drop_reply: true,
+                    ..reply(1, 200, json!(null))
+                },
+                reply(2, 200, json!({"result": "already_pending"})),
+                reply(1, 409, json!({"detail": {"code": "request_conflict"}})),
+                reply(1, 200, json!({"result": "already_pending"})),
+            ],
+        );
+        let client = stored::Client::new(
+            connection.clone(),
+            connection.identity(),
+            Kind::Report,
+            "1".into(),
+        )
+        .unwrap();
+        let mut states = HashMap::new();
+        let attempt = |states: &mut HashMap<_, _>, entry| {
+            let id = Redelivery::begin(states, entry).unwrap();
+            assert!(Redelivery::begin(states, entry).is_none());
+            let (state, _) = Redelivery::send(&client, entry, id);
+            states.insert(entry, state);
+            requests.try_recv().unwrap()
+        };
+
+        let original = attempt(&mut states, 1);
+        assert!(matches!(states[&1], Redelivery::Unconfirmed { .. }));
+        assert_eq!(original.1, b"{}");
+        assert_ne!(attempt(&mut states, 2).0, original.0);
+        assert_eq!(attempt(&mut states, 1), original);
+        assert!(matches!(states[&1], Redelivery::Note(_)));
+        assert_ne!(attempt(&mut states, 1).0, original.0);
+        assert!(matches!(states[&1], Redelivery::Queued(_)));
+        server.join().unwrap();
+    }
+
+    #[test]
     fn polling_keeps_the_thread_continuous() {
         let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
         server.join().unwrap();
@@ -2932,10 +3016,17 @@ mod tests {
         let before = now.checked_sub(Duration::from_secs(10)).unwrap();
         let after = now + Duration::from_secs(10);
 
+        let unconfirmed = |since| Redelivery::Unconfirmed {
+            request: "saved".into(),
+            since,
+        };
         let mut initial_page = page(&[], None);
         initial_page.entries = vec![
             make_entry(2, "page-dup-2", "failed"),
             make_entry(10, "page-10", "delivered"),
+            make_entry(11, "page-11", "delivered"),
+            make_entry(12, "page-12", "failed"),
+            make_entry(13, "page-13", "future-status"),
         ];
         let mut stored = Stored {
             bound: stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
@@ -2962,6 +3053,10 @@ mod tests {
                 (3, Redelivery::Queued(before)),
                 (4, Redelivery::Queued(before)), // missing from stored, present in older -> settles!
                 (5, Redelivery::Queued(after)),  // queued after read started -> kept!
+                (10, unconfirmed(before)),
+                (11, unconfirmed(after)),
+                (12, unconfirmed(before)),
+                (13, unconfirmed(before)),
             ]),
             turn: 0,
         };
@@ -2973,7 +3068,7 @@ mod tests {
             make_entry(4, "not-in-stored-4", "delivered"),
             make_entry(5, "after-start-5", "delivered"),
         ];
-        let mut returned = vec![10];
+        let mut returned = vec![10, 11, 12, 13];
         stored.apply_older(older, &mut returned);
         stored.settle(now, &returned);
 
@@ -2998,6 +3093,10 @@ mod tests {
         assert!(!stored.redelivery.contains_key(&3));
         assert!(!stored.redelivery.contains_key(&4));
         assert_eq!(stored.redelivery.get(&5), Some(&Redelivery::Queued(after)));
+        assert!(!stored.redelivery.contains_key(&10));
+        assert_eq!(stored.redelivery.get(&11), Some(&unconfirmed(after)));
+        assert_eq!(stored.redelivery.get(&12), Some(&unconfirmed(before)));
+        assert_eq!(stored.redelivery.get(&13), Some(&unconfirmed(before)));
         assert_eq!(
             stored.redelivery.get(&99),
             Some(&Redelivery::Note("not loaded".into()))
