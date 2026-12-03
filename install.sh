@@ -494,6 +494,8 @@ ask_earlier_backbone() (
     { exec 3<>/dev/tty; } 2>/dev/null || exit 1
     uv=$(command -v uv) || uv=$HOME/.local/bin/uv
     [ -x "$uv" ] && earlier_uv_installation || exit 1
+    # What the person is shown and agrees to remove.
+    identity=$(earlier_identity 2>/dev/null) || exit 1
     printf 'Found the earlier uv tool agent-backbone in %s.\n' "$tool" >&3
     if [ -n "$service" ]; then
         printf 'Removing the login service at %s stops the agents it runs.\n' "$service" >&3
@@ -503,15 +505,17 @@ ask_earlier_backbone() (
     printf 'Remove the earlier installation and install the current Agent Backbone? [y/N] ' >&3
     IFS= read -r answer <&3 || exit 1
     case $answer in [Yy]|[Yy][Ee][Ss]) ;; *) exit 1 ;; esac
-    # What the person agreed to remove, checked again just before removing.
-    earlier_identity
+    # Unchanged while the question was open; checked again just before
+    # removing.
+    earlier_uv_installation && [ "$(earlier_identity 2>/dev/null)" = "$identity" ] || exit 1
+    printf '%s\n' "$identity"
 )
 
 # The earlier installation's places, and its receipt's and service's contents.
 earlier_identity() {
     printf '%s\n%s\n%s\n' "$tool" "$service" "$entry"
-    cksum < "$tool/uv-receipt.toml"
-    if path_present "$service"; then cksum < "$service"; fi
+    cksum < "$tool/uv-receipt.toml" || return 1
+    if path_present "$service"; then cksum < "$service" || return 1; fi
 }
 
 # Remove the earlier installation `agreed` names, once the release that
@@ -522,7 +526,7 @@ remove_earlier_backbone() (
     agreed=$1
     uv=$(command -v uv) || uv=$HOME/.local/bin/uv
     [ -x "$uv" ] && earlier_uv_installation || exit 1
-    [ "$(earlier_identity)" = "$agreed" ] || exit 1
+    [ "$(earlier_identity 2>/dev/null)" = "$agreed" ] || exit 1
     if [ "$service" = "$plist" ]; then
         job=gui/$(id -u)/dev.agent-backbone
         if loaded=$(launchctl print "$job" 2>/dev/null); then
@@ -596,8 +600,9 @@ install_backbone() {
         # An app older than this installer refuses to verify while the
         # earlier Backbone is in place, which it then leaves.
         if [ "$backbone_status" -eq 4 ]; then
-            printf '%s\n' "$check_message" \
-                'Replacing it needs a newer Agent Interface than the one installed now.' >&2
+            if [ -n "${agreed:-}" ]; then
+                printf '%s\n' 'Replacing it needs a newer Agent Interface than the one installed now.' >&2
+            fi
             return 0
         fi
         if [ "$backbone_status" -ne 5 ] || [ "$attempt" -eq 2 ]; then

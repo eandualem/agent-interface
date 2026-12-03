@@ -1588,8 +1588,12 @@ its manifest changed.
    built into the app, refuses a version older than the installed one, and
    prints the version and this target's archive name. Given the archive as
    well, it also checks the archive's SHA-256 and unpacks it into a throwaway
-   folder with the checks `install` makes. It allows an earlier Backbone
-   still in place, which only `check` and `install` refuse. The two files of
+   folder with the checks `install` makes: the launcher layout's program must
+   run and report the release, and its folder must be this account's alone.
+   It allows an earlier Backbone still in place, which only `check` and
+   `install` refuse; `check` refuses an unusable `BACKBONE_DIR` first. The
+   installer records the earlier installation before asking, and removes it
+   only if it is unchanged after the download. The two files of
    `backbone-latest` are replaced one after the other, so a signature that does
    not hold, or a missing file, gets one more download five seconds later.
 3. `install` verifies the manifest again, checks the archive's SHA-256 against

@@ -400,8 +400,8 @@ fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<Stri
             }
             if let Some(archive) = archive {
                 let archive = read_archive(archive)?;
-                manifest.check(target, &archive).map_err(refused)?;
-                unpacks(&archive, Layout::of(target))?;
+                let release = manifest.check(target, &archive).map_err(refused)?;
+                unpacks(places, &archive, Layout::of(target), &release.version)?;
             }
             Ok(format!("{}\n{name}\n", manifest.version()))
         }
@@ -427,8 +427,16 @@ fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<Stri
 }
 
 /// Whether `archive` passes the checks `install` makes as it unpacks it,
-/// unpacked into a folder of its own that is then removed.
-fn unpacks(archive: &[u8], layout: Layout) -> Result<(), Failure> {
+/// unpacked into a folder of its own that is then removed. With the
+/// launcher layout, its program must run and report `release`, and an
+/// existing [`Places::programs`] must be this account's alone, as
+/// [`stage_program`] requires.
+fn unpacks(
+    places: &Places,
+    archive: &[u8],
+    layout: Layout,
+    release: &Version,
+) -> Result<(), Failure> {
     let folder = tempfile::tempdir().map_err(Failure::failed)?;
     match layout {
         Layout::Program => {
@@ -437,7 +445,31 @@ fn unpacks(archive: &[u8], layout: Layout) -> Result<(), Failure> {
             unpack(archive, &mut program)?;
         }
         Layout::Bundle | Layout::Launcher => {
-            unpack_bundle(archive, folder.path())?;
+            if unpack_bundle(archive, folder.path())?.1 == Layout::Launcher {
+                let own = fs::metadata(folder.path()).map_err(Failure::failed)?.uid();
+                let programs = match fs::metadata(&places.programs) {
+                    Ok(metadata) => Some(metadata),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                    Err(error) => return Err(unreadable(&places.programs, &error)),
+                };
+                if let Some(programs) = programs
+                    && (programs.uid() != own || programs.mode() & 0o022 != 0)
+                {
+                    return Err(Failure::failed(format_args!(
+                        "other accounts can change {}; make it yours alone or set BACKBONE_DIR to another folder",
+                        places.programs.display()
+                    )));
+                }
+                let program = folder.path().join("backbone");
+                fs::set_permissions(&program, fs::Permissions::from_mode(0o755))
+                    .map_err(Failure::failed)?;
+                let reported = version(&program)?;
+                if reported != *release {
+                    return Err(Failure::Refused(format!(
+                        "Agent Backbone's archive was refused: its program reports {reported}, not {release}."
+                    )));
+                }
+            }
         }
     }
     Ok(())
@@ -464,6 +496,11 @@ fn trusted(key: Option<&str>) -> Result<TrustedKey, Failure> {
 /// A program where that layout puts it is the installer's only under its
 /// marker.
 fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure> {
+    // Checked first, so a folder that cannot be used is refused before an
+    // earlier Backbone is removed for it.
+    if matches!(layout, Layout::Bundle | Layout::Launcher) {
+        separate(places)?;
+    }
     for service in &places.earlier_services {
         if exists(service)?.is_some() {
             return Err(Failure::Earlier);
@@ -481,7 +518,6 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
             }
         }
         Layout::Bundle | Layout::Launcher => {
-            separate(places)?;
             let owned = marked(places)?;
             let bundle = exists(&places.bundle())?;
             if bundle.as_ref().is_some_and(|bundle| !bundle.is_dir()) {
@@ -2645,9 +2681,11 @@ mod tests {
         let fixture = Fixture::new();
         fixture.install_bundle("0.2.0");
         let release = fixture.launcher_release("0.2.1", &service_program("0.2.2", 0));
-        let failure = fixture.run(&release).unwrap_err();
-        assert_eq!(failure.status(), status::REFUSED, "{failure}");
-        assert!(failure.to_string().contains("reports 0.2.2"), "{failure}");
+        for command in [verify_only(&release), release] {
+            let failure = fixture.run(&command).unwrap_err();
+            assert_eq!(failure.status(), status::REFUSED, "{failure}");
+            assert!(failure.to_string().contains("reports 0.2.2"), "{failure}");
+        }
         fixture.assert_bundle("0.2.0");
         assert_eq!(names(&fixture.places.programs), Vec::<String>::new());
     }
@@ -2671,9 +2709,24 @@ mod tests {
         fs::create_dir_all(&fixture.places.programs).unwrap();
         fs::set_permissions(&fixture.places.programs, fs::Permissions::from_mode(0o777)).unwrap();
         let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
-        let failure = fixture.run(&release).unwrap_err();
-        assert_eq!(failure.status(), status::FAILED, "{failure}");
-        assert!(failure.to_string().contains("other accounts"), "{failure}");
+        for command in [verify_only(&release), release] {
+            let failure = fixture.run(&command).unwrap_err();
+            assert_eq!(failure.status(), status::FAILED, "{failure}");
+            assert!(failure.to_string().contains("other accounts"), "{failure}");
+        }
         fixture.assert_bundle("0.2.0");
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_used_is_refused_before_an_earlier_service() {
+        let mut fixture = Fixture::new();
+        let service = &fixture.places.earlier_services[0];
+        fs::create_dir_all(service.parent().unwrap()).unwrap();
+        fs::write(service, b"").unwrap();
+        assert_eq!(fixture.run(&check(APPLE)), Err(Failure::Earlier));
+        fixture.places.programs = fixture.places.bin.clone();
+        let failure = fixture.run(&check(APPLE)).unwrap_err();
+        assert_eq!(failure.status(), status::FAILED, "{failure}");
+        assert!(failure.to_string().contains("BACKBONE_DIR"), "{failure}");
     }
 }

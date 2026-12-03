@@ -657,7 +657,8 @@ sys.exit(0 if outcome in ('ok', 'corrupt') else int(outcome))
         # Files are served from releases/TAG/NAME. NAME.once, when present,
         # is served in its place once, and NAME.gone makes it missing once,
         # as while the latest release changes. TEST_INTERRUPT interrupts the
-        # installer at its first Backbone download.
+        # installer at its first Backbone download, and TEST_CHANGE names a
+        # file each archive download appends to.
         stub.write_text('''import os, shutil, signal, sys
 from pathlib import Path
 args = sys.argv[1:]
@@ -676,6 +677,9 @@ else:
     if os.environ.get('TEST_INTERRUPT'):
         os.kill(os.getppid(), signal.SIGINT)
         sys.exit(22)
+    if os.environ.get('TEST_CHANGE') and name.endswith('.tar.gz'):
+        with open(os.environ['TEST_CHANGE'], 'a') as changed:
+            changed.write('changed\\n')
     served = Path(os.environ['TEST_RELEASES'], tag, name)
     once = served.with_name(name + '.once')
     gone = served.with_name(name + '.gone')
@@ -1023,6 +1027,16 @@ esac''')
         self.assertFalse(actions.exists())
         for name in ("backbone-release-manifest", "backbone-release-manifest.minisig"):
             shutil.copyfile(self.releases / "backbone-v0.2.0" / name, self.releases / "backbone-latest" / name)
+        # An installation that changes after the person agreed is not removed.
+        self.env["TEST_CHANGE"] = str(tool / "uv-receipt.toml")
+        result, prompt = self.install_with_terminal("yes")
+        del self.env["TEST_CHANGE"]
+        self.assertIn("earlier uv tool agent-backbone", prompt)
+        self.assertIn(skip, result.stderr.splitlines())
+        self.assertNotIn("Installed Agent Backbone", result.stdout)
+        self.assertTrue(self.backbone.samefile(old))
+        self.assertEqual(service.read_bytes(), definition)
+        self.assertFalse(actions.exists())
         (self.root / "downloads").unlink(missing_ok=True)
         result, prompt = self.install_with_terminal("yes")
         self.assertIn("earlier uv tool agent-backbone", prompt)
