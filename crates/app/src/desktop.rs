@@ -916,9 +916,10 @@ struct Browser {
     /// The presence picker: the workspace it was opened in and the
     /// connection of the profile it sets.
     presence_menu: Option<(String, agent_interface_roster::profiles::Connection)>,
-    /// Connections whose presence choice is on its way; another choice
-    /// over one of them is ignored until its answer.
-    presence_writing: std::collections::HashSet<agent_interface_roster::profiles::ConnectionKey>,
+    /// Profiles whose presence choice is on its way; another choice for
+    /// one of them, over any connection, is ignored until its answer, so
+    /// a late answer never overwrites a newer choice.
+    presence_writing: std::collections::HashSet<String>,
     /// Whether the picker was open when the press on the pill began, so
     /// that press closes it rather than opening it again.
     presence_press_closes: bool,

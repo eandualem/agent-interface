@@ -441,7 +441,7 @@ impl Browser {
     /// Set the presence of the profile the open picker belongs to, unless
     /// the window has moved to another workspace or profile since it
     /// opened, the profile no longer has presence,
-    /// or an earlier choice over that connection is still on its way. The stream brings the new
+    /// or an earlier choice for that profile is still on its way. The stream brings the new
     /// state back to the pill; a refusal is said in the bar whenever that
     /// workspace is shown, until a choice there succeeds.
     fn choose_presence(&mut self, state: PresenceState, cx: &mut Context<Self>) {
@@ -451,10 +451,12 @@ impl Browser {
         self.close_menus();
         cx.notify();
         let key = connection.connection_key();
-        if self.presence_writing.contains(&key) || !self.presence_shown(&workspace, &connection) {
+        let profile = connection.identity().profile_id.clone();
+        if self.presence_writing.contains(&profile) || !self.presence_shown(&workspace, &connection)
+        {
             return;
         }
-        self.presence_writing.insert(key.clone());
+        self.presence_writing.insert(profile.clone());
         let answered = connection.clone();
         let work = cx
             .background_executor()
@@ -462,7 +464,7 @@ impl Browser {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |browser, cx| {
-                browser.presence_writing.remove(&key);
+                browser.presence_writing.remove(&profile);
                 match result {
                     Ok(_) => {
                         if browser.presence_notice.as_ref().is_some_and(|notice| {

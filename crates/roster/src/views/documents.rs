@@ -330,9 +330,12 @@ mod tests {
         let mut oversized = record("ok");
         oversized["extra"] = serde_json::json!("x".repeat(METADATA_LIMIT));
         assert!(decode(&serde_json::to_vec(&oversized).unwrap(), 7).is_err());
-        // One larger than this app opens, learned only by reading it, says
-        // so.
-        let larger = record(&format!("{html}x"));
+    }
+
+    #[test]
+    fn a_document_larger_than_this_app_opens_says_so() {
+        // Learned only by reading it.
+        let larger = record(&"x".repeat(DOCUMENT_HTML_LIMIT + 1));
         assert_eq!(
             decode(&serde_json::to_vec(&larger).unwrap(), 7).err(),
             Some(TOO_LARGE)

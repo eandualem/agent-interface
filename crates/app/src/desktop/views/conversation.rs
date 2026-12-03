@@ -1643,7 +1643,10 @@ impl Conversation {
         message.via = Some(Via::Feedback);
         message.delivery = Delivery::Sending;
         let text = message.text.clone();
-        let worker = cx.background_executor().spawn(async move {
+        // On a thread of its own: verifying a Document's author can wait as
+        // long as reading it, which would hold a shared background worker.
+        let (sender, worker) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
             let started = std::time::Instant::now();
             let outcome = target.send(&text);
             let result = match &outcome {
@@ -1657,10 +1660,14 @@ impl Conversation {
                 elapsed_ms = started.elapsed().as_millis() as u64,
                 "Feedback submission finished"
             );
-            outcome
+            let _ = sender.send(outcome);
         });
         cx.spawn(async move |this, cx| {
-            let outcome = worker.await;
+            let outcome = worker.await.unwrap_or_else(|_| {
+                Outcome::Unknown(
+                    "The send did not finish. Check with the author before sending again.".into(),
+                )
+            });
             let _ = this.update(cx, |conversation, cx| {
                 conversation.complete(index, outcome, cx)
             });
