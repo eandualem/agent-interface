@@ -486,12 +486,16 @@ earlier_uv_installation() {
     fi
 }
 
-replace_earlier_backbone() (
+# Ask whether to replace the earlier uv tool, and print what the person
+# agreed to remove. Exits 1 when it is not there or the answer is no.
+ask_earlier_backbone() (
     # stdin may hold the installer itself (curl | sh). Open the controlling
     # terminal for both the question and its answer, defaulting to refusal.
     { exec 3<>/dev/tty; } 2>/dev/null || exit 1
     uv=$(command -v uv) || uv=$HOME/.local/bin/uv
     [ -x "$uv" ] && earlier_uv_installation || exit 1
+    # What the person is shown and agrees to remove.
+    identity=$(earlier_identity 2>/dev/null) || exit 1
     printf 'Found the earlier uv tool agent-backbone in %s.\n' "$tool" >&3
     if [ -n "$service" ]; then
         printf 'Removing the login service at %s stops the agents it runs.\n' "$service" >&3
@@ -501,9 +505,33 @@ replace_earlier_backbone() (
     printf 'Remove the earlier installation and install the current Agent Backbone? [y/N] ' >&3
     IFS= read -r answer <&3 || exit 1
     case $answer in [Yy]|[Yy][Ee][Ss]) ;; *) exit 1 ;; esac
-    previous_tool=$tool previous_service=$service previous_entry=$entry
-    earlier_uv_installation && [ "$tool" = "$previous_tool" ] &&
-        [ "$service" = "$previous_service" ] && [ "$entry" = "$previous_entry" ] || exit 1
+    # Unchanged while the question was open; checked again just before
+    # removing.
+    earlier_uv_installation && [ "$(earlier_identity 2>/dev/null)" = "$identity" ] || exit 1
+    printf '%s\n' "$identity"
+)
+
+# The earlier installation's places, its tool folder's inode, which a
+# reinstall replaces, and its program's, receipt's and service's contents.
+earlier_identity() {
+    printf '%s\n%s\n%s\n' "$tool" "$service" "$entry"
+    inode=$(ls -di -- "$tool") || return 1
+    inode=${inode#"${inode%%[! ]*}"}
+    printf '%s\n' "${inode%% *}"
+    cksum < "$old" || return 1
+    cksum < "$tool/uv-receipt.toml" || return 1
+    if path_present "$service"; then cksum < "$service" || return 1; fi
+}
+
+# Remove the earlier installation `agreed` names, once the release that
+# replaces it has been downloaded and verified. Exits 1 when it is no longer
+# that installation, before anything is removed, and 10 when removal began
+# but did not finish.
+remove_earlier_backbone() (
+    agreed=$1
+    uv=$(command -v uv) || uv=$HOME/.local/bin/uv
+    [ -x "$uv" ] && earlier_uv_installation || exit 1
+    [ "$(earlier_identity 2>/dev/null)" = "$agreed" ] || exit 1
     if [ "$service" = "$plist" ]; then
         job=gui/$(id -u)/dev.agent-backbone
         if loaded=$(launchctl print "$job" 2>/dev/null); then
@@ -527,6 +555,7 @@ replace_earlier_backbone() (
 # The app stays installed whatever happens to the signed Backbone release.
 install_backbone() {
     app=$destination/$executable
+    agreed=
     outcome='was not installed'
     # On macOS, Backbone is an app bundle, and ~/.local/bin/backbone a link
     # to its program.
@@ -551,16 +580,8 @@ install_backbone() {
             [ "$backbone_status" -eq 3 ] || printf '%s\n' "$retry" >&2
             return 0
         fi
-        if replace_earlier_backbone; then
-            "$app" backbone-install check --target "$target" || { printf '%s\n' "$retry" >&2; return 0; }
-        else
-            if [ "$?" -eq 10 ]; then
-                printf '%s\n' 'Removal of the earlier Agent Backbone did not finish.' "$retry" >&2
-            else
-                printf '%s\n' "$check_message" >&2
-            fi
-            return 0
-        fi
+        # The earlier installation stays until its replacement is verified.
+        agreed=$(ask_earlier_backbone) || { printf '%s\n' "$check_message" >&2; return 0; }
     fi
     downloads=https://github.com/eandualem/agent-interface/releases/download
     backbone=$staging/backbone
@@ -581,6 +602,14 @@ install_backbone() {
         else
             backbone_status=$?
         fi
+        # An app older than this installer refuses to verify while the
+        # earlier Backbone is in place, which it then leaves.
+        if [ "$backbone_status" -eq 4 ]; then
+            if [ -n "${agreed:-}" ]; then
+                printf '%s\n' 'Replacing it needs a newer Agent Interface than the one installed now.' >&2
+            fi
+            return 0
+        fi
         if [ "$backbone_status" -ne 5 ] || [ "$attempt" -eq 2 ]; then
             printf '%s\n' "$retry" >&2
             return 0
@@ -597,6 +626,23 @@ install_backbone() {
         "$downloads/backbone-v$version/$name" -o "$backbone/$name"; then
         printf 'Agent Backbone %s could not be downloaded.\n%s\n' "$version" "$retry" >&2
         return 0
+    fi
+    if [ -n "${agreed:-}" ]; then
+        "$app" backbone-install verify-manifest --target "$target" \
+            "$manifest" "$manifest.minisig" "$backbone/$name" > /dev/null || {
+            printf '%s\n' "$retry" >&2
+            return 0
+        }
+        if remove_earlier_backbone "$agreed"; then
+            "$app" backbone-install check --target "$target" || { printf '%s\n' "$retry" >&2; return 0; }
+        else
+            if [ "$?" -eq 10 ]; then
+                printf '%s\n' 'Removal of the earlier Agent Backbone did not finish.' "$retry" >&2
+            else
+                printf '%s\n' "$check_message" >&2
+            fi
+            return 0
+        fi
     fi
     if version=$("$app" backbone-install install --target "$target" "$manifest" "$manifest.minisig" "$backbone/$name"); then
         printf 'Installed Agent Backbone %s in %s\n' "$version" "$placed"
