@@ -882,8 +882,13 @@ owner messages still pending or held are re-read by ID with each poll. Until
 Backbone first answers, a message waits rather than choosing a path, and a
 retry always takes the path the message first took. Each message carries a
 client request ID in its `X-Backbone-Request-ID` header, so a send whose
-outcome is unknown is retried with the same ID and stored at most once; a stored message whose delivery failed is redelivered without a new
-entry. Opening the panel reveals the newest messages; later arrivals follow only
+outcome is unknown is retried with the same ID and stored at most once. A
+stored message whose delivery failed is redelivered without a new entry. Each
+entry keeps its redelivery request ID while the outcome is unconfirmed.
+A refused replay shows Backbone's reason and retains the ID because the
+earlier attempt may have been queued. A refusal on the first attempt or a
+request conflict lets the next click start a new request.
+Opening the panel reveals the newest messages; later arrivals follow only
 while the reader stays at the bottom. A painted frame at the bottom advances
 the owner's read marker through that frame's fetched entries. The "new" divider
 stays at the marker from when the panel opened. Read acknowledgements retry at
@@ -1836,7 +1841,9 @@ selected cell identities. Navigation cannot move a draft to another revision.
 
 A prepared feedback request retains exact bytes and its retry key after an uncertain
 response. The composer freezes while that request is unresolved and offers a retry of
-the same operation. Accepted feedback retains its receipt and distinguishes delivery
+the same operation. A request conflict clears the pending feedback and unlocks
+the workbook. Editing and sending the message again uses a new request ID and
+the current selection. Accepted feedback retains its receipt and distinguishes delivery
 states without claiming an agent answer. No agent workflow or service is started by
 the view. The typed adapter exposes only reads, export and feedback submission;
 agents change workbooks through Backbone.

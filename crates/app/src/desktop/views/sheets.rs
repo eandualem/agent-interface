@@ -554,23 +554,22 @@ impl Sheets {
     }
     /// Whether the cell was selected; it is refused while busy or pending.
     fn select(&mut self, row: usize, column: usize, extend: bool, cx: &mut Context<Self>) -> bool {
-        if self.busy || self.pending.is_some() {
+        if self.busy {
             return false;
         }
         let Some(open) = &self.open else {
             return false;
         };
-        if row >= open.grid.rows.len() || column >= open.grid.columns.len() {
+        let Some(selection) = select_cell(
+            &open.grid,
+            self.pending.as_ref(),
+            self.selection,
+            (row, column),
+            extend,
+        ) else {
             return false;
-        }
-        self.selection = Some(Selection {
-            anchor: if extend {
-                self.selection.map(|s| s.anchor).unwrap_or((row, column))
-            } else {
-                (row, column)
-            },
-            end: (row, column),
-        });
+        };
+        self.selection = Some(selection);
         cx.notify();
         true
     }
@@ -665,15 +664,8 @@ impl Sheets {
                         s.feedback_receipt = Some(receipt);
                     }
                     Err(error) => {
-                        s.pending_uncertain = unresolved_mutation(s.pending_uncertain, &error);
-                        if !s.pending_uncertain {
-                            s.pending = None;
-                        }
-                        let outcome = if s.pending_uncertain {
-                            Outcome::Unknown(error.message().into())
-                        } else {
-                            Outcome::Refused(error.message().into())
-                        };
+                        let outcome =
+                            feedback_error(&mut s.pending, &mut s.pending_uncertain, &error);
                         conversation.update(cx, |c, cx| c.complete(index, outcome, cx));
                     }
                 }
@@ -743,8 +735,42 @@ fn seen_keys(record: &Record, origin: &Identity) -> [String; 2] {
     ]
 }
 
+fn feedback_error(
+    pending: &mut Option<Prepared>,
+    uncertain: &mut bool,
+    error: &api::Error,
+) -> Outcome {
+    *uncertain = unresolved_mutation(*uncertain, error);
+    if *uncertain {
+        Outcome::Unknown(error.message().into())
+    } else {
+        *pending = None;
+        Outcome::Refused(error.message().into())
+    }
+}
+
 fn unresolved_mutation(previously_uncertain: bool, error: &api::Error) -> bool {
-    previously_uncertain || *error == api::Error::Unknown
+    *error != api::Error::RequestConflict && (previously_uncertain || *error == api::Error::Unknown)
+}
+
+fn select_cell(
+    grid: &Grid,
+    pending: Option<&Prepared>,
+    previous: Option<Selection>,
+    cell: (usize, usize),
+    extend: bool,
+) -> Option<Selection> {
+    if pending.is_some() || cell.0 >= grid.rows.len() || cell.1 >= grid.columns.len() {
+        return None;
+    }
+    Some(Selection {
+        anchor: if extend {
+            previous.map_or(cell, |selection| selection.anchor)
+        } else {
+            cell
+        },
+        end: cell,
+    })
 }
 fn commit_cursor(trail: &mut Vec<Option<String>>, current: &Option<String>, next: &Option<String>) {
     if next.is_none() {
@@ -1096,6 +1122,75 @@ mod tests {
         assert_eq!(reveal_column(px(0.), px(80.), 2), px(-360.));
         assert_eq!(reveal_column(px(0.), px(0.), 2), px(0.));
     }
+    #[test]
+    fn conflicting_feedback_unlocks_selection_and_the_next_send_uses_a_new_request() {
+        use crate::roster::content::tests::{Reply, provider};
+        use serde_json::json;
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../roster/tests/fixtures/sheets-api.json"
+        ))
+        .unwrap();
+        let record: Record = serde_json::from_value(fixture["list"]["items"][0].clone()).unwrap();
+        let grid: Grid = serde_json::from_value(fixture["range"].clone()).unwrap();
+        let (capture, requests) = std::sync::mpsc::channel();
+        let reply = |status, body| Reply {
+            capture: Some(capture.clone()),
+            ..Reply::post(
+                &format!("/api/sheets/{}/feedback", record.sheet_id),
+                status,
+                body,
+            )
+        };
+        let (_dir, connection, server) = provider(
+            "a",
+            vec![
+                Reply {
+                    drop_reply: true,
+                    ..reply(200, json!(null))
+                },
+                reply(409, json!({"detail":{"code":"request_conflict"}})),
+                reply(200, fixture["feedback"].clone()),
+            ],
+        );
+        let client = Client::bound(connection);
+        let send = |selection| {
+            controls::prepare_feedback(&client, &record, &grid, selection, "Check these cells")
+                .unwrap()
+        };
+        let mut pending = Some(send(None));
+        let mut uncertain = false;
+        let err = client.submit(pending.as_ref().unwrap()).unwrap_err();
+        assert!(matches!(
+            feedback_error(&mut pending, &mut uncertain, &err),
+            Outcome::Unknown(_)
+        ));
+        assert!(select_cell(&grid, pending.as_ref(), None, (0, 0), false).is_none());
+        let original = requests.try_recv().unwrap();
+
+        let err = client.submit(pending.as_ref().unwrap()).unwrap_err();
+        assert_eq!(err, api::Error::RequestConflict);
+        assert_eq!(
+            feedback_error(&mut pending, &mut uncertain, &err),
+            Outcome::Refused("Nothing changed. Use Edit to send it again.".into())
+        );
+        assert_eq!(requests.try_recv().unwrap(), original);
+        assert!(!uncertain);
+        let selection = select_cell(&grid, pending.as_ref(), None, (0, 0), false).unwrap();
+        assert!(matches!(
+            client.submit(&send(Some(selection))),
+            Ok(Accepted::Feedback(_))
+        ));
+        let (new_id, new_body) = requests.try_recv().unwrap();
+        assert_ne!(new_id, original.0);
+        let body: serde_json::Value = serde_json::from_slice(&new_body).unwrap();
+        assert_eq!(body["anchor"]["row_ids"], json!([grid.rows[0].row_id]));
+        assert_eq!(
+            body["anchor"]["column_ids"],
+            json!([grid.columns[0].column_id])
+        );
+        server.join().unwrap();
+    }
+
     #[test]
     fn uncertain_feedback_retains_its_original_request() {
         assert!(unresolved_mutation(false, &api::Error::Unknown));

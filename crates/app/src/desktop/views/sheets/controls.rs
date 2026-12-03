@@ -345,24 +345,13 @@ impl Sheets {
             });
             return;
         };
-        let anchor = self.selection.map(|selection| {
-            let (rows, columns) = selection.bounds();
-            Anchor {
-                tab_id: open.grid.tab_id.clone(),
-                row_ids: rows.map(|r| open.grid.rows[r].row_id.clone()).collect(),
-                column_ids: columns
-                    .map(|c| open.grid.columns[c].column_id.clone())
-                    .collect(),
-            }
-        });
-        let feedback = api::Feedback::operator(
-            new_id(),
-            open.record.revision_id.clone(),
-            FeedbackKind::Feedback,
-            conversation.read(cx).text(index).into(),
-            anchor,
-        );
-        match client.prepare_feedback(&open.record.sheet_id, &feedback) {
+        match prepare_feedback(
+            client,
+            &open.record,
+            &open.grid,
+            self.selection,
+            conversation.read(cx).text(index),
+        ) {
             Ok(request) => self.submit(request, conversation.clone(), index, cx),
             Err(e) => conversation.update(cx, |c, cx| {
                 c.complete(index, Outcome::Refused(e.message().into()), cx)
@@ -464,6 +453,31 @@ fn compare_shelf_order(
         .then_with(|| a.1.cmp(&b.1))
         .then_with(|| b.2.total_cmp(&a.2))
         .then_with(|| a.3.cmp(&b.3))
+}
+
+pub(super) fn prepare_feedback(
+    client: &Client,
+    record: &Record,
+    grid: &Grid,
+    selection: Option<Selection>,
+    text: &str,
+) -> Result<Prepared, api::Error> {
+    let anchor = selection.map(|selection| {
+        let (rows, columns) = selection.bounds();
+        Anchor {
+            tab_id: grid.tab_id.clone(),
+            row_ids: rows.map(|r| grid.rows[r].row_id.clone()).collect(),
+            column_ids: columns.map(|c| grid.columns[c].column_id.clone()).collect(),
+        }
+    });
+    let feedback = api::Feedback::operator(
+        new_id(),
+        record.revision_id.clone(),
+        FeedbackKind::Feedback,
+        text.into(),
+        anchor,
+    );
+    client.prepare_feedback(&record.sheet_id, &feedback)
 }
 
 #[cfg(test)]
