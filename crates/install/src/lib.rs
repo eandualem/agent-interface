@@ -9,7 +9,10 @@
 //!    a release key, and no earlier Backbone is in the way.
 //! 2. `verify-manifest` verifies the downloaded manifest and its signature
 //!    against the release key and the installed version, and prints the
-//!    release's version and this target's archive name.
+//!    release's version and this target's archive name. Given the archive
+//!    too, it also checks the archive's digest. It allows an earlier
+//!    Backbone still in place, so the installer can verify the release
+//!    before it removes that one.
 //! 3. `install` verifies the manifest again, checks the archive's digest
 //!    and puts Backbone in place by renames. On Linux it unpacks `backbone`
 //!    into `~/.local/bin`. On macOS it unpacks `Agent Backbone.app` into
@@ -72,7 +75,7 @@ pub mod status {
 }
 
 /// How the commands are given, after the app's own `backbone-install`.
-pub const USAGE: &str = "Usage: agent-interface backbone-install check --target TARGET\n       agent-interface backbone-install verify-manifest --target TARGET MANIFEST SIGNATURE\n       agent-interface backbone-install install --target TARGET MANIFEST SIGNATURE ARCHIVE\n";
+pub const USAGE: &str = "Usage: agent-interface backbone-install check --target TARGET\n       agent-interface backbone-install verify-manifest --target TARGET MANIFEST SIGNATURE [ARCHIVE]\n       agent-interface backbone-install install --target TARGET MANIFEST SIGNATURE ARCHIVE\n";
 
 /// What the installer says when an earlier Backbone is in the way.
 const EARLIER: &str = "An earlier Agent Backbone was found and left in place.";
@@ -134,6 +137,7 @@ enum Command {
         target: String,
         manifest: PathBuf,
         signature: PathBuf,
+        archive: Option<PathBuf>,
     },
     Install {
         target: String,
@@ -217,6 +221,13 @@ fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, Failu
             target: required()?,
             manifest: std::mem::take(manifest),
             signature: std::mem::take(signature),
+            archive: None,
+        }),
+        (Some("verify-manifest"), [manifest, signature, archive]) => Ok(Command::VerifyManifest {
+            target: required()?,
+            manifest: std::mem::take(manifest),
+            signature: std::mem::take(signature),
+            archive: Some(std::mem::take(archive)),
         }),
         (Some("install"), [manifest, signature, archive]) => Ok(Command::Install {
             target: required()?,
@@ -370,8 +381,12 @@ fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<Stri
             target,
             manifest,
             signature,
+            archive,
         } => {
-            let manifest = verified(key, places, Layout::of(target), manifest, signature)?;
+            // An earlier Backbone may still be in place: the installer
+            // verifies the release before removing it, and `install` refuses
+            // while it is there.
+            let manifest = verified(key, places, Layout::of(target), manifest, signature, true)?;
             let name = manifest.artifact(target).map_err(refused)?;
             // The installer puts the name in a download URL.
             if name.starts_with('.')
@@ -383,6 +398,11 @@ fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<Stri
                     "Agent Backbone's release was refused: its archive name {name:?} is not a plain file name."
                 )));
             }
+            if let Some(archive) = archive {
+                manifest
+                    .check(target, &read_archive(archive)?)
+                    .map_err(refused)?;
+            }
             Ok(format!("{}\n{name}\n", manifest.version()))
         }
         Command::Install {
@@ -392,10 +412,8 @@ fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<Stri
             archive,
         } => {
             let layout = Layout::of(target);
-            let manifest = verified(key, places, layout, manifest, signature)?;
-            let archive = fs::read(archive).map_err(|error| {
-                Failure::failed(format_args!("its archive cannot be read: {error}"))
-            })?;
+            let manifest = verified(key, places, layout, manifest, signature, false)?;
+            let archive = read_archive(archive)?;
             let release = manifest.check(target, &archive).map_err(refused)?;
             match layout {
                 Layout::Program => place(places, &archive, &release.version)?,
@@ -406,6 +424,11 @@ fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<Stri
             Ok(format!("{}\n", release.version))
         }
     }
+}
+
+fn read_archive(archive: &Path) -> Result<Vec<u8>, Failure> {
+    fs::read(archive)
+        .map_err(|error| Failure::failed(format_args!("its archive cannot be read: {error}")))
 }
 
 fn trusted(key: Option<&str>) -> Result<TrustedKey, Failure> {
@@ -606,15 +629,22 @@ fn finish(
     }
 }
 
+/// The release the manifest and its signature name, checked against the
+/// installed version. With `earlier`, an earlier Backbone in the way counts
+/// as nothing installed.
 fn verified(
     key: Option<&str>,
     places: &Places,
     layout: Layout,
     manifest: &Path,
     signature: &Path,
+    earlier: bool,
 ) -> Result<VerifiedManifest, Failure> {
     let key = trusted(key)?;
-    let installed = installed(places, layout)?;
+    let installed = match installed(places, layout) {
+        Err(Failure::Earlier) if earlier => None,
+        installed => installed?,
+    };
     let unreadable = |what: &str, error: io::Error| {
         Failure::Retry(format!(
             "Agent Backbone's release {what} cannot be read: {error}."
@@ -1501,6 +1531,30 @@ mod tests {
             target: target.clone(),
             manifest: manifest.clone(),
             signature: signature.clone(),
+            archive: None,
+        }
+    }
+
+    /// `command`'s verification of its manifest and archive, without
+    /// installing.
+    fn verify_only(command: &Command) -> Command {
+        let Command::Install { archive, .. } = command else {
+            unreachable!()
+        };
+        let Command::VerifyManifest {
+            target,
+            manifest,
+            signature,
+            ..
+        } = manifest_only(command)
+        else {
+            unreachable!()
+        };
+        Command::VerifyManifest {
+            target,
+            manifest,
+            signature,
+            archive: Some(archive.clone()),
         }
     }
 
@@ -1528,6 +1582,16 @@ mod tests {
                 target: TARGET.into(),
                 manifest: "m".into(),
                 signature: "s".into(),
+                archive: None,
+            })
+        );
+        assert_eq!(
+            parse_all(&["verify-manifest", "--target", TARGET, "m", "s", "a"]),
+            Ok(Command::VerifyManifest {
+                target: TARGET.into(),
+                manifest: "m".into(),
+                signature: "s".into(),
+                archive: Some("a".into()),
             })
         );
         assert_eq!(
@@ -1546,6 +1610,7 @@ mod tests {
             &["check", "--target", TARGET, "extra"],
             &["verify-manifest", "m", "s"],
             &["verify-manifest", "--target", TARGET, "m"],
+            &["verify-manifest", "--target", TARGET, "m", "s", "a", "b"],
             &["install", "--target", TARGET, "m", "s"],
             &["install", "--target", "", "m", "s", "a"],
             &["install", "--target", TARGET, "--force", "m", "s", "a"],
@@ -1721,6 +1786,7 @@ mod tests {
                 target: TARGET.into(),
                 manifest,
                 signature,
+                archive: None,
             };
             assert_eq!(fixture.run(&command).unwrap_err().status(), status::RETRY);
         }
@@ -1730,6 +1796,7 @@ mod tests {
             target: TARGET.into(),
             manifest,
             signature,
+            archive: None,
         };
         assert_eq!(fixture.run(&command).unwrap_err().status(), status::RETRY);
         assert!(fixture.bin().is_empty());
@@ -1760,6 +1827,7 @@ mod tests {
             target: "x86_64-unknown-linux-gnu".into(),
             manifest: manifest.clone(),
             signature: signature.clone(),
+            archive: None,
         };
         assert_eq!(
             fixture.run(&other_target).unwrap_err().status(),
@@ -1768,6 +1836,15 @@ mod tests {
         let mut bytes = fs::read(&archive).unwrap();
         bytes.push(0);
         fs::write(&archive, bytes).unwrap();
+        let checked = Command::VerifyManifest {
+            target: TARGET.into(),
+            manifest: manifest.clone(),
+            signature: signature.clone(),
+            archive: Some(archive.clone()),
+        };
+        let failure = fixture.run(&checked).unwrap_err();
+        assert_eq!(failure.status(), status::REFUSED);
+        assert!(failure.to_string().contains("digest differs"), "{failure}");
         let wrong_digest = Command::Install {
             target: TARGET.into(),
             manifest,
@@ -1789,7 +1866,13 @@ mod tests {
         fs::create_dir_all(&fixture.places.bin).unwrap();
         fs::write(fixture.places.program(), b"someone else's").unwrap();
         let release = fixture.release("0.2.0", &good(&program("0.2.0")));
-        for command in [check(TARGET), manifest_only(&release), release] {
+        // The release is verified, archive and all, while the earlier one
+        // is still there, so the installer can check it before removing
+        // that one; only installing waits for it to go.
+        let offer = format!("0.2.0\nbackbone-0.2.0-{TARGET}.tar.gz\n");
+        assert_eq!(fixture.run(&manifest_only(&release)), Ok(offer.clone()));
+        assert_eq!(fixture.run(&verify_only(&release)), Ok(offer));
+        for command in [check(TARGET), release] {
             let failure = fixture.run(&command).unwrap_err();
             assert_eq!(failure, Failure::Earlier);
             assert_eq!(failure.to_string(), EARLIER);
@@ -2227,7 +2310,9 @@ mod tests {
             setup(&fixture);
             let before = (fixture.bin(), fixture.applications());
             let release = fixture.bundle_release("0.2.0");
-            for command in [check(APPLE), manifest_only(&release), release] {
+            // Verifying is allowed; only checking and installing are not.
+            assert!(fixture.run(&verify_only(&release)).is_ok(), "{case}");
+            for command in [check(APPLE), release] {
                 assert_eq!(fixture.run(&command), Err(Failure::Earlier), "{case}");
             }
             assert_eq!((fixture.bin(), fixture.applications()), before, "{case}");
