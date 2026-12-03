@@ -92,6 +92,22 @@ fn fetch(
 }
 
 /// Revalidate the author, then send once. Runs on an I/O worker.
+/// The largest body, and the longest wait, for reading `content`'s record
+/// to verify its author. Documents include their HTML in this endpoint; the
+/// existing document wire limit accounts for JSON escaping. None of that
+/// content is included in feedback. A large one can take as long to arrive
+/// as when it is read.
+fn bounds(content: &ReportContent) -> (usize, std::time::Duration) {
+    if matches!(content, ReportContent::Document(_)) {
+        (
+            6 * crate::views::DOCUMENT_HTML_LIMIT + 8192,
+            crate::views::DOCUMENT_WAIT,
+        )
+    } else {
+        (4 * 1024 * 1024, std::time::Duration::from_secs(15))
+    }
+}
+
 fn send_using(connection: &Connection, item: &ReportItem, text: &str) -> Outcome {
     let refused = |text: &str| Outcome::Refused(text.into());
     if text.trim().is_empty() {
@@ -108,17 +124,7 @@ fn send_using(connection: &Connection, item: &ReportItem, text: &str) -> Outcome
         ReportContent::Response { .. } => format!("/api/responses/{}", item.id),
         ReportContent::Document(_) => format!("/api/documents/{}", item.id),
     };
-    // Documents include their HTML in this endpoint; the existing document wire
-    // limit accounts for JSON escaping. None of that content is included in feedback.
-    // A large one can take as long to arrive as when it is read.
-    let (limit, wait) = if matches!(item.content, ReportContent::Document(_)) {
-        (
-            6 * crate::views::DOCUMENT_HTML_LIMIT + 8192,
-            crate::views::DOCUMENT_WAIT,
-        )
-    } else {
-        (4 * 1024 * 1024, std::time::Duration::from_secs(15))
-    };
+    let (limit, wait) = bounds(&item.content);
     let body = match fetch(connection, &path, None, limit, wait) {
         Ok(body) => body,
         Err(Error::Refused(404)) => {
@@ -189,5 +195,36 @@ fn send_using(connection: &Connection, item: &ReportItem, text: &str) -> Outcome
         Outcome::Accepted(detail)
     } else {
         Outcome::Unknown(format!("Delivery could not be confirmed. {detail}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_document_s_author_is_verified_as_patiently_as_it_is_read() {
+        let document = ReportContent::Document(crate::views::DocumentMetadata {
+            id: 1,
+            document_id: "a".repeat(32),
+            author_id: "b".repeat(32),
+            author_name: "worker".into(),
+            agent_name: None,
+            title: "Title".into(),
+            created_at: String::new(),
+            content_bytes: 0,
+            content_sha256: "0".repeat(64),
+            supersedes_id: None,
+            superseded_by: None,
+        });
+        assert_eq!(bounds(&document).1, crate::views::DOCUMENT_WAIT);
+        let progress = ReportContent::Progress {
+            status: "active".into(),
+            sections: Vec::new(),
+        };
+        assert_eq!(
+            bounds(&progress),
+            (4 * 1024 * 1024, std::time::Duration::from_secs(15))
+        );
     }
 }

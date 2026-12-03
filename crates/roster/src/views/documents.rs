@@ -241,7 +241,9 @@ fn decode_newest(body: &[u8]) -> Result<Option<Newest>, &'static str> {
 }
 
 /// `known` brought up to `newest`: its revision, time and author names. The
-/// title, size and digest stay as last read, since the history lists none.
+/// title, size and digest stay as last read, since the history lists none,
+/// except a size too large to open: the new revision's own is read when it
+/// is opened.
 pub(super) fn advance(known: &DocumentMetadata, newest: &Newest) -> DocumentMetadata {
     let mut metadata = known.clone();
     metadata.author_name = newest.author_name.clone();
@@ -251,6 +253,9 @@ pub(super) fn advance(known: &DocumentMetadata, newest: &Newest) -> DocumentMeta
         metadata.created_at = newest.created_at.clone();
         metadata.supersedes_id = None;
         metadata.superseded_by = None;
+        if !metadata.openable() {
+            metadata.content_bytes = 0;
+        }
     }
     metadata
 }
@@ -425,6 +430,12 @@ mod tests {
             (advanced.title.as_str(), advanced.superseded_by),
             ("Saved result", None)
         );
+        // A newer revision of one too large to open is not taken as large.
+        let large = DocumentMetadata {
+            content_bytes: DOCUMENT_HTML_LIMIT + 1,
+            ..known
+        };
+        assert!(advance(&large, &newest).openable());
     }
 
     #[test]

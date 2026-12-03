@@ -12,7 +12,8 @@ use super::{
     workspace_profiles::Route,
 };
 
-/// Why a presence choice failed, shown while its workspace shows its profile.
+/// Why a presence choice failed, shown while its workspace is bound over the
+/// connection it was made on.
 pub(super) struct PresenceNotice {
     workspace: String,
     connection: agent_interface_roster::profiles::ConnectionKey,
@@ -425,8 +426,8 @@ impl Browser {
             )
     }
 
-    /// Whether `workspace` is shown, bound to the profile `connection`
-    /// connects to, and that profile has a presence to show.
+    /// Whether `workspace` is shown, bound over `connection`, and its
+    /// profile has a presence to show.
     pub(super) fn presence_shown(
         &self,
         workspace: &str,
@@ -473,7 +474,8 @@ impl Browser {
                             browser.presence_notice = None;
                         }
                     }
-                    // Said only while that workspace still shows that profile.
+                    // Said only while that workspace is still bound over that
+                    // connection.
                     Err(_)
                         if browser.presence_workspace(&answered).as_deref()
                             != Some(workspace.as_str()) => {}

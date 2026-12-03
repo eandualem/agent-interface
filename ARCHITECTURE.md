@@ -983,7 +983,8 @@ last read. After each read of the list's first page, each pinned document not on
 it is checked through the same metadata-only history, which brings the kept
 revision, time and author names up to date without reading HTML. The history
 lists no title or size, so those stay as last read until the document is on a
-page read or opened. A document Backbone answers
+page read or opened; a size too large to open is not carried to a newer
+revision, whose own is checked when it is read. A document Backbone answers
 404 for loses its pin. Pinned items lead the first page, newest first; older
 pages show them in place.
 An open HTML reader remains uncached so native child creation is replayed when

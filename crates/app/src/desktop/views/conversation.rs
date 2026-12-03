@@ -1646,28 +1646,35 @@ impl Conversation {
         // On a thread of its own: verifying a Document's author can wait as
         // long as reading it, which would hold a shared background worker.
         let (sender, worker) = futures::channel::oneshot::channel();
-        std::thread::spawn(move || {
-            let started = std::time::Instant::now();
-            let outcome = target.send(&text);
-            let result = match &outcome {
-                Outcome::Accepted(_) => "accepted",
-                Outcome::Refused(_) => "refused",
-                Outcome::Unknown(_) => "unknown",
-            };
-            tracing::debug!(
-                event = "feedback_finished",
-                result,
-                elapsed_ms = started.elapsed().as_millis() as u64,
-                "Feedback submission finished"
-            );
-            let _ = sender.send(outcome);
-        });
-        cx.spawn(async move |this, cx| {
-            let outcome = worker.await.unwrap_or_else(|_| {
-                Outcome::Unknown(
-                    "The send did not finish. Check with the author before sending again.".into(),
-                )
+        let spawned = std::thread::Builder::new()
+            .name("feedback".into())
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                let outcome = target.send(&text);
+                let result = match &outcome {
+                    Outcome::Accepted(_) => "accepted",
+                    Outcome::Refused(_) => "refused",
+                    Outcome::Unknown(_) => "unknown",
+                };
+                tracing::debug!(
+                    event = "feedback_finished",
+                    result,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "Feedback submission finished"
+                );
+                let _ = sender.send(outcome);
             });
+        cx.spawn(async move |this, cx| {
+            let outcome = match spawned {
+                // Never started: nothing was sent.
+                Err(_) => Outcome::Refused("Could not start sending. Try again.".into()),
+                Ok(_) => worker.await.unwrap_or_else(|_| {
+                    Outcome::Unknown(
+                        "The send did not finish. Check with the author before sending again."
+                            .into(),
+                    )
+                }),
+            };
             let _ = this.update(cx, |conversation, cx| {
                 conversation.complete(index, outcome, cx)
             });
