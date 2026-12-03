@@ -66,27 +66,38 @@ pub(super) enum Viewing {
     Failed,
 }
 
-/// Where an image comes from.
+/// Where an image comes from, or why it can't be read.
 pub(super) enum Source {
     Bytes(Vec<u8>),
     File(PathBuf),
+    Refused(&'static str),
 }
 
-/// The images in a clipboard: image data, or the files copied.
-pub(super) fn sources(item: &ClipboardItem) -> Vec<Source> {
+/// At most `most` images in a clipboard: image data, or the files copied.
+/// Image data is copied only when there is room and it is not too large.
+pub(super) fn sources(item: &ClipboardItem, most: usize) -> Vec<Source> {
     if let Some(paths) = item.entries().iter().find_map(|entry| match entry {
         ClipboardEntry::ExternalPaths(paths) => Some(paths),
         _ => None,
     }) {
-        return paths.paths().iter().cloned().map(Source::File).collect();
+        return paths
+            .paths()
+            .iter()
+            .take(most)
+            .cloned()
+            .map(Source::File)
+            .collect();
     }
     item.entries()
         .iter()
         .filter_map(|entry| match entry {
+            ClipboardEntry::Image(image) if image.bytes.len() as u64 > FILE_LIMIT => {
+                Some(Source::Refused(TOO_LARGE))
+            }
             ClipboardEntry::Image(image) => Some(Source::Bytes(image.bytes.clone())),
             _ => None,
         })
-        .take(1)
+        .take(most.min(1))
         .collect()
 }
 
@@ -96,6 +107,7 @@ pub(super) fn load(source: Source) -> Result<Picked, String> {
     let bytes = match source {
         Source::Bytes(bytes) => bytes,
         Source::File(path) => read(&path)?,
+        Source::Refused(why) => return Err(why.into()),
     };
     let (media_type, bytes) = prepare(bytes)?;
     let thumbnail = still(&bytes, THUMBNAIL).ok_or_else(|| UNSUPPORTED.to_owned())?;
@@ -325,16 +337,19 @@ mod tests {
             ],
         };
         assert!(matches!(
-            &sources(&files)[..],
+            &sources(&files, 4)[..],
             [Source::File(_), Source::File(_)]
         ));
+        assert!(matches!(&sources(&files, 1)[..], [Source::File(_)]));
         let image = ClipboardItem {
             entries: vec![ClipboardEntry::Image(gpui::Image::from_bytes(
                 gpui::ImageFormat::Png,
                 encoded(image::ImageFormat::Png),
             ))],
         };
-        assert!(matches!(&sources(&image)[..], [Source::Bytes(_)]));
+        assert!(matches!(&sources(&image, 4)[..], [Source::Bytes(_)]));
+        // With no room, nothing is copied.
+        assert!(sources(&image, 0).is_empty());
         assert!(load(Source::File(PathBuf::from("/nonexistent/shot.png"))).is_err());
         // A folder is not a file to read.
         assert!(read(&std::env::temp_dir()).is_err());

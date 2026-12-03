@@ -3940,6 +3940,8 @@ impl Render for Browser {
                     && expanded.is_none_or(|focused| focused == id)
                     && view.read(cx).covers_window(cx)
             });
+        // No conversation behind it counts as read while an image covers it.
+        cx.set_global(views::ImageCover(covered));
         for (id, (view, _)) in &self.views {
             // A pane the layout hides goes with its native page; one hidden
             // only with the window pauses.

@@ -52,6 +52,7 @@ pub(super) mod peer_rows {
     };
 }
 mod conversation;
+pub(super) use conversation::ImageCover;
 mod documents;
 mod interactions;
 mod markdown;
