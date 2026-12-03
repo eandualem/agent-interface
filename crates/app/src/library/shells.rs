@@ -558,6 +558,35 @@ mod tests {
     }
 
     #[test]
+    fn same_device_restore_recovers_with_a_stale_registration_at_the_same_path() {
+        use std::fs;
+        let base = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let root = base.path().join("sockets");
+        let library = base.path().join("library");
+        let uid = uzers::get_current_uid();
+        let leaf = create_saved_shell(&library);
+        let stale = creation_in(&root, uid, &library, &leaf, false).unwrap();
+        change_recorded_device(
+            &root.join("library-shell-owners.json"),
+            binding::socket_key(&stale).unwrap(),
+        );
+        let current = creation_in(&root, uid, &library, &leaf, false).unwrap();
+        assert_ne!(current, stale);
+        let _server = expose_private_server(&root, &current, &leaf);
+
+        let restore = base.path().join("restore");
+        fs::create_dir(&restore).unwrap();
+        for file in ["layouts.db", ".shell-server.json"] {
+            fs::copy(library.join(file), restore.join(file)).unwrap();
+        }
+        fs::remove_dir_all(&library).unwrap();
+        fs::rename(restore, &library).unwrap();
+        let key = binding::bind(&root, &library, binding::Use::Recover(&library)).unwrap();
+        assert_eq!(key.as_deref(), binding::socket_key(&current));
+        assert_eq!(lookup_in(&root, uid, &library).unwrap(), Some(current));
+    }
+
+    #[test]
     fn a_copied_library_on_a_replacement_volume_can_recover_at_a_different_path() {
         use std::fs;
         let base = tempfile::Builder::new().tempdir_in("/tmp").unwrap();

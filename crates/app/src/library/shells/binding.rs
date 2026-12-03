@@ -445,8 +445,17 @@ fn recovery_key(
     marked: Option<(&Marker, &Owner)>,
     leaves: &[String],
 ) -> io::Result<String> {
+    let remount_at_former = former == library
+        && records
+            .values()
+            .any(|o| o.changed_device_at(library, identity));
     let eligible = |key: &str, owner: Option<&Owner>| -> io::Result<bool> {
         if let Some(owner) = owner {
+            // A separate server created after the device change already owns
+            // the current identity. Only a completed recovery can reuse it.
+            if remount_at_former && owner.identity == identity {
+                return Ok(false);
+            }
             // A historical marker can lead here through a different former
             // name. The physical destination still determines the proof.
             if owner.changed_device_at(library, identity) {
@@ -484,15 +493,6 @@ fn recovery_key(
     {
         return Ok(key.clone());
     }
-    // On a remount the original still holds its marker. Missing or replaced
-    // evidence must not fall through to the copy-and-remove or legacy paths.
-    if former == library
-        && records
-            .values()
-            .any(|o| o.changed_device_at(library, identity))
-    {
-        return Err(io::Error::other(REMOUNT_REFUSED));
-    }
     if let Some((marker, owner)) = marked
         && owner.path() == former
         && eligible(&marker.key, Some(owner))?
@@ -504,7 +504,7 @@ fn recovery_key(
         .filter(|(_, owner)| owner.path() == former)
         .map(|(key, owner)| (key.as_str(), Some(owner)))
         .collect();
-    if !records.contains_key(&legacy) && live_match(root, &legacy, leaves)? {
+    if !remount_at_former && !records.contains_key(&legacy) && live_match(root, &legacy, leaves)? {
         // A symlink here opens its target, whose legacy key is different.
         let former_owns_legacy = !former.is_symlink()
             && match Identity::existing(former)? {
@@ -530,6 +530,9 @@ fn recovery_key(
     }
     if let Some(key) = found {
         return Ok(key);
+    }
+    if remount_at_former {
+        return Err(io::Error::other(REMOUNT_REFUSED));
     }
     // A same-volume rename followed by an offline cross-volume move may
     // leave no record of the intermediate folder. Honor an eligible marker

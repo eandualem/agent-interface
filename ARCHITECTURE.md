@@ -1523,11 +1523,11 @@ key and token. A known creation time is required because a replacement
 database can reuse an inode while the marker remains intact.
 The private witness and the marker must still be the same
 user-owned regular file on the current device, and the server must contain a
-saved pane's session. A file-level copy on a replacement volume mounted at the
-old path cannot use same-path recovery. Moving the copy to a different path
-allows the usual explicit move checks. A block-for-block clone of the volume
-preserves the inodes, creation time and hard link, so explicit recovery cannot
-distinguish it from the original volume.
+saved pane's session. A copy at the old path is refused when any of this
+evidence is missing or differs. Moving the copy to a different path allows
+the usual explicit move checks. A copy that presents all the same evidence,
+such as a block-for-block clone, is indistinguishable from the original volume
+during explicit recovery.
 A legacy path-named socket at the original location is registered when it
 contains a saved pane's exact session. The guide covers recovery across
 volumes and after moving a library before registration.
