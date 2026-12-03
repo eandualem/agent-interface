@@ -41,6 +41,12 @@ const OUTPUT_LIMIT: usize = 256 * 1024;
 pub enum Backbone {
     /// No `backbone` command, or no profile served yet.
     NotSetUp,
+    /// No local profile listing could be read.
+    ListUnavailable,
+    /// The local listing answered without the requested profile.
+    Gone,
+    /// The requested profile is listed but cannot serve, with its reason.
+    Failed(String),
     /// Set up, but the last request failed.
     Unreachable(&'static str),
     /// Answering, but older than this app supports or of no version it can
@@ -256,13 +262,27 @@ pub fn answers(client: Option<crate::profiles::Client>, profile: Option<&str>) -
         ) => {
             return Backbone::Outdated(super::super::profile_picker::message(&error).into());
         }
-        Err(_) => return Backbone::Unreachable("Agent Backbone did not list its profiles"),
+        Err(_) => return Backbone::ListUnavailable,
     };
-    let Some(served) = items.iter().find(|item| {
-        item.state == State::Ready && profile.is_none_or(|profile| item.profile_id == profile)
-    }) else {
-        return Backbone::NotSetUp;
+    let served = items.iter().find(|item| match profile {
+        Some(id) => item.profile_id == id,
+        None => item.state == State::Ready,
+    });
+    let Some(served) = served else {
+        return if profile.is_some() {
+            Backbone::Gone
+        } else {
+            Backbone::NotSetUp
+        };
     };
+    if served.state != State::Ready {
+        return Backbone::Failed(
+            served
+                .reason
+                .clone()
+                .unwrap_or_else(|| "Agent Backbone isn't serving the saved profile.".into()),
+        );
+    }
     let connected = client
         .show(&served.profile_id, &live)
         .ok()
@@ -513,10 +533,7 @@ mod tests {
         );
         // Anything else this app can't read still doesn't answer.
         let client = stub(&root, r#"{"items": 1}"#, "{}");
-        assert_eq!(
-            answers(Some(client), None),
-            Backbone::Unreachable("Agent Backbone did not list its profiles")
-        );
+        assert_eq!(answers(Some(client), None), Backbone::ListUnavailable);
     }
 
     #[test]
@@ -576,7 +593,7 @@ mod tests {
         // Named but not served: not set up yet, whatever else is served.
         assert_eq!(
             answers(Some(client), Some("0a1b2c3d4e5e")),
-            Backbone::NotSetUp
+            Backbone::Failed("It did not start.".into())
         );
     }
 }
