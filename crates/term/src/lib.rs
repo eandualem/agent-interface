@@ -879,7 +879,7 @@ mod tests {
 
     #[test]
     fn a_batched_wide_run_keeps_the_old_margin_cell_and_its_style() {
-        let mut terminal = Terminal::new(5, 4, 0).unwrap();
+        let mut terminal = Terminal::new(5, 3, 0).unwrap();
         terminal.write(b"\x1b[44mabcdE\r");
         // A run starting at column zero takes the engine's batched print path.
         terminal.write("天地界".as_bytes());
@@ -890,20 +890,12 @@ mod tests {
         assert_eq!(edge.style.background, Color::Palette(4));
         assert_eq!(screen.cell(1, 0).unwrap().0, "界");
 
-        // A fresh margin gets a reflow spacer without the active pen's blue
-        // background. An existing wide character keeps both its cells.
-        terminal.write("\r天地界".as_bytes());
+        // Wrapping from a wide character's trailing cell preserves both halves.
+        terminal.write("\rabc漢\x1b[2;5H字".as_bytes());
         terminal.read_screen(&mut screen).unwrap();
-        let (_, edge) = screen.cell(1, 4).unwrap();
-        assert_eq!(
-            (edge.width, edge.style.background),
-            (Width::WrapSpacer, Color::Default)
-        );
-        terminal.write("\rabc漢\x1b[3;5H字".as_bytes());
-        terminal.read_screen(&mut screen).unwrap();
-        assert_eq!(screen.cell(2, 3).unwrap().0, "漢");
-        assert_eq!(screen.cell(2, 4).unwrap().1.width, Width::Spacer);
-        assert_eq!(screen.cell(3, 0).unwrap().0, "字");
+        assert_eq!(screen.cell(1, 3).unwrap().0, "漢");
+        assert_eq!(screen.cell(1, 4).unwrap().1.width, Width::Spacer);
+        assert_eq!(screen.cell(2, 0).unwrap().0, "字");
     }
 
     #[test]

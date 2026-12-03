@@ -1469,9 +1469,9 @@ The native terminal source is prepared from a pinned Ghostty commit plus
 discards an operating system command (OSC) longer than 1 MiB, tmux's default
 input limit, so a sequence that never ends holds bounded memory. When a
 two-column Unicode scalar reaches the last column with only one cell left,
-both scalar and batched printing wrap before drawing it, as tmux does. A
-previously unused cell gets a blank spacer for reflow. An occupied or styled
-cell retains its text and attributes. The preparation
+both scalar and batched printing preserve an occupied or styled cell there,
+as tmux does. An unused cell receives the usual spacer for reflow, including
+the active pen and hyperlink. The preparation
 script checks the source and patch digests and reuses immutable prepared directories. See
 [the native build instructions](CONTRIBUTING.md#the-terminal-engines-native-build)
 for Zig, build modes, CPU targets and offline builds.

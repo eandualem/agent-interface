@@ -1,3 +1,3 @@
 # Prepared by scripts/prepare-native.py; the path changes with native inputs.
 [env]
-GHOSTTY_SOURCE_DIR = { value = ".native/ghostty-a887df42c56f6de86c0fe6da9c4eeca37931e083-f8aabe2266e05659d6ebd639cff626a71963d3551cb86d591febad19be55b90c", relative = true }
+GHOSTTY_SOURCE_DIR = { value = ".native/ghostty-a887df42c56f6de86c0fe6da9c4eeca37931e083-6c89e15c231977ae45ace11fb268429dfa17ec399130160a84026cd54861c66d", relative = true }
