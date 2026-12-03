@@ -1634,7 +1634,7 @@ impl Conversation {
         cx.notify();
     }
 
-    /// Send message `index` once, on an I/O worker.
+    /// Send message `index` once, on the feedback thread.
     fn deliver(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(target) = self.record.as_ref().map(|(_, target)| target.clone()) else {
             return;
@@ -1643,32 +1643,32 @@ impl Conversation {
         message.via = Some(Via::Feedback);
         message.delivery = Delivery::Sending;
         let text = message.text.clone();
-        // On a thread of its own: verifying a Document's author can wait as
-        // long as reading it, which would hold a shared background worker.
         let (sender, worker) = futures::channel::oneshot::channel();
-        let spawned = std::thread::Builder::new()
-            .name("feedback".into())
-            .spawn(move || {
-                let started = std::time::Instant::now();
-                let outcome = target.send(&text);
-                let result = match &outcome {
-                    Outcome::Accepted(_) => "accepted",
-                    Outcome::Refused(_) => "refused",
-                    Outcome::Unknown(_) => "unknown",
-                };
-                tracing::debug!(
-                    event = "feedback_finished",
-                    result,
-                    elapsed_ms = started.elapsed().as_millis() as u64,
-                    "Feedback submission finished"
-                );
-                let _ = sender.send(outcome);
-            });
+        let queued = feedback_worker().is_some_and(|queue| {
+            queue
+                .send(Box::new(move || {
+                    let started = std::time::Instant::now();
+                    let outcome = target.send(&text);
+                    let result = match &outcome {
+                        Outcome::Accepted(_) => "accepted",
+                        Outcome::Refused(_) => "refused",
+                        Outcome::Unknown(_) => "unknown",
+                    };
+                    tracing::debug!(
+                        event = "feedback_finished",
+                        result,
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "Feedback submission finished"
+                    );
+                    let _ = sender.send(outcome);
+                }))
+                .is_ok()
+        });
         cx.spawn(async move |this, cx| {
-            let outcome = match spawned {
+            let outcome = match queued {
                 // Never started: nothing was sent.
-                Err(_) => Outcome::Refused("Could not start sending. Try again.".into()),
-                Ok(_) => worker.await.unwrap_or_else(|_| {
+                false => Outcome::Refused("Could not start sending. Try again.".into()),
+                true => worker.await.unwrap_or_else(|_| {
                     Outcome::Unknown(
                         "The send did not finish. Check with the author before sending again."
                             .into(),
@@ -1682,6 +1682,28 @@ impl Conversation {
         .detach();
         self.redraw(cx);
     }
+}
+
+/// A feedback send, run on [`feedback_worker`].
+type FeedbackSend = Box<dyn FnOnce() + Send>;
+
+/// The thread that sends feedback, one message at a time, or `None` when it
+/// could not start. Verifying a Document's author can wait as long as
+/// reading it, which would hold a shared background worker, and one thread
+/// keeps slow sends from multiplying.
+fn feedback_worker() -> Option<&'static std::sync::mpsc::Sender<FeedbackSend>> {
+    static WORKER: std::sync::OnceLock<Option<std::sync::mpsc::Sender<FeedbackSend>>> =
+        std::sync::OnceLock::new();
+    WORKER
+        .get_or_init(|| {
+            let (queue, sends) = std::sync::mpsc::channel::<FeedbackSend>();
+            std::thread::Builder::new()
+                .name("feedback".into())
+                .spawn(move || sends.into_iter().for_each(|send| send()))
+                .ok()
+                .map(|_| queue)
+        })
+        .as_ref()
 }
 
 /// What the conversation is about, as its header and composer name it.
