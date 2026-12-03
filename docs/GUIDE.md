@@ -784,7 +784,7 @@ The author label defaults to `BACKBONE_AGENT`, then `local`; it is attribution,
 not a verified identity. The open Artifacts list discovers publications within
 its next two-second refresh. Choose a document to open it in that pane.
 
-Write one self-contained UTF-8 HTML file, up to 32 MiB including its assets.
+Write one self-contained UTF-8 HTML file, up to 4 MiB including its assets.
 Inline CSS and JavaScript, SVG, canvas, animations and data URLs are supported.
 External scripts, styles, images and network requests do not load. Links cannot
 leave the document; downloads, popups, frames and form submissions are disabled.
