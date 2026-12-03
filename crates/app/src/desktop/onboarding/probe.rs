@@ -590,7 +590,7 @@ mod tests {
             std::fs::read_to_string(root.join("calls")).unwrap(),
             "profiles list --json\nprofiles show --json -- 0a1b2c3d4e60\n"
         );
-        // Named but not served: not set up yet, whatever else is served.
+        // A listed failed profile reports its own reason even when another is served.
         assert_eq!(
             answers(Some(client), Some("0a1b2c3d4e5e")),
             Backbone::Failed("It did not start.".into())

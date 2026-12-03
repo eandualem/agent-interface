@@ -1305,10 +1305,17 @@ esac
         )
     }
 
-    fn discovery(root: &std::path::Path, status: &str, code: &str, message: &str, exit: i32) {
+    fn discovery(
+        root: &std::path::Path,
+        status: &str,
+        code: &str,
+        retry: &str,
+        message: &str,
+        exit: i32,
+    ) {
         let result = serde_json::json!({
             "schema_version": 3, "request_id": "REQUEST_ID", "seq": 1, "type": "result",
-            "action": "discover_profiles", "status": status, "code": code, "retry": "same_request",
+            "action": "discover_profiles", "status": status, "code": code, "retry": retry,
             "message": message, "completed_steps": [], "data": {"profiles":[]}
         });
         std::fs::write(root.join("discovery"), result.to_string()).unwrap();
@@ -1320,7 +1327,7 @@ esac
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         let probe = stopped_backbone(&root);
-        discovery(&root, "completed", "discovered", "", 0);
+        discovery(&root, "completed", "discovered", "same_request", "", 0);
         std::fs::write(root.join("local-list"), r#"{"profiles":[]}"#).unwrap();
         assert_eq!(
             resume_profile(&probe, &mut None, "0a1b2c3d4e5f"),
@@ -1352,10 +1359,11 @@ esac
         let probe = stopped_backbone(&root);
         discovery(
             &root,
-            "action_required",
+            "failed",
             "discovery_unavailable",
-            "No LAN announcements.",
-            3,
+            "new_request",
+            "Local network discovery is unavailable.",
+            1,
         );
         std::fs::write(root.join("delay"), "").unwrap();
         std::fs::write(
@@ -1373,6 +1381,22 @@ esac
     }
 
     #[test]
+    fn resuming_a_listed_profile_returns_its_own_failure_after_discovery() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let probe = stopped_backbone(&root);
+        discovery(&root, "completed", "discovered", "same_request", "", 0);
+        let saved = "0a1b2c3d4e5f";
+        let reason = "Its settings are not readable.";
+        let listed = serde_json::json!({"profiles": [
+            {"profile_id": "0583415dee05", "state": "failed", "reason": "Another failure."},
+            {"profile_id": saved, "state": "failed", "reason": reason}
+        ]});
+        std::fs::write(root.join("local-list"), listed.to_string()).unwrap();
+        assert_eq!(resume_profile(&probe, &mut None, saved), Err(reason.into()));
+    }
+
+    #[test]
     fn service_start_failure_keeps_the_reason_and_retry_id() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
@@ -1381,6 +1405,7 @@ esac
             &root,
             "action_required",
             "service_unavailable",
+            "same_request",
             "The service could not start.",
             3,
         );
