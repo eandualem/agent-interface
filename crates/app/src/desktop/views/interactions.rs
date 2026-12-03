@@ -299,6 +299,15 @@ impl Interactions {
         }
     }
 
+    /// Whether its open conversation shows an image over the window.
+    pub fn covers_window(&self, cx: &gpui::App) -> bool {
+        self.shown
+            && self
+                .conversation
+                .as_ref()
+                .is_some_and(|conversation| conversation.read(cx).covers_window())
+    }
+
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         let returning = shown && !self.shown;
         self.shown = shown;

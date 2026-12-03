@@ -3932,10 +3932,14 @@ impl Render for Browser {
                 terminal.update(cx, |terminal, cx| terminal.show(cx));
             }
         }
-        let covered = self
-            .views
-            .values()
-            .any(|(view, _)| view.read(cx).covers_window(cx));
+        // Only a pane drawn now can show an image over the window.
+        let covered = !self.window_hidden
+            && !self.profile_content_unavailable()
+            && self.views.iter().any(|(id, (view, _))| {
+                shown_ids.contains(id.as_str())
+                    && expanded.is_none_or(|focused| focused == id)
+                    && view.read(cx).covers_window(cx)
+            });
         for (id, (view, _)) in &self.views {
             // A pane the layout hides goes with its native page; one hidden
             // only with the window pauses.

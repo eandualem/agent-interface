@@ -174,6 +174,8 @@ pub(super) struct Conversation {
     /// and its focus.
     viewing: Option<images::Viewing>,
     viewing_generation: u64,
+    /// A full view closed without the window, to release when it can.
+    retired_view: Option<Arc<gpui::RenderImage>>,
     viewer_focus: FocusHandle,
     _poll: Option<Task<()>>,
     _input: Subscription,
@@ -985,6 +987,7 @@ impl Conversation {
             reading_image: false,
             viewing: None,
             viewing_generation: 0,
+            retired_view: None,
             viewer_focus: cx.focus_handle(),
             _poll: None,
             _input: input,
@@ -1409,13 +1412,14 @@ impl Conversation {
                 };
                 conversation.messages[index].delivery = match outcome {
                     stored::Outcome::Accepted(entry) => {
-                        // Its images are already here; nothing reads them back.
-                        for picked in &conversation.messages[index].images {
-                            if let Some(id) = &picked.uploaded {
-                                conversation.shown_images.insert(
-                                    id.clone(),
-                                    images::Shown::Ready(picked.thumbnail.clone()),
-                                );
+                        // Its thumbnails are already here, so nothing reads them
+                        // back; the stored entry shows them, and the bytes go.
+                        let sent = std::mem::take(&mut conversation.messages[index].images);
+                        for picked in sent {
+                            if let Some(id) = picked.uploaded {
+                                conversation
+                                    .shown_images
+                                    .insert(id, images::Shown::Ready(picked.thumbnail));
                             }
                         }
                         conversation.add_entry(*entry);
@@ -1427,12 +1431,8 @@ impl Conversation {
                     // An image no longer kept goes up again on a retry, which
                     // is then a new request: the refused one named the old.
                     stored::Outcome::Refused { error, message } => {
-                        let sent = &mut conversation.messages[index];
                         if error == "unknown_attachment" {
-                            for picked in &mut sent.images {
-                                picked.uploaded = None;
-                            }
-                            sent.request_id = uuid::Uuid::now_v7().simple().to_string();
+                            upload_again(&mut conversation.messages[index]);
                         }
                         Delivery::NotSent(message)
                     }
@@ -1560,6 +1560,11 @@ impl Conversation {
         }
         self.open = open;
         self.return_focus = None;
+        if !open && let Some(images::Viewing::Ready(image)) = self.viewing.take() {
+            // Its pixels leave the window's atlas when the panel next draws.
+            self.retired_view = Some(image);
+        }
+        self.viewing = None;
         if let Some(stored) = &mut self.stored {
             stored.divider = open
                 .then(|| {
@@ -1594,6 +1599,7 @@ impl Conversation {
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
+        self.release_view(window);
         self.remember_panel();
         if let Some(stored) = &mut self.stored {
             stored.divider = None;
@@ -1717,6 +1723,7 @@ impl Conversation {
         if self.blocked
             || !self.draft(cx).is_empty()
             || !self.draft_images.is_empty()
+            || self.loading_images > 0
             || !matches!(self.messages[index].delivery, Delivery::NotSent(_))
         {
             return;
@@ -1802,17 +1809,7 @@ impl Conversation {
     /// an earlier message's are still going up, which its later messages
     /// must not overtake.
     fn images_busy(&self) -> Option<&'static str> {
-        if self.loading_images > 0 {
-            Some("Adding images…")
-        } else if self
-            .messages
-            .iter()
-            .any(|message| !message.images.is_empty() && message.delivery == Delivery::Sending)
-        {
-            Some("Sending images…")
-        } else {
-            None
-        }
+        images_busy(self.loading_images, &self.messages)
     }
 
     /// Add images from `sources` to the draft, up to a message's most.
@@ -1958,12 +1955,15 @@ impl Conversation {
 
     /// Whether an image covers the window, so native pages must be hidden.
     pub fn covers_window(&self) -> bool {
-        self.viewing.is_some()
+        self.open && self.shown() && self.viewing.is_some()
     }
 
     /// Let go of the full view's pixels, in the window's atlas too.
     fn release_view(&mut self, window: &mut Window) {
         if let Some(images::Viewing::Ready(image)) = self.viewing.take() {
+            let _ = window.drop_image(image);
+        }
+        if let Some(image) = self.retired_view.take() {
             let _ = window.drop_image(image);
         }
     }
@@ -2123,6 +2123,31 @@ impl Conversation {
         window.focus(&focus, cx);
         cx.notify();
     }
+}
+
+/// Why Send waits: images still being read (`loading`), or an earlier
+/// message's images still going up, which a later message must not overtake.
+fn images_busy(loading: usize, messages: &[Message]) -> Option<&'static str> {
+    if loading > 0 {
+        Some("Adding images…")
+    } else if messages
+        .iter()
+        .any(|message| !message.images.is_empty() && message.delivery == Delivery::Sending)
+    {
+        Some("Sending images…")
+    } else {
+        None
+    }
+}
+
+/// After Backbone refused `message` for naming an image it no longer
+/// keeps: upload its images again, under a new request, since the refused
+/// one named the old IDs.
+fn upload_again(message: &mut Message) {
+    for picked in &mut message.images {
+        picked.uploaded = None;
+    }
+    message.request_id = uuid::Uuid::now_v7().simple().to_string();
 }
 
 /// A feedback send, run on [`feedback_worker`].
@@ -3126,6 +3151,9 @@ impl Conversation {
         }
         let can_send = self.can_send(cx);
         self.presented_draft = (self.draft(cx).is_empty(), can_send);
+        if let Some(image) = self.retired_view.take() {
+            let _ = window.drop_image(image);
+        }
         let attachable = self.attachable();
         self.field
             .update(cx, |field, _| field.take_images(attachable));
@@ -3409,6 +3437,47 @@ mod tests {
         assert_eq!(epoch("1970-01-01T00:01:00.5Z"), Some(60.5));
         assert_eq!(epoch("2026-10-27T14:41:03+02:00"), Some(1_793_104_863.0));
         assert_eq!(epoch("yesterday"), None);
+    }
+
+    fn with_image(delivery: Delivery) -> Message {
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgba8(2, 2)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let picked = images::load(images::Source::Bytes(png)).unwrap();
+        Message {
+            request_id: "first".into(),
+            via: Some(Via::Stored),
+            recipient: None,
+            text: "See this".into(),
+            anchor: None,
+            stored_anchor: None,
+            images: vec![images::Picked {
+                uploaded: Some("kept".into()),
+                ..picked
+            }],
+            at: 0.0,
+            delivery,
+        }
+    }
+
+    #[test]
+    fn send_waits_for_images_being_read_or_going_up() {
+        assert_eq!(images_busy(1, &[]), Some("Adding images…"));
+        assert_eq!(
+            images_busy(0, &[with_image(Delivery::Sending)]),
+            Some("Sending images…")
+        );
+        let done = with_image(Delivery::NotSent("no".into()));
+        assert_eq!(images_busy(0, &[done]), None);
+    }
+
+    #[test]
+    fn an_image_backbone_lost_goes_up_again_under_a_new_request() {
+        let mut message = with_image(Delivery::NotSent("lost".into()));
+        upload_again(&mut message);
+        assert_eq!(message.images[0].uploaded, None);
+        assert_ne!(message.request_id, "first");
     }
 
     fn page(ids: &[u64], older: Option<&str>) -> stored::Conversation {

@@ -1423,10 +1423,11 @@ build-time advisory exception are described below.
   0.12.1, `crypto-common` 0.2.2, `hybrid-array` 0.4.15, `const-oid` 0.10.3,
   `cpufeatures` 0.3.1, `rand` 0.10.4, `rand_core` 0.10.1 and `chacha20` 0.10.2
   (each MIT OR Apache-2.0), and `data-encoding` 2.11.1 (MIT).
-- **`image` 0.25.10:** MIT OR Apache-2.0, pinned exactly with its `jpeg`, `png`
-  and `tiff` features. It decodes the screencast's frames off the UI thread, and
-  turns an image added to a conversation message into a format Agent Backbone
-  takes, such as a TIFF from the clipboard into PNG. It was already in the graph
+- **`image` 0.25.10:** MIT OR Apache-2.0, pinned exactly with its `gif`, `jpeg`,
+  `png`, `tiff` and `webp` features. It decodes the screencast's frames off the UI
+  thread, and a conversation's images, within limits, to their thumbnails and
+  full views; it also turns an image added to a message into a format Agent
+  Backbone takes, such as a TIFF from the clipboard into PNG. It was already in the graph
   through GPUI, which enables those formats too.
 - **`objc2-app-kit` 0.3.2:** Zlib OR Apache-2.0 OR MIT, pinned exactly, macOS
   only, with the `NSAccessibility`, `NSApplication`, `NSResponder`,

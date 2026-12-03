@@ -114,8 +114,12 @@ fn read(path: &std::path::Path) -> Result<Vec<u8>, String> {
     );
     let unreadable = || format!("Could not read {name}.");
     let file = std::fs::File::open(path).map_err(|_| unreadable())?;
-    if !file.metadata().map_err(|_| unreadable())?.is_file() {
+    let metadata = file.metadata().map_err(|_| unreadable())?;
+    if !metadata.is_file() {
         return Err(unreadable());
+    }
+    if metadata.len() > FILE_LIMIT {
+        return Err(TOO_LARGE.into());
     }
     let mut bytes = Vec::new();
     file.take(FILE_LIMIT + 1)
@@ -141,17 +145,39 @@ fn prepare(bytes: Vec<u8>) -> Result<(&'static str, Vec<u8>), String> {
         Some(media_type) => (media_type, bytes),
         None => {
             let decoded = decode(&bytes).ok_or_else(|| UNSUPPORTED.to_owned())?;
-            let mut png = Vec::new();
-            decoded
-                .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
-                .map_err(|_| UNSUPPORTED.to_owned())?;
-            ("image/png", png)
+            let mut png = Bounded(Vec::new());
+            let written = decoded.write_with_encoder(image::codecs::png::PngEncoder::new(&mut png));
+            if png.0.len() > IMAGE_LIMIT {
+                return Err(TOO_LARGE.into());
+            }
+            written.map_err(|_| UNSUPPORTED.to_owned())?;
+            ("image/png", png.0)
         }
     };
     if bytes.len() > IMAGE_LIMIT {
         return Err(TOO_LARGE.into());
     }
     Ok((media_type, bytes))
+}
+
+/// Bytes written up to one past [`IMAGE_LIMIT`]; writing more fails, so an
+/// image too large to send stops being encoded as soon as it is.
+struct Bounded(Vec<u8>);
+
+impl std::io::Write for Bounded {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let room = (IMAGE_LIMIT + 1).saturating_sub(self.0.len());
+        if room == 0 {
+            return Err(std::io::Error::other(TOO_LARGE));
+        }
+        let taken = bytes.len().min(room);
+        self.0.extend_from_slice(&bytes[..taken]);
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The first frame of `bytes`, within the decoding limits.
@@ -210,6 +236,40 @@ mod tests {
         let mut large = png;
         large.resize(IMAGE_LIMIT + 1, 0);
         assert_eq!(prepare(large).unwrap_err(), TOO_LARGE);
+    }
+
+    #[test]
+    fn jpeg_gif_and_webp_go_as_they_are() {
+        for (format, media_type) in [
+            (image::ImageFormat::Jpeg, "image/jpeg"),
+            (image::ImageFormat::Gif, "image/gif"),
+            (image::ImageFormat::WebP, "image/webp"),
+        ] {
+            let mut bytes = Vec::new();
+            image::DynamicImage::new_rgb8(3, 2)
+                .write_to(&mut Cursor::new(&mut bytes), format)
+                .unwrap();
+            let picked = load(Source::Bytes(bytes.clone())).unwrap();
+            assert_eq!((picked.media_type, &*picked.bytes), (media_type, &bytes));
+        }
+    }
+
+    #[test]
+    fn an_image_wider_than_the_limit_is_not_decoded() {
+        let mut bytes = Vec::new();
+        image::DynamicImage::new_luma8(DIMENSION_LIMIT + 1, 1)
+            .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .unwrap();
+        assert!(still(&bytes, THUMBNAIL).is_none());
+    }
+
+    #[test]
+    fn a_conversion_stops_once_it_is_too_large_to_send() {
+        use std::io::Write;
+        let mut bounded = Bounded(vec![0; IMAGE_LIMIT]);
+        assert_eq!(bounded.write(&[1, 2, 3]).unwrap(), 1);
+        assert!(bounded.write(&[4]).is_err());
+        assert_eq!(bounded.0.len(), IMAGE_LIMIT + 1);
     }
 
     #[test]

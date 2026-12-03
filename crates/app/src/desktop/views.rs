@@ -379,6 +379,10 @@ impl ViewPane {
         self.conversation
             .as_ref()
             .is_some_and(|conversation| conversation.read(cx).covers_window())
+            || self
+                .interactions
+                .as_ref()
+                .is_some_and(|interactions| interactions.read(cx).covers_window(cx))
     }
 
     pub fn occlude_web(&self, occluded: bool, cx: &gpui::App) {
