@@ -862,6 +862,43 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_scalar_wraps_before_overwriting_the_last_column() {
+        for (glyph, last, next) in [("界", "d", "界"), ("┐", "┐", "")] {
+            for split in 0..=glyph.len() {
+                let mut terminal = Terminal::new(4, 3, 0).unwrap();
+                terminal.write(b"abcd\rabc");
+                terminal.write(&glyph.as_bytes()[..split]);
+                terminal.write(&glyph.as_bytes()[split..]);
+                let mut screen = Screen::default();
+                terminal.read_screen(&mut screen).unwrap();
+                assert_eq!(screen.cell(0, 3).unwrap().0, last);
+                assert_eq!(screen.cell(1, 0).unwrap().0, next);
+            }
+        }
+    }
+
+    #[test]
+    fn a_batched_wide_run_keeps_the_old_margin_cell_and_its_style() {
+        let mut terminal = Terminal::new(5, 3, 0).unwrap();
+        terminal.write(b"\x1b[44mabcdE\r");
+        // A run starting at column zero takes the engine's batched print path.
+        terminal.write("天地界".as_bytes());
+        let mut screen = Screen::default();
+        terminal.read_screen(&mut screen).unwrap();
+        let (text, edge) = screen.cell(0, 4).unwrap();
+        assert_eq!(text, "E");
+        assert_eq!(edge.style.background, Color::Palette(4));
+        assert_eq!(screen.cell(1, 0).unwrap().0, "界");
+
+        // Wrapping from a wide character's trailing cell preserves both halves.
+        terminal.write("\rabc漢\x1b[2;5H字".as_bytes());
+        terminal.read_screen(&mut screen).unwrap();
+        assert_eq!(screen.cell(1, 3).unwrap().0, "漢");
+        assert_eq!(screen.cell(1, 4).unwrap().1.width, Width::Spacer);
+        assert_eq!(screen.cell(2, 0).unwrap().0, "字");
+    }
+
+    #[test]
     fn screen_copy_keeps_codepoints_clusters_and_empty_background_cells() {
         let mut terminal = Terminal::new(10, 2, 0).unwrap();
         terminal.write("Aé界🙂e\u{301}\r\n\x1b[48;2;3;4;5m\x1b[2K".as_bytes());
