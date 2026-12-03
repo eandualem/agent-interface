@@ -3403,7 +3403,10 @@ impl Render for Browser {
                 cx.observe_window_visibility(window, |browser, visibility, window, cx| {
                     browser.window_shown(visibility, window, cx)
                 }),
-                cx.on_release(move |_, cx| agent_status::window_shown(id, None, cx)),
+                cx.on_release(move |_, cx| {
+                    agent_status::window_shown(id, None, cx);
+                    views::ImageCover::set(id, false, cx);
+                }),
             ));
         }
         if self.resize.as_ref().is_some_and(|drag| {
@@ -3941,7 +3944,7 @@ impl Render for Browser {
                     && view.read(cx).covers_window(cx)
             });
         // No conversation behind it counts as read while an image covers it.
-        cx.set_global(views::ImageCover(covered));
+        views::ImageCover::set(window.window_handle().window_id(), covered, cx);
         for (id, (view, _)) in &self.views {
             // A pane the layout hides goes with its native page; one hidden
             // only with the window pauses.
