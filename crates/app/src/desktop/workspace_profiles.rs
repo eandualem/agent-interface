@@ -338,16 +338,18 @@ impl Browser {
             return Vec::new();
         };
         let mut folders: Vec<std::path::PathBuf> = Vec::new();
-        let leaves = layout
-            .model()
-            .workspaces
-            .iter()
-            .flat_map(|space| &space.tabs)
-            .flat_map(|tab| tab.tree.leaves());
-        for cwd in leaves.filter_map(|leaf| leaf.cwd.as_deref()) {
-            let folder = std::path::PathBuf::from(cwd);
-            if cwd != "/" && !folders.contains(&folder) {
-                folders.push(folder);
+        for space in &layout.model().workspaces {
+            for tab in &space.tabs {
+                tab.tree.for_each_leaf(&mut |leaf| {
+                    if let Some(cwd) = leaf.cwd.as_deref()
+                        && cwd != "/"
+                    {
+                        let folder = std::path::PathBuf::from(cwd);
+                        if !folders.contains(&folder) {
+                            folders.push(folder);
+                        }
+                    }
+                });
             }
         }
         folders
@@ -494,21 +496,23 @@ impl Browser {
             .flat_map(|layout| &layout.model().workspaces)
         {
             let owner = self.workspace_owner(space);
-            for leaf in space.tabs.iter().flat_map(|tab| tab.tree.leaves()) {
-                if self
-                    .pane_owners
-                    .get(&leaf.id)
-                    .is_some_and(|old| Some(old) != owner.as_ref())
-                {
-                    changed.push(leaf.id.clone());
-                    binding_changed |= self
-                        .binding_report
-                        .as_ref()
-                        .is_some_and(|(id, _)| id == &space.id);
-                }
-                if let Some(owner) = &owner {
-                    owners.insert(leaf.id.clone(), owner.clone());
-                }
+            for tab in &space.tabs {
+                tab.tree.for_each_leaf(&mut |leaf| {
+                    if self
+                        .pane_owners
+                        .get(&leaf.id)
+                        .is_some_and(|old| Some(old) != owner.as_ref())
+                    {
+                        changed.push(leaf.id.clone());
+                        binding_changed |= self
+                            .binding_report
+                            .as_ref()
+                            .is_some_and(|(id, _)| id == &space.id);
+                    }
+                    if let Some(owner) = &owner {
+                        owners.insert(leaf.id.clone(), owner.clone());
+                    }
+                });
             }
         }
         for id in &changed {
@@ -647,7 +651,22 @@ impl Browser {
                 .iter()
                 .any(|(workspace, c)| workspace == id && c.connection_key() == *key)
         });
+        self.join_requests.retain(|id, (key, _, _)| {
+            ready
+                .iter()
+                .any(|(workspace, c)| workspace == id && c.connection_key() == *key)
+        });
         for (id, connection) in ready {
+            self.join_requests.entry(id.clone()).or_insert_with(|| {
+                let requests = super::join_requests::Requests::shared(&connection, cx);
+                // A hidden window draws them when shown.
+                let watch = cx.observe(&requests, |browser, _, cx| {
+                    if !browser.window_hidden {
+                        cx.notify();
+                    }
+                });
+                (connection.connection_key(), requests, watch)
+            });
             self.peer_inboxes.entry(id.clone()).or_insert_with(|| {
                 let inbox = super::peer_inbox::Inbox::shared(&connection, cx);
                 // The window draws the summary and whether it failed; a

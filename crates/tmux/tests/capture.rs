@@ -362,3 +362,46 @@ fn rejects_what_tmux_does_not_capture() {
         );
     }
 }
+
+#[test]
+fn plain_rows_inherit_style_link_and_line_drawing_and_preserve_edge_cases() {
+    let lines: [&[u8]; 6] = [
+        b"\\033[1m\\033]8;id=a;https://example.com\\033\\\\\\016head",
+        b"plain carried row",
+        b"",
+        b"tab\trow",
+        b"bad\xffutf8",
+        b"\\017\\033]8;;\\033\\\\\\033[0mtail",
+    ];
+    let parsed = capture::rows(lines).unwrap();
+    assert_eq!(parsed.len(), 6);
+
+    // Row 1 is a plain row that inherits bold, hyperlink and line drawing from row 0.
+    let carried = &parsed[1].segments;
+    assert_eq!(carried.len(), 1);
+    assert_eq!(carried[0].text, "plain carried row");
+    assert!(carried[0].style.attributes.contains(Attributes::BOLD));
+    assert_eq!(
+        carried[0].link,
+        Some(Link {
+            params: "id=a".into(),
+            uri: "https://example.com".into(),
+        })
+    );
+    assert!(carried[0].line_drawing);
+
+    // Row 2 is empty; row 3 keeps literal tab; row 4 replaces invalid UTF-8; row 5 resets.
+    assert!(parsed[2].segments.is_empty());
+    assert_eq!(parsed[3].segments[0].text, "tab\trow");
+    assert_eq!(parsed[4].segments[0].text, "bad\u{fffd}utf8");
+    assert_eq!(parsed[5].segments[0].text, "tail");
+    assert_eq!(parsed[5].segments[0].style, Style::default());
+    assert_eq!(parsed[5].segments[0].link, None);
+    assert!(!parsed[5].segments[0].line_drawing);
+
+    // Raw control byte without backslash still fails as malformed.
+    assert!(capture::rows([&b"raw\x07bell"[..]]).is_err());
+
+    // A huge size_hint lower bound must not panic on Vec capacity overflow.
+    assert!(capture::rows(std::iter::repeat_n(&b"\x07"[..], usize::MAX)).is_err());
+}

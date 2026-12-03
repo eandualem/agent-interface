@@ -1,7 +1,8 @@
 //! Native information views and local HTML artifacts shown beside terminals.
 //!
-//! A [`ViewPane`] exists while its pane is shown, and a hidden saved pane
-//! keeps it while it holds conversations or Sheets. It polls its data on an
+//! A [`ViewPane`] exists while its pane is saved in the layout, shown or
+//! not, so it keeps what it shows while hidden; an Access pane only while
+//! shown. It polls its data on an
 //! I/O worker only while visible (`source::Source`). Each view draws its
 //! data in its own module from the shared pieces in `components`, following
 //! the design boards. Every view stays inside its pane: choosing a skill or a
@@ -203,8 +204,12 @@ fn reports_request(reports: &reports::State) -> Request {
     match &reports.open {
         // A correction asked for by number reads only that answer.
         _ if let Some(id) = reports.pending_correction() => Request::Response(id),
-        Some(item) if matches!(item.content, views::ReportContent::Document(_)) => {
+        // One too large for this app to open is not read; the reader says so.
+        Some(item) if matches!(&item.content, views::ReportContent::Document(d) if d.openable()) => {
             Request::Document(item.id)
+        }
+        Some(item) if matches!(item.content, views::ReportContent::Document(_)) => {
+            Request::Reports(reports.query.clone(), reports.agent.clone())
         }
         Some(item) if matches!(item.content, views::ReportContent::Response { .. }) => {
             Request::Response(item.id)
@@ -285,14 +290,6 @@ pub(super) struct ViewPane {
 impl EventEmitter<ViewEvent> for ViewPane {}
 
 impl ViewPane {
-    /// Keep drafts, threads and in-flight delivery while this saved pane is hidden.
-    pub fn has_conversations(&self) -> bool {
-        !self.conversations.is_empty()
-            || self.sheets.is_some()
-            || self.interactions.is_some()
-            || self.connections.is_some()
-    }
-
     /// Native child views must repaint when an overlay stops occluding them.
     pub fn paints_webview(&self) -> bool {
         self.artifacts.is_some() || documents::selected(self).is_some()
@@ -300,12 +297,13 @@ impl ViewPane {
 
     /// Whether the pane can be seen; true when it just became visible, for
     /// [`Self::wake`]. Hidden with `dispose`, as when the layout no longer
-    /// shows it, its native pages go too; hidden with the window, it only
-    /// pauses and keeps them, with their scroll and controls.
+    /// shows it, its document page is hidden too, keeping its scroll, and
+    /// its other native pages go; hidden with the window, it only pauses and
+    /// keeps them, with their scroll and controls.
     pub fn set_visible(&self, visible: bool, dispose: bool, cx: &gpui::App) -> bool {
         let appeared = show_source(&self.visible, self.source.as_ref(), visible, self.feeds());
         if !visible && dispose {
-            self.documents.surface.borrow_mut().clear();
+            self.documents.surface.borrow_mut().park();
         }
         if let Some(artifacts) = &self.artifacts {
             artifacts.read(cx).set_visible(visible, dispose);
@@ -324,6 +322,12 @@ impl ViewPane {
             return;
         }
         cx.notify();
+        // Its chat may have been opened or closed in another pane meanwhile.
+        let mut conversation_refreshed = false;
+        if let Some(conversation) = &self.conversation {
+            conversation_refreshed =
+                conversation.update(cx, |conversation, cx| conversation.follow_panel(cx));
+        }
         if let Some(artifacts) = &self.artifacts {
             artifacts.update(cx, |artifacts, cx| {
                 artifacts.rescan(cx);
@@ -350,7 +354,9 @@ impl ViewPane {
             Shown::Records => {}
         }
         // The open record's conversation, which polls every few seconds.
-        if let Some(conversation) = &self.conversation {
+        if let Some(conversation) = &self.conversation
+            && !conversation_refreshed
+        {
             conversation.update(cx, |conversation, cx| conversation.read_now(cx));
         }
         if let Some(card) = &self.bound_agent {
@@ -361,6 +367,10 @@ impl ViewPane {
                 }
             });
         }
+        if let Some(access) = &self.access {
+            access.update(cx, |access, cx| access.wake(cx));
+        }
+        documents::wake(self, cx);
     }
 
     pub fn occlude_web(&self, occluded: bool, cx: &gpui::App) {
@@ -608,7 +618,8 @@ impl ViewPane {
         // The Access view reads through its own pane, never the view source.
         if pane.view.kind == ViewKind::Access {
             let visible = pane.visible.clone();
-            let access = cx.new(|cx| access::Pane::new(connection, visible, window, cx));
+            let agents = pane.agents.clone();
+            let access = cx.new(|cx| access::Pane::new(connection, visible, agents, window, cx));
             pane._search
                 .push(cx.subscribe(&access, |_, _, watch: &WatchBrowser, cx| {
                     cx.emit(ViewEvent::WatchBrowser(watch.clone()))
@@ -679,7 +690,10 @@ impl ViewPane {
                         if (served || changed) && drawn && pane.visible.get() {
                             cx.notify();
                         }
-                        if pane.shown == Shown::Records && pane.reports.open.is_none() {
+                        if pane.visible.get()
+                            && pane.shown == Shown::Records
+                            && pane.reports.open.is_none()
+                        {
                             documents::check_pins(pane, cx);
                         }
                         // Under another section, a read that brought the agent
@@ -963,6 +977,7 @@ impl ViewPane {
     fn refetch(&mut self, clear: bool, cx: &mut Context<Self>) {
         // A pinned-Document check made before is not for what is read next.
         self.reports.pin_check = None;
+        self.reports.pin_check_again = false;
         if clear {
             self.data = None;
             // Without a worker nothing will arrive, so keep saying why.
@@ -1544,7 +1559,12 @@ impl ViewPane {
         if previous != self.conversation {
             for (conversation, active) in [(previous, false), (self.conversation.clone(), true)] {
                 if let Some(conversation) = conversation {
-                    conversation.update(cx, |conversation, cx| conversation.set_active(active, cx));
+                    conversation.update(cx, |conversation, cx| {
+                        if active {
+                            let _ = conversation.follow_panel(cx);
+                        }
+                        conversation.set_active(active, cx);
+                    });
                 }
             }
         }
@@ -1618,7 +1638,15 @@ impl ViewPane {
             .flex()
             .flex_col()
             .bg(c.surface)
-            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            .child(
+                div()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(body),
+            )
             .child(selection::events(cx))
             .children(
                 self.data
@@ -2066,6 +2094,15 @@ mod tests {
             html: "x".into(),
         });
         assert_eq!(reports_request(&reports), Request::Document(7));
+        // One too large for this app to open is not read at all.
+        if let Some(ReportItem {
+            content: ReportContent::Document(large),
+            ..
+        }) = &mut reports.open
+        {
+            large.content_bytes = agent_interface_roster::views::DOCUMENT_HTML_LIMIT + 1;
+        }
+        assert_ne!(reports_request(&reports), Request::Document(7));
         leave(&mut documents, &mut reports);
         assert!(reports.open.is_none() && documents.loaded.is_none());
         // A read of the Document still in flight no longer matches.

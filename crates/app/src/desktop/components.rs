@@ -498,11 +498,14 @@ pub fn machine_tag(name: &str, offline: bool) -> Div {
 
 /// What an agent's row counts of everything under it: each item an icon and
 /// a number, drawn open or folded. Where the row is too narrow, whole items
-/// give way, browsers first and reviews last; a number is never cut.
-pub fn glance_counts(counts: &super::agent_groups::Counts) -> Option<Div> {
+/// give way from the end, starting with its own background runs.
+pub fn glance_counts(
+    counts: &super::agent_groups::Counts,
+    runs: Option<agent_interface_roster::Background>,
+) -> Option<Div> {
     use super::agent_groups::{Glance, Tone};
     let (t, c) = (tokens(), colors());
-    let items = counts.items();
+    let items = counts.items(runs);
     if items.is_empty() {
         return None;
     }
@@ -533,6 +536,8 @@ pub fn glance_counts(counts: &super::agent_groups::Counts) -> Option<Div> {
             let mark = match glance {
                 Glance::Reviews => review_mark(color).into_any_element(),
                 Glance::Members => icon("users", size, color).into_any_element(),
+                Glance::Running => icon("agent-play", size, color).into_any_element(),
+                Glance::Queued => icon("clock", size, color).into_any_element(),
                 Glance::Browsers => icon("globe", size, color).into_any_element(),
             };
             div()
@@ -2953,6 +2958,7 @@ pub fn conversation_panel() -> Div {
 pub fn conversation_card() -> Div {
     let (t, c) = (tokens(), colors());
     div()
+        .w_full()
         .flex_1()
         .min_h_0()
         .flex()
@@ -3230,6 +3236,7 @@ pub fn message_reply(
     let (t, c) = (tokens(), colors());
     div()
         .group(group.into())
+        .w_full()
         .flex()
         .flex_shrink_0()
         .flex_col()
@@ -3348,11 +3355,13 @@ pub fn composer(
 ) -> Div {
     let (t, c) = (tokens(), colors());
     div()
+        .w_full()
         .flex_shrink_0()
         .px(px(t.space.s12))
         .pb(px(t.space.s12))
         .child(
             div()
+                .w_full()
                 .flex()
                 .flex_col()
                 .gap(px(t.space.s6))
@@ -3414,9 +3423,10 @@ pub fn send_button(id: impl Into<SharedString>, enabled: bool) -> Stateful<Div> 
         ))
 }
 
-/// A small spinner beside a message that is still sending.
-pub fn sending_spinner() -> impl IntoElement {
-    spinner("sending-arc", colors().accent)
+/// A small spinner beside a message or action still under way, keyed by a
+/// role and stable record ID so co-rendered spinners do not share animation state.
+pub fn sending_spinner(id: impl Into<gpui::ElementId>) -> impl IntoElement {
+    spinner(id, colors().accent)
 }
 
 /// Where a first-run screen's column starts in a window `height` tall: centred
@@ -3601,5 +3611,37 @@ mod tests {
             AgentState::from_runtime("something new"),
             AgentState::Unknown
         );
+    }
+
+    #[test]
+    fn composer_and_sending_spinner_preserve_width_and_distinct_ids() {
+        use gpui::{Length, Styled, div, relative};
+
+        let mut frame = super::composer(
+            None,
+            div(),
+            None,
+            super::send_button("test-send", false),
+            false,
+            false,
+        );
+        assert_eq!(
+            frame.style().size.width,
+            Some(Length::Definite(relative(1.0)))
+        );
+        // Stored and local conversation spinners use disjoint namespaces even
+        // when numeric/string keys match.
+        let stored_id: gpui::ElementId =
+            gpui::SharedString::from(format!("sending-stored-{}", 1u64)).into();
+        let local_id: gpui::ElementId =
+            gpui::SharedString::from(format!("sending-local-{}", "1")).into();
+        let in_use_id: gpui::ElementId =
+            gpui::SharedString::from(format!("browser-in-use-{}", "1")).into();
+        let holder_id: gpui::ElementId =
+            gpui::SharedString::from(format!("browser-holder-{}", "1")).into();
+        assert_ne!(stored_id, local_id);
+        assert_ne!(in_use_id, holder_id);
+        let _ = super::sending_spinner(stored_id);
+        let _ = super::sending_spinner(local_id);
     }
 }

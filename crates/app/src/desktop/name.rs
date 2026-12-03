@@ -30,6 +30,8 @@ pub(super) struct Text {
     pub(super) feedback: bool,
     /// A chat message: Enter sends and Shift+Enter starts a new line.
     chat: bool,
+    /// The most characters a one-line field takes, when not the usual 80.
+    limit: Option<usize>,
 }
 
 /// What Enter does in a field.
@@ -112,6 +114,22 @@ impl Text {
             .unwrap_or_else(|| self.selection());
         let remaining =
             self.value[..range.start].chars().count() + self.value[range.end..].chars().count();
+        // A field with its own limit, such as a join code's, takes a paste's
+        // text without its surrounding spaces, though a typed space stays,
+        // and an edit that doesn't fit empties the field rather than being
+        // cut, so what was there before isn't submitted in its place.
+        let text = if self.limit.is_some() && text.chars().count() > 1 {
+            text.trim()
+        } else {
+            text
+        };
+        if let Some(limit) = self.limit
+            && remaining + text.chars().count() > limit
+        {
+            self.value.clear();
+            (self.anchor, self.cursor, self.marked) = (0, 0, None);
+            return 0..0;
+        }
         let inserted: String = text
             .chars()
             .filter(|ch| {
@@ -126,7 +144,7 @@ impl Text {
             .take(if self.feedback {
                 usize::MAX
             } else {
-                80usize.saturating_sub(remaining)
+                self.limit.unwrap_or(80).saturating_sub(remaining)
             })
             .collect();
         let end = range.start + inserted.len();
@@ -264,6 +282,12 @@ impl NameField {
         field.bare = true;
         field.set_value(value, cx);
         field
+    }
+
+    /// The same field taking up to `limit` characters instead of 80.
+    pub fn with_limit(mut self, limit: usize) -> Self {
+        self.text.limit = Some(limit);
+        self
     }
 
     /// A filter drawn without a frame, for a caller's own search frame.
@@ -963,6 +987,27 @@ mod tests {
         assert_eq!(text.value, "prefix日");
         assert_eq!(text.cursor, text.value.len());
         assert!(text.marked.is_none());
+    }
+
+    #[test]
+    fn a_field_with_its_own_limit_takes_that_many_characters() {
+        let mut text = Text {
+            limit: Some(256),
+            ..Text::default()
+        };
+        text.replace(None, &"a".repeat(300), false);
+        assert_eq!(text.value, "", "an edit that doesn't fit is refused whole");
+        text.replace(None, "abc", false);
+        text.replace(None, &"a".repeat(300), false);
+        assert_eq!(text.value, "", "and leaves nothing earlier to submit");
+        text.replace(
+            None,
+            &format!("{}{}", " ".repeat(950), "c".repeat(120)),
+            false,
+        );
+        assert_eq!(text.value, "c".repeat(120));
+        text.replace(None, " ", false);
+        assert!(text.value.ends_with(' '), "a typed space stays");
     }
 
     #[test]

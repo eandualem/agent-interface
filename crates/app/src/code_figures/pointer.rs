@@ -17,6 +17,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     ops::Range,
 };
 
@@ -29,7 +30,7 @@ use html5ever::{
     },
 };
 
-use super::Until;
+use super::{Until, json};
 
 /// The most pointers read from one Document; later ones stay as authored.
 pub const LIMIT: usize = 64;
@@ -94,56 +95,69 @@ pub struct Found {
 /// module describes, closed by `</figure>`.
 /// None are found once `until` passes.
 pub fn find(html: &str, until: &Until) -> Vec<Found> {
+    scan(html, until, false).pointers
+}
+
+/// Completed, non-overlapping blocks. Each list is in source order.
+#[derive(Default)]
+pub(super) struct Blocks {
+    pub pointers: Vec<Found>,
+    pub json: Vec<(Range<usize>, String)>,
+}
+
+pub(super) fn scan(html: &str, until: &Until, include_json: bool) -> Blocks {
     let tokenizer = Tokenizer::new(
-        Sink::default(),
+        Sink {
+            scan: RefCell::new(Scan {
+                html,
+                markup_end: 0,
+                open: None,
+                json: None,
+                containers: VecDeque::new(),
+                text_namespace: Namespace::Html,
+                json_left: if include_json { json::BLOCK_LIMIT } else { 0 },
+                found: Blocks::default(),
+            }),
+            end: Cell::new(0),
+            foreign: Cell::new(0),
+        },
         TokenizerOpts {
-            // Every chunk below is a separate feed; a BOM is only text here.
             discard_bom: false,
             ..TokenizerOpts::default()
         },
     );
     let queue = BufferQueue::default();
-    let mut scan = Scan {
-        html,
-        markup_end: 0,
-        open: None,
-        found: Vec::new(),
-    };
-    // The tokenizer reports no byte offsets, but every tag ends at a `>` and
-    // is emitted when that `>` is consumed. Feeding the page in chunks that
-    // each end at a `>` places the end of every tag, comment and doctype
-    // exactly at the end of the chunk that emitted it.
+    // Every tag is emitted just as its closing `>` is consumed. End a feed
+    // there so the sink knows the exact offset, even with quoted attributes.
     let mut start = 0;
-    while start < html.len() && scan.found.len() < LIMIT {
+    while start < html.len() {
         let end = html[start..]
             .find('>')
             .map_or(html.len(), |at| start + at + 1);
-        // In steps, so that even a tag that is slow to read holds the scan at
-        // most one step past `until`.
         let mut from = start;
         while from < end {
             if until.passed() {
-                return Vec::new();
+                return Blocks::default();
             }
-            // At most a step: back to the start of a character it splits.
             let mut to = (from + STEP).min(end);
             while !html.is_char_boundary(to) {
                 to -= 1;
             }
+            tokenizer.sink.end.set(to);
             queue.push_back(StrTendril::from_slice(&html[from..to]));
             let _ = tokenizer.feed(&queue);
             from = to;
         }
         if until.passed() {
-            return Vec::new();
+            return Blocks::default();
         }
-        for event in tokenizer.sink.events.take() {
-            scan.event(event, end);
+        let scan = tokenizer.sink.scan.borrow();
+        if scan.found.pointers.len() == LIMIT && scan.json_left == 0 && scan.json.is_none() {
+            break;
         }
         start = end;
     }
-    // A figure still open at the end is unclosed and stays as authored.
-    scan.found
+    tokenizer.sink.scan.into_inner().found
 }
 
 /// `html` with each range replaced by its view. Ranges come from [`find`]:
@@ -175,14 +189,14 @@ enum Event {
 
 /// Collects tokens and switches the tokenizer into the text states a browser's
 /// tree builder would, so markup inside a script, style or textarea is text.
-#[derive(Default)]
-struct Sink {
-    events: RefCell<Vec<Event>>,
+struct Sink<'a> {
+    scan: RefCell<Scan<'a>>,
+    end: Cell<usize>,
     /// Open `svg` and `math` elements, where these elements are not raw text.
     foreign: Cell<u32>,
 }
 
-impl TokenSink for Sink {
+impl TokenSink for Sink<'_> {
     type Handle = ();
 
     fn process_token(&self, token: Token, _line: u64) -> TokenSinkResult<()> {
@@ -191,9 +205,25 @@ impl TokenSink for Sink {
             Token::TagToken(tag) => {
                 let foreign = self.foreign.get();
                 let name = &*tag.name;
+                let end = self.end.get();
+                let mut scan = self.scan.borrow_mut();
+                if scan.text_namespace != Namespace::Html && foreign_breakout(&tag) {
+                    scan.text_namespace = Namespace::Html;
+                }
+                let html_text = scan.text_namespace == Namespace::Html;
+                let closed_in = scan.container(&tag, end, foreign);
+                if closed_in == Close::Blocked {
+                    // Still markup inside a candidate, even when it closes nothing.
+                    if let Some(block) = &mut scan.json {
+                        block.text = None;
+                    }
+                    scan.open = None;
+                    scan.markup_end = end;
+                    return result;
+                }
                 match tag.kind {
                     TagKind::StartTag => {
-                        if foreign == 0 {
+                        if html_text {
                             result = match name {
                                 "script" => TokenSinkResult::RawData(RawKind::ScriptData),
                                 "style" | "xmp" | "iframe" | "noembed" | "noframes"
@@ -209,13 +239,38 @@ impl TokenSink for Sink {
                         Event::Start(tag, foreign == 0)
                     }
                     TagKind::EndTag => {
-                        if foreign > 0 && matches!(name, "svg" | "math") {
-                            self.foreign.set(foreign - 1);
-                        }
-                        // SVG and MathML have no such elements, so a browser
-                        // closes any of their content still open here.
-                        if matches!(name, "figure" | "figcaption") {
-                            self.foreign.set(0);
+                        if foreign > 0 {
+                            if let Close::Matched(depth) = closed_in {
+                                // A matching HTML end tag can also close all
+                                // intervening SVG/MathML, including a missing
+                                // foreign end tag inside a tagged pre.
+                                self.foreign.set(depth);
+                            } else if matches!(name, "svg" | "math")
+                                && scan
+                                    .containers
+                                    .front()
+                                    .is_none_or(|first| first.foreign >= foreign)
+                            {
+                                // At extreme nesting the root itself may have
+                                // fallen out of the bounded start-tag history.
+                                self.foreign.set(foreign - 1);
+                                while scan
+                                    .containers
+                                    .back()
+                                    .is_some_and(|last| last.foreign >= foreign)
+                                {
+                                    scan.containers.pop_back();
+                                }
+                            }
+                            if self.foreign.get() == 0 {
+                                scan.text_namespace = Namespace::Html;
+                            }
+                            if closed_in != Close::Matched(0) {
+                                // This end tag belongs to foreign content or
+                                // has no matching tracked HTML start.
+                                scan.markup_end = end;
+                                return result;
+                            }
                         }
                         Event::End(tag.name)
                     }
@@ -223,22 +278,92 @@ impl TokenSink for Sink {
             }
             Token::CommentToken(_) => Event::Comment,
             Token::DoctypeToken(_) => Event::Doctype,
-            Token::CharacterTokens(text) => Event::Text(text.chars().all(is_space)),
-            Token::NullCharacterToken => Event::Text(false),
+            Token::CharacterTokens(text) => {
+                let mut scan = self.scan.borrow_mut();
+                if let Some(block) = &mut scan.json {
+                    if let Some(decoded) = &mut block.text {
+                        if decoded.len() + text.len() <= json::SOURCE_LIMIT {
+                            decoded.push_str(&text);
+                        } else {
+                            block.text = None;
+                        }
+                    }
+                } else if scan.open.is_some() {
+                    scan.event(Event::Text(text.chars().all(is_space)), self.end.get());
+                }
+                return result;
+            }
+            Token::NullCharacterToken => {
+                if let Some(block) = &mut self.scan.borrow_mut().json {
+                    block.text = None;
+                }
+                Event::Text(false)
+            }
             Token::EOFToken | Token::ParseError(_) => return result,
         };
-        let mut events = self.events.borrow_mut();
-        // A run of text is one event, however many tokens it took.
-        if let (Some(Event::Text(blank)), Event::Text(also)) = (events.last_mut(), &event) {
-            *blank &= *also;
-        } else {
-            events.push(event);
-        }
+        self.scan.borrow_mut().event(event, self.end.get());
         result
     }
 
     fn adjusted_current_node_present_but_not_in_html_namespace(&self) -> bool {
         self.foreign.get() > 0
+    }
+}
+
+/// HTML tags that can make a browser reprocess a foreign token in HTML.
+fn foreign_breakout(tag: &Tag) -> bool {
+    match tag.kind {
+        TagKind::EndTag => matches!(&*tag.name, "p" | "br"),
+        TagKind::StartTag if &*tag.name == "font" => tag
+            .attrs
+            .iter()
+            .any(|attr| matches!(&*attr.name.local, "color" | "face" | "size")),
+        TagKind::StartTag => matches!(
+            &*tag.name,
+            "b" | "big"
+                | "blockquote"
+                | "body"
+                | "br"
+                | "center"
+                | "code"
+                | "dd"
+                | "div"
+                | "dl"
+                | "dt"
+                | "em"
+                | "embed"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "head"
+                | "hr"
+                | "i"
+                | "img"
+                | "li"
+                | "listing"
+                | "menu"
+                | "meta"
+                | "nobr"
+                | "ol"
+                | "p"
+                | "pre"
+                | "ruby"
+                | "s"
+                | "small"
+                | "span"
+                | "strong"
+                | "strike"
+                | "sub"
+                | "sup"
+                | "table"
+                | "tt"
+                | "u"
+                | "ul"
+                | "var"
+        ),
     }
 }
 
@@ -253,7 +378,78 @@ struct Scan<'a> {
     /// it and the next one, so a tag's start is the first `<name` after it.
     markup_end: usize,
     open: Option<Open>,
-    found: Vec<Found>,
+    json: Option<JsonBlock>,
+    /// Recent container starts, including ones in foreign content that can
+    /// shadow a surrounding HTML element with the same name.
+    containers: VecDeque<Container>,
+    /// Tokenization of raw text can return to HTML inside an authored foreign block.
+    text_namespace: Namespace,
+    json_left: usize,
+    found: Blocks,
+}
+
+struct Container {
+    name: LocalName,
+    end: usize,
+    foreign: u32,
+    scope_boundary: bool,
+    /// Restore the enclosing text context when this transition closes.
+    parent_text: Option<Namespace>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Namespace {
+    Html,
+    Svg,
+    Math,
+}
+
+impl Namespace {
+    fn scope_boundary(self, name: &str) -> bool {
+        match self {
+            Self::Html => matches!(
+                name,
+                "applet"
+                    | "caption"
+                    | "html"
+                    | "table"
+                    | "td"
+                    | "th"
+                    | "marquee"
+                    | "object"
+                    | "select"
+                    | "template"
+            ),
+            Self::Svg => matches!(name, "foreignobject" | "desc" | "title"),
+            Self::Math => matches!(name, "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml"),
+        }
+    }
+
+    fn integrates_html(self, tag: &Tag) -> bool {
+        if self == Self::Html || !self.scope_boundary(&tag.name) {
+            return false;
+        }
+        &*tag.name != "annotation-xml"
+            || tag.attrs.iter().any(|attr| {
+                &*attr.name.local == "encoding"
+                    && (attr.value.eq_ignore_ascii_case("text/html")
+                        || attr.value.eq_ignore_ascii_case("application/xhtml+xml"))
+            })
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum Close {
+    Unmatched,
+    Blocked,
+    Matched(u32),
+}
+
+struct JsonBlock {
+    content: usize,
+    text: Option<String>,
+    /// A nested pre invalidates the block; keep its entire fallback intact.
+    nested: usize,
 }
 
 /// A pointer figure whose end tag has not been reached.
@@ -279,8 +475,176 @@ enum Step {
 }
 
 impl Scan<'_> {
+    /// The namespace depth of the opening tag matched by an end tag.
+    fn container(&mut self, tag: &Tag, end: usize, foreign: u32) -> Close {
+        // Track foreign roots and HTML block elements whose end tags can
+        // close a pre. An inline or unmatched end tag keeps the fallback.
+        const CONTAINERS: &[&str] = &[
+            "address",
+            "article",
+            "aside",
+            "blockquote",
+            "button",
+            "center",
+            "details",
+            "dialog",
+            "dir",
+            "div",
+            "dl",
+            "dd",
+            "dt",
+            "fieldset",
+            "figcaption",
+            "figure",
+            "footer",
+            "header",
+            "hgroup",
+            "li",
+            "listing",
+            "main",
+            "menu",
+            "nav",
+            "ol",
+            "pre",
+            "search",
+            "section",
+            "summary",
+            "ul",
+            "caption",
+            "table",
+            "td",
+            "th",
+            "tr",
+            "tbody",
+            "thead",
+            "tfoot",
+            "template",
+            "svg",
+            "math",
+        ];
+        if tag.kind == TagKind::StartTag {
+            let ns = self.text_namespace;
+            let boundary = ns.scope_boundary(&tag.name);
+            let annotation_child = ns == Namespace::Math
+                && self.containers.back().is_some_and(|parent| {
+                    parent.scope_boundary
+                        && &*parent.name == "annotation-xml"
+                        && parent.foreign == foreign
+                });
+            let json_container = (self.json_left > 0 || self.json.is_some())
+                && CONTAINERS.contains(&tag.name.as_ref());
+            // Track the direct child of an annotation even if it is otherwise
+            // uninteresting: only a direct SVG child switches namespace here.
+            if !json_container
+                && !boundary
+                && !annotation_child
+                && !matches!(&*tag.name, "figure" | "figcaption" | "svg" | "math")
+            {
+                return Close::Unmatched;
+            }
+            if tag.self_closing && (foreign > 0 || matches!(&*tag.name, "svg" | "math")) {
+                return Close::Unmatched;
+            }
+            let child_text = match (ns, &*tag.name) {
+                (Namespace::Html, "svg") => Namespace::Svg,
+                (Namespace::Html, "math") => Namespace::Math,
+                // SVG directly inside a MathML annotation starts an SVG subtree
+                // even when the annotation itself does not integrate HTML.
+                (Namespace::Math, "svg") if annotation_child => Namespace::Svg,
+                _ if ns.integrates_html(tag) => Namespace::Html,
+                _ => ns,
+            };
+            self.text_namespace = child_text;
+            // Forgotten ancestors cannot establish a recovery boundary.
+            // Explicit </pre> matching does not depend on this history.
+            if self.containers.len() == 128 {
+                self.containers.pop_front();
+            }
+            self.containers.push_back(Container {
+                name: tag.name.clone(),
+                end,
+                foreign,
+                scope_boundary: boundary,
+                parent_text: (child_text != ns).then_some(ns),
+            });
+            return Close::Unmatched;
+        }
+        let Some(at) = self
+            .containers
+            .iter()
+            .rposition(|scope| scope.name == tag.name)
+        else {
+            return Close::Unmatched;
+        };
+        let matched = &self.containers[at];
+        let table_end = matched.foreign == 0
+            && matches!(
+                &*tag.name,
+                "table" | "caption" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th"
+            );
+        if self.containers.range(at + 1..).any(|scope| {
+            if table_end {
+                // Table-structure ends can implicitly close a cell or row.
+                scope.scope_boundary && matches!(&*scope.name, "html" | "table" | "template")
+            } else {
+                scope.scope_boundary || (&*tag.name == "li" && matches!(&*scope.name, "ol" | "ul"))
+            }
+        }) {
+            return Close::Blocked;
+        }
+        if let Some(parent) = self
+            .containers
+            .range(at..)
+            .find_map(|scope| scope.parent_text)
+        {
+            self.text_namespace = parent;
+        }
+        let depth = matched.foreign;
+        if depth == 0
+            && let Some(block) = &mut self.json
+            && &*tag.name != "pre"
+        {
+            if matched.end < block.content {
+                self.json = None;
+            } else {
+                let closed = self
+                    .containers
+                    .range(at..)
+                    .filter(|scope| scope.foreign == 0 && &*scope.name == "pre")
+                    .count();
+                block.nested = block.nested.saturating_sub(closed);
+            }
+        }
+        self.containers.truncate(at);
+        Close::Matched(depth)
+    }
+
     /// Take one event; a tag, comment or doctype ends at `end`.
     fn event(&mut self, event: Event, end: usize) {
+        if let Some(block) = &mut self.json {
+            match &event {
+                Event::End(name) if &**name == "pre" && block.nested == 0 => {
+                    let block = self.json.take().unwrap();
+                    if let Some(text) = block.text
+                        && let Some(stop) = tag_start(self.html, self.markup_end, end, "</pre")
+                        && stop - block.content <= json::SOURCE_LIMIT
+                    {
+                        self.found.json.push((block.content..stop, text));
+                    }
+                }
+                Event::End(name) if &**name == "pre" => block.nested -= 1,
+                Event::Start(tag, true) if &*tag.name == "pre" => {
+                    block.nested += 1;
+                    block.text = None;
+                }
+                Event::Text(_) => {}
+                _ => block.text = None,
+            }
+            if !matches!(event, Event::Text(_)) {
+                self.markup_end = end;
+            }
+            return;
+        }
         if let Some(open) = self.open.take() {
             match self.step(open, &event, end) {
                 Step::Open(open) => self.open = Some(open),
@@ -293,13 +657,28 @@ impl Scan<'_> {
             }
         } else if let Event::Start(tag, true) = &event
             && &*tag.name == "figure"
-            && self.found.len() < LIMIT
+            && self.found.pointers.len() < LIMIT
             && let Some(pointer) = pointer(tag)
         {
             self.open = Some(Open {
                 pointer,
                 content: end,
                 caption: Caption::Before,
+            });
+        } else if let Event::Start(tag, true) = &event
+            && self.json_left > 0
+            && &*tag.name == "pre"
+            && !tag.had_duplicate_attributes
+            && tag
+                .attrs
+                .iter()
+                .any(|attr| &*attr.name.local == "data-backbone-json" && &*attr.value == "1")
+        {
+            self.json_left -= 1;
+            self.json = Some(JsonBlock {
+                content: end,
+                text: Some(String::new()),
+                nested: 0,
             });
         }
         if !matches!(event, Event::Text(_)) {
@@ -380,7 +759,7 @@ impl Scan<'_> {
                 let Some(stop) = tag_start(self.html, self.markup_end, end, "</figure") else {
                     return Step::Rejected;
                 };
-                self.found.push(Found {
+                self.found.pointers.push(Found {
                     pointer: open.pointer,
                     content: open.content..stop,
                     caption: match open.caption {
@@ -787,16 +1166,6 @@ mod tests {
         let until = later();
         until.cancel();
         assert_eq!(find(&code(""), &until), vec![]);
-    }
-
-    #[test]
-    fn a_run_of_text_is_one_event() {
-        let sink = Sink::default();
-        for _ in 0..10_000 {
-            let _ = sink.process_token(Token::CharacterTokens(" ".into()), 1);
-            let _ = sink.process_token(Token::NullCharacterToken, 1);
-        }
-        assert!(matches!(&sink.events.borrow()[..], [Event::Text(false)]));
     }
 
     #[test]

@@ -196,14 +196,18 @@ fn progress_callback_cannot_extend_terminal_observation_deadline() {
         "/bin/cat <<'FIXTURE'\n{progress}\n{result}\nFIXTURE"
     ));
     let mut observed = false;
+    // Long enough for the stub's first line on a loaded machine; the
+    // callback then sleeps past the deadline, wherever in it the line came.
+    let limit = Duration::from_secs(5);
+    let past = std::time::Instant::now() + limit + Duration::from_millis(500);
     let result = Setup::new(&client, prepared()).run_with_timeout(
         Action::FirstAgent,
         &|| true,
         |_| {
             observed = true;
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(past.saturating_duration_since(std::time::Instant::now()));
         },
-        Duration::from_secs(1),
+        limit,
     );
     assert!(observed);
     assert_eq!(result, Err(Error::TimedOut));

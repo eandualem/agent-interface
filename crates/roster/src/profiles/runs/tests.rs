@@ -561,3 +561,206 @@ fn the_oldest_ended_views_are_read_again_first() {
     let requests = server.join().unwrap();
     assert!(requests[1].starts_with(&format!("GET /api/runs/{} ", runs[8].run_id)));
 }
+
+#[test]
+fn departed_runs_matches_order_and_cap_across_small_and_large_lists() {
+    let make_run = |i: usize| Run {
+        run_id: format!("{i:032x}"),
+        agent_id: None,
+        agent: None,
+        kind: "test".into(),
+        label: "r".into(),
+        state: "running".into(),
+        waiting_on: None,
+        queued_at: None,
+        started_at: None,
+        finished_at: None,
+        exit_code: None,
+        progress: None,
+        session: None,
+        review: None,
+    };
+    let linear_oracle = |previous: &[Run], current: &[Run]| -> Vec<String> {
+        previous
+            .iter()
+            .filter(|run| current.iter().all(|now| now.run_id != run.run_id))
+            .take(LOOKUPS)
+            .map(|run| run.run_id.clone())
+            .collect()
+    };
+
+    for n in [0usize, 8, LINEAR_DIFF_LIMIT, LINEAR_DIFF_LIMIT + 1, 128] {
+        let base: Vec<Run> = (0..n).map(make_run).collect();
+        let reversed: Vec<Run> = base.iter().rev().cloned().collect();
+        for current in [
+            base.as_slice(),
+            reversed.as_slice(),
+            &[][..],
+            &base[n.min(12)..],
+            &base[..n.saturating_sub(12)],
+        ] {
+            let expected = linear_oracle(&base, current);
+            let actual = ids(&departed_runs(base.clone(), current));
+            assert_eq!(actual, expected, "n={n}, current_len={}", current.len());
+        }
+    }
+}
+
+#[test]
+fn ended_runs_kept_from_an_earlier_start_are_read_back_by_their_ids() {
+    let ended = |id: &str, at: &str| {
+        let mut run = fixture("run");
+        run["run_id"] = json!(id);
+        run["state"] = json!("finished");
+        run["finished_at"] = json!(at);
+        run
+    };
+    let (connection, server) = served(vec![
+        (200, ended(REVIEW, "2026-11-10T10:21:47Z")),
+        (
+            404,
+            json!({"detail": {"code": "not_found", "message": "No run."}}),
+        ),
+        (
+            503,
+            json!({"detail": {"code": "unavailable", "message": "Busy."}}),
+        ),
+        // Read again at the next round.
+        (200, ended(THIRD, "2026-11-10T10:25:00Z")),
+    ]);
+    let idle = roster(br#"{"items":[{"name":"worker","state":"idle","background":{"running":0,"queued":0,"processes":0}}]}"#);
+    let mut book = Book::recalling(vec![
+        REVIEW.into(),
+        BUILD.into(),
+        "../agents".into(),
+        THIRD.into(),
+        REVIEW.into(),
+    ]);
+    assert_eq!(book.finished_ids(), [REVIEW, BUILD, THIRD]);
+    follow(&mut book, &connection, &idle);
+    // The review came back; the build is gone from the service; the third
+    // couldn't be read and stays to read again.
+    assert_eq!(ids(&book.runs().finished), [REVIEW]);
+    assert_eq!(book.finished_ids(), [REVIEW, THIRD]);
+    follow(&mut book, &connection, &idle);
+    assert_eq!(ids(&book.runs().finished), [THIRD, REVIEW]);
+    // What is kept again keeps the earlier start's order.
+    assert_eq!(book.finished_ids(), [REVIEW, THIRD]);
+    // Nothing is left to read back, and nothing else is asked.
+    follow(&mut book, &connection, &idle);
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 5);
+    for (request, id) in requests[1..].iter().zip([REVIEW, BUILD, THIRD, THIRD]) {
+        assert!(
+            request.starts_with(&format!("GET /api/runs/{id} HTTP/1.1\r\n")),
+            "{request}"
+        );
+    }
+}
+
+#[test]
+fn runs_read_back_share_a_rounds_eight_lookups() {
+    let gone = (
+        404,
+        json!({"detail": {"code": "not_found", "message": "No run."}}),
+    );
+    let (connection, server) = served(vec![gone; 10]);
+    let idle = roster(br#"{"items":[{"name":"worker","state":"idle","background":{"running":0,"queued":0,"processes":0}}]}"#);
+    let kept: Vec<String> = (0..10)
+        .map(|n| format!("0193a1b2c3d47e5f8a9b0c1d2e3f4b{n:02}"))
+        .collect();
+    let mut book = Book::recalling(kept.clone());
+    follow(&mut book, &connection, &idle);
+    // Eight in this round; the other two wait for the next.
+    assert_eq!(book.finished_ids(), kept[8..]);
+    follow(&mut book, &connection, &idle);
+    assert!(book.finished_ids().is_empty());
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 11);
+}
+
+#[test]
+fn a_run_that_cant_be_read_waits_behind_the_others_and_keeps_its_place() {
+    let ended = |id: &str, at: &str| {
+        let mut run = fixture("run");
+        run["run_id"] = json!(id);
+        run["state"] = json!("finished");
+        run["finished_at"] = json!(at);
+        run
+    };
+    let busy = (
+        503,
+        json!({"detail": {"code": "unavailable", "message": "Busy."}}),
+    );
+    let (connection, server) = served(vec![
+        busy.clone(),
+        (200, ended(BUILD, "2026-11-10T10:20:00Z")),
+        busy,
+        (200, ended(REVIEW, "2026-11-10T10:25:00Z")),
+    ]);
+    let idle = roster(br#"{"items":[{"name":"worker","state":"idle","background":{"running":0,"queued":0,"processes":0}}]}"#);
+    let mut book = Book::recalling(vec![REVIEW.into(), BUILD.into()]);
+    follow(&mut book, &connection, &idle);
+    // The review couldn't be read: the build behind it still was, and the
+    // review keeps its place as the newest kept.
+    assert_eq!(ids(&book.runs().finished), [BUILD]);
+    assert_eq!(book.finished_ids(), [REVIEW, BUILD]);
+    follow(&mut book, &connection, &idle);
+    assert_eq!(book.finished_ids(), [REVIEW, BUILD]);
+    follow(&mut book, &connection, &idle);
+    assert_eq!(ids(&book.runs().finished), [REVIEW, BUILD]);
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 5);
+}
+
+#[test]
+fn nothing_is_read_back_while_the_list_cant_be_read() {
+    let (connection, server) = served(vec![(
+        503,
+        json!({"detail": {"code": "unavailable", "message": "Busy."}}),
+    )]);
+    let busy = roster(include_bytes!("fixtures/agents.json"));
+    let mut book = Book::recalling(vec![REVIEW.into()]);
+    follow(&mut book, &connection, &busy);
+    assert_eq!(book.finished_ids(), [REVIEW]);
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].starts_with("GET /api/runs HTTP/1.1\r\n"));
+}
+
+#[test]
+fn runs_that_end_now_come_before_those_kept_and_leave_fewer_lookups() {
+    let ended = |id: &str, at: &str| {
+        let mut run = fixture("run");
+        run["run_id"] = json!(id);
+        run["state"] = json!("finished");
+        run["finished_at"] = json!(at);
+        run
+    };
+    let busy_reply = (
+        503,
+        json!({"detail": {"code": "unavailable", "message": "Busy."}}),
+    );
+    let mut replies = vec![(200, fixture("runs"))];
+    replies.extend(std::iter::repeat_n(busy_reply.clone(), 8));
+    replies.push((200, json!({"items": []})));
+    replies.push((200, ended(REVIEW, "2026-11-10T10:21:47Z")));
+    replies.push((200, ended(BUILD, "2026-11-10T10:25:00Z")));
+    replies.extend(std::iter::repeat_n(busy_reply, 6));
+    let (connection, server) = served(replies);
+    let busy = roster(include_bytes!("fixtures/agents.json"));
+    let kept: Vec<String> = (0..31)
+        .map(|n| format!("0193a1b2c3d47e5f8a9b0c1d2e3f4b{n:02}"))
+        .collect();
+    let mut book = Book::recalling(kept.clone());
+    // The list, then 8 kept runs that can't be read yet.
+    follow(&mut book, &connection, &busy);
+    // The list, the two runs that left it, then 6 kept runs.
+    follow(&mut book, &connection, &busy);
+    let mut expected = vec![BUILD.to_owned(), REVIEW.to_owned()];
+    expected.extend(kept[..30].iter().cloned());
+    assert_eq!(book.finished_ids(), expected);
+    // The connection's own first request, then 9 and 9.
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 19);
+}

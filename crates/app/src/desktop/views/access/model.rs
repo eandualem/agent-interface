@@ -24,6 +24,8 @@ pub(super) struct Model {
     pub decided: Option<Vec<Request>>,
     /// The named browsers, as last read or changed.
     pub browsers: Browsers,
+    /// Whether they have been read once, so an empty list means none.
+    pub browsers_read: bool,
     /// Each browser's newest session, by its ID, read while an agent's
     /// detail shows the browsers; a browser never used has none.
     pub newest: std::collections::HashMap<String, Session>,
@@ -221,12 +223,55 @@ pub(super) fn chain(agents: &[Agent], name: &str) -> Vec<String> {
     chain
 }
 
-/// How many waiting requests `name` made.
-pub(super) fn asks(pending: &[Request], name: &str) -> usize {
+/// Count waiting requests per agent in one pass.
+pub(super) fn asks_by_agent(pending: &[Request]) -> std::collections::HashMap<&str, usize> {
+    let mut counts = std::collections::HashMap::with_capacity(pending.len());
+    for request in pending {
+        *counts.entry(request.agent.as_str()).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// `agents` in the order the list shows them: those with a waiting request
+/// first, then those `running`, then the rest, each part in the served
+/// order; with how many come before the rest, which the list never hides.
+pub(super) fn by_attention<'a>(
+    agents: &[&'a Agent],
+    pending: &[Request],
+    running: impl Fn(&str) -> bool,
+) -> (Vec<&'a Agent>, usize) {
+    let asking: std::collections::HashSet<&str> = pending
+        .iter()
+        .filter(|r| r.state == RequestState::Pending)
+        .map(|r| r.agent.as_str())
+        .collect();
+    // Each rank is worked out once, so the sort sees one order.
+    let mut ranked: Vec<(u8, &'a Agent)> = agents
+        .iter()
+        .map(|agent| {
+            let rank = match (asking.contains(agent.name.as_str()), running(&agent.name)) {
+                (true, _) => 0,
+                (false, true) => 1,
+                (false, false) => 2,
+            };
+            (rank, *agent)
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    let first = ranked.iter().filter(|(rank, _)| *rank < 2).count();
+    (ranked.into_iter().map(|(_, agent)| agent).collect(), first)
+}
+
+/// The waiting requests `name` made for a browser, in the served order.
+pub(super) fn browser_asks<'a>(pending: &'a [Request], name: &str) -> Vec<&'a Request> {
     pending
         .iter()
-        .filter(|request| request.agent == name)
-        .count()
+        .filter(|request| {
+            request.agent == name
+                && request.state == RequestState::Pending
+                && matches!(request.grant, Grant::Browser { .. })
+        })
+        .collect()
 }
 
 /// Waiting requests split into those on the owner and those on an agent,
@@ -234,6 +279,15 @@ pub(super) fn asks(pending: &[Request], name: &str) -> usize {
 pub(super) fn waiting(pending: &[Request]) -> (Vec<&Request>, Vec<&Request>) {
     pending
         .iter()
+        .filter(|request| request.state == RequestState::Pending)
+        .partition(|request| request.waits_on.is_none())
+}
+
+/// Borrowed counterpart of [`waiting`] avoiding intermediate `Request` clones.
+pub(super) fn waiting_refs<'a>(pending: &[&'a Request]) -> (Vec<&'a Request>, Vec<&'a Request>) {
+    pending
+        .iter()
+        .copied()
         .filter(|request| request.state == RequestState::Pending)
         .partition(|request| request.waits_on.is_none())
 }
@@ -403,18 +457,25 @@ pub(super) fn machine_id(grant: &Grant) -> Option<&str> {
 /// requests of the same kind and access that wait on the same decider, in
 /// the order the first of them is met.
 pub(super) fn cards<'a>(requests: &[&'a Request]) -> Vec<Vec<&'a Request>> {
-    let mut cards: Vec<Vec<&Request>> = Vec::new();
-    for request in requests {
-        let same = |card: &&mut Vec<&Request>| {
-            let first = card[0];
-            first.agent == request.agent
-                && first.waits_on == request.waits_on
-                && kind(&first.grant) == kind(&request.grant)
-                && request.grant != Grant::Unknown
-        };
-        match cards.iter_mut().find(|card| same(card)) {
-            Some(card) => card.push(request),
-            None => cards.push(vec![request]),
+    type CardKey<'a> = (&'a str, Option<&'a str>, Kind<'a>);
+    let mut cards: Vec<Vec<&'a Request>> = Vec::new();
+    let mut index: std::collections::HashMap<CardKey<'a>, usize> =
+        std::collections::HashMap::with_capacity(requests.len());
+    for &request in requests {
+        if request.grant == Grant::Unknown {
+            cards.push(vec![request]);
+            continue;
+        }
+        let key: CardKey<'a> = (
+            request.agent.as_str(),
+            request.waits_on.as_deref(),
+            kind(&request.grant),
+        );
+        if let Some(&at) = index.get(&key) {
+            cards[at].push(request);
+        } else {
+            index.insert(key, cards.len());
+            cards.push(vec![request]);
         }
     }
     cards
@@ -586,12 +647,11 @@ pub(super) fn card_key(ids: &[i64]) -> i64 {
 /// asked, or everyone's, in its order: those on the owner, then those on an
 /// agent; each by its requests' IDs.
 pub(super) fn card_order(pending: &[Request], agent: Option<&str>) -> Vec<Vec<i64>> {
-    let listed: Vec<Request> = pending
+    let listed: Vec<&Request> = pending
         .iter()
         .filter(|r| agent.is_none_or(|agent| r.agent == agent))
-        .cloned()
         .collect();
-    let (on_you, on_agent) = waiting(&listed);
+    let (on_you, on_agent) = waiting_refs(&listed);
     cards(&on_you)
         .into_iter()
         .chain(cards(&on_agent))
@@ -697,6 +757,7 @@ mod tests {
                 "app-squad-coder".into(),
                 "app-squad-reviewer".into(),
             ],
+            ..Default::default()
         }];
         Overview { agents, swarms }
     }
@@ -744,6 +805,28 @@ mod tests {
             ]
         );
         assert_eq!(groups.swarm_agents(), 3);
+    }
+
+    #[test]
+    fn agents_asking_come_first_then_those_running_then_the_rest() {
+        let overview = overview();
+        let groups = groups(&overview, Filter::All);
+        let pending = requests("pending");
+        // tester asks; docs-site runs; builder does neither.
+        let (ordered, first) = by_attention(&groups.main, &pending, |name| name == "docs-site");
+        assert_eq!(names(&ordered), ["tester", "docs-site", "builder"]);
+        assert_eq!(first, 2);
+        let (ordered, first) = by_attention(&groups.main, &[], |_| false);
+        assert_eq!(names(&ordered), ["builder", "docs-site", "tester"]);
+        assert_eq!(first, 0);
+        // A request decided since it was read no longer counts.
+        let mut decided = pending.clone();
+        decided[0].state = RequestState::Approved;
+        let (ordered, first) = by_attention(&groups.main, &decided, |_| false);
+        assert_eq!(names(&ordered), ["builder", "docs-site", "tester"]);
+        assert_eq!(first, 0);
+        assert_eq!(browser_asks(&pending, "tester").len(), 1);
+        assert!(browser_asks(&pending, "lead").is_empty());
     }
 
     #[test]
@@ -840,8 +923,9 @@ mod tests {
         assert_eq!(on_agent[0].waits_on.as_deref(), Some("builder"));
         assert_eq!(from_agents(&on_you), "2 requests from 2 agents");
         assert_eq!(from_agents(&on_agent), "1 request from 1 agent");
-        assert_eq!(asks(&pending, "tester"), 1);
-        assert_eq!(asks(&pending, "builder"), 0);
+        let counts = asks_by_agent(&pending);
+        assert_eq!(counts.get("tester").copied().unwrap_or(0), 1);
+        assert_eq!(counts.get("builder").copied().unwrap_or(0), 0);
         // Decided requests never count as waiting.
         let all = requests("all");
         let (on_you, on_agent) = waiting(&all);
@@ -1209,5 +1293,32 @@ mod tests {
         assert_eq!(label(None, None), "this Mac");
         assert_eq!(label(Some("bb"), Some("build-box")), "build-box");
         assert_eq!(label(Some("0d9e8f7a6b5c4d3e"), None), "another machine");
+    }
+
+    #[test]
+    fn cards_keeps_unknown_grants_singleton_and_preserves_first_seen_order() {
+        let mut pending = requests("pending");
+        let mut u1 = pending[0].clone();
+        u1.id = 901;
+        u1.agent = "tester".into();
+        u1.state = RequestState::Pending;
+        u1.grant = Grant::Unknown;
+        let mut u2 = u1.clone();
+        u2.id = 902;
+        pending.push(u1);
+        pending.push(u2);
+        let refs: Vec<&Request> = pending
+            .iter()
+            .filter(|r| r.state == RequestState::Pending)
+            .collect();
+        let grouped = cards(&refs);
+        let unknown_cards: Vec<Vec<i64>> = grouped
+            .iter()
+            .filter(|c| matches!(c[0].grant, Grant::Unknown))
+            .map(|c| c.iter().map(|r| r.id).collect())
+            .collect();
+        assert_eq!(unknown_cards, [vec![901], vec![902]]);
+        let counts = asks_by_agent(&pending);
+        assert_eq!(counts.get("tester").copied().unwrap_or(0), 3);
     }
 }

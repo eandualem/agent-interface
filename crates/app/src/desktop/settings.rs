@@ -135,6 +135,17 @@ impl Settings {
     /// Read a settings file's text. Unknown keys are ignored; invalid values
     /// keep their defaults.
     pub fn parse(text: &str) -> Self {
+        Self::parse_with_theme_size(text, |theme| {
+            super::themes::resolve(theme)
+                .unwrap_or_else(|_| super::design::builtin(false).clone())
+                .size
+        })
+    }
+
+    fn parse_with_theme_size(
+        text: &str,
+        mut resolve_size: impl FnMut(&str) -> super::design::Size,
+    ) -> Self {
         let mut settings = Self::default();
         let Ok(table) = text.parse::<toml::Table>() else {
             return settings;
@@ -151,9 +162,6 @@ impl Settings {
         {
             settings.theme = theme.to_owned();
         }
-        // Saved widths are checked against the chosen theme's limits.
-        let design = super::themes::resolve(&settings.theme)
-            .unwrap_or_else(|_| super::design::builtin(false).clone());
         if let Some(size) = table.get("font_size").and_then(toml::Value::as_integer)
             && u32::try_from(size).is_ok_and(|size| FONT_SIZES.contains(&size))
         {
@@ -167,19 +175,28 @@ impl Settings {
         {
             settings.interface_size = size;
         }
-        if let Some(width) = table.get("sidebar_width").and_then(toml::Value::as_integer)
-            && let Ok(width) = u32::try_from(width)
-            && sidebar_widths_in(&design.size).contains(&width)
-        {
-            settings.sidebar_width = Some(width);
-        }
-        if let Some(width) = table
+        // Only resolve the theme when a saved width candidate actually needs
+        // range checking, avoiding filesystem/TOML theme loads on startup.
+        let sidebar = table
+            .get("sidebar_width")
+            .and_then(toml::Value::as_integer)
+            .and_then(|width| u32::try_from(width).ok());
+        let conversation = table
             .get("conversation_width")
             .and_then(toml::Value::as_integer)
-            && let Ok(width) = u32::try_from(width)
-            && conversation_widths_in(&design.size).contains(&width)
-        {
-            settings.conversation_width = Some(width);
+            .and_then(|width| u32::try_from(width).ok());
+        if sidebar.is_some() || conversation.is_some() {
+            let size = resolve_size(&settings.theme);
+            if let Some(width) = sidebar
+                && sidebar_widths_in(&size).contains(&width)
+            {
+                settings.sidebar_width = Some(width);
+            }
+            if let Some(width) = conversation
+                && conversation_widths_in(&size).contains(&width)
+            {
+                settings.conversation_width = Some(width);
+            }
         }
         if let Some(mode) = table.get("pane_headers").and_then(toml::Value::as_str)
             && let Some((mode, ..)) = PaneHeaders::ALL.iter().find(|(_, name, _)| *name == mode)
@@ -518,9 +535,21 @@ fn path_from(
 
 /// Read the saved settings, or the defaults.
 pub fn load() -> Settings {
-    path()
-        .and_then(|path| load_from(&path).ok())
-        .unwrap_or_default()
+    let Some(path) = path() else {
+        return Settings::default();
+    };
+    load_preferences(&path)
+}
+
+pub(super) fn load_preferences(path: &Path) -> Settings {
+    let mut settings = load_from(path).unwrap_or_default();
+    if !super::terms::accepted(&settings)
+        && let Some(receipt) = super::earlier_folders::acceptance(path)
+        && receipt.0 == super::terms::VERSION
+    {
+        settings.terms = Some(receipt);
+    }
+    settings
 }
 
 const MAX_SETTINGS_BYTES: usize = 64 * 1024;
@@ -862,5 +891,70 @@ mod tests {
             Settings::parse(&std::fs::read_to_string(&path).unwrap()),
             light
         );
+    }
+
+    #[test]
+    fn parse_resolves_theme_lazily_only_for_valid_width_candidates() {
+        let mut custom = super::super::design::builtin(false).size.clone();
+        custom.panel_min = 210.0;
+        custom.panel_max = 390.0;
+        custom.conversation_width = 320.0;
+
+        let parse_counting = |text: &str| {
+            let mut resolves = 0usize;
+            let parsed = Settings::parse_with_theme_size(text, |_| {
+                resolves += 1;
+                custom.clone()
+            });
+            (parsed, resolves)
+        };
+
+        // Neither width present: zero theme resolutions.
+        let (parsed, resolves) =
+            parse_counting("theme = \"light\"\nfont_size = 14\ninterface_size = 125\n");
+        assert_eq!(resolves, 0);
+        assert_eq!(parsed.theme, "light");
+        assert_eq!(parsed.sidebar_width, None);
+        assert_eq!(parsed.conversation_width, None);
+
+        // Wrong types, negative numbers, and u32 overflow: zero theme resolutions.
+        let (parsed, resolves) =
+            parse_counting("sidebar_width = \"wide\"\nconversation_width = -5\n");
+        assert_eq!(resolves, 0);
+        assert_eq!(parsed.sidebar_width, None);
+        assert_eq!(parsed.conversation_width, None);
+
+        let (parsed, resolves) = parse_counting(&format!(
+            "sidebar_width = {}\nconversation_width = true\n",
+            i64::from(u32::MAX) + 1
+        ));
+        assert_eq!(resolves, 0);
+        assert_eq!(parsed.sidebar_width, None);
+        assert_eq!(parsed.conversation_width, None);
+
+        // Single valid candidate: resolves once, enforces exact bounds.
+        let (parsed, resolves) = parse_counting("sidebar_width = 210\n");
+        assert_eq!(resolves, 1);
+        assert_eq!(parsed.sidebar_width, Some(210));
+        let (parsed, resolves) = parse_counting("sidebar_width = 209\n");
+        assert_eq!(resolves, 1);
+        assert_eq!(parsed.sidebar_width, None);
+        let (parsed, resolves) = parse_counting("sidebar_width = 390\n");
+        assert_eq!(resolves, 1);
+        assert_eq!(parsed.sidebar_width, Some(390));
+        let (parsed, resolves) = parse_counting("sidebar_width = 391\n");
+        assert_eq!(resolves, 1);
+        assert_eq!(parsed.sidebar_width, None);
+
+        // Both candidates present: resolves only once.
+        let (parsed, resolves) = parse_counting("sidebar_width = 250\nconversation_width = 320\n");
+        assert_eq!(resolves, 1);
+        assert_eq!(parsed.sidebar_width, Some(250));
+        assert_eq!(parsed.conversation_width, Some(320));
+
+        // Missing theme still falls back to built-in limits via public Settings::parse.
+        let missing = Settings::parse("theme = \"nonexistent-theme\"\nsidebar_width = 260\n");
+        assert_eq!(missing.theme, "nonexistent-theme");
+        assert_eq!(missing.sidebar_width, Some(260));
     }
 }

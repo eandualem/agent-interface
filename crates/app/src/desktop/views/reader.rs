@@ -122,6 +122,7 @@ pub(super) fn render(
             .child(error)
             .into_any_element(),
         Text::Ready(text) => div()
+            .w_full()
             .flex()
             .flex_col()
             .gap(px(t.space.s12))
@@ -130,6 +131,7 @@ pub(super) fn render(
     };
     let body = div()
         .id("reader-page")
+        .w_full()
         .flex_1()
         .min_h_0()
         .flex()
@@ -153,6 +155,7 @@ pub(super) fn render(
         .child(bar)
         .child(
             div()
+                .w_full()
                 .flex_1()
                 .min_h_0()
                 .flex()

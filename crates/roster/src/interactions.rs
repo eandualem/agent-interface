@@ -157,16 +157,24 @@ fn quote(text: &str) -> Result<String, Error> {
     Ok(out)
 }
 
-fn id_path(id: &str) -> Result<String, Error> {
-    if id.is_empty()
-        || id.len() > 128
-        || !id
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-    {
+}
+
+fn id_path(id: &str) -> Result<String, Error> {
+    if !valid_id(id) {
         return Err(Error::Unreadable);
     }
     Ok(format!("/api/interactions/{id}"))
+}
+
+fn has_duplicate_ids(items: &[Interaction]) -> bool {
+    let mut ids: HashSet<&str> = HashSet::with_capacity(items.len());
+    items.iter().any(|item| !ids.insert(item.id.as_str()))
 }
 
 /// Read a summary and, when selected, a bounded complete ledger. Runs off the UI thread.
@@ -225,8 +233,7 @@ fn read_using(
         if all.snapshot != summary.snapshot {
             return Err(Error::Unreadable);
         }
-        let mut ids = HashSet::new();
-        if all.items.iter().any(|item| !ids.insert(item.id.clone())) {
+        if has_duplicate_ids(&all.items) {
             return Err(Error::Unreadable);
         }
         Some(all)
@@ -404,7 +411,9 @@ fn validate_page(page: &InteractionPage) -> Result<(), Error> {
     Ok(())
 }
 fn validate_record(item: &Interaction) -> Result<(), Error> {
-    id_path(&item.id)?;
+    if !valid_id(&item.id) {
+        return Err(Error::Unreadable);
+    }
     validate_actor(&item.sender)?;
     validate_actor(&item.recipient)?;
     if !valid_time(&item.accepted_at)
@@ -979,5 +988,40 @@ mod tests {
             decoded::<Interaction>(404, b"{}", true),
             Err(Error::Missing)
         );
+    }
+
+    #[test]
+    fn valid_id_and_borrowed_duplicate_check_enforce_boundaries() {
+        assert!(!valid_id(""));
+        assert!(valid_id(&"a".repeat(128)));
+        assert!(!valid_id(&"a".repeat(129)));
+        assert!(!valid_id("../inbox"));
+        assert!(!valid_id("bad/id"));
+        assert!(!valid_id("café"));
+
+        let base: Interaction =
+            parse(include_bytes!("../tests/fixtures/interactions/detail.json")).unwrap();
+        let mut items: Vec<Interaction> = (0..4000usize)
+            .map(|i| {
+                let mut item = base.clone();
+                item.id = format!("msg_{i:06}");
+                item.conversation.artifact_id = item.id.clone();
+                if let Some(entry) = &mut item.conversation_entry {
+                    entry.artifact_id = item.id.clone();
+                    if entry.kind == "interaction" {
+                        entry.anchored_interaction_id = Some(item.id.clone());
+                    }
+                }
+                item
+            })
+            .collect();
+        assert!(!has_duplicate_ids(&items));
+        for item in &items {
+            assert_eq!(validate_record(item), Ok(()));
+        }
+        items[3999].id = items[0].id.clone();
+        assert!(has_duplicate_ids(&items));
+        items[3999].id = "bad/id".into();
+        assert_eq!(validate_record(&items[3999]), Err(Error::Unreadable));
     }
 }

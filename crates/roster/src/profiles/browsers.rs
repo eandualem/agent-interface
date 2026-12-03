@@ -483,7 +483,7 @@ impl Connection {
         local::stream(
             self.socket.to_str().ok_or(Error::Invalid)?,
             "/api/stream?kinds=browser.changed,resync",
-            &self.identity.profile_id,
+            Some(&self.identity.profile_id),
             None,
             QUIET,
             live,

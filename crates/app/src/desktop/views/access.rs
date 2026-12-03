@@ -117,6 +117,8 @@ struct Notice {
 pub(super) struct Pane {
     connection: Connection,
     visible: Rc<Cell<bool>>,
+    /// The profile's agents as last observed, for which of them run.
+    agents: crate::desktop::agent_status::LiveAgents,
     /// The records last read; none before the first read.
     model: Option<model::Model>,
     /// When they were read, as HH:MM.
@@ -168,9 +170,6 @@ pub(super) struct Pane {
     dismissed: Option<(Menu, std::time::Instant)>,
     /// The browsers view: the chosen browser and the new browser sheet.
     browsing: browsers::Browsing,
-    /// Whether the next read is the poll's, which may check a new browser's
-    /// sign-in.
-    check_due: bool,
     /// Whether the browsers' newest sessions are to be read again, and
     /// whether a read of them is under way.
     newest_due: bool,
@@ -178,7 +177,7 @@ pub(super) struct Pane {
     /// The new browser's name and address.
     name_field: Entity<NameField>,
     opens_field: Entity<NameField>,
-    _poll: Task<()>,
+    _poll: Option<Task<()>>,
     _stream: BrowserStream,
     _fields: [Subscription; 5],
 }
@@ -199,6 +198,7 @@ impl Pane {
     pub(super) fn new(
         connection: Connection,
         visible: Rc<Cell<bool>>,
+        agents: crate::desktop::agent_status::LiveAgents,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -278,21 +278,10 @@ impl Pane {
         let named = new_field(&name_field, window, cx);
         let opened = new_field(&opens_field, window, cx);
         let stream = BrowserStream::start(connection.clone(), cx);
-        let poll = cx.spawn(async move |this, cx| {
-            loop {
-                let polled = this.update(cx, |pane, cx| {
-                    pane.check_due = true;
-                    pane.read(cx);
-                });
-                if polled.is_err() {
-                    break;
-                }
-                cx.background_executor().timer(EVERY).await;
-            }
-        });
-        Self {
+        let mut pane = Self {
             connection,
             visible,
+            agents,
             model: None,
             read_at: None,
             drawn_ages: None,
@@ -322,15 +311,66 @@ impl Pane {
             return_focus: None,
             dismissed: None,
             browsing: browsers::Browsing::default(),
-            check_due: false,
             newest_due: true,
             reading_newest: false,
             name_field,
             opens_field,
-            _poll: poll,
+            _poll: None,
             _stream: stream,
             _fields: [changed, added, noted, named, opened],
+        };
+        // Defer the initial read until after the caller applies the real window
+        // visibility: a pane created in a hidden window starts with visible = true
+        // provisionally until layout updates it.
+        pane._poll = Some(cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, |pane, cx| {
+                pane._poll = None;
+                if should_start_initial_read(
+                    pane.visible.get(),
+                    pane.reading,
+                    pane.model.is_some() || pane.error.is_some(),
+                ) {
+                    pane.read(cx);
+                    pane.ensure_polling(cx);
+                } else if pane.visible.get() {
+                    pane.ensure_polling(cx);
+                }
+            });
+        }));
+        pane
+    }
+
+    fn ensure_polling(&mut self, cx: &mut Context<Self>) {
+        if !self.visible.get() || self._poll.is_some() {
+            return;
         }
+        self._poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(EVERY).await;
+                let keep = this.update(cx, |pane, cx| {
+                    if !pane.visible.get() {
+                        pane._poll = None;
+                        return false;
+                    }
+                    pane.read(cx);
+                    true
+                });
+                if !matches!(keep, Ok(true)) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Read again immediately when the pane becomes visible and restart its
+    /// poll loop if it paused while hidden.
+    pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
+        if !self.visible.get() {
+            return;
+        }
+        self.read(cx);
+        self.ensure_polling(cx);
+        cx.notify();
     }
 
     /// Tell the pane its profile's name, which can arrive after it was made.
@@ -357,20 +397,15 @@ impl Pane {
         let writes = self.writes;
         let connection = self.connection.clone();
         let shown = self.browsing.shown_id(self.shown == Shown::Browsers);
-        // Backbone reads a new browser's sign-in only when it is checked, so
-        // the poll checks it while the sheet waits for one and its Chrome
-        // runs; a read the check itself sets off does not check again.
-        let check = self.browsing.waits_for_sign_in() && std::mem::take(&mut self.check_due);
         let read = cx.background_executor().spawn(async move {
             let overview = connection.access_overview()?;
             let pending = connection.access_requests(Requests::Pending)?;
             // Browsers only add to the pane, so their own failure keeps the
             // last ones read.
             let browsers = connection.browsers(None).ok();
-            let detail = shown.and_then(|id| match check {
-                true => connection.check_browser(&id).ok(),
-                false => connection.browser(&id).ok(),
-            });
+            // The poll never checks a browser: a check closes a sign-in
+            // window first, so only the person's Save or check does that.
+            let detail = shown.and_then(|id| connection.browser(&id).ok());
             Ok::<Read, Error>((overview, pending, browsers, detail))
         });
         cx.spawn(async move |this, cx| {
@@ -401,6 +436,7 @@ impl Pane {
                         changed |= replace(&mut model.pending, pending.items);
                         if let Some(browsers) = browsers {
                             changed |= replace(&mut model.browsers, browsers);
+                            changed |= replace(&mut model.browsers_read, true);
                         }
                         changed |= pane.browsing.read(detail);
                         pane.keep_new();
@@ -459,12 +495,13 @@ impl Pane {
             let newest = read.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.reading_newest = false;
-                if let Some(model) = pane.model.as_mut() {
-                    model.newest = newest;
-                }
+                let changed = pane
+                    .model
+                    .as_mut()
+                    .is_some_and(|model| replace(&mut model.newest, newest));
                 // Due again while this read was under way.
                 pane.read_newest(cx);
-                if pane.visible.get() {
+                if changed && pane.visible.get() {
                     cx.notify();
                 }
             });
@@ -528,12 +565,16 @@ impl Pane {
             return;
         }
         let groups = model::groups(&model.overview, model::Filter::All);
+        // Main agents in the list's own order, those asking first.
+        let (main, _) = model::by_attention(&groups.main, &model.pending, |name| {
+            self.agents.get(name).online
+        });
         self.newest_due = true;
         self.selected = groups
             .orchestrators
             .iter()
             .chain(&groups.coordinators)
-            .chain(&groups.main)
+            .chain(&main)
             .chain(groups.swarms.iter().flat_map(|swarm| &swarm.members))
             .next()
             .map(|agent| agent.name.clone());
@@ -735,17 +776,16 @@ impl Pane {
         cx.notify();
     }
 
-    /// Show the requests, or the agents again.
-    fn toggle_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.shown = match self.shown {
-            Shown::Agents | Shown::Browsers => Shown::Requests,
-            Shown::Requests => Shown::Agents,
-        };
+    /// Show one of the pane's views, closing what was open in it or the
+    /// last; the view already shown is drawn again with what changed.
+    fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
+        self.shown = shown;
         self.browsing.deleting = None;
         self.menu = None;
         self.noting = None;
         self.adding = None;
         self.leave_field(window, cx);
+        self.read(cx);
     }
 
     /// Keys while the pane is selected: Escape closes what is open or returns
@@ -825,12 +865,11 @@ impl Pane {
     }
 
     /// The waiting requests the requests view lists, for its agent filter.
-    fn listed_pending(&self) -> Vec<Request> {
+    fn listed_pending(&self) -> Vec<&Request> {
         self.model
             .iter()
             .flat_map(|model| &model.pending)
             .filter(|r| self.agent_filter.as_ref().is_none_or(|a| &r.agent == a))
-            .cloned()
             .collect()
     }
 
@@ -1150,6 +1189,10 @@ impl Render for Pane {
     }
 }
 
+fn should_start_initial_read(visible: bool, reading: bool, has_result: bool) -> bool {
+    visible && !reading && !has_result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1280,5 +1323,35 @@ mod tests {
         assert!(
             refusal(Failure::Connection(Error::Unavailable)).contains("may not have been made")
         );
+    }
+
+    #[test]
+    fn unchanged_newest_sessions_do_not_report_a_change() {
+        let mut model = model::Model::default();
+        let session: Session = serde_json::from_value(serde_json::json!({
+            "id": 1,
+            "agent": "builder",
+            "started_at": "2026-11-21T16:00:00Z",
+            "tabs": 2
+        }))
+        .unwrap();
+        let mut first = HashMap::new();
+        first.insert("b1".to_owned(), session.clone());
+        assert!(replace(&mut model.newest, first.clone()));
+        assert!(!replace(&mut model.newest, first));
+        let mut updated = HashMap::new();
+        updated.insert("b1".to_owned(), Session { tabs: 3, ..session });
+        assert!(replace(&mut model.newest, updated));
+    }
+
+    #[test]
+    fn deferred_initial_read_skips_hidden_window_and_duplicate_wake() {
+        // Hidden window: provisional visible=true cleared before deferred task runs -> 0 reads.
+        assert!(!should_start_initial_read(false, false, false));
+        // Visible window with no prior read -> starts initial read once.
+        assert!(should_start_initial_read(true, false, false));
+        // Already awakened before deferred task ran (in-flight or completed) -> no duplicate read.
+        assert!(!should_start_initial_read(true, true, false));
+        assert!(!should_start_initial_read(true, false, true));
     }
 }

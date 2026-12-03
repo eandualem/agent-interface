@@ -27,7 +27,7 @@ use gpui::{
     point, prelude::*, px, size,
 };
 
-use crate::panes::{PaneLayout, Panes};
+use crate::panes::{PaneLayout, Panes, Update};
 
 mod accessibility;
 pub(crate) mod backend;
@@ -125,9 +125,45 @@ pub struct TerminalView {
     /// because the drag is past its top or bottom.
     drag: Option<gpui::Point<Pixels>>,
     autoscrolling: bool,
+    /// Whether `hide` has told the backend this view is hidden since it was
+    /// created or last shown.
+    hidden: std::cell::Cell<bool>,
 }
 
 pub(crate) struct Disconnected(pub Option<String>);
+
+/// Apply a published pane update to `grid`. Screen-cache pruning and selection
+/// clearing run only when `update.layout` differs from `grid.layout`; every
+/// incoming screen still validates selection bounds and recycles its displaced
+/// buffer.
+fn apply_screen_update(grid: &mut Grid, update: Update) -> Vec<Screen> {
+    if grid.layout != update.layout {
+        grid.selection = None;
+        grid.layout = update.layout;
+        if grid.layout.len() <= 8 {
+            grid.screens
+                .retain(|id, _| grid.layout.iter().any(|pane| pane.id == *id));
+        } else {
+            let visible: std::collections::HashSet<PaneId> =
+                grid.layout.iter().map(|pane| pane.id).collect();
+            grid.screens.retain(|id, _| visible.contains(id));
+        }
+    }
+    update
+        .screens
+        .into_iter()
+        .filter_map(|(pane, screen)| {
+            if grid
+                .selection
+                .as_ref()
+                .is_some_and(|selection| selection.pane == pane && !selection.valid_for(&screen))
+            {
+                grid.selection = None;
+            }
+            grid.screens.insert(pane, screen)
+        })
+        .collect()
+}
 impl gpui::EventEmitter<Disconnected> for TerminalView {}
 
 pub(crate) struct Focus;
@@ -294,6 +330,7 @@ impl TerminalView {
             wheel_gesture: WheelGesture::default(),
             drag: None,
             autoscrolling: false,
+            hidden: std::cell::Cell::new(false),
         }
     }
 
@@ -362,11 +399,13 @@ impl TerminalView {
     }
 
     pub(crate) fn show(&self) {
+        self.hidden.set(false);
         self.panes().set_visible(true);
     }
 
     /// A retained hidden view must not constrain a displayed client's size.
     pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
+        self.hidden.set(true);
         self.panes().set_visible(false);
         let mut grid = self.grid.borrow_mut();
         if grid.contributes_size && self.panes().ignore_size().is_ok() {
@@ -375,6 +414,12 @@ impl TerminalView {
             grid.requested = None;
             cx.notify();
         }
+    }
+
+    /// Whether [`Self::hide`] still needs to run (not yet hidden, or an
+    /// earlier `ignore_size` call failed and must be retried).
+    pub(crate) fn needs_hide(&self) -> bool {
+        !self.hidden.get() || self.grid.borrow().contributes_size
     }
 
     pub(crate) fn suspend_input(&mut self) {
@@ -455,25 +500,7 @@ impl TerminalView {
         let Some(update) = self.panes().take_update() else {
             return;
         };
-        let mut grid = self.grid.borrow_mut();
-        if grid.layout != update.layout {
-            grid.selection = None;
-        }
-        grid.layout = update.layout;
-        let visible: Vec<_> = grid.layout.iter().map(|pane| pane.id).collect();
-        grid.screens.retain(|id, _| visible.contains(id));
-        let replaced: Vec<Screen> = update
-            .screens
-            .into_iter()
-            .filter_map(|(pane, screen)| {
-                if grid.selection.as_ref().is_some_and(|selection| {
-                    selection.pane == pane && !selection.valid_for(&screen)
-                }) {
-                    grid.selection = None;
-                }
-                grid.screens.insert(pane, screen)
-            })
-            .collect();
+        let replaced = apply_screen_update(&mut self.grid.borrow_mut(), update);
         self.panes().recycle(replaced);
     }
 
@@ -1596,18 +1623,27 @@ impl Grid {
         // the same ones joins the run without building its text style.
         let mut run_key = None;
         for col in 0..screen.cols() {
-            let Some((text, cell)) = screen.cell(row, col) else {
+            let Some((raw_text, cell)) = screen.cell(row, col) else {
                 break;
             };
             if matches!(cell.width, Width::Spacer | Width::WrapSpacer) {
                 continue;
             }
+            let undecorated_blank = is_undecorated_blank(raw_text, cell.style);
+            if !self.batch_ascii && undecorated_blank {
+                continue;
+            }
             let is_cursor = cursor.visible && cursor.row == row && cursor.col == col;
             let is_selected = selected.contains(&col);
-            let text = if text.is_empty() { " " } else { text };
+            let text = if raw_text.is_empty() { " " } else { raw_text };
             let plain = self.batch_ascii
                 && cell.width == Width::Narrow
                 && matches!(text.as_bytes(), [byte] if byte.is_ascii_graphic() || *byte == b' ');
+            if !(plain && !is_cursor) && undecorated_blank {
+                self.paint_run(&mut run, run_start, run_style.take(), x, y, window, cx);
+                run_key = None;
+                continue;
+            }
             let key = (cell.style, is_selected);
             if plain && !is_cursor && run_style.is_some() && run_key == Some(key) {
                 run.push_str(text);
@@ -1749,6 +1785,15 @@ impl Grid {
             Color::Rgb(r, g, b) => Some(rgb(r, g, b)),
         }
     }
+}
+
+/// Whether a single-cell draw of `raw_text` with `style` paints nothing:
+/// empty cells and single ASCII spaces without underline or strikethrough
+/// trim to empty in [`Grid::paint_run`].
+fn is_undecorated_blank(raw_text: &str, style: Style) -> bool {
+    (raw_text.is_empty() || raw_text == " ")
+        && style.underline == Underline::None
+        && !style.attributes.contains(Attributes::STRIKETHROUGH)
 }
 
 /// Returns entry `index` of the 256-colour palette.
@@ -2139,5 +2184,149 @@ mod tests {
         assert_eq!(encode_key(&key("enter")), b"\r");
         assert_eq!(encode_key(&key("ctrl-c")), b"\x03");
         assert_eq!(encode_key(&key("cmd-q")), b"");
+    }
+
+    fn test_appearance() -> Appearance {
+        Appearance {
+            font_family: SharedString::from("Menlo"),
+            font_size: 13.0,
+            foreground: rgb(255, 255, 255),
+            background: rgb(0, 0, 0),
+            cursor: rgb(255, 255, 255),
+            selection: rgb(60, 100, 200),
+            selection_text: rgb(255, 255, 255),
+            palette: [rgb(0, 0, 0); 16],
+        }
+    }
+
+    #[test]
+    fn apply_screen_update_prunes_only_on_layout_change_and_validates_selection() {
+        let make_layout = |ids: &[u32], cols: u16| -> Vec<PaneLayout> {
+            ids.iter()
+                .enumerate()
+                .map(|(i, &id)| PaneLayout {
+                    id: PaneId(id),
+                    left: (i as u16) * cols,
+                    top: 0,
+                    cols,
+                    rows: 10,
+                })
+                .collect()
+        };
+        let make_screen = |cols: u16, rows: u16| -> Screen {
+            let mut t = agent_interface_term::Terminal::new(cols, rows, 0).unwrap();
+            let mut s = Screen::default();
+            t.read_screen(&mut s).unwrap();
+            s
+        };
+        let layout = make_layout(&[1, 2, 3], 40);
+        let mut screens = HashMap::new();
+        for &id in &[1, 2, 3] {
+            screens.insert(PaneId(id), make_screen(40, 10));
+        }
+        let sel1 = Selection::new(PaneId(1), &screens[&PaneId(1)], 0, 0, 1);
+        let mut grid = Grid {
+            layout: layout.clone(),
+            screens,
+            original_font_size: 13.0,
+            appearance: test_appearance(),
+            cell: size(px(8.0), px(16.0)),
+            original_cell: size(px(8.0), px(16.0)),
+            bounds: None,
+            batch_ascii: true,
+            font: terminal_font(&SharedString::from("Menlo")),
+            selection: Some(sel1),
+            requested: None,
+            contributes_size: false,
+            hold_size: false,
+        };
+
+        // 1. Equal layout: keeps untouched screens, keeps valid selection, recycles displaced screen.
+        let displaced = apply_screen_update(
+            &mut grid,
+            Update {
+                layout: layout.clone(),
+                screens: vec![(PaneId(1), make_screen(40, 10))],
+            },
+        );
+        assert_eq!(displaced.len(), 1);
+        assert_eq!(grid.screens.len(), 3);
+        assert!(grid.selection.is_some());
+
+        // 2. Equal layout with incompatible incoming screen (different cols) still clears selection.
+        let _ = apply_screen_update(
+            &mut grid,
+            Update {
+                layout: layout.clone(),
+                screens: vec![(PaneId(1), make_screen(80, 10))],
+            },
+        );
+        assert!(grid.selection.is_none());
+
+        // 3. Changed layout (pane 3 removed) clears selection and prunes pane 3 from screens.
+        grid.selection = Some(Selection::new(
+            PaneId(2),
+            &grid.screens[&PaneId(2)],
+            0,
+            0,
+            1,
+        ));
+        let _ = apply_screen_update(
+            &mut grid,
+            Update {
+                layout: make_layout(&[1, 2], 40),
+                screens: Vec::new(),
+            },
+        );
+        assert!(grid.selection.is_none());
+        assert_eq!(grid.screens.len(), 2);
+        assert!(!grid.screens.contains_key(&PaneId(3)));
+    }
+
+    #[test]
+    fn undecorated_blank_classification_preserves_decorated_and_non_ascii_spaces() {
+        let plain = Style::default();
+        assert!(is_undecorated_blank("", plain));
+        assert!(is_undecorated_blank(" ", plain));
+        // Bold / italic / inverse / colored blanks still paint no foreground glyph;
+        // background fills happen in paint_background.
+        for attributes in [Attributes::BOLD, Attributes::ITALIC, Attributes::INVERSE] {
+            let colored = Style {
+                foreground: Color::Rgb(255, 0, 0),
+                background: Color::Palette(4),
+                attributes,
+                ..Style::default()
+            };
+            assert!(is_undecorated_blank("", colored));
+            assert!(is_undecorated_blank(" ", colored));
+        }
+
+        // Decorated blanks MUST NOT be skipped.
+        for underline in [
+            Underline::Single,
+            Underline::Double,
+            Underline::Curly,
+            Underline::Dotted,
+            Underline::Dashed,
+        ] {
+            let style = Style {
+                underline,
+                ..Style::default()
+            };
+            assert!(!is_undecorated_blank("", style));
+            assert!(!is_undecorated_blank(" ", style));
+        }
+        let struck = Style {
+            attributes: Attributes::STRIKETHROUGH,
+            ..Style::default()
+        };
+        assert!(!is_undecorated_blank("", struck));
+        assert!(!is_undecorated_blank(" ", struck));
+
+        // Non-ASCII spaces and combining clusters MUST NOT be skipped.
+        assert!(!is_undecorated_blank("\u{a0}", plain));
+        assert!(!is_undecorated_blank(" \u{301}", plain));
+        assert!(!is_undecorated_blank("a", plain));
+        assert!(!is_undecorated_blank("  ", plain));
     }
 }

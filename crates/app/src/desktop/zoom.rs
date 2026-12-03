@@ -25,12 +25,12 @@ use gpui::{
     Action, ActivationPolicy, AnyWindowHandle, App, AppLifecyclePhase, BackgroundExecutor, Bounds,
     Capslock, ClipboardItem, ClipboardReadError, CursorStyle, Decorations, DispatchEventResult,
     DisplayId, ExternalDragPayload, FileDropEvent, ForegroundExecutor, GpuSpecs,
-    GraphicalEnvironment, InputHandler, Keymap, Menu, MenuItem, Modifiers, OwnedMenu,
-    PathPromptOptions, Pixels, Platform, PlatformAtlas, PlatformDisplay, PlatformGestures,
-    PlatformInput, PlatformInputHandler, PlatformKeyboardLayout, PlatformKeyboardMapper,
-    PlatformTextSystem, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions,
-    ResizeEdge, Scene, ScreenCaptureSource, ScrollDelta, Size, SystemNotification,
-    SystemNotificationResponse, SystemWindowTab, Task, TextInputConfiguration,
+    GraphicalEnvironment, InputHandler, Keymap, Menu, MenuItem, Modifiers, MouseButton,
+    MouseMoveEvent, OwnedMenu, PathPromptOptions, Pixels, Platform, PlatformAtlas, PlatformDisplay,
+    PlatformGestures, PlatformInput, PlatformInputHandler, PlatformKeyboardLayout,
+    PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, Point, PromptButton, PromptLevel,
+    RequestFrameOptions, ResizeEdge, Scene, ScreenCaptureSource, ScrollDelta, Size,
+    SystemNotification, SystemNotificationResponse, SystemWindowTab, Task, TextInputConfiguration,
     TextInputStateChange, ThermalState, UTF16Selection, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowButtonLayout, WindowControlArea,
     WindowControls, WindowDecorations, WindowInsets, WindowParams, WindowVisibility,
@@ -142,6 +142,26 @@ fn shrink_input(mut input: PlatformInput) -> PlatformInput {
         _ => {}
     }
     input
+}
+
+/// The pointer move a file drag entering or dropping onto the window makes.
+///
+/// GPUI hovers nothing while the last input was a key press, and a file drag
+/// is not pointer input to it. A file dragged straight from outside the
+/// window onto a terminal just typed in, such as a screenshot's thumbnail,
+/// reached no pane. This move makes the pointer current first.
+fn drop_pointer(input: &PlatformInput) -> Option<PlatformInput> {
+    let PlatformInput::FileDrop(
+        FileDropEvent::Entered { position, .. } | FileDropEvent::Submit { position },
+    ) = input
+    else {
+        return None;
+    };
+    Some(PlatformInput::MouseMove(MouseMoveEvent {
+        position: *position,
+        pressed_button: Some(MouseButton::Left),
+        modifiers: Modifiers::default(),
+    }))
 }
 
 struct Zoomed(Rc<dyn Platform>);
@@ -553,8 +573,13 @@ impl PlatformWindow for Window {
         self.0.on_request_frame(callback)
     }
     fn on_input(&self, mut callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
-        self.0
-            .on_input(Box::new(move |input| callback(shrink_input(input))))
+        self.0.on_input(Box::new(move |input| {
+            let input = shrink_input(input);
+            if let Some(pointer) = drop_pointer(&input) {
+                callback(pointer);
+            }
+            callback(input)
+        }))
     }
     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>) {
         self.0.on_active_status_change(callback)
@@ -883,5 +908,37 @@ impl<H: InputHandler> InputHandler for Input<H> {
         cx: &mut App,
     ) -> TextInputConfiguration {
         self.0.text_input_configuration(window, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_entering_or_dropping_moves_the_pointer_first() {
+        let at = point(gpui::px(12.), gpui::px(34.));
+        let paths = gpui::ExternalPaths(vec![PathBuf::from("shot.png")].into());
+        for event in [
+            FileDropEvent::Entered {
+                position: at,
+                paths,
+            },
+            FileDropEvent::Submit { position: at },
+        ] {
+            let Some(PlatformInput::MouseMove(pointer)) =
+                drop_pointer(&PlatformInput::FileDrop(event))
+            else {
+                panic!("no pointer move");
+            };
+            assert_eq!(pointer.position, at);
+            assert_eq!(pointer.pressed_button, Some(MouseButton::Left));
+        }
+        for event in [
+            FileDropEvent::Pending { position: at },
+            FileDropEvent::Exited,
+        ] {
+            assert!(drop_pointer(&PlatformInput::FileDrop(event)).is_none());
+        }
     }
 }

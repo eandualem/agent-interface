@@ -1,21 +1,105 @@
 use crate::{Layout, Leaf, Node};
 use std::collections::HashMap;
 
+struct NodeStack<'a> {
+    inline: [Option<&'a Node>; 64],
+    inline_len: usize,
+    spill: Vec<&'a Node>,
+}
+
+impl<'a> NodeStack<'a> {
+    fn new(root: &'a Node) -> Self {
+        let mut inline = [None; 64];
+        inline[0] = Some(root);
+        Self {
+            inline,
+            inline_len: 1,
+            spill: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, node: &'a Node) {
+        if self.spill.is_empty() && self.inline_len < self.inline.len() {
+            self.inline[self.inline_len] = Some(node);
+            self.inline_len += 1;
+        } else {
+            self.spill.push(node);
+        }
+    }
+
+    #[inline]
+    fn pop(&mut self) -> Option<&'a Node> {
+        if let Some(node) = self.spill.pop() {
+            return Some(node);
+        }
+        if self.inline_len == 0 {
+            return None;
+        }
+        self.inline_len -= 1;
+        self.inline[self.inline_len].take()
+    }
+}
+
 impl Node {
     /// Leaves in split order: first child before second child.
     pub fn leaves(&self) -> Vec<&Leaf> {
-        let mut pending = vec![self];
         let mut leaves = Vec::new();
+        self.for_each_leaf(&mut |leaf| leaves.push(leaf));
+        leaves
+    }
+
+    /// Visit every leaf in split order (first child before second child)
+    /// iteratively, using an inline stack for shallow trees and spilling to a
+    /// heap vector only beyond depth 64.
+    pub fn for_each_leaf<'a>(&'a self, visit: &mut impl FnMut(&'a Leaf)) {
+        let mut pending = NodeStack::new(self);
         while let Some(node) = pending.pop() {
             match node {
-                Node::Leaf(leaf) => leaves.push(leaf),
+                Node::Leaf(leaf) => visit(leaf),
                 Node::Split { first, second, .. } => {
                     pending.push(second);
                     pending.push(first);
                 }
             }
         }
-        leaves
+    }
+
+    /// Whether any leaf in split order satisfies `predicate`, stopping at the
+    /// first match iteratively without heap allocation for shallow trees.
+    pub fn any_leaf(&self, predicate: &mut impl FnMut(&Leaf) -> bool) -> bool {
+        let mut pending = NodeStack::new(self);
+        while let Some(node) = pending.pop() {
+            match node {
+                Node::Leaf(leaf) => {
+                    if predicate(leaf) {
+                        return true;
+                    }
+                }
+                Node::Split { first, second, .. } => {
+                    pending.push(second);
+                    pending.push(first);
+                }
+            }
+        }
+        false
+    }
+
+    /// Number of leaves in this subtree iteratively without heap allocation
+    /// for shallow trees.
+    pub fn leaf_count(&self) -> usize {
+        let mut count = 0;
+        let mut pending = NodeStack::new(self);
+        while let Some(node) = pending.pop() {
+            match node {
+                Node::Leaf(_) => count += 1,
+                Node::Split { first, second, .. } => {
+                    pending.push(second);
+                    pending.push(first);
+                }
+            }
+        }
+        count
     }
 }
 
@@ -27,7 +111,7 @@ impl Layout {
             space
                 .tabs
                 .iter()
-                .any(|tab| tab.tree.leaves().iter().any(|leaf| leaf.id == pane))
+                .any(|tab| tab.tree.any_leaf(&mut |leaf| leaf.id == pane))
         })
     }
 
@@ -302,5 +386,78 @@ mod tests {
         assert!(incoming.retain_navigation(&previous));
         assert!(incoming.tab().is_none());
         assert!(!incoming.clone().retain_navigation(&incoming));
+    }
+
+    #[test]
+    fn leaf_visitors_match_leaves_order_and_short_circuit() {
+        let tree = Node::Split {
+            id: "s1".into(),
+            direction: Direction::Right,
+            ratio: 0.5,
+            first: Box::new(Node::Split {
+                id: "s2".into(),
+                direction: Direction::Below,
+                ratio: 0.5,
+                first: Box::new(leaf("a")),
+                second: Box::new(leaf("b")),
+            }),
+            second: Box::new(Node::Split {
+                id: "s3".into(),
+                direction: Direction::Below,
+                ratio: 0.5,
+                first: Box::new(leaf("c")),
+                second: Box::new(leaf("d")),
+            }),
+        };
+        let mut visited = Vec::new();
+        tree.for_each_leaf(&mut |l| visited.push(l.id.as_str()));
+        let via_leaves: Vec<&str> = tree.leaves().iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(visited, ["a", "b", "c", "d"]);
+        assert_eq!(visited, via_leaves);
+        assert_eq!(tree.leaf_count(), 4);
+
+        let mut checked = 0usize;
+        assert!(tree.any_leaf(&mut |l| {
+            checked += 1;
+            l.id == "b"
+        }));
+        assert_eq!(checked, 2);
+
+        checked = 0;
+        assert!(!tree.any_leaf(&mut |l| {
+            checked += 1;
+            l.id == "missing"
+        }));
+        assert_eq!(checked, 4);
+    }
+
+    #[test]
+    fn iterative_leaf_visitors_handle_deep_trees_beyond_inline_stack() {
+        // Depth 500 left-leaning spine exercises the spill Vec (>64 pending
+        // right children) and verifies exact split order and short-circuiting.
+        let mut node = leaf("leaf-000");
+        for i in 1..=500 {
+            node = Node::Split {
+                id: format!("split-{i:03}"),
+                direction: Direction::Right,
+                ratio: 0.5,
+                first: Box::new(node),
+                second: Box::new(leaf(&format!("leaf-{i:03}"))),
+            };
+        }
+        assert_eq!(node.leaf_count(), 501);
+        let mut visited = Vec::with_capacity(501);
+        node.for_each_leaf(&mut |l| visited.push(l.id.as_str()));
+        assert_eq!(visited.len(), 501);
+        assert_eq!(visited[0], "leaf-000");
+        assert_eq!(visited[250], "leaf-250");
+        assert_eq!(visited[500], "leaf-500");
+
+        let mut checks = 0usize;
+        assert!(node.any_leaf(&mut |l| {
+            checks += 1;
+            l.id == "leaf-300"
+        }));
+        assert_eq!(checks, 301);
     }
 }

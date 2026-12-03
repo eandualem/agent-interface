@@ -160,9 +160,51 @@ pub(super) struct Card {
     visible: Rc<Cell<bool>>,
     /// Seconds since the last read began; `u64::MAX` before the first.
     waited: u64,
+    /// A refresh requested while a read was in flight, replayed immediately
+    /// on completion if the card is still visible and shown.
+    pending_refresh: bool,
     /// Redraws the card when an age it shows changes.
     clock: super::Clock,
-    _poll: Task<()>,
+    _poll: Option<Task<()>>,
+}
+
+fn poll_cadence(section: AgentSection) -> u64 {
+    match section {
+        AgentSection::Skills | AgentSection::Policies => 30,
+        AgentSection::Usage => 15,
+        _ => 3,
+    }
+}
+
+fn should_poll(visible: bool, shown: bool, removal: Removal) -> bool {
+    visible && shown && removal != Removal::Done
+}
+
+fn should_start_initial_read(can_poll: bool, started: bool, in_flight: bool) -> bool {
+    can_poll && !started && !in_flight
+}
+
+fn take_refresh_reader(
+    reader: &mut Option<Reader>,
+    pending_refresh: &mut bool,
+    can_poll: bool,
+) -> Option<Reader> {
+    if !can_poll {
+        *pending_refresh = false;
+        return None;
+    }
+    if let Some(reader) = reader.take() {
+        *pending_refresh = false;
+        Some(reader)
+    } else {
+        *pending_refresh = true;
+        None
+    }
+}
+
+fn finish_refresh(pending_refresh: &mut bool, section_changed: bool, can_poll: bool) -> bool {
+    let pending = std::mem::take(pending_refresh);
+    can_poll && (section_changed || pending)
 }
 
 impl Card {
@@ -178,27 +220,7 @@ impl Card {
             .registration_id
             .clone()
             .expect("validated registration");
-        let poll = cx.spawn(async move |this, cx| {
-            loop {
-                // An agent's libraries change rarely. Waking every three
-                // seconds lets a section change take its own pace at once.
-                let Ok(()) = this.update(cx, |card, cx| {
-                    let every = match card.section {
-                        AgentSection::Skills | AgentSection::Policies => 30,
-                        AgentSection::Usage => 15,
-                        _ => 3,
-                    };
-                    if card.waited >= every {
-                        card.refresh(cx);
-                    }
-                    card.waited = card.waited.saturating_add(3);
-                }) else {
-                    return;
-                };
-                cx.background_executor().timer(Duration::from_secs(3)).await;
-            }
-        });
-        Self {
+        let mut card = Self {
             connection: connection.clone(),
             agents,
             registration: registration.clone(),
@@ -219,9 +241,60 @@ impl Card {
             error: None,
             visible,
             waited: u64::MAX,
+            pending_refresh: false,
             clock: super::Clock::default(),
-            _poll: poll,
+            _poll: None,
+        };
+        // Defer the initial read until after the caller applies the real window
+        // visibility: a card created in a hidden window starts with visible = true
+        // provisionally until layout updates it.
+        card._poll = Some(cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, |card, cx| {
+                card._poll = None;
+                if should_start_initial_read(
+                    card.can_poll(),
+                    card.waited != u64::MAX,
+                    card.reader.is_none(),
+                ) {
+                    card.refresh(cx);
+                } else if card.can_poll() {
+                    card.ensure_polling(cx);
+                }
+            });
+        }));
+        card
+    }
+
+    fn can_poll(&self) -> bool {
+        should_poll(self.visible.get(), self.shown, self.removal)
+    }
+
+    fn ensure_polling(&mut self, cx: &mut Context<Self>) {
+        if !self.can_poll() || self._poll.is_some() {
+            return;
         }
+        // Sleep-first: the caller already triggered an immediate read when
+        // waking or switching sections, and hidden cards exit cleanly without
+        // burning a background timer.
+        self._poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let keep = this.update(cx, |card, cx| {
+                    if !card.can_poll() {
+                        card._poll = None;
+                        return false;
+                    }
+                    card.waited = card.waited.saturating_add(3);
+                    if card.waited >= poll_cadence(card.section) {
+                        card.refresh(cx);
+                    }
+                    true
+                });
+                if !matches!(keep, Ok(true)) {
+                    return;
+                }
+            }
+        }));
     }
 
     fn open_row(&mut self, target: Row, cx: &mut Context<Self>) {
@@ -258,6 +331,7 @@ impl Card {
                 match result {
                     Ok(()) => {
                         card.removal = Removal::Done;
+                        card._poll = None;
                         card.snapshot = None;
                         card.error = None;
                     }
@@ -335,16 +409,25 @@ impl Card {
                 self.refresh(cx);
             } else {
                 // Shown again, it is drawn afresh and asks again.
+                self._poll = None;
+                self.pending_refresh = false;
                 self.clock = super::Clock::default();
             }
         }
     }
 
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
-        if !self.visible.get() || !self.shown || self.removal == Removal::Done {
+        if !self.can_poll() {
+            self._poll = None;
+            self.pending_refresh = false;
             return;
         }
-        let Some(mut reader) = self.reader.take() else {
+        // Restart the poll timer before checking whether a read is already in
+        // flight, so waking during an in-flight read still resumes polling.
+        self.ensure_polling(cx);
+        let Some(mut reader) =
+            take_refresh_reader(&mut self.reader, &mut self.pending_refresh, true)
+        else {
             return;
         };
         let section = self.section;
@@ -358,12 +441,16 @@ impl Card {
             let _ = this.update(cx, |card, cx| {
                 card.reader = Some(reader);
                 if card.removal == Removal::Done {
+                    card.pending_refresh = false;
                     return;
                 }
                 if card.section != section {
                     // The section changed while this read ran: read it now
                     // instead of showing another section's snapshot.
-                    card.refresh(cx);
+                    let can_poll = card.can_poll();
+                    if finish_refresh(&mut card.pending_refresh, true, can_poll) {
+                        card.refresh(cx);
+                    }
                     return;
                 }
                 let (snapshot, error) = match result {
@@ -393,6 +480,10 @@ impl Card {
                     if card.visible.get() && card.shown {
                         cx.notify();
                     }
+                }
+                let can_poll = card.can_poll();
+                if finish_refresh(&mut card.pending_refresh, false, can_poll) {
+                    card.refresh(cx);
                 }
             });
         })

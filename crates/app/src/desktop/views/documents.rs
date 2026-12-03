@@ -121,13 +121,18 @@ fn next_revision(metadata: &DocumentMetadata, newest: Option<u64>) -> Option<u64
 
 /// While `document_id` is open, check its metadata-only history for a newer
 /// revision every [`NEWER_EVERY`] the pane can be seen. Its HTML is read
-/// only when the person opens that revision.
-fn watch(pane: &mut ViewPane, document_id: &str, cx: &mut Context<ViewPane>) {
-    if pane
-        .documents
-        .watching
-        .as_ref()
-        .is_some_and(|(watched, _)| watched == document_id)
+/// only when the person opens that revision. Hidden panes pause their watch
+/// timer and resume via [`wake`].
+fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Context<ViewPane>) {
+    if !pane.visible.get() {
+        return;
+    }
+    if !immediate
+        && pane
+            .documents
+            .watching
+            .as_ref()
+            .is_some_and(|(watched, _)| watched == document_id)
     {
         return;
     }
@@ -136,13 +141,23 @@ fn watch(pane: &mut ViewPane, document_id: &str, cx: &mut Context<ViewPane>) {
     };
     let watched = document_id.to_owned();
     let task = cx.spawn(async move |pane, cx| {
+        let mut first = immediate;
         loop {
-            cx.background_executor().timer(NEWER_EVERY).await;
-            let Ok(visible) = pane.update(cx, |pane, _| pane.visible.get()) else {
+            if !first {
+                cx.background_executor().timer(NEWER_EVERY).await;
+            }
+            first = false;
+            let Ok(visible) = pane.update(cx, |pane, _| {
+                if !pane.visible.get() {
+                    pane.documents.watching = None;
+                    return false;
+                }
+                true
+            }) else {
                 return;
             };
             if !visible {
-                continue;
+                return;
             }
             let (c, id) = (connection.clone(), watched.clone());
             let read = cx
@@ -176,11 +191,30 @@ fn watch(pane: &mut ViewPane, document_id: &str, cx: &mut Context<ViewPane>) {
     pane.documents.watching = Some((document_id.to_owned(), task));
 }
 
+/// Resume document revision watching and refresh pinned documents immediately
+/// when a hidden pane becomes visible again.
+pub(super) fn wake(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    if !pane.visible.get() {
+        return;
+    }
+    if let Some(document_id) = pane
+        .documents
+        .loaded
+        .as_ref()
+        .map(|doc| doc.metadata.document_id.clone())
+    {
+        watch(pane, &document_id, true, cx);
+    }
+    if pane.shown == super::Shown::Records && pane.reports.open.is_none() {
+        check_pins(pane, cx);
+    }
+}
+
 /// Load `document` and, when it is a revision not yet served, make its page
 /// on a thread of its own once Git has been read for its pointers, or serve
 /// it as stored after [`GIT_WAIT`].
 pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut Context<ViewPane>) {
-    watch(pane, &document.metadata.document_id, cx);
+    watch(pane, &document.metadata.document_id, false, cx);
     if let Some(connection) = &pane.connection {
         super::pins::keep_document(connection.identity(), &document.metadata, true);
     }
@@ -244,21 +278,55 @@ pub(super) fn item(metadata: DocumentMetadata) -> ReportItem {
     }
 }
 
+fn begin_pin_check(
+    pin_check: &mut Option<u64>,
+    pin_checks: &mut u64,
+    pin_check_again: &mut bool,
+) -> Option<u64> {
+    if pin_check.is_some() {
+        *pin_check_again = true;
+        return None;
+    }
+    *pin_check_again = false;
+    *pin_checks += 1;
+    let check = *pin_checks;
+    *pin_check = Some(check);
+    Some(check)
+}
+
+fn finish_pin_check(
+    pin_check: &mut Option<u64>,
+    pin_check_again: &mut bool,
+    check: u64,
+    can_recheck: bool,
+) -> bool {
+    if *pin_check != Some(check) {
+        return false;
+    }
+    *pin_check = None;
+    std::mem::take(pin_check_again) && can_recheck
+}
+
 /// After the Documents list's first page is read: keep what it shows of
 /// pinned documents, and read the newest revision of each pinned document
 /// not on it, so the list can show it at the top. A document Backbone no
 /// longer has loses its pin; one that cannot be read now is left out.
 pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    if !pane.visible.get() {
+        return;
+    }
     let (Some(connection), Some(super::Data::Reports(page))) = (&pane.connection, &pane.data)
     else {
         return;
     };
-    if pane.error.is_some()
-        || pane.reports.pin_check.is_some()
-        || !matches!(pane.reports.query, ReportQuery::Documents(None, _))
-    {
+    if pane.error.is_some() || !matches!(pane.reports.query, ReportQuery::Documents(None, _)) {
         return;
     }
+    if pane.reports.pin_check.is_some() {
+        pane.reports.pin_check_again = true;
+        return;
+    }
+    pane.reports.pin_check_again = false;
     let origin = connection.identity().clone();
     let mut listed = std::collections::HashSet::new();
     for item in &page.items {
@@ -281,9 +349,13 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
         show_pins(pane, Vec::new(), cx);
         return;
     }
-    pane.reports.pin_checks += 1;
-    let check = pane.reports.pin_checks;
-    pane.reports.pin_check = Some(check);
+    let Some(check) = begin_pin_check(
+        &mut pane.reports.pin_check,
+        &mut pane.reports.pin_checks,
+        &mut pane.reports.pin_check_again,
+    ) else {
+        return;
+    };
     let connection = connection.clone();
     let reads = cx.background_executor().spawn(async move {
         unlisted
@@ -301,7 +373,15 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
             if pane.reports.pin_check != Some(check) {
                 return;
             }
-            pane.reports.pin_check = None;
+            let can_recheck = pane.visible.get()
+                && pane.shown == super::Shown::Records
+                && pane.reports.open.is_none();
+            let replay = finish_pin_check(
+                &mut pane.reports.pin_check,
+                &mut pane.reports.pin_check_again,
+                check,
+                can_recheck,
+            );
             let mut shown = Vec::new();
             for (document_id, read) in reads {
                 match read {
@@ -321,6 +401,9 @@ pub(super) fn check_pins(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
                 }
             }
             show_pins(pane, shown, cx);
+            if replay {
+                check_pins(pane, cx);
+            }
         });
     })
     .detach();
@@ -358,11 +441,29 @@ fn revision_step(
     let Some(to) = to else {
         return step;
     };
+    let revision = revision_of(metadata, to);
+    step.on_click(cx.listener(move |pane, _, _, cx| open(pane, revision.clone(), cx)))
+}
+
+/// Revision `to` of `metadata`'s Document, to open. Its size and
+/// neighbours are its own: unknown until read, which checks them.
+fn revision_of(metadata: &DocumentMetadata, to: u64) -> DocumentMetadata {
     let mut revision = metadata.clone();
     revision.id = to;
+    revision.content_bytes = 0;
     revision.supersedes_id = None;
     revision.superseded_by = None;
-    step.on_click(cx.listener(move |pane, _, _, cx| open(pane, revision.clone(), cx)))
+    revision
+}
+
+/// Why a Document larger than this app opens is not shown.
+fn too_large(bytes: usize) -> String {
+    const MB: usize = 1024 * 1024;
+    format!(
+        "This document is {} MB, more than the {} MB this version of Agent Interface opens. Update Agent Interface to read it.",
+        bytes.div_ceil(MB),
+        agent_interface_roster::views::DOCUMENT_HTML_LIMIT / MB
+    )
 }
 
 pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement {
@@ -443,9 +544,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
             )),
         );
     let newer = next.map(|next| {
-        let mut newer = metadata.clone();
-        newer.id = next;
-        newer.superseded_by = None;
+        let newer = revision_of(metadata, next);
         div()
             .flex()
             .flex_shrink_0()
@@ -472,7 +571,13 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                     })),
             ))
     });
-    let body = if let Some(error) = &pane.documents.error {
+    let body = if !metadata.openable() {
+        div()
+            .p(px(t.space.s16))
+            .text_color(c.attention_text)
+            .child(too_large(metadata.content_bytes))
+            .into_any_element()
+    } else if let Some(error) = &pane.documents.error {
         div()
             .p(px(t.space.s16))
             .text_color(c.attention_text)
@@ -559,6 +664,14 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_document_too_large_to_open_says_how_large_and_what_to_do() {
+        let text = super::too_large(40 * 1024 * 1024 + 1);
+        assert!(text.starts_with("This document is 41 MB, more than the 32 MB"));
+        assert!(text.ends_with("Update Agent Interface to read it."));
+    }
+
     use super::*;
 
     fn document(id: u64, html: &str) -> DocumentRevision {
@@ -578,6 +691,19 @@ mod tests {
             },
             html: html.into(),
         }
+    }
+
+    #[test]
+    fn another_revision_of_one_too_large_opens_as_its_own() {
+        let mut large = document(5, "<p>a</p>").metadata;
+        large.content_bytes = 40 * 1024 * 1024;
+        large.supersedes_id = Some(4);
+        large.superseded_by = Some(6);
+        assert!(!large.openable());
+        let newer = revision_of(&large, 6);
+        assert_eq!(newer.id, 6);
+        assert!(newer.openable());
+        assert_eq!((newer.supersedes_id, newer.superseded_by), (None, None));
     }
 
     #[test]
@@ -660,5 +786,97 @@ mod tests {
         assert!(until.passed() && state.serving.is_none());
         assert!(!state.finish(revision(&one), "late".into()));
         assert_eq!(state.page(), None);
+    }
+
+    #[test]
+    fn in_flight_pin_check_replays_immediately_on_reveal_and_skips_when_rehidden() {
+        use crate::roster::content::tests::{Reply, provider};
+        use std::sync::mpsc;
+
+        let doc_id = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".to_owned();
+        let path = format!("/api/documents/{doc_id}/revisions?limit=1");
+        let rev = |id: u64| {
+            serde_json::json!({
+                "items": [{
+                    "revision_id": id.to_string(),
+                    "created_at": "2026-11-01T00:00:00Z",
+                    "author_name": "writer",
+                    "agent_name": null
+                }]
+            })
+        };
+        let (arrived1, reading1) = mpsc::channel();
+        let (release1, delayed1) = mpsc::channel();
+        let (arrived2, reading2) = mpsc::channel();
+        let (release2, delayed2) = mpsc::channel();
+        let (_dir, conn, server) = provider(
+            "a",
+            vec![
+                Reply {
+                    delay: Some((arrived1, delayed1)),
+                    ..Reply::ok(&path, rev(1))
+                },
+                Reply {
+                    delay: Some((arrived2, delayed2)),
+                    ..Reply::ok(&path, rev(2))
+                },
+            ],
+        );
+
+        let known = document(1, "<p>v1</p>").metadata;
+        let known = DocumentMetadata {
+            document_id: doc_id.clone(),
+            ..known
+        };
+        let (mut pin_check, mut pin_checks, mut pin_check_again) = (None, 0u64, false);
+
+        // 1. Start pin check #1.
+        let check1 =
+            begin_pin_check(&mut pin_check, &mut pin_checks, &mut pin_check_again).unwrap();
+        let c1 = conn.clone();
+        let k1 = known.clone();
+        let w1 = std::thread::spawn(move || content::newest_document(&c1, &k1));
+        reading1.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // Reveal while pin check #1 is in flight queues a replacement check.
+        assert!(begin_pin_check(&mut pin_check, &mut pin_checks, &mut pin_check_again).is_none());
+        assert!(pin_check_again);
+
+        release1.send(()).unwrap();
+        let r1 = w1.join().unwrap().unwrap().unwrap();
+        assert_eq!(r1.id, 1);
+        assert!(finish_pin_check(
+            &mut pin_check,
+            &mut pin_check_again,
+            check1,
+            true
+        ));
+        assert!(pin_check.is_none());
+        assert!(!pin_check_again);
+
+        // 2. Replacement pin check #2 launches immediately on completion.
+        let check2 =
+            begin_pin_check(&mut pin_check, &mut pin_checks, &mut pin_check_again).unwrap();
+        let c2 = conn.clone();
+        let k2 = known.clone();
+        let w2 = std::thread::spawn(move || content::newest_document(&c2, &k2));
+        reading2.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // Rapid show->hide before completion drops the queued follow-up.
+        assert!(begin_pin_check(&mut pin_check, &mut pin_checks, &mut pin_check_again).is_none());
+        assert!(pin_check_again);
+        release2.send(()).unwrap();
+        let r2 = w2.join().unwrap().unwrap().unwrap();
+        assert_eq!(r2.id, 2);
+        assert!(!finish_pin_check(
+            &mut pin_check,
+            &mut pin_check_again,
+            check2,
+            false
+        ));
+        assert!(pin_check.is_none());
+        assert!(!pin_check_again);
+
+        server.join().unwrap();
     }
 }

@@ -242,10 +242,14 @@ impl Terminal {
         let mut rows = self.rows.update(&snapshot).map_err(Error)?;
         let mut row_number = 0;
         while let Some(row) = rows.next() {
-            screen.set_row_wrapped(
-                row_number,
-                row.raw_row().map_err(Error)?.is_wrapped().map_err(Error)?,
-            );
+            let raw_row = row.raw_row().map_err(Error)?;
+            screen.set_row_wrapped(row_number, raw_row.is_wrapped().map_err(Error)?);
+            // Row hints have no false negatives: false `is_styled()` guarantees
+            // default style IDs across the row (inline erase backgrounds are
+            // still checked below), and false `has_grapheme_cluster()` ensures a
+            // nonzero raw codepoint is a complete scalar without checking the tag.
+            let row_styled = raw_row.is_styled().map_err(Error)?;
+            let row_clusters = raw_row.has_grapheme_cluster().map_err(Error)?;
             row_number += 1;
             let mut cells = self.cells.update(row).map_err(Error)?;
             while let Some(cell) = cells.next() {
@@ -256,38 +260,64 @@ impl Terminal {
                     CellWide::SpacerTail => Width::Spacer,
                     CellWide::SpacerHead => Width::WrapSpacer,
                 };
-                let mut style = if raw.has_styling().map_err(Error)? {
+                let mut style = if row_styled && raw.has_styling().map_err(Error)? {
                     style_from_engine(cell.style().map_err(Error)?)
                 } else {
                     Style::default()
                 };
                 // A cell erased with a background colour keeps the colour in
                 // the cell rather than in its style.
-                self.grapheme.clear();
-                match raw.content_tag().map_err(Error)? {
-                    CellContentTag::BgColorPalette => {
-                        style.background = Color::Palette(raw.bg_color_palette().map_err(Error)?.0);
+                if !row_clusters {
+                    let codepoint = raw.codepoint().map_err(Error)?;
+                    if codepoint != 0 {
+                        let ch = char::from_u32(codepoint)
+                            .ok_or(Error(libghostty_vt::Error::InvalidValue))?;
+                        screen.push_char(ch, width, style);
+                    } else {
+                        match raw.content_tag().map_err(Error)? {
+                            CellContentTag::BgColorPalette => {
+                                style.background =
+                                    Color::Palette(raw.bg_color_palette().map_err(Error)?.0);
+                            }
+                            CellContentTag::BgColorRgb => {
+                                let rgb = raw.bg_color_rgb().map_err(Error)?;
+                                style.background = Color::Rgb(rgb.r, rgb.g, rgb.b);
+                            }
+                            CellContentTag::Codepoint | CellContentTag::CodepointGrapheme => {}
+                        }
+                        screen.push_empty(width, style);
                     }
-                    CellContentTag::BgColorRgb => {
-                        let rgb = raw.bg_color_rgb().map_err(Error)?;
-                        style.background = Color::Rgb(rgb.r, rgb.g, rgb.b);
-                    }
-                    CellContentTag::Codepoint => {
-                        // Zero is an empty cell. Simple text needs no lookup
-                        // or encoding through the engine's grapheme buffer.
-                        let codepoint = raw.codepoint().map_err(Error)?;
-                        if codepoint != 0 {
-                            self.grapheme.push(
-                                char::from_u32(codepoint)
-                                    .ok_or(Error(libghostty_vt::Error::InvalidValue))?,
-                            );
+                } else {
+                    match raw.content_tag().map_err(Error)? {
+                        CellContentTag::BgColorPalette => {
+                            style.background =
+                                Color::Palette(raw.bg_color_palette().map_err(Error)?.0);
+                            screen.push_empty(width, style);
+                        }
+                        CellContentTag::BgColorRgb => {
+                            let rgb = raw.bg_color_rgb().map_err(Error)?;
+                            style.background = Color::Rgb(rgb.r, rgb.g, rgb.b);
+                            screen.push_empty(width, style);
+                        }
+                        CellContentTag::Codepoint => {
+                            // Zero is an empty cell. Simple text needs no lookup
+                            // or encoding through the engine's grapheme buffer.
+                            let codepoint = raw.codepoint().map_err(Error)?;
+                            if codepoint != 0 {
+                                let ch = char::from_u32(codepoint)
+                                    .ok_or(Error(libghostty_vt::Error::InvalidValue))?;
+                                screen.push_char(ch, width, style);
+                            } else {
+                                screen.push_empty(width, style);
+                            }
+                        }
+                        CellContentTag::CodepointGrapheme => {
+                            self.grapheme.clear();
+                            cell.graphemes_utf8(&mut self.grapheme).map_err(Error)?;
+                            screen.push(&self.grapheme, width, style);
                         }
                     }
-                    CellContentTag::CodepointGrapheme => {
-                        cell.graphemes_utf8(&mut self.grapheme).map_err(Error)?;
-                    }
                 }
-                screen.push(&self.grapheme, width, style);
             }
         }
         let visible = snapshot.cursor_visible().map_err(Error)?;
@@ -832,6 +862,43 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_scalar_wraps_before_overwriting_the_last_column() {
+        for (glyph, last, next) in [("界", "d", "界"), ("┐", "┐", "")] {
+            for split in 0..=glyph.len() {
+                let mut terminal = Terminal::new(4, 3, 0).unwrap();
+                terminal.write(b"abcd\rabc");
+                terminal.write(&glyph.as_bytes()[..split]);
+                terminal.write(&glyph.as_bytes()[split..]);
+                let mut screen = Screen::default();
+                terminal.read_screen(&mut screen).unwrap();
+                assert_eq!(screen.cell(0, 3).unwrap().0, last);
+                assert_eq!(screen.cell(1, 0).unwrap().0, next);
+            }
+        }
+    }
+
+    #[test]
+    fn a_batched_wide_run_keeps_the_old_margin_cell_and_its_style() {
+        let mut terminal = Terminal::new(5, 3, 0).unwrap();
+        terminal.write(b"\x1b[44mabcdE\r");
+        // A run starting at column zero takes the engine's batched print path.
+        terminal.write("天地界".as_bytes());
+        let mut screen = Screen::default();
+        terminal.read_screen(&mut screen).unwrap();
+        let (text, edge) = screen.cell(0, 4).unwrap();
+        assert_eq!(text, "E");
+        assert_eq!(edge.style.background, Color::Palette(4));
+        assert_eq!(screen.cell(1, 0).unwrap().0, "界");
+
+        // Wrapping from a wide character's trailing cell preserves both halves.
+        terminal.write("\rabc漢\x1b[2;5H字".as_bytes());
+        terminal.read_screen(&mut screen).unwrap();
+        assert_eq!(screen.cell(1, 3).unwrap().0, "漢");
+        assert_eq!(screen.cell(1, 4).unwrap().1.width, Width::Spacer);
+        assert_eq!(screen.cell(2, 0).unwrap().0, "字");
+    }
+
+    #[test]
     fn screen_copy_keeps_codepoints_clusters_and_empty_background_cells() {
         let mut terminal = Terminal::new(10, 2, 0).unwrap();
         terminal.write("Aé界🙂e\u{301}\r\n\x1b[48;2;3;4;5m\x1b[2K".as_bytes());
@@ -855,5 +922,65 @@ mod tests {
             assert_eq!(text, "");
             assert_eq!(cell.style.background, Color::Rgb(3, 4, 5));
         }
+    }
+
+    #[test]
+    fn row_hints_and_direct_push_preserve_erases_spaces_wrap_spacers_and_clusters() {
+        let mut terminal = Terminal::new(8, 5, 16).unwrap();
+        // Row 0: styled then erased with nonzero palette 196 (must keep codepoint empty, not leak color union).
+        terminal.write(b"\x1b[1;31mhi\x1b[0;48;5;196m\x1b[2K\r\n");
+        // Row 1: reset SGR, literal space, then nonzero RGB(200, 100, 50) erase to end of line.
+        terminal.write(b"\x1b[0m \x1b[48;2;200;100;50m\x1b[K\r\n");
+        // Row 2: reset SGR, 7 narrow chars + wide glyph forces WrapSpacer at col 7, wide glyph on row 3.
+        terminal.write("\x1b[0m1234567界".as_bytes());
+        // Row 4: combining cluster + ZWJ emoji on a plain unstyled row.
+        terminal.write("\r\ne\u{301}👨‍👩‍👧‍👦".as_bytes());
+
+        // Prefill destination screen with stale cells to ensure clear/push resets everything.
+        let mut screen = Screen::default();
+        screen.clear(8, 5);
+        screen.push(
+            "stale",
+            Width::Wide,
+            Style {
+                foreground: Color::Rgb(9, 8, 7),
+                ..Style::default()
+            },
+        );
+        terminal.read_screen(&mut screen).unwrap();
+
+        // Row 0: palette-196 background on empty cells, no bold/fg residue.
+        for col in 0..8 {
+            let (text, cell) = screen.cell(0, col).unwrap();
+            assert_eq!(text, "");
+            assert_eq!(cell.width, Width::Narrow);
+            assert_eq!(cell.style.background, Color::Palette(196));
+            assert_eq!(cell.style.foreground, Color::Default);
+            assert_eq!(cell.style.attributes, Attributes::default());
+        }
+
+        // Row 1: col 0 is literal space (" ", len 1, Default bg); cols 1..8 are empty RGB(200,100,50).
+        let (sp_text, sp_cell) = screen.cell(1, 0).unwrap();
+        assert_eq!(sp_text, " ");
+        assert_eq!(sp_cell.style.background, Color::Default);
+        for col in 1..8 {
+            let (text, cell) = screen.cell(1, col).unwrap();
+            assert_eq!(text, "");
+            assert_eq!(cell.style.background, Color::Rgb(200, 100, 50));
+        }
+
+        // Row 2 wraps into row 3 with WrapSpacer at col 7 and Wide + Spacer at row 3 cols 0..2.
+        assert!(screen.row_wrapped(2));
+        assert_eq!(screen.cell(2, 7).unwrap().1.width, Width::WrapSpacer);
+        assert_eq!(screen.cell(2, 7).unwrap().0, "");
+        assert_eq!(screen.cell(3, 0).unwrap().0, "界");
+        assert_eq!(screen.cell(3, 0).unwrap().1.width, Width::Wide);
+        assert_eq!(screen.cell(3, 1).unwrap().1.width, Width::Spacer);
+
+        // Row 4 keeps combining mark and ZWJ family cluster intact.
+        assert_eq!(screen.cell(4, 0).unwrap().0, "e\u{301}");
+        assert_eq!(screen.cell(4, 1).unwrap().0, "👨‍👩‍👧‍👦");
+        assert_eq!(screen.cell(4, 1).unwrap().1.width, Width::Wide);
+        assert_eq!(screen.cell(4, 2).unwrap().1.width, Width::Spacer);
     }
 }

@@ -4,7 +4,7 @@
 //! declared intent; whether an agent is working comes from its reported
 //! state, not the plan. This view only reads them.
 
-use std::{cell::Cell, collections::BTreeMap, rc::Rc, time::Duration};
+use std::{cell::Cell, collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
 
 use agent_interface_roster::{
     conversations,
@@ -79,7 +79,10 @@ pub(super) struct Plans {
 struct Frame {
     agents: crate::desktop::agent_status::LiveAgents,
     /// The plans last read, kept when a later read fails.
-    page: Option<PlansPage>,
+    page: Option<Arc<PlansPage>>,
+    /// Precomputed publication timestamp for each entry in `page`, avoiding
+    /// repeated RFC 3339 parsing on every render.
+    published: Arc<[f64]>,
     /// When Backbone made `page`, or else when it was read, in seconds
     /// since the Unix epoch: what its ages count back from.
     read: f64,
@@ -87,7 +90,7 @@ struct Frame {
     /// Drafts and unresolved deliveries keep their observed plans accessible.
     held: bool,
     /// Each agent's runtime metadata from the plan read; live state is shared.
-    members: BTreeMap<String, Member>,
+    members: Arc<BTreeMap<String, Member>>,
     /// Why the latest read failed, shown beside the plans last read.
     error: Option<Error>,
     /// The card the keyboard is on, by author.
@@ -177,13 +180,18 @@ impl Plans {
                 let made = rfc3339(&read.page.generated_at)
                     .unwrap_or(agent_interface_roster::views::now() as f64);
                 settle(&mut read);
-                let changed = self.frame.page.as_ref().map(drawn_page)
-                    != Some(drawn_page(&read.page))
+                let changed = !self
+                    .frame
+                    .page
+                    .as_deref()
+                    .is_some_and(|existing| drawn_page_eq(existing, &read.page))
                     || !runtimes_alike(&self.frame.members, &read.members)
                     || self.frame.error.is_some();
-                self.frame.page = Some(read.page);
+                let published = precompute_published(&read.page, made);
+                self.frame.page = Some(Arc::new(read.page));
+                self.frame.published = published;
                 self.frame.read = made;
-                self.frame.members = read.members;
+                self.frame.members = Arc::new(read.members);
                 self.frame.error = None;
                 changed
             }
@@ -329,10 +337,11 @@ impl Frame {
         Self {
             agents,
             page: None,
+            published: Arc::from([]),
             read: 0.0,
             connection,
             held: false,
-            members: BTreeMap::new(),
+            members: Arc::new(BTreeMap::new()),
             error: None,
             selected: None,
             open: None,
@@ -393,29 +402,34 @@ impl Frame {
     /// someone first, then the most recently updated, then those without a
     /// plan.
     fn entries(&self, agent: Option<&str>) -> Vec<&Entry> {
-        let mut entries: Vec<&Entry> = self
-            .page
-            .as_ref()
-            .map(|page| {
-                page.items
-                    .iter()
-                    .filter(|entry| agent.is_none_or(|agent| agent == entry.agent_name))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let key = |entry: &Entry| match &entry.record {
-            Some(record) => {
-                let waiting = record.plan.blocked() || self.state(&entry.agent_name).needs_you();
-                (u8::from(!waiting), published(record, self.read))
-            }
-            None => (2, f64::NEG_INFINITY),
+        let Some(page) = self.page.as_ref() else {
+            return Vec::new();
         };
+        let mut keyed: Vec<(&Entry, (u8, f64))> = page
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| agent.is_none_or(|agent| agent == entry.agent_name))
+            .map(|(index, entry)| {
+                let key = match &entry.record {
+                    Some(record) => {
+                        let waiting =
+                            record.plan.blocked() || self.state(&entry.agent_name).needs_you();
+                        let at = self
+                            .published
+                            .get(index)
+                            .copied()
+                            .unwrap_or_else(|| published(record, self.read));
+                        (u8::from(!waiting), at)
+                    }
+                    None => (2, f64::NEG_INFINITY),
+                };
+                (entry, key)
+            })
+            .collect();
         // Waiting first, then newest first, to the fraction of a second.
-        entries.sort_by(|a, b| {
-            let (a, b) = (key(a), key(b));
-            a.0.cmp(&b.0).then(b.1.total_cmp(&a.1))
-        });
-        entries
+        keyed.sort_by(|(_, a), (_, b)| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
+        keyed.into_iter().map(|(entry, _)| entry).collect()
     }
 
     /// `agent`'s reported state; one the roster does not list is unknown.
@@ -582,8 +596,104 @@ fn settle(read: &mut Read) {
     }
 }
 
+/// Age rounded down to the unit its label shows, so reads that display the
+/// same age compare equal without cloning the page.
+fn drawn_age(age: u64) -> u64 {
+    let unit = match age {
+        0..60 => 1,
+        60..3_600 => 60,
+        3_600..86_400 => 3_600,
+        _ => 86_400,
+    };
+    age - age % unit
+}
+
+/// Zero-clone equality over the drawn fields of a [`plans::Record`].
+/// Destructures every field so any schema addition is a compile-time error
+/// until explicitly handled here.
+fn drawn_record_eq(a: &plans::Record, b: &plans::Record) -> bool {
+    let plans::Record {
+        plan_id: a_plan_id,
+        revision_id: a_revision_id,
+        updated_at: a_updated_at,
+        age_seconds: a_age_seconds,
+        stale: a_stale,
+        plan: a_plan,
+    } = a;
+    let plans::Record {
+        plan_id: b_plan_id,
+        revision_id: b_revision_id,
+        updated_at: b_updated_at,
+        age_seconds: b_age_seconds,
+        stale: b_stale,
+        plan: b_plan,
+    } = b;
+    a_plan_id == b_plan_id
+        && a_revision_id == b_revision_id
+        && a_updated_at == b_updated_at
+        && drawn_age(*a_age_seconds) == drawn_age(*b_age_seconds)
+        && a_stale == b_stale
+        && a_plan == b_plan
+}
+
+fn drawn_entry_eq(a: &Entry, b: &Entry) -> bool {
+    let Entry {
+        author_id: a_author,
+        agent_name: a_agent,
+        record: a_record,
+    } = a;
+    let Entry {
+        author_id: b_author,
+        agent_name: b_agent,
+        record: b_record,
+    } = b;
+    a_author == b_author
+        && a_agent == b_agent
+        && match (a_record, b_record) {
+            (Some(a), Some(b)) => drawn_record_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+}
+
+/// Whether two settled pages draw identically, without cloning either page.
+fn drawn_page_eq(a: &PlansPage, b: &PlansPage) -> bool {
+    let PlansPage {
+        items: a_items,
+        next_after_author_id: a_next,
+        generated_at: a_generated_at,
+    } = a;
+    let PlansPage {
+        items: b_items,
+        next_after_author_id: b_next,
+        generated_at: b_generated_at,
+    } = b;
+    a_next == b_next
+        && a_generated_at == b_generated_at
+        && a_items.len() == b_items.len()
+        && a_items
+            .iter()
+            .zip(b_items)
+            .all(|(a, b)| drawn_entry_eq(a, b))
+}
+
+/// Precompute each entry's publication timestamp once on page arrival.
+fn precompute_published(page: &PlansPage, read: f64) -> Arc<[f64]> {
+    page.items
+        .iter()
+        .map(|entry| {
+            entry
+                .record
+                .as_ref()
+                .map_or(f64::NEG_INFINITY, |record| published(record, read))
+        })
+        .collect::<Vec<_>>()
+        .into()
+}
+
 /// A page as the section draws it: an age kept for want of a time only to
 /// the unit its label shows, so reads that show the same compare the same.
+#[cfg(test)]
 fn drawn_page(page: &PlansPage) -> PlansPage {
     let mut page = page.clone();
     for record in page
@@ -591,14 +701,7 @@ fn drawn_page(page: &PlansPage) -> PlansPage {
         .iter_mut()
         .filter_map(|entry| entry.record.as_mut())
     {
-        let age = record.age_seconds;
-        let unit = match age {
-            0..60 => 1,
-            60..3_600 => 60,
-            3_600..86_400 => 3_600,
-            _ => 86_400,
-        };
-        record.age_seconds = age - age % unit;
+        record.age_seconds = drawn_age(record.age_seconds);
     }
     page
 }
@@ -1376,7 +1479,7 @@ mod tests {
         assert!(!source_a.accepts(&read_a));
         read_a.origin = origin;
         let mut frame = Frame {
-            page: Some(read_a.page),
+            page: Some(Arc::new(read_a.page)),
             open: Some("11111111111111111111111111111111".into()),
             step: Some("step".into()),
             ..Frame::new(Default::default(), a.clone())
@@ -1385,7 +1488,7 @@ mod tests {
         let original_key = target.key();
         frame.connection = b;
         assert_ne!(original_key, frame.conversation().unwrap().key());
-        frame.page.as_mut().unwrap().items[0]
+        Arc::make_mut(frame.page.as_mut().unwrap()).items[0]
             .record
             .as_mut()
             .unwrap()
@@ -1448,7 +1551,7 @@ mod tests {
         let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
         server.join().unwrap();
         let mut frame = Frame {
-            page: Some(page),
+            page: Some(Arc::new(page)),
             card_step: Some(("author".into(), "old".into())),
             ..Frame::new(Default::default(), connection)
         };
@@ -1458,7 +1561,7 @@ mod tests {
         // refreshed plan removes it before the card is opened again.
         frame.open = None;
         frame.card_step = Some(("author".into(), "old".into()));
-        frame.page.as_mut().unwrap().items[0]
+        Arc::make_mut(frame.page.as_mut().unwrap()).items[0]
             .record
             .as_mut()
             .unwrap()
@@ -1487,7 +1590,7 @@ mod tests {
         let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
         server.join().unwrap();
         let mut frame = Frame {
-            page: Some(page),
+            page: Some(Arc::new(page)),
             open: Some("author".into()),
             step: Some("step".into()),
             ..Frame::new(Default::default(), connection)
@@ -1496,7 +1599,7 @@ mod tests {
         assert_eq!(observed.author, "author");
         assert_eq!(observed.anchor.item_id.as_deref(), Some("step"));
         assert_eq!(observed.anchor.label.as_deref(), Some("Check the build"));
-        let record = frame.page.as_mut().unwrap().items[0]
+        let record = Arc::make_mut(frame.page.as_mut().unwrap()).items[0]
             .record
             .as_mut()
             .unwrap();
@@ -1539,5 +1642,129 @@ mod tests {
         let at = At::of(&free, ui::AgentState::Idle);
         let free: Vec<_> = free.items.iter().map(|item| step(item, &at)).collect();
         assert_eq!(free, [Done, Stopped, Ahead]);
+    }
+
+    #[test]
+    fn drawn_page_eq_matches_drawn_page_oracle_across_age_units_and_fields() {
+        let base: PlansPage = serde_json::from_value(serde_json::json!({
+            "items": [
+                {
+                    "author_id": "a1",
+                    "agent_name": "alpha",
+                    "record": {
+                        "plan_id": "p1",
+                        "revision_id": "r1",
+                        "updated_at": "",
+                        "age_seconds": 120,
+                        "stale": false,
+                        "plan": {
+                            "title": "Plan A",
+                            "items": [{"item_id": "s1", "text": "Step 1", "section": "now", "status": "in_progress"}]
+                        }
+                    }
+                },
+                {
+                    "author_id": "a2",
+                    "agent_name": "beta",
+                    "record": null
+                }
+            ],
+            "next_after_author_id": null,
+            "generated_at": ""
+        }))
+        .unwrap();
+
+        let check = |a: &PlansPage, b: &PlansPage, expected: bool| {
+            assert_eq!(drawn_page_eq(a, b), expected);
+            assert_eq!(drawn_page(a) == drawn_page(b), expected);
+        };
+
+        // Same minute bucket (120s vs 179s -> both round to 120s).
+        let mut same_minute = base.clone();
+        same_minute.items[0].record.as_mut().unwrap().age_seconds = 179;
+        check(&base, &same_minute, true);
+
+        // Next minute bucket (180s -> rounds to 180s).
+        let mut next_minute = base.clone();
+        next_minute.items[0].record.as_mut().unwrap().age_seconds = 180;
+        check(&base, &next_minute, false);
+
+        // Seconds bucket (<60s -> unit is 1s).
+        let mut sec_a = base.clone();
+        let mut sec_b = base.clone();
+        sec_a.items[0].record.as_mut().unwrap().age_seconds = 58;
+        sec_b.items[0].record.as_mut().unwrap().age_seconds = 59;
+        check(&sec_a, &sec_b, false);
+
+        // Stale flag, revision, and cursor differences must be detected.
+        let mut stale_diff = base.clone();
+        stale_diff.items[0].record.as_mut().unwrap().stale = true;
+        check(&base, &stale_diff, false);
+
+        let mut rev_diff = base.clone();
+        rev_diff.items[0].record.as_mut().unwrap().revision_id = "r2".into();
+        check(&base, &rev_diff, false);
+
+        let mut cursor_diff = base.clone();
+        cursor_diff.next_after_author_id = Some("a2".into());
+        check(&base, &cursor_diff, false);
+    }
+
+    #[test]
+    fn entries_uses_precomputed_published_and_tracks_live_needs_you() {
+        let page: PlansPage = serde_json::from_value(serde_json::json!({
+            "items": [
+                {
+                    "author_id": "older",
+                    "agent_name": "alpha",
+                    "record": {
+                        "plan_id": "p1",
+                        "revision_id": "r1",
+                        "updated_at": "2026-11-01T10:00:00Z",
+                        "plan": {"title": "Older", "items": [{"item_id": "s1", "text": "Work", "section": "now", "status": "in_progress"}]}
+                    }
+                },
+                {
+                    "author_id": "newer",
+                    "agent_name": "beta",
+                    "record": {
+                        "plan_id": "p2",
+                        "revision_id": "r2",
+                        "updated_at": "2026-11-02T10:00:00Z",
+                        "plan": {"title": "Newer", "items": [{"item_id": "s2", "text": "Work", "section": "now", "status": "in_progress"}]}
+                    }
+                },
+                {
+                    "author_id": "empty",
+                    "agent_name": "gamma",
+                    "record": null
+                }
+            ],
+            "next_after_author_id": null
+        }))
+        .unwrap();
+        let (_dir, connection, server) = crate::roster::content::tests::provider("a", vec![]);
+        server.join().unwrap();
+        let agents = crate::desktop::agent_status::LiveAgents::default();
+        let published = precompute_published(&page, 0.0);
+        let frame = Frame {
+            page: Some(Arc::new(page)),
+            published,
+            ..Frame::new(agents.clone(), connection)
+        };
+
+        fn names(f: &Frame) -> Vec<&str> {
+            f.entries(None)
+                .into_iter()
+                .map(|e| e.agent_name.as_str())
+                .collect()
+        }
+        assert_eq!(names(&frame), ["beta", "alpha", "gamma"]);
+
+        // Live status moving alpha to needs_you promotes it ahead of beta without re-reading the page.
+        let mut snapshot = agent_interface_roster::Snapshot::default();
+        snapshot.update(br#"{"items":[{"name":"alpha","state":"waiting_for_human"}]}"#);
+        agents.update(snapshot);
+        assert_eq!(names(&frame), ["alpha", "beta", "gamma"]);
     }
 }

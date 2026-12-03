@@ -324,26 +324,30 @@ pub(super) fn linked<V: Selectable>(
 ) -> gpui::Stateful<gpui::Div> {
     let index = view.selection().borrow_mut().register(text, links);
     let selected = view.selection().borrow().range(index);
-    let look = super::reading::look();
-    let highlights = highlight_spans(text.len(), marks, links, selected)
-        .into_iter()
-        .map(|span| {
-            let mut style = HighlightStyle::default();
-            for (mark, active) in MARKS.into_iter().zip(span.marks) {
-                if active {
-                    mark.apply(&mut style);
+    let styled = if marks.is_empty() && links.is_empty() && selected.is_empty() {
+        StyledText::new(text.to_owned())
+    } else {
+        let look = super::reading::look();
+        let highlights = highlight_spans(text.len(), marks, links, selected)
+            .into_iter()
+            .map(|span| {
+                let mut style = HighlightStyle::default();
+                for (mark, active) in MARKS.into_iter().zip(span.marks) {
+                    if active {
+                        mark.apply(&mut style);
+                    }
                 }
-            }
-            if span.linked {
-                style.color = Some(look.link.into());
-            }
-            if span.selected {
-                // Selected text keeps its own colour over a translucent accent.
-                style.background_color = Some(look.selection.into());
-            }
-            (span.range, style)
-        });
-    let styled = StyledText::new(text.to_owned()).with_highlights(highlights);
+                if span.linked {
+                    style.color = Some(look.link.into());
+                }
+                if span.selected {
+                    // Selected text keeps its own colour over a translucent accent.
+                    style.background_color = Some(look.selection.into());
+                }
+                (span.range, style)
+            });
+        StyledText::new(text.to_owned()).with_highlights(highlights)
+    };
     view.selection().borrow_mut().parts[index].layout = styled.layout().clone();
     let entity = cx.entity().downgrade();
     div()

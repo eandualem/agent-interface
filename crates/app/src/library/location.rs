@@ -41,12 +41,23 @@ pub(crate) fn create_library_directory(explicit: Option<&Path>) -> Result<PathBu
 
 /// Select a library location before first-run creation; perform no writes.
 pub(crate) fn library_location(explicit: Option<&Path>) -> Result<PathBuf, Error> {
+    if explicit.is_none()
+        && std::env::var_os("AGENT_INTERFACE_DATA_DIR").is_none_or(|value| value.is_empty())
+        && let Some(config) = crate::desktop::settings_path()
+        && let Some(directory) =
+            crate::desktop::in_place_library(&config).map_err(|error| Error {
+                path: config,
+                detail: error.to_string(),
+            })?
+    {
+        return Ok(directory);
+    }
     resolve(explicit, &|name| std::env::var_os(name), &user_home)
 }
 
 /// Resolve the previous library location, including a folder whose ancestors
 /// no longer exist. Resolution must preserve the spelling used to name its server.
-pub(super) fn former_library(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn former_library(path: &Path) -> io::Result<PathBuf> {
     validate_path_bytes(path)?;
     if path.as_os_str().is_empty() {
         return Err(io::Error::new(

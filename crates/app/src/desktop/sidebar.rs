@@ -220,6 +220,9 @@ fn landing_at(
     })
 }
 
+/// How many join requests the panel shows at once.
+const JOIN_REQUESTS_SHOWN: usize = 2;
+
 impl Browser {
     /// Apply a drop now, or once the save that is running finishes.
     pub(super) fn drop_reorder(&mut self, reorder: Reorder, cx: &mut Context<Self>) {
@@ -424,22 +427,30 @@ impl Browser {
             .flatten()
     }
 
-    pub(super) fn tab_needs_you(&self, tab: &agent_interface_core::Tab) -> bool {
-        let Some(space) = self.layout.as_ref().and_then(|layout| {
-            layout
-                .model()
-                .workspaces
-                .iter()
-                .find(|space| space.tabs.iter().any(|candidate| candidate.id == tab.id))
-        }) else {
+    fn workspace_attention_context<'a>(
+        &'a self,
+        space: &agent_interface_core::Workspace,
+    ) -> Option<(
+        std::rc::Rc<HashMap<String, AgentState>>,
+        &'a std::path::Path,
+    )> {
+        let states = self.workspace_agents(space)?.active()?;
+        let socket = match self.workspace_profiles.route(space) {
+            super::workspace_profiles::Route::Bound(connection) => connection.tmux_socket(),
+            super::workspace_profiles::Route::Standalone
+            | super::workspace_profiles::Route::Unavailable => return None,
+        };
+        Some((states, socket))
+    }
+
+    pub(super) fn workspace_needs_you(&self, space: &agent_interface_core::Workspace) -> bool {
+        let Some((states, socket)) = self.workspace_attention_context(space) else {
             return false;
         };
-        tab.tree.leaves().iter().any(|leaf| {
-            leaf.attachment
-                .as_ref()
-                .and_then(|attachment| self.attachment_state_in(space, attachment))
-                .is_some_and(AgentState::needs_you)
-        })
+        space
+            .tabs
+            .iter()
+            .any(|tab| tab_needs_you_in(tab, &states, socket))
     }
 
     /// The panel's width: the dragged width, else the design's default.
@@ -502,6 +513,7 @@ impl Browser {
             )
             .child(self.tab_list(cx))
             .children(self.agents_block(window, cx))
+            .children(self.join_requests_block(cx))
             .children(self.connections_block(cx))
             .child(self.switcher(width, cx))
             .child(
@@ -669,7 +681,7 @@ impl Browser {
     }
 
     /// The current workspace's tabs.
-    fn tab_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn tab_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let creation = self.creation_target();
         let (t, c) = (tokens(), colors());
         let mut list = div()
@@ -686,11 +698,11 @@ impl Browser {
             .layout
             .as_ref()
             .and_then(|layout| layout.model().workspace())
-            .cloned()
         else {
             return list.into_any_element();
         };
         let origin = self.navigation_origin(&space.id);
+        let attention = self.workspace_attention_context(space);
         for (index, tab) in space.tabs.iter().enumerate() {
             let origin = origin.clone();
             let options_origin = origin.clone();
@@ -827,7 +839,12 @@ impl Browser {
                         .child((index + 1).to_string()),
                     )
                     .child(name)
-                    .when(self.tab_needs_you(tab), |el| el.child(ui::dot(c.attention)))
+                    .when(
+                        attention
+                            .as_ref()
+                            .is_some_and(|(states, socket)| tab_needs_you_in(tab, states, socket)),
+                        |el| el.child(ui::dot(c.attention)),
+                    )
                     .when(!editing, |el| {
                         // The layout thumbnail gives way to the tab's options on hover.
                         el.child(
@@ -840,7 +857,7 @@ impl Browser {
                                 .items_center()
                                 .justify_end()
                                 .child(
-                                    ui::minimap(tab.tree.leaves().len(), mark)
+                                    ui::minimap(tab.tree.leaf_count(), mark)
                                         .group_hover(group.clone(), |style| style.invisible()),
                                 )
                                 .child(
@@ -911,26 +928,15 @@ impl Browser {
                 .map(|(name, state)| (name.clone(), *state))
                 .collect();
             if let Some(agents) = self.active_agents() {
-                // An offline agent on another machine is an ordinary row.
-                let local_machine = agents.local_machine_id();
-                let (machines, machines_read) = agents.machines();
-                for (name, machine) in agents.offline_with_machines() {
-                    if entries.iter().all(|(listed, _)| *listed != name)
-                        && agent_groups::machine_tag(
-                            local_machine.as_deref(),
-                            &machines,
-                            machines_read,
-                            machine.as_ref(),
-                        )
-                        .is_some()
-                    {
-                        entries.push((name, AgentState::Offline));
-                    }
-                }
                 // An offline agent whose reviews go on keeps a row to carry
                 // them; other runs have nothing to show under it.
+                let active_count = entries.len();
                 for name in agents.offline_with_reviews() {
-                    if entries.iter().all(|(listed, _)| *listed != name) {
+                    if !states.contains_key(&name)
+                        && entries[active_count..]
+                            .iter()
+                            .all(|(listed, _)| *listed != name)
+                    {
                         entries.push((name, AgentState::Offline));
                     }
                 }
@@ -941,14 +947,6 @@ impl Browser {
                 });
                 entries.extend(leads.into_iter().map(|name| (name, AgentState::Offline)));
             }
-            entries.sort_by_cached_key(|(name, state)| {
-                (
-                    !state.needs_you(),
-                    !state.working(),
-                    name.to_ascii_lowercase(),
-                    name.clone(),
-                )
-            });
             entries
         });
         let observed = self.active_agents().is_some_and(|roster| roster.observed());
@@ -1054,6 +1052,7 @@ impl Browser {
                     .active_agents()
                     .map(|agents| agents.machines())
                     .unwrap_or_default();
+                let machine_index = agent_groups::MachineIndex::new(&machines);
                 // Each local agent's browser, a session named as it is.
                 let browsers = crate::agent_browser::by_agent(
                     &self.agent_browsers,
@@ -1080,12 +1079,7 @@ impl Browser {
                     },
                     |name| {
                         let machine = self.active_agents()?.machine(name);
-                        agent_groups::machine_tag(
-                            local_machine.as_deref(),
-                            &machines,
-                            machines_read,
-                            machine.as_ref(),
-                        )
+                        machine_index.tag(local_machine.as_deref(), machines_read, machine.as_ref())
                     },
                     &self.expanded_agents,
                     &self.collapsed_swarms,
@@ -1109,6 +1103,7 @@ impl Browser {
                         let target = browser.agent_target(name);
                         let status = browser.active_agents().map(|agents| agents.get(name));
                         let stale = status.as_ref().is_some_and(|status| status.stale);
+                        let runs = status.as_ref().and_then(|status| status.sidebar_runs);
                         let calm = matches!(
                             state,
                             AgentState::Idle | AgentState::Unknown | AgentState::Offline
@@ -1133,6 +1128,9 @@ impl Browser {
                                 .flex()
                                 .min_w_0()
                                 .overflow_hidden()
+                                .when(offline && runs.is_some(), |tag| {
+                                    tag.flex_shrink_0().max_w_full()
+                                })
                                 .child(ui::machine_tag(&machine.name, offline))
                                 .when_some(tip, |tag, tip| {
                                     tag.tooltip(move |_, cx| {
@@ -1143,7 +1141,7 @@ impl Browser {
                         });
                         // Beside the name, what gives way before it does; drawn
                         // only when there is something to show.
-                        let glance = ui::glance_counts(&counts);
+                        let glance = ui::glance_counts(&counts, runs);
                         // Its space from the name is inside it, so once the name
                         // has squeezed it to nothing it costs the name nothing.
                         let beside = (tag.is_some() || glance.is_some()).then(|| {
@@ -1201,6 +1199,24 @@ impl Browser {
                                     },
                                 )),
                             );
+                        let shown = ui::shown_state(state, stale);
+                        let symbol = if status.as_ref().is_some_and(|s| s.idle_with_runs()) {
+                            // A still ring with a dot remains visible even if neither count fits.
+                            ui::review_symbol(false)
+                        } else {
+                            ui::agent_symbol(shown)
+                        };
+                        let symbol = symbol
+                            .id(SharedString::from(format!("agent-state-{id}")))
+                            .when_some(runs, |symbol, counts| {
+                                symbol.tooltip(move |_, cx| {
+                                    let label = format!(
+                                        "{} running, {} queued",
+                                        counts.running, counts.queued
+                                    );
+                                    cx.new(|_| ui::Tip::new(label)).into()
+                                })
+                            });
                         ui::row(SharedString::from(id.clone()), false)
                             .relative()
                             .group(group)
@@ -1224,7 +1240,7 @@ impl Browser {
                                     },
                                 ),
                             )
-                            .child(ui::agent_symbol(ui::shown_state(state, stale)))
+                            .child(symbol)
                             // The name and what is beside it share one place with
                             // no gap between them; the name takes the room it needs.
                             .child(
@@ -1316,29 +1332,73 @@ impl Browser {
                                 swarm,
                                 index,
                                 review,
-                            } => ui::text(
-                                div()
-                                    .id(SharedString::from(format!(
+                            } => {
+                                // A run's view is on the tmux server of its
+                                // agent's machine: only a local one opens here.
+                                let view = review.view.clone().filter(|_| {
+                                    self.agent_target(&agent)
+                                        .is_some_and(|target| target.remote_profile.is_none())
+                                });
+                                // A row that opens a view is its run's, so a
+                                // press never carries over to another run.
+                                let id = match &view {
+                                    Some(session) => format!(
+                                        "run-{}/{session}",
+                                        swarm.as_deref().unwrap_or_default()
+                                    ),
+                                    None => format!(
                                         "review-{}/{agent}/{index}",
                                         swarm.as_deref().unwrap_or_default()
-                                    )))
-                                    .flex()
-                                    .flex_shrink_0()
-                                    .items_center()
-                                    .gap(px(t.space.s10))
-                                    .h(px(t.size.row))
-                                    .px(px(t.space.s10))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap(),
-                                &t.text.row,
-                            )
-                            .children(symbol)
-                            .children(label)
-                            .children(review.effort.map(|effort| {
-                                ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
-                                    .child(effort)
-                            }))
-                            .into_any_element(),
+                                    ),
+                                };
+                                let row = ui::text(
+                                    div()
+                                        .id(SharedString::from(id))
+                                        .flex()
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .gap(px(t.space.s10))
+                                        .h(px(t.size.row))
+                                        .px(px(t.space.s10))
+                                        .overflow_hidden()
+                                        .whitespace_nowrap(),
+                                    &t.text.row,
+                                )
+                                .when(view.is_some(), |el| {
+                                    el.rounded(px(t.radius.row))
+                                        .cursor_pointer()
+                                        .hover(|el| el.bg(colors().hover))
+                                })
+                                .children(symbol)
+                                .children(label)
+                                .children(
+                                    review.effort.clone().map(|effort| {
+                                        ui::text(
+                                            div().flex_shrink_0().text_color(c.muted),
+                                            &t.text.meta,
+                                        )
+                                        .child(effort)
+                                    }),
+                                );
+                                match view.zip(self.selected_navigation_origin()) {
+                                    Some((session, origin)) => row
+                                        .on_click(cx.listener(move |browser, _, window, cx| {
+                                            // Its agent may have moved since.
+                                            if !browser.local_target_is_current(&origin, &agent) {
+                                                return;
+                                            }
+                                            browser.open_run_view(
+                                                &origin,
+                                                &session,
+                                                &review.reviewer,
+                                                window,
+                                                cx,
+                                            );
+                                        }))
+                                        .into_any_element(),
+                                    None => row.into_any_element(),
+                                }
+                            }
                             agent_groups::Row::Browser { agent, swarm, .. } => ui::row(
                                 SharedString::from(format!(
                                     "browser-{}/{agent}",
@@ -1373,14 +1433,44 @@ impl Browser {
                                         }),
                                     )
                                 });
-                                let creation = creation.clone();
-                                ui::row(
+                                let stage = self
+                                    .active_agents()
+                                    .and_then(|agents| agents.swarm_label(&name));
+                                let row = ui::row(
                                     SharedString::from(format!("swarm-{initiator}/{name}")),
                                     false,
                                 )
-                                .children(symbol)
-                                .children(label)
-                                .children((listed > 0).then(|| {
+                                .children(symbol);
+                                let row = match stage {
+                                    Some(stage) => row
+                                        .h_auto()
+                                        .py(px(t.space.s4))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .flex_col()
+                                                .children(label.map(|name| name.flex_none()))
+                                                .child(
+                                                    ui::text(
+                                                        div()
+                                                            .overflow_hidden()
+                                                            .text_ellipsis()
+                                                            .text_color(c.muted),
+                                                        &t.text.meta,
+                                                    )
+                                                    .child(stage.clone()),
+                                                ),
+                                        )
+                                        .tooltip(move |_, cx| {
+                                            cx.new(|_| ui::Tip::new(stage.clone()).max_width(360.0))
+                                                .into()
+                                        }),
+                                    None => row.children(label),
+                                };
+                                let creation = creation.clone();
+                                row.children((listed > 0).then(|| {
                                     ui::text(
                                         div().flex_shrink_0().text_color(c.muted),
                                         &t.text.meta,
@@ -1441,6 +1531,130 @@ impl Browser {
                 .child(rows)
                 .into_any_element(),
         )
+    }
+
+    /// Machines asking to join the workspace's profile, each with its number
+    /// and the owner's Approve and Deny; shown only while one waits or an
+    /// answer's outcome is fresh.
+    fn join_requests_block(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use super::join_requests::{lapses, spaced};
+        let space = self.connections_workspace()?;
+        let (_, entity, _) = self.join_requests.get(&space.id)?;
+        let requests = entity.read(cx);
+        if requests.waiting.is_empty() && requests.closed.is_none() && requests.refused.is_none() {
+            return None;
+        }
+        let (t, c) = (tokens(), colors());
+        // It gives way to the switcher in a short window: the cards scroll.
+        let mut section = div()
+            .flex_shrink(1.)
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .pb(px(t.space.s8))
+            .child(ui::section("JOIN REQUESTS"));
+        let mut cards = div()
+            .id("join-requests-cards")
+            .flex_shrink(1.)
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .overflow_y_scroll();
+        if let Some(refused) = requests.refused {
+            section = section.child(
+                ui::text(div().px(px(t.space.s18)).text_color(c.muted), &t.text.meta)
+                    .child(refused),
+            );
+        }
+        // The oldest first, a few at a time, so the panel keeps its switcher.
+        for request in requests.waiting.iter().take(JOIN_REQUESTS_SHOWN) {
+            let sending = requests.sending(&request.id);
+            let answer = |approve: bool| {
+                let (entity, id) = (entity.clone(), request.id.clone());
+                move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                    entity.update(cx, |requests, cx| requests.answer(&id, approve, cx));
+                }
+            };
+            let until = lapses(&request.expires_at)
+                .map(|at| format!("until {at}"))
+                .unwrap_or_default();
+            let buttons = div()
+                .flex()
+                .flex_wrap()
+                .gap(px(t.space.s8))
+                .when(sending, |el| el.opacity(0.5))
+                .child(
+                    ui::button(
+                        SharedString::from(format!("join-deny-{}", request.id)),
+                        "Deny",
+                        ui::Button::Secondary,
+                    )
+                    .when(!sending, |el| el.on_click(answer(false))),
+                )
+                .child(
+                    ui::button(
+                        SharedString::from(format!("join-approve-{}", request.id)),
+                        "Approve",
+                        ui::Button::Primary,
+                    )
+                    .when(!sending, |el| el.on_click(answer(true))),
+                );
+            let card = ui::info_card()
+                .mx(px(t.space.s8))
+                .mb(px(t.space.s4))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(t.space.s8))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .text_color(c.text)
+                                .child(format!("{} wants to join", request.machine_name)),
+                        )
+                        .child(
+                            ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta)
+                                .child(until),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .child(ui::mono(spaced(&request.number)).flex_shrink_0())
+                        .child(
+                            ui::text(div().text_color(c.muted), &t.text.meta)
+                                .child("Approve only if it shows this number."),
+                        ),
+                )
+                .children(requests.notes.get(&request.id).map(|note| {
+                    ui::text(div().text_color(c.attention_text), &t.text.meta).child(note.clone())
+                }))
+                .child(buttons);
+            cards = cards.child(card);
+        }
+        section = section.child(cards);
+        let more = requests.waiting.len().saturating_sub(JOIN_REQUESTS_SHOWN);
+        if more > 0 {
+            section = section.child(
+                ui::text(div().px(px(t.space.s18)).text_color(c.muted), &t.text.meta)
+                    .child(format!("{more} more waiting")),
+            );
+        }
+        if let Some(closed) = &requests.closed {
+            section = section.child(
+                ui::text(div().px(px(t.space.s18)).text_color(c.muted), &t.text.meta)
+                    .child(closed.clone()),
+            );
+        }
+        Some(section.into_any_element())
     }
 
     fn connections_block(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1645,7 +1859,11 @@ impl Browser {
                 let origin = self.navigation_origin(&space.id);
                 let id = space.id.clone();
                 let current = model.selected == id;
-                let needs_you = space.tabs.iter().any(|tab| self.tab_needs_you(tab))
+                let needs_you = self.workspace_needs_you(space)
+                    || self
+                        .join_requests
+                        .get(&id)
+                        .is_some_and(|(_, requests, _)| !requests.read(cx).waiting.is_empty())
                     || self
                         .peer_inboxes
                         .get(&id)
@@ -1765,9 +1983,85 @@ impl Browser {
     }
 }
 
+/// Whether any pane in `tab` attaches to an agent needing attention on
+/// `tmux_socket`, using a pre-resolved active state map without scanning
+/// workspaces or allocating leaf vectors.
+pub(super) fn tab_needs_you_in(
+    tab: &agent_interface_core::Tab,
+    states: &HashMap<String, AgentState>,
+    tmux_socket: &std::path::Path,
+) -> bool {
+    tab.tree.any_leaf(&mut |leaf| {
+        leaf.attachment.as_ref().is_some_and(|attachment| {
+            attachment
+                .source_socket
+                .as_deref()
+                .is_none_or(|path| std::path::Path::new(path) == tmux_socket)
+                && states
+                    .get(&attachment.session)
+                    .is_some_and(|state| state.needs_you())
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::reorder_tab_proposal;
+    use super::{reorder_tab_proposal, tab_needs_you_in};
+
+    #[test]
+    fn tab_needs_you_in_respects_socket_and_agent_state() {
+        use crate::desktop::components::AgentState;
+        use agent_interface_core::{Attachment, Direction, Leaf, Node, Tab};
+        use std::collections::HashMap;
+        use std::path::Path;
+
+        let leaf = |id: &str, session: &str, socket: Option<&str>| {
+            Node::Leaf(Leaf {
+                id: id.into(),
+                attachment: Some(Attachment {
+                    remote_profile: None,
+                    session: session.into(),
+                    source_socket: socket.map(str::to_owned),
+                }),
+                cwd: None,
+                empty: false,
+                view: None,
+            })
+        };
+        let mut states = HashMap::new();
+        states.insert("waiter".into(), AgentState::NeedsYou);
+        states.insert("worker".into(), AgentState::Working);
+
+        let socket = Path::new("/tmp/profile-a/tmux.sock");
+        let matching = Tab {
+            id: "t1".into(),
+            name: "T1".into(),
+            focus: "p1".into(),
+            expanded: false,
+            tree: Node::Split {
+                id: "s1".into(),
+                direction: Direction::Right,
+                ratio: 0.5,
+                first: Box::new(leaf("p1", "worker", None)),
+                second: Box::new(leaf("p2", "waiter", Some("/tmp/profile-a/tmux.sock"))),
+            },
+        };
+        assert!(tab_needs_you_in(&matching, &states, socket));
+
+        // Same agent name on another tmux server does not match.
+        let other_socket = Tab {
+            tree: leaf("p3", "waiter", Some("/tmp/other/tmux.sock")),
+            ..matching.clone()
+        };
+        assert!(!tab_needs_you_in(&other_socket, &states, socket));
+
+        // Working agent alone does not need attention.
+        let calm = Tab {
+            tree: leaf("p4", "worker", None),
+            ..matching
+        };
+        assert!(!tab_needs_you_in(&calm, &states, socket));
+    }
 
     #[test]
     fn dragging_tabs_reorders_in_both_directions_without_changing_selection() {

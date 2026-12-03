@@ -59,6 +59,7 @@ pub(super) struct Profiles {
     client: Option<Client>,
     list: List,
     detail: Option<(Entity<Management>, Vec<Subscription>)>,
+    join: Option<(Entity<super::profile_join::Pane>, Subscription)>,
 }
 
 impl Profiles {
@@ -68,6 +69,7 @@ impl Profiles {
             client: None,
             list: List::Loading,
             detail: None,
+            join: None,
         };
         cx.observe_global::<super::peer_inbox::Sources>(|_, cx| cx.notify())
             .detach();
@@ -102,6 +104,21 @@ impl Profiles {
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    /// Join a profile another machine is home to.
+    fn join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let pane = cx.new(|cx| super::profile_join::Pane::new(client, cx));
+        window.focus(&pane.read(cx).focus.clone(), cx);
+        let back = cx.subscribe(&pane, |page, _, _: &Back, cx| {
+            page.join = None;
+            page.refresh(cx);
+        });
+        self.join = Some((pane, back));
         cx.notify();
     }
 
@@ -206,6 +223,9 @@ impl Render for Profiles {
         if let Some((pane, _)) = &self.detail {
             return div().size_full().child(pane.clone()).into_any_element();
         }
+        if let Some((pane, _)) = &self.join {
+            return div().size_full().child(pane.clone()).into_any_element();
+        }
         let (t, c) = (tokens(), colors());
         let mut page = div()
             .flex()
@@ -222,12 +242,25 @@ impl Render for Profiles {
                     "Agent Backbone is not installed, so there are no profiles.",
                 ))
             }
+            // Joining starts the profile's service itself, so it is offered
+            // even when the list could not be read.
             List::Failed(message) => {
                 page = page.child(ui::group_note(message.clone())).child(
-                    div().flex().child(
-                        ui::button("profiles-retry", "Check again", ui::Button::Secondary)
-                            .on_click(cx.listener(|page, _, _, cx| page.refresh(cx))),
-                    ),
+                    div()
+                        .flex()
+                        .gap(px(t.space.s8))
+                        .child(
+                            ui::button("profiles-retry", "Check again", ui::Button::Secondary)
+                                .on_click(cx.listener(|page, _, _, cx| page.refresh(cx))),
+                        )
+                        .child(
+                            ui::button(
+                                "settings-join-profile",
+                                "Join a profile",
+                                ui::Button::Secondary,
+                            )
+                            .on_click(cx.listener(|page, _, window, cx| page.join(window, cx))),
+                        ),
                 )
             }
             List::Ready(items) => {
@@ -272,14 +305,30 @@ impl Render for Profiles {
                     page = page.child(card);
                 }
                 page = page.child(
-                    div().flex().pt(px(t.space.s8)).child(
-                        ui::button("settings-new-profile", "New profile", ui::Button::Secondary)
+                    div()
+                        .flex()
+                        .gap(px(t.space.s8))
+                        .pt(px(t.space.s8))
+                        .child(
+                            ui::button(
+                                "settings-new-profile",
+                                "New profile",
+                                ui::Button::Secondary,
+                            )
                             .on_click(cx.listener(|page, _, _, cx| {
                                 let client = page.client.clone();
                                 let origin = page.origin.clone();
                                 cx.defer(move |cx| new_profile(&origin, client, cx));
                             })),
-                    ),
+                        )
+                        .child(
+                            ui::button(
+                                "settings-join-profile",
+                                "Join a profile",
+                                ui::Button::Secondary,
+                            )
+                            .on_click(cx.listener(|page, _, window, cx| page.join(window, cx))),
+                        ),
                 );
             }
         }

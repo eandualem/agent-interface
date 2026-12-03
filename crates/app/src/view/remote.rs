@@ -291,20 +291,27 @@ fn run(
                         "Watch-only terminal",
                     ))
                 } else {
+                    // Key and paste inputs scroll the viewport back to the bottom before
+                    // encoding; mark dirty on entry so even an encoder error cannot strand
+                    // the published viewport in scrollback history.
+                    dirty = true;
                     match terminal.encode_input(&input).map_err(io::Error::other) {
-                        Ok(bytes) if !bytes.is_empty() && access == Access::Type => {
-                            // A partial write cannot be retried without duplicating input.
-                            writer.input(&bytes).inspect_err(|error| {
-                                write_failure = Some((
-                                    Instant::now() + CLOSE_GRACE,
-                                    io::Error::new(error.kind(), error.to_string()),
-                                ));
-                            })
+                        Ok(bytes) => {
+                            if !bytes.is_empty() && access == Access::Type {
+                                // A partial write cannot be retried without duplicating input.
+                                writer.input(&bytes).inspect_err(|error| {
+                                    write_failure = Some((
+                                        Instant::now() + CLOSE_GRACE,
+                                        io::Error::new(error.kind(), error.to_string()),
+                                    ));
+                                })
+                            } else {
+                                Ok(())
+                            }
                         }
-                        result => result.map(|_| ()),
+                        Err(error) => Err(error),
                     }
                 };
-                dirty = true;
                 let _ = reply.send(result);
             }
             Work::Viewport => {}

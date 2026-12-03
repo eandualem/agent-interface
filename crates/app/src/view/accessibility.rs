@@ -88,17 +88,24 @@ fn plain_value(screen: &Screen) -> Option<String> {
     if screen.cursor_in_viewport() {
         return None;
     }
-    Some(
-        (0..screen.rows())
-            .map(|row| {
-                text_run(screen, row, 0.0)
-                    .0
-                    .value()
-                    .unwrap_or_default()
-                    .to_owned()
-            })
-            .collect(),
-    )
+    let rows = screen.rows();
+    let cols = screen.cols();
+    let mut text = String::with_capacity(usize::from(rows) * (usize::from(cols) + 1));
+    for row in 0..rows {
+        for col in 0..cols {
+            let Some((value, cell)) = screen.cell(row, col) else {
+                continue;
+            };
+            if matches!(cell.width, Width::Spacer | Width::WrapSpacer) {
+                continue;
+            }
+            text.push_str(if value.is_empty() { " " } else { value });
+        }
+        if row + 1 < rows && !screen.row_wrapped(row) {
+            text.push('\n');
+        }
+    }
+    Some(text)
 }
 
 fn text_run(screen: &Screen, row: u16, width: f64) -> (Node, usize) {
@@ -214,5 +221,79 @@ mod tests {
         assert_eq!(run.character_lengths(), &[255, 46, 1]);
         assert_eq!(run.character_positions(), Some([0.0, 8.0, 8.0].as_slice()));
         assert_eq!(run.character_widths(), Some([8.0, 0.0, 8.0].as_slice()));
+    }
+
+    #[test]
+    fn plain_value_matches_concatenated_text_runs_across_edge_cases() {
+        let reference = |screen: &Screen| -> Option<String> {
+            if screen.cursor_in_viewport() {
+                return None;
+            }
+            Some(
+                (0..screen.rows())
+                    .map(|row| {
+                        text_run(screen, row, 0.0)
+                            .0
+                            .value()
+                            .unwrap_or_default()
+                            .to_owned()
+                    })
+                    .collect(),
+            )
+        };
+
+        // 0 rows -> Some("")
+        let mut screen = Screen::default();
+        screen.clear(5, 0);
+        assert_eq!(plain_value(&screen), Some(String::new()));
+        assert_eq!(plain_value(&screen), reference(&screen));
+
+        // 0 cols × 3 unwrapped rows -> Some("\n\n"); middle row wrapped -> Some("\n")
+        screen.clear(0, 3);
+        assert_eq!(plain_value(&screen), Some("\n\n".to_owned()));
+        assert_eq!(plain_value(&screen), reference(&screen));
+        screen.set_row_wrapped(1, true);
+        assert_eq!(plain_value(&screen), Some("\n".to_owned()));
+        assert_eq!(plain_value(&screen), reference(&screen));
+
+        // Wide glyphs, Spacer, WrapSpacer, combining clusters, >255B cluster, trailing spaces, soft wrap
+        let long_cluster = format!("e{}", "\u{301}".repeat(150));
+        screen.clear(6, 3);
+        for (text, width) in [
+            ("a", Width::Narrow),
+            ("漢", Width::Wide),
+            ("", Width::Spacer),
+            (" ", Width::Narrow),
+            ("", Width::Narrow),
+            ("", Width::WrapSpacer),
+        ] {
+            screen.push(text, width, Style::default());
+        }
+        screen.set_row_wrapped(0, true);
+        for (text, width) in [
+            (long_cluster.as_str(), Width::Narrow),
+            ("😀", Width::Wide),
+            ("", Width::Spacer),
+            ("e\u{301}", Width::Narrow),
+            ("", Width::Narrow),
+            ("", Width::Narrow),
+        ] {
+            screen.push(text, width, Style::default());
+        }
+        for _ in 0..6 {
+            screen.push("", Width::Narrow, Style::default());
+        }
+        assert!(!screen.cursor_in_viewport());
+        assert_eq!(plain_value(&screen), reference(&screen));
+
+        // Cursor in viewport returns None even when cursor.visible is false.
+        screen.set_cursor(Cursor {
+            row: 0,
+            col: 0,
+            visible: false,
+        });
+        assert!(screen.cursor_in_viewport());
+        assert_eq!(plain_value(&screen), None);
+        assert_eq!(plain_value(&screen), reference(&screen));
     }
 }

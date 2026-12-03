@@ -66,20 +66,6 @@ impl Browsing {
         }
     }
 
-    /// Whether the new browser has been made, its Chrome runs (a read served
-    /// its DevTools endpoint), and Backbone has found it signed in to nothing
-    /// yet. Checking starts its Chrome when none runs, so a closed window is
-    /// not checked; Show the window starts it again.
-    pub fn waits_for_sign_in(&self) -> bool {
-        let made = self.new.as_ref().and_then(|new| new.id.as_deref());
-        made.is_some()
-            && self.detail.as_ref().is_some_and(|d| {
-                Some(d.browser.id.as_str()) == made
-                    && d.signed_in_to.is_empty()
-                    && d.devtools.is_some()
-            })
-    }
-
     /// Choose the browser `id`: what was read or asked of another is dropped.
     pub fn choose(&mut self, id: Option<String>) {
         if self.chosen != id {
@@ -132,32 +118,6 @@ impl Browsing {
 }
 
 impl Pane {
-    /// Show the browsers, or the agents again.
-    pub(super) fn toggle_browsers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.shown = match self.shown {
-            Shown::Browsers => Shown::Agents,
-            Shown::Agents | Shown::Requests => Shown::Browsers,
-        };
-        self.menu = None;
-        self.noting = None;
-        self.adding = None;
-        self.browsing.deleting = None;
-        self.leave_field(window, cx);
-        self.read(cx);
-    }
-
-    /// The switch beside the requests that shows the browsers.
-    pub(super) fn browsers_switch(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let t = tokens();
-        ui::chip(
-            "access-browsers-switch",
-            "Browsers",
-            self.shown == Shown::Browsers,
-        )
-        .gap(px(t.space.s6))
-        .on_click(cx.listener(|pane, _, window, cx| pane.toggle_browsers(window, cx)))
-    }
-
     /// Keep the chosen browser while it is listed; otherwise choose the
     /// first.
     pub(super) fn keep_browser(&mut self) {
@@ -216,6 +176,8 @@ impl Pane {
         self.browsing.deleting = None;
         self.shown = Shown::Browsers;
         self.menu = None;
+        self.adding = None;
+        self.noting = None;
         self.notice = None;
         let field = if name.is_empty() {
             self.name_field.read(cx).focus.clone()
@@ -517,14 +479,20 @@ impl Pane {
 
     fn browsers_header(&self, cx: &mut Context<Self>) -> Div {
         let new = self.browsing.new.is_some();
-        self.header("globe", "Browsers", |profile| {
-            if new {
-                "new browser".to_owned()
-            } else {
-                format!("browsers you signed in to for {profile}, and which agents may use each")
-            }
-        })
-        .when(!new, |el| el.child(self.browsers_switch(cx)))
+        self.header(
+            "globe",
+            "Browsers",
+            |profile| {
+                if new {
+                    "new browser".to_owned()
+                } else {
+                    format!(
+                        "browsers you signed in to for {profile}, and which agents may use each"
+                    )
+                }
+            },
+            cx,
+        )
     }
 
     fn browser_list(&self, model: &model::Model, cx: &mut Context<Self>) -> Div {
@@ -692,7 +660,10 @@ impl Pane {
                 &t.text.meta,
             )
             .when(browser.state == State::InUse, |el| {
-                el.child(ui::sending_spinner())
+                el.child(ui::sending_spinner(SharedString::from(format!(
+                    "browser-in-use-{}",
+                    browser.id
+                ))))
             })
             .child(label),
         )
@@ -732,18 +703,6 @@ impl Pane {
             .and_then(|at| model::time(at, &now))
             .map(|at| format!("since {}", at.format("%-d %b")));
         let id = browser.id.clone();
-        let more = vec![
-            ui::menu_item("access-browser-delete", None, "Delete", None)
-                .text_color(c.attention_text)
-                .on_click(cx.listener({
-                    let id = id.clone();
-                    move |pane, _, _, cx| {
-                        pane.menu = None;
-                        pane.browsing.deleting = Some(id.clone());
-                        cx.notify();
-                    }
-                })),
-        ];
         let header = ui::text(
             div()
                 .flex()
@@ -820,7 +779,21 @@ impl Pane {
         .child(self.with_menu(
             Menu::BrowserMore,
             ui::icon_button("access-browser-more", "ellipsis"),
-            more,
+            true,
+            |cx| {
+                vec![
+                    ui::menu_item("access-browser-delete", None, "Delete", None)
+                        .text_color(c.attention_text)
+                        .on_click(cx.listener({
+                            let id = id.clone();
+                            move |pane, _, _, cx| {
+                                pane.menu = None;
+                                pane.browsing.deleting = Some(id.clone());
+                                cx.notify();
+                            }
+                        })),
+                ]
+            },
             cx,
         ));
         let mut body = div()
@@ -981,7 +954,9 @@ impl Pane {
                     .text_color(c.text),
                 &t.text.row,
             )
-            .child(ui::sending_spinner())
+            .child(ui::sending_spinner(SharedString::from(format!(
+                "browser-holder-{id}"
+            ))))
             .child(
                 div()
                     .flex()
@@ -1128,36 +1103,44 @@ impl Pane {
             );
             first = false;
         }
-        let given: Vec<&str> = detail.grants.iter().map(|g| g.agent.as_str()).collect();
-        let choices = model
+        let given: std::collections::HashSet<&str> =
+            detail.grants.iter().map(|g| g.agent.as_str()).collect();
+        let has_choices = model
             .overview
             .agents
             .iter()
-            .filter(|agent| !given.contains(&agent.name.as_str()))
-            .map(|agent| {
-                let grant = browser_grant(None, browser);
-                let name = agent.name.clone();
-                ui::menu_item(
-                    SharedString::from(format!("access-browser-give-{name}")),
-                    None,
-                    name.clone(),
-                    None,
-                )
-                .font_family(t.font.mono.clone())
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.menu = None;
-                    pane.send(
-                        format!("access-browser-grant-{name}"),
-                        Change::Grant(name.clone(), grant.clone()),
-                        cx,
-                    );
-                }))
-            })
-            .collect();
+            .any(|agent| !given.contains(agent.name.as_str()));
         card = card.child(self.with_menu(
             Menu::BrowserUser,
             add_line(first, "access-browser-give", "Let another agent use it"),
-            choices,
+            has_choices,
+            |cx| {
+                model
+                    .overview
+                    .agents
+                    .iter()
+                    .filter(|agent| !given.contains(agent.name.as_str()))
+                    .map(|agent| {
+                        let grant = browser_grant(None, browser);
+                        let name = agent.name.clone();
+                        ui::menu_item(
+                            SharedString::from(format!("access-browser-give-{name}")),
+                            None,
+                            name.clone(),
+                            None,
+                        )
+                        .font_family(t.font.mono.clone())
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.menu = None;
+                            pane.send(
+                                format!("access-browser-grant-{name}"),
+                                Change::Grant(name.clone(), grant.clone()),
+                                cx,
+                            );
+                        }))
+                    })
+                    .collect()
+            },
             cx,
         ));
         let n = detail.grants.len();
@@ -1218,34 +1201,12 @@ impl Pane {
             );
             first = false;
         }
-        let givers: Vec<&str> = detail.givers.iter().map(|g| g.agent.as_str()).collect();
-        let choices = model
-            .overview
-            .agents
-            .iter()
-            .filter(|agent| matches!(agent.role, Some(Role::Orchestrator | Role::Coordinator)))
-            .filter(|agent| !givers.contains(&agent.name.as_str()))
-            .map(|agent| {
-                let mut ceiling = agent.ceiling.clone();
-                ceiling.push(browser_grant(None, browser));
-                let name = agent.name.clone();
-                ui::menu_item(
-                    SharedString::from(format!("access-browser-may-give-{name}")),
-                    None,
-                    name.clone(),
-                    agent.role.map(|role| model::role_label(role).to_owned()),
-                )
-                .font_family(t.font.mono.clone())
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.menu = None;
-                    pane.send(
-                        format!("access-browser-giver-{name}"),
-                        Change::Browser(BrowserChange::Ceiling(name.clone(), ceiling.clone())),
-                        cx,
-                    );
-                }))
-            })
-            .collect();
+        let givers: std::collections::HashSet<&str> =
+            detail.givers.iter().map(|g| g.agent.as_str()).collect();
+        let has_choices = model.overview.agents.iter().any(|agent| {
+            matches!(agent.role, Some(Role::Orchestrator | Role::Coordinator))
+                && !givers.contains(agent.name.as_str())
+        });
         card = card.child(self.with_menu(
             Menu::BrowserGiver,
             add_line(
@@ -1253,7 +1214,41 @@ impl Pane {
                 "access-browser-add-giver",
                 "Let an orchestrator or coordinator give it out",
             ),
-            choices,
+            has_choices,
+            |cx| {
+                model
+                    .overview
+                    .agents
+                    .iter()
+                    .filter(|agent| {
+                        matches!(agent.role, Some(Role::Orchestrator | Role::Coordinator))
+                    })
+                    .filter(|agent| !givers.contains(agent.name.as_str()))
+                    .map(|agent| {
+                        let mut ceiling = agent.ceiling.clone();
+                        ceiling.push(browser_grant(None, browser));
+                        let name = agent.name.clone();
+                        ui::menu_item(
+                            SharedString::from(format!("access-browser-may-give-{name}")),
+                            None,
+                            name.clone(),
+                            agent.role.map(|role| model::role_label(role).to_owned()),
+                        )
+                        .font_family(t.font.mono.clone())
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.menu = None;
+                            pane.send(
+                                format!("access-browser-giver-{name}"),
+                                Change::Browser(BrowserChange::Ceiling(
+                                    name.clone(),
+                                    ceiling.clone(),
+                                )),
+                                cx,
+                            );
+                        }))
+                    })
+                    .collect()
+            },
             cx,
         ));
         section("WHO MAY GIVE IT OUT", Some("besides you".into()), card)
@@ -1288,7 +1283,9 @@ impl Pane {
                         &t.text.status,
                     ))
                     .child(div().flex_1())
-                    .when(first, |el| {
+                    // A check closes a sign-in window first, so none is
+                    // offered while the browser is signing in.
+                    .when(first && browser.state != State::SigningIn, |el| {
                         let id = id.clone();
                         el.child(self.busy(
                             "access-browser-check",
@@ -1559,6 +1556,7 @@ impl Pane {
                     .child(address_line)
             };
         let mut steps = div().flex().flex_col().child(step(
+            "browser-setup-create",
             Step::Done.or(new.id.is_none() || new.renaming),
             detail.is_some(),
             div()
@@ -1585,7 +1583,7 @@ impl Pane {
                             .flex_1()
                             .text_color(c.text)
                             .font_weight(t.text.row_selected.weight())
-                            .child("Sign in, in the window that opened"),
+                            .child("Sign in in the window that opened, then Save browser"),
                     )
                     .child(
                         self.busy(
@@ -1632,6 +1630,7 @@ impl Pane {
                     "Nothing you typed there passed through this app or any agent.".into(),
                 ));
             steps = steps.child(step(
+                "browser-setup-signin",
                 if signed.is_empty() {
                     Step::Now
                 } else {
@@ -1641,6 +1640,7 @@ impl Pane {
                 signing,
             ));
             steps = steps.child(step(
+                "browser-setup-finish",
                 if signed.is_empty() {
                     Step::Later
                 } else {
@@ -1755,30 +1755,13 @@ impl Pane {
                 })),
             );
         }
-        let others = model
+        let offered: std::collections::HashSet<&str> =
+            new.offered.iter().map(String::as_str).collect();
+        let has_others = model
             .overview
             .agents
             .iter()
-            .filter(|agent| !new.offered.contains(&agent.name))
-            .map(|agent| {
-                let name = agent.name.clone();
-                ui::menu_item(
-                    SharedString::from(format!("access-browser-another-{name}")),
-                    None,
-                    name.clone(),
-                    None,
-                )
-                .font_family(t.font.mono.clone())
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    pane.menu = None;
-                    if let Some(new) = &mut pane.browsing.new {
-                        new.offered.push(name.clone());
-                        new.chosen.push(name.clone());
-                    }
-                    cx.notify();
-                }))
-            })
-            .collect();
+            .any(|agent| !offered.contains(agent.name.as_str()));
         chips = chips.child(
             self.with_menu(
                 Menu::BrowserAnother,
@@ -1801,7 +1784,35 @@ impl Pane {
                 )
                 .child(ui::icon("plus", t.size.icon - 2.0, c.muted))
                 .child("another agent"),
-                others,
+                has_others,
+                |cx| {
+                    model
+                        .overview
+                        .agents
+                        .iter()
+                        .filter(|agent| !offered.contains(agent.name.as_str()))
+                        .map(|agent| {
+                            let name = agent.name.clone();
+                            ui::menu_item(
+                                SharedString::from(format!("access-browser-another-{name}")),
+                                None,
+                                name.clone(),
+                                None,
+                            )
+                            .font_family(t.font.mono.clone())
+                            .on_click(cx.listener(
+                                move |pane, _, _, cx| {
+                                    pane.menu = None;
+                                    if let Some(new) = &mut pane.browsing.new {
+                                        new.offered.push(name.clone());
+                                        new.chosen.push(name.clone());
+                                    }
+                                    cx.notify();
+                                },
+                            ))
+                        })
+                        .collect()
+                },
                 cx,
             ),
         );
@@ -2127,11 +2138,11 @@ impl Step {
 }
 
 /// A step's mark and the line down to the next, beside its content.
-fn step(state: Step, more: bool, content: Div) -> Div {
+fn step(spinner_id: &'static str, state: Step, more: bool, content: Div) -> Div {
     let (t, c) = (tokens(), colors());
     let mark: AnyElement = match state {
         Step::Done => ui::icon("circle-check", t.size.icon, c.ok).into_any_element(),
-        Step::Now => ui::sending_spinner().into_any_element(),
+        Step::Now => ui::sending_spinner(spinner_id).into_any_element(),
         Step::Later => ui::icon("circle", t.size.icon, c.muted).into_any_element(),
     };
     div()

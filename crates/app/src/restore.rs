@@ -6,10 +6,11 @@ use agent_interface_term::{Attributes, Color, Style, Underline};
 use agent_interface_tmux::capture;
 use agent_interface_tmux::recovery::{self, Snapshot};
 
-/// Converts a snapshot into the terminal state it describes.
+/// Converts a borrowed snapshot into the terminal state it describes.
+/// Kept for the fidelity harness, which retains its seed snapshot.
+#[allow(dead_code)]
 pub(crate) fn restore(snapshot: &Snapshot) -> Restore {
     let state = &snapshot.state;
-    let modes = &state.modes;
     Restore {
         width: state.width,
         height: state.height,
@@ -23,29 +24,57 @@ pub(crate) fn restore(snapshot: &Snapshot) -> Restore {
         cursor_visible: state.cursor_visible,
         scroll_region: state.scroll_region,
         tab_stops: state.tab_stops.clone(),
-        modes: restore::Modes {
-            cursor_keys: modes.cursor_keys,
-            keypad: modes.keypad,
-            insert: modes.insert,
-            wrap: modes.wrap,
-            origin: modes.origin,
-            mouse_standard: modes.mouse_standard,
-            mouse_button: modes.mouse_button,
-            mouse_all: modes.mouse_all,
-            mouse_utf8: modes.mouse_utf8,
-            mouse_sgr: modes.mouse_sgr,
-            bracketed_paste: modes.bracketed_paste,
-            extended_keys: modes.extended_keys.map(|keys| match keys {
-                recovery::ExtendedKeys::Off => restore::ExtendedKeys::Off,
-                recovery::ExtendedKeys::Level1 => restore::ExtendedKeys::Level1,
-                recovery::ExtendedKeys::Level2 => restore::ExtendedKeys::Level2,
-            }),
-            focus_events: modes.focus_events,
-        },
+        modes: modes(&state.modes),
         pending: snapshot.pending.clone(),
     }
 }
 
+/// Converts an owned snapshot into the terminal state it describes, moving
+/// row strings, links, tab stops and pending bytes without cloning.
+#[allow(dead_code)]
+pub(crate) fn into_restore(snapshot: Snapshot) -> Restore {
+    let state = snapshot.state;
+    Restore {
+        width: state.width,
+        height: state.height,
+        rows: snapshot.rows.into_iter().map(into_row).collect(),
+        history: state.history,
+        alternate: state.alternate_saved_cursor.map(|saved_cursor| Alternate {
+            saved_rows: snapshot.saved.into_iter().map(into_row).collect(),
+            saved_cursor,
+        }),
+        cursor: state.cursor,
+        cursor_visible: state.cursor_visible,
+        scroll_region: state.scroll_region,
+        tab_stops: state.tab_stops,
+        modes: modes(&state.modes),
+        pending: snapshot.pending,
+    }
+}
+
+fn modes(modes: &recovery::Modes) -> restore::Modes {
+    restore::Modes {
+        cursor_keys: modes.cursor_keys,
+        keypad: modes.keypad,
+        insert: modes.insert,
+        wrap: modes.wrap,
+        origin: modes.origin,
+        mouse_standard: modes.mouse_standard,
+        mouse_button: modes.mouse_button,
+        mouse_all: modes.mouse_all,
+        mouse_utf8: modes.mouse_utf8,
+        mouse_sgr: modes.mouse_sgr,
+        bracketed_paste: modes.bracketed_paste,
+        extended_keys: modes.extended_keys.map(|keys| match keys {
+            recovery::ExtendedKeys::Off => restore::ExtendedKeys::Off,
+            recovery::ExtendedKeys::Level1 => restore::ExtendedKeys::Level1,
+            recovery::ExtendedKeys::Level2 => restore::ExtendedKeys::Level2,
+        }),
+        focus_events: modes.focus_events,
+    }
+}
+
+#[allow(dead_code)]
 fn row(row: &capture::Row) -> restore::Row {
     restore::Row {
         segments: row
@@ -60,6 +89,26 @@ fn row(row: &capture::Row) -> restore::Row {
                 }),
                 line_drawing: segment.line_drawing,
                 text: segment.text.clone(),
+            })
+            .collect(),
+    }
+}
+
+#[allow(dead_code)]
+fn into_row(row: capture::Row) -> restore::Row {
+    restore::Row {
+        segments: row
+            .segments
+            .into_iter()
+            .map(|segment| restore::Segment {
+                style: style(&segment.style),
+                underline_color: color(segment.style.underline_color),
+                link: segment.link.map(|link| restore::Link {
+                    params: link.params,
+                    uri: link.uri,
+                }),
+                line_drawing: segment.line_drawing,
+                text: segment.text,
             })
             .collect(),
     }
@@ -104,5 +153,71 @@ fn color(color: capture::Color) -> Color {
         capture::Color::Default => Color::Default,
         capture::Color::Palette(index) => Color::Palette(index),
         capture::Color::Rgb(r, g, b) => Color::Rgb(r, g, b),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_interface_tmux::control::PaneId;
+
+    #[test]
+    fn owned_restore_matches_borrowed_restore_across_screens_styles_links_and_pending() {
+        let mut attrs = capture::Attributes::default();
+        attrs.insert(capture::Attributes::BOLD);
+        attrs.insert(capture::Attributes::OVERLINE);
+        let segment = capture::Segment {
+            style: capture::Style {
+                foreground: capture::Color::Rgb(10, 20, 30),
+                background: capture::Color::Palette(7),
+                underline_color: capture::Color::Rgb(200, 100, 50),
+                underline: capture::Underline::Curly,
+                attributes: attrs,
+            },
+            link: Some(capture::Link {
+                params: "id=link1".into(),
+                uri: "https://example.com".into(),
+            }),
+            line_drawing: true,
+            text: "hello".into(),
+        };
+        let saved_segment = capture::Segment {
+            text: "saved-primary".into(),
+            ..segment.clone()
+        };
+        let snapshot = Snapshot {
+            pane: PaneId(4),
+            rows: vec![capture::Row {
+                segments: vec![segment],
+            }],
+            saved: vec![capture::Row {
+                segments: vec![saved_segment],
+            }],
+            state: recovery::PaneState {
+                left: 1,
+                top: 2,
+                width: 80,
+                height: 24,
+                history: 0,
+                alternate_saved_cursor: Some((4, 5)),
+                cursor: (6, 7),
+                cursor_visible: false,
+                scroll_region: (1, 22),
+                tab_stops: vec![8, 16, 24],
+                modes: recovery::Modes {
+                    cursor_keys: true,
+                    wrap: true,
+                    bracketed_paste: Some(true),
+                    extended_keys: Some(recovery::ExtendedKeys::Level2),
+                    extended_keys_csi_u: Some(true),
+                    focus_events: Some(false),
+                    ..recovery::Modes::default()
+                },
+            },
+            pending: b"\x1b[38;2;".to_vec(),
+        };
+        let expected = restore(&snapshot);
+        let actual = into_restore(snapshot);
+        assert_eq!(actual, expected);
     }
 }

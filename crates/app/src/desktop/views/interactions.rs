@@ -408,7 +408,7 @@ impl Interactions {
             let latest = read(requested)?;
             if let Some((frozen, ids)) = frozen
                 && frozen != requested
-                && message_ids(&latest).iter().all(|id| ids.contains(id))
+                && snapshot_message_ids(&latest).all(|id| ids.contains(id))
             {
                 // Refresh delivery/state evidence for the displayed window.
                 // Merely aging out cannot remove rows or move the reading position.
@@ -525,8 +525,9 @@ impl Interactions {
         if old.identity() != fresh.identity() {
             return 0;
         }
-        let ids = message_ids(old);
-        message_ids(fresh).difference(&ids).count()
+        let ids: HashSet<&str> = snapshot_message_ids(old).collect();
+        let fresh_ids: HashSet<&str> = snapshot_message_ids(fresh).collect();
+        fresh_ids.difference(&ids).count()
     }
 
     fn accept_new(&mut self, cx: &mut Context<Self>) {
@@ -958,17 +959,22 @@ fn step(position: Option<usize>, delta: isize, count: usize) -> usize {
     })
 }
 
-fn message_ids(snapshot: &Snapshot) -> HashSet<String> {
+fn snapshot_message_ids(snapshot: &Snapshot) -> Box<dyn Iterator<Item = &str> + '_> {
     if let Some(history) = &snapshot.history {
-        history.items.iter().map(|item| item.id.clone()).collect()
+        Box::new(history.items.iter().map(|item| item.id.as_str()))
     } else {
-        snapshot
-            .summary
-            .items
-            .iter()
-            .flat_map(|agent| agent.ticks.iter().map(|tick| tick.interaction_id.clone()))
-            .collect()
+        Box::new(
+            snapshot
+                .summary
+                .items
+                .iter()
+                .flat_map(|agent| agent.ticks.iter().map(|tick| tick.interaction_id.as_str())),
+        )
     }
+}
+
+fn message_ids(snapshot: &Snapshot) -> HashSet<String> {
+    snapshot_message_ids(snapshot).map(str::to_owned).collect()
 }
 
 #[cfg(test)]

@@ -8,7 +8,15 @@ use sha2::{Digest, Sha256};
 use super::{Api, ReportContent, ReportItem, ReportPage, ReportQuery, UNAVAILABLE, UNREADABLE};
 
 /// Maximum decoded UTF-8 document size, including inline assets.
-pub const DOCUMENT_HTML_LIMIT: usize = 4 * 1024 * 1024;
+pub const DOCUMENT_HTML_LIMIT: usize = 32 * 1024 * 1024;
+/// Why a Document larger than [`DOCUMENT_HTML_LIMIT`] is not shown, when
+/// its size is learned only by reading it.
+pub const TOO_LARGE: &str = "This document is larger than this version of Agent Interface opens. Update Agent Interface to read it.";
+/// How long reading or publishing a Document waits. On a joined machine,
+/// Agent Backbone may take up to 90 s to carry a large one from the home.
+pub const DOCUMENT_WAIT: std::time::Duration = std::time::Duration::from_secs(95);
+/// How long reading a page of the list waits.
+const LIST_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 const METADATA_LIMIT: usize = 8192;
 const WIRE_LIMIT: usize = 6 * DOCUMENT_HTML_LIMIT + METADATA_LIMIT;
 const NOT_FOUND: &str = "This document revision is no longer available from Agent Backbone.";
@@ -46,12 +54,17 @@ impl DocumentMetadata {
         self.agent_name.as_deref().unwrap_or(&self.author_name)
     }
 
+    /// Whether this app can open it. A larger one is still listed, so a
+    /// limit raised by Agent Backbone never hides the rest of the list.
+    pub fn openable(&self) -> bool {
+        self.content_bytes <= DOCUMENT_HTML_LIMIT
+    }
+
     fn valid(&self) -> bool {
         valid_id(self.id)
             && crate::is_uuid(&self.document_id)
             && crate::is_uuid(&self.author_id)
             && hex(&self.content_sha256, 64)
-            && self.content_bytes <= DOCUMENT_HTML_LIMIT
             && !self.title.is_empty()
             && self.title.chars().count() <= 240
             && self
@@ -107,7 +120,7 @@ pub(super) fn read_list(
         path.push_str("&agent=");
         path.push_str(&super::encode(agent));
     }
-    let body = fetch(api, &path, super::VIEW_LIMIT, false)?;
+    let body = fetch(api, &path, super::VIEW_LIMIT, false, LIST_WAIT)?;
     let mut page = decode_list(&body, author_id)?;
     if let Ok(agents) = super::library::agents(api) {
         page.agents
@@ -177,10 +190,8 @@ pub(super) fn read(api: &Api<'_>, id: u64) -> Result<DocumentRevision, &'static 
     if !valid_id(id) {
         return Err(UNREADABLE);
     }
-    decode(
-        &fetch(api, &format!("/api/documents/{id}"), WIRE_LIMIT, true)?,
-        id,
-    )
+    let path = format!("/api/documents/{id}");
+    decode(&fetch(api, &path, WIRE_LIMIT, true, DOCUMENT_WAIT)?, id)
 }
 
 /// A document's newest revision as its history lists it, without HTML.
@@ -230,7 +241,9 @@ fn decode_newest(body: &[u8]) -> Result<Option<Newest>, &'static str> {
 }
 
 /// `known` brought up to `newest`: its revision, time and author names. The
-/// title, size and digest stay as last read, since the history lists none.
+/// title, size and digest stay as last read, since the history lists none,
+/// except a size too large to open: the new revision's own is read when it
+/// is opened.
 pub(super) fn advance(known: &DocumentMetadata, newest: &Newest) -> DocumentMetadata {
     let mut metadata = known.clone();
     metadata.author_name = newest.author_name.clone();
@@ -240,15 +253,24 @@ pub(super) fn advance(known: &DocumentMetadata, newest: &Newest) -> DocumentMeta
         metadata.created_at = newest.created_at.clone();
         metadata.supersedes_id = None;
         metadata.superseded_by = None;
+        if !metadata.openable() {
+            metadata.content_bytes = 0;
+        }
     }
     metadata
 }
 
-fn fetch(api: &Api<'_>, path: &str, limit: usize, detail: bool) -> Result<Vec<u8>, &'static str> {
+fn fetch(
+    api: &Api<'_>,
+    path: &str,
+    limit: usize,
+    detail: bool,
+    wait: std::time::Duration,
+) -> Result<Vec<u8>, &'static str> {
     if !api.live() {
         return Err(UNAVAILABLE);
     }
-    match api.fetch(path, limit) {
+    match api.fetch_within(path, limit, wait) {
         Ok(bytes) if bytes.len() <= limit => Ok(bytes),
         Ok(_) => Err(UNREADABLE),
         Err(Some(404)) if detail => Err(NOT_FOUND),
@@ -266,13 +288,15 @@ fn decode(body: &[u8], id: u64) -> Result<DocumentRevision, &'static str> {
         return Err(UNREADABLE);
     };
     value["html"] = serde_json::Value::String(String::new());
-    if html.len() > DOCUMENT_HTML_LIMIT
-        || serde_json::to_vec(&value).map_err(|_| UNREADABLE)?.len() > METADATA_LIMIT
-    {
+    if html.len() > DOCUMENT_HTML_LIMIT {
+        return Err(TOO_LARGE);
+    }
+    if serde_json::to_vec(&value).map_err(|_| UNREADABLE)?.len() > METADATA_LIMIT {
         return Err(UNREADABLE);
     }
     let metadata: DocumentMetadata = serde_json::from_value(value).map_err(|_| UNREADABLE)?;
     if !metadata.valid()
+        || !metadata.openable()
         || metadata.id != id
         || metadata.content_bytes != html.len()
         || metadata.content_sha256 != format!("{:x}", Sha256::digest(html.as_bytes()))
@@ -314,6 +338,16 @@ mod tests {
     }
 
     #[test]
+    fn a_document_larger_than_this_app_opens_says_so() {
+        // Learned only by reading it.
+        let larger = record(&"x".repeat(DOCUMENT_HTML_LIMIT + 1));
+        assert_eq!(
+            decode(&serde_json::to_vec(&larger).unwrap(), 7).err(),
+            Some(TOO_LARGE)
+        );
+    }
+
+    #[test]
     fn a_missing_list_is_an_error_not_an_empty_catalog() {
         for (detail, expected) in [(false, UNAVAILABLE), (true, NOT_FOUND)] {
             let (_directory, connection, listener) = crate::transport::tests::served_connection();
@@ -325,7 +359,7 @@ mod tests {
             );
             let api = Api::new(&connection, &|| true);
             assert_eq!(
-                fetch(&api, "/api/documents", 1024, detail).unwrap_err(),
+                fetch(&api, "/api/documents", 1024, detail, LIST_WAIT).unwrap_err(),
                 expected
             );
             server.join().unwrap();
@@ -347,6 +381,19 @@ mod tests {
         assert!(decoded.agents.is_empty());
         page["next_before_id"] = serde_json::Value::Null;
         assert!(decode_list(&serde_json::to_vec(&page).unwrap(), None).is_err());
+    }
+
+    #[test]
+    fn a_document_too_large_to_open_is_still_listed() {
+        let mut large = record("ok");
+        large.as_object_mut().unwrap().remove("html");
+        large["content_bytes"] = serde_json::json!(DOCUMENT_HTML_LIMIT + 1);
+        let page = serde_json::json!({"items":[large],"has_more":false,"next_before_id":null});
+        let decoded = decode_list(&serde_json::to_vec(&page).unwrap(), None).unwrap();
+        let ReportContent::Document(metadata) = &decoded.items[0].content else {
+            panic!("a document");
+        };
+        assert!(!metadata.openable());
     }
 
     #[test]
@@ -383,6 +430,12 @@ mod tests {
             (advanced.title.as_str(), advanced.superseded_by),
             ("Saved result", None)
         );
+        // A newer revision of one too large to open is not taken as large.
+        let large = DocumentMetadata {
+            content_bytes: DOCUMENT_HTML_LIMIT + 1,
+            ..known
+        };
+        assert!(advance(&large, &newest).openable());
     }
 
     #[test]

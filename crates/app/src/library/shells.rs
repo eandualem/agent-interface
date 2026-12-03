@@ -54,7 +54,7 @@ fn lookup_in(root: &Path, uid: u32, resolved_directory: &Path) -> io::Result<Opt
 
 /// Register a running pre-binding server before its library moves, or refresh
 /// the recorded location of a server whose library has already moved.
-pub(super) fn remember_server(library: &Path) -> io::Result<()> {
+pub(crate) fn remember_server(library: &Path) -> io::Result<()> {
     let uid = uzers::get_current_uid();
     let root = socket_directory(uid);
     if private_socket_directory(&root, uid)? {
@@ -455,6 +455,195 @@ mod tests {
             );
             assert!(server.run(&["list-clients"]).unwrap().is_empty());
         }
+    }
+
+    fn change_recorded_device(registry: &Path, key: &str) -> serde_json::Value {
+        use std::fs;
+        let mut records: serde_json::Value =
+            serde_json::from_slice(&fs::read(registry).unwrap()).unwrap();
+        let identity = &mut records[key]["identity"];
+        identity["device"] = (identity["device"].as_u64().unwrap() ^ 1).into();
+        fs::write(registry, serde_json::to_vec(&records).unwrap()).unwrap();
+        records
+    }
+
+    #[test]
+    fn remounted_library_recovers_only_with_its_database_and_linked_marker() {
+        use std::fs;
+        let base = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let root = base.path().join("sockets");
+        let library = base.path().join("library");
+        let uid = uzers::get_current_uid();
+        let leaf = create_saved_shell(&library);
+        let socket = creation_in(&root, uid, &library, &leaf, false).unwrap();
+        let key = binding::socket_key(&socket).unwrap();
+
+        // Model a remounted external volume: its witness was made beside the
+        // library on the old device. Keep the real marker/witness hard link.
+        let registry = root.join("library-shell-owners.json");
+        let records = change_recorded_device(&registry, key);
+        let witness = fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|p| p.extension() == Some(OsStr::new("witness")))
+            .unwrap();
+        let sibling = base.path().join(format!(".agent-interface-shells-{uid}"));
+        ensure_socket_directory(&sibling, uid).unwrap();
+        let witness_path = sibling.join(witness.file_name().unwrap());
+        fs::rename(witness, &witness_path).unwrap();
+
+        let recover = || binding::bind(&root, &library, binding::Use::Recover(&library));
+        assert!(recover().is_err()); // No live saved session yet.
+        let _server = expose_private_server(&root, &socket, &leaf);
+        assert!(lookup_in(&root, uid, &library).unwrap().is_none());
+        let db = library.join("layouts.db");
+        let banner = creation_in(&root, uid, &library, &leaf, true).unwrap_err();
+        if fs::metadata(&db).unwrap().created().is_ok() {
+            assert_eq!(banner.to_string(), binding::REMOUNT_RECOVERY);
+        }
+        let original_db = base.path().join("original.db");
+        fs::rename(&db, &original_db).unwrap();
+        fs::copy(&original_db, &db).unwrap();
+        assert!(recover().is_err());
+        fs::rename(original_db, &db).unwrap();
+
+        let marker = library.join(".shell-server.json");
+        fs::remove_file(&marker).unwrap();
+        assert!(recover().is_err());
+        fs::copy(&witness_path, &marker).unwrap();
+        assert!(recover().is_err()); // Correct key and token, different inode.
+        let parked = base.path().join("parked-witness");
+        fs::rename(&witness_path, &parked).unwrap();
+        assert!(recover().is_err()); // Cannot fall back to a marker-only move.
+        fs::rename(parked, &witness_path).unwrap();
+        fs::remove_file(&marker).unwrap();
+        fs::hard_link(&witness_path, &marker).unwrap();
+        if fs::metadata(db).unwrap().created().is_err() {
+            assert!(recover().is_err());
+            return;
+        }
+        // A historical name cannot turn a verified remount into a move.
+        let alias = base.path().join("alias");
+        std::os::unix::fs::symlink(&library, &alias).unwrap();
+        for historical in [alias, base.path().join("old-folder")] {
+            assert_eq!(
+                binding::bind(&root, &library, binding::Use::Recover(&historical))
+                    .unwrap_err()
+                    .to_string(),
+                binding::REMOUNT_RECOVERY
+            );
+        }
+        let separate = creation_in(&root, uid, &library, &leaf, false).unwrap();
+        let separate_server = expose_private_server(&root, &separate, &leaf);
+        assert!(recover().is_err()); // The new server has its own marker.
+        fs::remove_file(&marker).unwrap();
+        fs::hard_link(&witness_path, &marker).unwrap();
+        assert!(
+            recover()
+                .unwrap_err()
+                .to_string()
+                .contains("separate running shell server")
+        );
+        drop(separate_server);
+        fs::remove_file(separate).unwrap(); // Remove the fixture's socket alias.
+        assert_eq!(recover().unwrap().as_deref(), Some(key));
+
+        // An older registration at this path cannot undo completed recovery.
+        let mut recovered: serde_json::Value =
+            serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
+        recovered["1234567890abcdef"] = records[key].clone();
+        fs::write(registry, serde_json::to_vec(&recovered).unwrap()).unwrap();
+        assert_eq!(recover().unwrap().as_deref(), Some(key));
+        assert_eq!(lookup_in(&root, uid, &library).unwrap(), Some(socket));
+    }
+
+    #[test]
+    fn same_device_restore_recovers_with_a_stale_registration_at_the_same_path() {
+        use std::fs;
+        let base = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let root = base.path().join("sockets");
+        let library = base.path().join("library");
+        let uid = uzers::get_current_uid();
+        let leaf = create_saved_shell(&library);
+        let stale = creation_in(&root, uid, &library, &leaf, false).unwrap();
+        let _stale_server = expose_private_server(&root, &stale, &leaf);
+        change_recorded_device(
+            &root.join("library-shell-owners.json"),
+            binding::socket_key(&stale).unwrap(),
+        );
+        let current = creation_in(&root, uid, &library, &leaf, false).unwrap();
+        assert_ne!(current, stale);
+        let _server = expose_private_server(&root, &current, &leaf);
+
+        let restore = base.path().join("restore");
+        fs::create_dir(&restore).unwrap();
+        for file in ["layouts.db", ".shell-server.json"] {
+            fs::copy(library.join(file), restore.join(file)).unwrap();
+        }
+        fs::remove_dir_all(&library).unwrap();
+        fs::rename(restore, &library).unwrap();
+        let marker = library.join(".shell-server.json");
+        let parked = base.path().join("saved-marker");
+        fs::rename(&marker, &parked).unwrap();
+        assert_eq!(
+            creation_in(&root, uid, &library, &leaf, true)
+                .unwrap_err()
+                .to_string(),
+            binding::RECOVERY
+        );
+        fs::rename(parked, marker).unwrap();
+        let key = binding::bind(&root, &library, binding::Use::Recover(&library)).unwrap();
+        assert_eq!(key.as_deref(), binding::socket_key(&current));
+        assert_eq!(lookup_in(&root, uid, &library).unwrap(), Some(current));
+    }
+
+    #[test]
+    fn a_copied_library_on_a_replacement_volume_can_recover_at_a_different_path() {
+        use std::fs;
+        let base = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let root = base.path().join("sockets");
+        let former = base.path().join("library");
+        let destination = base.path().join("moved-library");
+        let uid = uzers::get_current_uid();
+        let leaf = create_saved_shell(&former);
+        let socket = creation_in(&root, uid, &former, &leaf, false).unwrap();
+        let key = binding::socket_key(&socket).unwrap();
+        change_recorded_device(&root.join("library-shell-owners.json"), key);
+
+        fs::create_dir(&destination).unwrap();
+        for file in ["layouts.db", ".shell-server.json"] {
+            fs::copy(former.join(file), destination.join(file)).unwrap();
+        }
+        fs::remove_dir_all(&former).unwrap();
+        fs::rename(&destination, &former).unwrap();
+        let recover = || binding::bind(&root, &former, binding::Use::Recover(&former));
+        assert_eq!(
+            recover().unwrap_err().to_string(),
+            "No saved shell matches that library's server"
+        );
+        let marker = former.join(".shell-server.json");
+        let parked = base.path().join("saved-marker");
+        fs::rename(&marker, &parked).unwrap();
+        // A dead registration still bars an unregistered legacy socket.
+        let _legacy = expose_private_server(&root, &root.join(socket_name(&former)), &leaf);
+        assert_eq!(
+            recover().unwrap_err().to_string(),
+            "No saved shell matches that library's server"
+        );
+        let _server = expose_private_server(&root, &socket, &leaf);
+        assert_eq!(recover().unwrap_err().to_string(), binding::REMOUNT_REFUSED);
+        fs::rename(parked, marker).unwrap();
+        assert_eq!(
+            creation_in(&root, uid, &former, &leaf, true)
+                .unwrap_err()
+                .to_string(),
+            binding::COPIED_VOLUME
+        );
+        assert_eq!(recover().unwrap_err().to_string(), binding::COPIED_VOLUME);
+        fs::rename(&former, &destination).unwrap();
+        let recovered = binding::bind(&root, &destination, binding::Use::Recover(&former)).unwrap();
+        assert_eq!(recovered.as_deref(), Some(key));
+        assert_eq!(lookup_in(&root, uid, &destination).unwrap(), Some(socket));
     }
 
     #[test]

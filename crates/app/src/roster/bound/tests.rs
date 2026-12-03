@@ -89,14 +89,18 @@ fn provider(
                 .unwrap();
                 continue;
             }
-            // The swarm and services reads after each roster are answered without counting,
-            // and name the same profile as every request.
+            // The swarm, services and presence reads after each roster are
+            // answered without counting, and name the same profile as every
+            // request.
             let swarms = request.starts_with("get /api/swarms ");
             let services = request.starts_with("get /api/status/services ");
+            let presence = request.starts_with("get /api/presence ");
             let target = if swarms {
                 "/api/swarms"
             } else if services {
                 "/api/status/services"
+            } else if presence {
+                "/api/presence"
             } else if attempt == 0 {
                 "/api/profile"
             } else {
@@ -110,6 +114,14 @@ fn provider(
             }
             if services {
                 write!(stream, "HTTP/1.1 200 Fixture\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{{\"machines\":[]}}").unwrap();
+                continue;
+            }
+            if presence {
+                write!(
+                    stream,
+                    "HTTP/1.1 404 Fixture\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                )
+                .unwrap();
                 continue;
             }
             if attempt == 1
@@ -192,7 +204,11 @@ fn bound_workers_keep_delayed_responses_and_stale_caches_separate() {
     assert!(source_a.take_update().is_none());
     release.send(()).unwrap();
     woken_a.recv_timeout(Duration::from_secs(5)).unwrap();
-    let first_a = source_a.updates.lock().unwrap().as_ref().unwrap().clone();
+    let first_a = {
+        let state = source_a.state.lock().unwrap();
+        assert!(state.pending);
+        state.update.clone()
+    };
     assert_eq!(first_a.identity, identity_a);
     assert_eq!(
         first_a.snapshot.details["worker"].reason.as_deref(),
@@ -206,11 +222,17 @@ fn bound_workers_keep_delayed_responses_and_stale_caches_separate() {
         Some("sentinel-b-1")
     );
     assert!(first_b.error.is_none() && first_b.snapshot.error.is_none());
-    // A's refusal must replace its unread success, retaining A's timestamp and
-    // sentinel. Meanwhile B continues polling its own provider successfully.
+    // A's refusal must replace its unread success without emitting a duplicate
+    // wake while already pending, retaining A's timestamp and sentinel.
+    // Meanwhile B took its first update so B's second poll wakes independently.
     resume_a.send(()).unwrap();
     resume_b.send(()).unwrap();
-    woken_a.recv_timeout(Duration::from_secs(5)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while source_a.state.lock().unwrap().update.error.is_none() {
+        assert!(Instant::now() < deadline, "A never published its refusal");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(woken_a.try_recv(), Err(mpsc::TryRecvError::Empty));
     let failed_a = source_a.take_update().unwrap();
     assert_eq!(failed_a.identity, identity_a);
     assert_eq!(failed_a.error, Some(Error::BindingMismatch));
@@ -326,7 +348,7 @@ fn pushed_state_and_run_changes_read_the_roster_and_runs_at_once() {
             }
             let request = String::from_utf8(request).unwrap();
             if request.starts_with(
-                "GET /api/stream?kinds=agent.state,agent.changed,agent.restart,run.changed,resync ",
+                "GET /api/stream?kinds=agent.state,agent.changed,agent.restart,run.changed,presence,resync ",
             ) {
                 write!(
                     socket,
@@ -618,12 +640,14 @@ fn a_read_after_a_refusal_clears_it_and_shows_the_new_roster() {
     };
     let swarms = || Reply::ok("/api/swarms", json!({"items": []}));
     let services = || Reply::ok("/api/status/services", json!({"machines": []}));
+    let presence = || Reply::ok("/api/presence", json!({"state": "active", "set_at": null}));
     let (_directory, connection, server) = provider(
         "a",
         vec![
             roster("busy", "first"),
             swarms(),
             services(),
+            presence(),
             Reply {
                 status: 401,
                 ..Reply::ok("/api/agents", json!({}))
@@ -631,6 +655,7 @@ fn a_read_after_a_refusal_clears_it_and_shows_the_new_roster() {
             roster("waiting_for_human", "second"),
             swarms(),
             services(),
+            presence(),
         ],
     );
     let (wake, woken) = mpsc::channel();
@@ -691,6 +716,7 @@ fn machine_offline_and_recovery_updates_roster_live_without_restart() {
                     {"id": remote_id, "name": "build-linux", "home": false, "state": "online"}
                 ]}),
             ),
+            Reply::ok("/api/presence", json!({"state": "active", "set_at": null})),
             Reply::ok(
                 "/api/agents",
                 json!({"items": [{
@@ -708,6 +734,7 @@ fn machine_offline_and_recovery_updates_roster_live_without_restart() {
                      "last_seen": "2026-11-22T12:00:00Z"}
                 ]}),
             ),
+            Reply::ok("/api/presence", json!({"state": "active", "set_at": null})),
             Reply::ok(
                 "/api/agents",
                 json!({"items": [{
@@ -723,6 +750,7 @@ fn machine_offline_and_recovery_updates_roster_live_without_restart() {
                     {"id": remote_id, "name": "build-linux", "home": false, "state": "online"}
                 ]}),
             ),
+            Reply::ok("/api/presence", json!({"state": "active", "set_at": null})),
         ],
     );
     let (wake, woken) = mpsc::channel();
@@ -862,6 +890,9 @@ fn an_open_stream_slows_the_poll_and_its_end_reads_at_once() {
                 identity.to_string()
             } else if request.starts_with("GET /api/swarms ") {
                 json!({"items": []}).to_string()
+            } else if request.starts_with("GET /api/presence ") {
+                status = 404;
+                "{}".to_owned()
             } else if request.starts_with("GET /api/status/services ") {
                 if std::mem::take(&mut fail_machines) {
                     status = 503;
@@ -977,6 +1008,8 @@ fn a_hidden_roster_reads_slowly_and_reads_at_once_when_shown() {
                 (200, json!({"items": []}).to_string())
             } else if request.starts_with("GET /api/status/services ") {
                 (200, json!({"machines": []}).to_string())
+            } else if request.starts_with("GET /api/presence ") {
+                (404, "{}".to_owned())
             } else {
                 // No push stream, so the roster is polled every two seconds.
                 (404, String::new())
@@ -1004,4 +1037,233 @@ fn a_hidden_roster_reads_slowly_and_reads_at_once_when_shown() {
     drop(source);
     drop(done);
     server.join().unwrap();
+}
+
+#[test]
+fn coalesced_wakes_preserve_in_flight_sse_replay_and_mid_burst_takes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let directory = tempfile::tempdir().unwrap();
+    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let path = directory.path().join("api.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let identity = json!({
+        "protocol_version": 2, "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
+        "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+        "machine": {"id": "5f2c9e0d1b7a4e38", "name": "laptop"}, "home": true
+    });
+    let mut entry = identity.clone();
+    entry["state"] = json!("serving");
+    entry["socket"] = json!(path);
+    entry["tmux_socket"] = json!(directory.path().join("tmux.sock"));
+    entry["credential_reference"] = json!({"type": "socket"});
+    let profile = Profile::parse(&serde_json::to_vec(&entry).unwrap()).unwrap();
+
+    let (second_poll_held, poll_is_held) = mpsc::channel::<()>();
+    let (release_poll, poll_released) = mpsc::channel::<()>();
+    let (push_tx, push_rx) = mpsc::channel::<String>();
+    let (poll_done_tx, poll_done_rx) = mpsc::channel::<()>();
+    let server = thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        let mut stream = None::<std::os::unix::net::UnixStream>;
+        let mut agent_reads = 0usize;
+        loop {
+            if let Some(open) = &mut stream {
+                while let Ok(frame) = push_rx.try_recv() {
+                    if frame.is_empty() {
+                        return;
+                    }
+                    open.write_all(frame.as_bytes()).unwrap();
+                }
+            }
+            let Ok((mut socket, _)) = listener.accept() else {
+                thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            socket.set_nonblocking(false).unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                socket.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            let request = String::from_utf8(request).unwrap();
+            if request.starts_with("GET /api/stream?") {
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+                    .unwrap();
+                stream = Some(socket);
+                continue;
+            }
+            let body = if request.starts_with("GET /health ") {
+                health()
+            } else if request.starts_with("GET /api/profile ") {
+                identity.to_string()
+            } else if request.starts_with("GET /api/agents ") {
+                agent_reads += 1;
+                if agent_reads == 2 {
+                    let _ = second_poll_held.send(());
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while poll_released.try_recv().is_err() {
+                        assert!(Instant::now() < deadline, "poll never released");
+                        if let Some(open) = &mut stream {
+                            while let Ok(frame) = push_rx.try_recv() {
+                                if frame.is_empty() {
+                                    return;
+                                }
+                                open.write_all(frame.as_bytes()).unwrap();
+                            }
+                        }
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                }
+                let state = if agent_reads == 1 {
+                    "idle"
+                } else {
+                    "stale_poll"
+                };
+                json!({"items": [{"name": "worker", "registration_id": "r1", "state": state}]})
+                    .to_string()
+            } else {
+                if request.starts_with("GET /api/presence ") && agent_reads == 2 {
+                    let _ = poll_done_tx.send(());
+                }
+                json!({"items": [], "machines": []}).to_string()
+            };
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let wakes_bg = Arc::clone(&wakes);
+    let (wake_tx, wake_rx) = mpsc::channel();
+    let source = BoundRosterSource::start(profile.connect().unwrap(), move || {
+        wakes_bg.fetch_add(1, Ordering::SeqCst);
+        let _ = wake_tx.send(());
+    })
+    .unwrap();
+
+    // Consume initial poll.
+    wake_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let initial = source.take_update().unwrap();
+    assert_eq!(initial.snapshot.states["worker"], "idle");
+
+    // Trigger a second poll (resync) and wait until it is held in-flight.
+    push_tx
+        .send("event: resync\ndata: {}\n\n".to_owned())
+        .unwrap();
+    poll_is_held.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    // Push first 250 ordered SSE changes while poll 2 is held; do NOT take until all 250 arrive.
+    let wakes_before_first_burst = wakes.load(Ordering::SeqCst);
+    let mut batch1 = String::new();
+    for i in 1..=250u64 {
+        batch1.push_str(&format!(
+            "event: agent.state\ndata: {}\n\n",
+            json!({
+                "agent": "worker",
+                "registration_id": "r1",
+                "state": format!("s{i}"),
+                "reason": null,
+                "since": i as f64,
+                "current_issue": i
+            })
+        ));
+    }
+    push_tx.send(batch1).unwrap();
+
+    // Wait until all 250 changes are applied to the canonical state.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while source
+        .state
+        .lock()
+        .unwrap()
+        .update
+        .snapshot
+        .details
+        .get("worker")
+        .and_then(|d| d.current_issue)
+        != Some(250)
+    {
+        assert!(Instant::now() < deadline, "first burst not applied");
+        thread::sleep(Duration::from_millis(2));
+    }
+    // Exactly ONE wake for the entire 250-event pending interval!
+    assert_eq!(wakes.load(Ordering::SeqCst) - wakes_before_first_burst, 1);
+    let mid = source.take_update().unwrap();
+    assert_eq!(mid.snapshot.states["worker"], "s250");
+    assert_eq!(mid.snapshot.details["worker"].current_issue, Some(250));
+    assert!(source.take_update().is_none());
+
+    // Push the remaining 250 ordered SSE changes (251..=500) while poll 2 is STILL held.
+    let wakes_before_second_burst = wakes.load(Ordering::SeqCst);
+    let mut batch2 = String::new();
+    for i in 251..=500u64 {
+        batch2.push_str(&format!(
+            "event: agent.state\ndata: {}\n\n",
+            json!({
+                "agent": "worker",
+                "registration_id": "r1",
+                "state": format!("s{i}"),
+                "reason": null,
+                "since": i as f64,
+                "current_issue": i
+            })
+        ));
+    }
+    push_tx.send(batch2).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while source
+        .state
+        .lock()
+        .unwrap()
+        .update
+        .snapshot
+        .details
+        .get("worker")
+        .and_then(|d| d.current_issue)
+        != Some(500)
+    {
+        assert!(Instant::now() < deadline, "second burst not applied");
+        thread::sleep(Duration::from_millis(2));
+    }
+    // Again, exactly ONE wake for this pending interval!
+    assert_eq!(wakes.load(Ordering::SeqCst) - wakes_before_second_burst, 1);
+
+    // Now release the older poll reply ("stale_poll"): replay MUST preserve all 500 SSE changes!
+    release_poll.send(()).unwrap();
+    poll_done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    // Wait until applied journal is drained (poll 2 committed under lock).
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while source.state.lock().unwrap().applied.is_some() {
+        assert!(Instant::now() < deadline, "poll 2 never committed");
+        thread::sleep(Duration::from_millis(2));
+    }
+    let final_update = source.take_update().unwrap();
+    assert_eq!(final_update.snapshot.states["worker"], "s500");
+    assert_eq!(
+        final_update.snapshot.details["worker"].current_issue,
+        Some(500)
+    );
+
+    drop(source);
+    let _ = push_tx.send(String::new());
+    server.join().unwrap();
+}
+
+#[test]
+fn a_worker_remembers_its_runs_and_only_the_latest_dropped() {
+    let ids = |range: std::ops::Range<usize>| range.map(|n| n.to_string()).collect::<Vec<_>>();
+    let mut known = ids(0..100);
+    remember(&mut known, &ids(90..110));
+    // The 64 most recently dropped, then the ones kept now.
+    assert_eq!(known, [ids(26..90), ids(90..110)].concat());
+    remember(&mut known, &ids(90..110));
+    assert_eq!(known.len(), DROPPED + 20);
 }

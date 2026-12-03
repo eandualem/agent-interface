@@ -64,14 +64,29 @@ pub fn code(
     caption: Option<&str>,
     limit: usize,
 ) -> Option<String> {
-    let all = text.lines().count();
-    let (first, last) = match lines {
-        Some((first, last)) => (first as usize, (last as usize).min(all)),
-        None => (1, all),
+    let (first, shown): (usize, Vec<&str>) = match lines {
+        Some((first, req_last)) => {
+            let first = first as usize;
+            let req_last = req_last as usize;
+            if first == 0 || req_last < first {
+                return None;
+            }
+            let want = (req_last - first).saturating_add(1).min(ROW_LIMIT + 1);
+            let collected: Vec<&str> = text.lines().skip(first - 1).take(want).collect();
+            if collected.is_empty() || collected.len() > ROW_LIMIT {
+                return None;
+            }
+            (first, collected)
+        }
+        None => {
+            let collected: Vec<&str> = text.lines().take(ROW_LIMIT + 1).collect();
+            if collected.len() > ROW_LIMIT {
+                return None;
+            }
+            (1, collected)
+        }
     };
-    if (lines.is_some() && first > all) || last + 1 - first > ROW_LIMIT {
-        return None;
-    }
+    let last = first + shown.len() - 1;
     let mut header = String::new();
     escape(path, &mut header);
     if lines.is_some() {
@@ -80,18 +95,18 @@ pub fn code(
     let mut out = String::new();
     open(&mut out, caption, &header);
     out.push_str(r#"<div class="ai-git-scroll"><table class="ai-git-lines"><tbody>"#);
-    let shown = text
-        .lines()
-        .enumerate()
-        .skip(first - 1)
-        .take(last + 1 - first);
-    for (number, line) in shown {
+    if out.len() > limit {
+        return None;
+    }
+    for (offset, line) in shown.into_iter().enumerate() {
         let _ = write!(
             out,
             r#"<tr><td class="ai-git-n">{}</td><td class="ai-git-t">"#,
-            number + 1
+            first + offset
         );
-        escape(line, &mut out);
+        if out.len() > limit || !escape_limited(line, &mut out, limit) {
+            return None;
+        }
         out.push_str("</td></tr>");
         if out.len() > limit {
             return None;
@@ -146,6 +161,9 @@ fn table(out: &mut String, rows: &[Row], limit: usize) -> Option<()> {
         return Some(());
     }
     out.push_str(r#"<div class="ai-git-scroll"><table class="ai-git-lines"><tbody>"#);
+    if out.len() > limit {
+        return None;
+    }
     for row in rows {
         match row {
             Row::Hunk(text) | Row::Remark(text) => {
@@ -155,7 +173,9 @@ fn table(out: &mut String, rows: &[Row], limit: usize) -> Option<()> {
                     "ai-git-remark"
                 };
                 let _ = write!(out, r#"<tr class="{class}"><td colspan="4">"#);
-                escape(text, out);
+                if out.len() > limit || !escape_limited(text, out, limit) {
+                    return None;
+                }
                 out.push_str("</td></tr>");
             }
             Row::Binary => {
@@ -172,15 +192,21 @@ fn table(out: &mut String, rows: &[Row], limit: usize) -> Option<()> {
                     '-' => "ai-git-remove",
                     _ => "ai-git-same",
                 };
-                let number =
-                    |number: Option<u32>| number.map(|n| n.to_string()).unwrap_or_default();
+                let _ = write!(out, r#"<tr class="{class}"><td class="ai-git-n">"#);
+                if let Some(n) = *old {
+                    let _ = write!(out, "{n}");
+                }
+                out.push_str(r#"</td><td class="ai-git-n">"#);
+                if let Some(n) = *new {
+                    let _ = write!(out, "{n}");
+                }
                 let _ = write!(
                     out,
-                    r#"<tr class="{class}"><td class="ai-git-n">{}</td><td class="ai-git-n">{}</td><td class="ai-git-s">{sign}</td><td class="ai-git-t">"#,
-                    number(*old),
-                    number(*new),
+                    r#"</td><td class="ai-git-s">{sign}</td><td class="ai-git-t">"#
                 );
-                escape(text, out);
+                if out.len() > limit || !escape_limited(text, out, limit) {
+                    return None;
+                }
                 out.push_str("</td></tr>");
             }
         }
@@ -192,20 +218,47 @@ fn table(out: &mut String, rows: &[Row], limit: usize) -> Option<()> {
     Some(())
 }
 
+/// Append HTML-escaped `text` into `out`, copying plain spans in bulk and
+/// returning `false` as soon as `out.len()` would exceed `limit`.
+pub(super) fn escape_limited(text: &str, out: &mut String, limit: usize) -> bool {
+    let mut span_start = 0usize;
+    for (i, &b) in text.as_bytes().iter().enumerate() {
+        let rep = match b {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            b'\'' => "&#39;",
+            // A literal CR would reach the page as a line break.
+            b'\r' => "&#13;",
+            _ => continue,
+        };
+        if i > span_start {
+            let plain = &text[span_start..i];
+            if out.len().saturating_add(plain.len()) > limit {
+                return false;
+            }
+            out.push_str(plain);
+        }
+        if out.len().saturating_add(rep.len()) > limit {
+            return false;
+        }
+        out.push_str(rep);
+        span_start = i + 1;
+    }
+    if span_start < text.len() {
+        let tail = &text[span_start..];
+        if out.len().saturating_add(tail.len()) > limit {
+            return false;
+        }
+        out.push_str(tail);
+    }
+    true
+}
+
 /// `text` as HTML text or an attribute value.
 fn escape(text: &str, out: &mut String) {
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            // A literal CR would reach the page as a line break.
-            '\r' => out.push_str("&#13;"),
-            _ => out.push(c),
-        }
-    }
+    let _ = escape_limited(text, out, usize::MAX);
 }
 
 #[cfg(test)]
@@ -340,5 +393,42 @@ mod tests {
             None
         );
         assert_eq!(code("a.rs", text, None, None, 100), None);
+    }
+
+    #[test]
+    fn bounded_code_range_and_budget_aware_escape_preserve_exact_boundaries() {
+        // u32::MAX upper bound clamps to actual 5 lines without exceeding ROW_LIMIT.
+        let five = "1\n2\n3\n4\n5\n";
+        let html = code("a.rs", five, Some((1, u32::MAX)), None, ANY).unwrap();
+        assert!(html.contains("<summary>a.rs · lines 1–5</summary>"));
+        assert_eq!(
+            code(
+                "a.rs",
+                &"x\n".repeat(ROW_LIMIT + 1),
+                Some((1, u32::MAX)),
+                None,
+                ANY
+            ),
+            None
+        );
+        // Empty text with explicit line range returns None, with None returns Some.
+        assert_eq!(code("a.rs", "", Some((1, 1)), None, ANY), None);
+        assert!(code("a.rs", "", None, None, ANY).is_some());
+        // Exact byte limit succeeds; limit - 1 fails.
+        let exact = code("a.rs", "a&b<c>\"'d\r", Some((1, 1)), None, ANY).unwrap();
+        assert_eq!(
+            code("a.rs", "a&b<c>\"'d\r", Some((1, 1)), None, exact.len()),
+            Some(exact.clone())
+        );
+        assert_eq!(
+            code("a.rs", "a&b<c>\"'d\r", Some((1, 1)), None, exact.len() - 1),
+            None
+        );
+        // Over-limit quote-heavy line aborts without allocating full escaped output.
+        let quotes = "\"".repeat(100_000);
+        let mut out = String::new();
+        assert!(!escape_limited(&quotes, &mut out, 4096));
+        assert!(out.len() <= 4096);
+        assert!(out.capacity() <= 8192);
     }
 }

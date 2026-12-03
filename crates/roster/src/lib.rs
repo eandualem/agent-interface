@@ -14,12 +14,14 @@ use serde_json::value::RawValue;
 pub mod conversations;
 pub mod feedback;
 pub mod interactions;
+pub mod joining;
 pub mod library_snapshots;
 pub mod lifecycle;
 pub mod plans;
 pub mod pro;
 pub mod profiles;
 pub mod sheets;
+pub mod swarm_integration;
 mod transport;
 pub mod views;
 
@@ -300,6 +302,8 @@ pub struct Swarm {
     pub initiator: String,
     /// Member agent names, the coordinator first, without the initiator.
     pub members: Vec<String>,
+    /// Absent for older providers and unknown stages.
+    pub integration: Option<swarm_integration::Integration>,
 }
 
 /// Cached metadata, separate from tmux attachment availability.
@@ -323,6 +327,9 @@ pub struct Snapshot {
     /// Whether `machines` came from a valid `GET /api/status/services` response
     /// carrying a `machines` array, so a machine missing from it is not in the profile.
     pub machines_read: bool,
+    /// The owner's presence from `GET /api/presence`; none when the service
+    /// has none or it could not be read.
+    pub presence: Option<profiles::presence::Presence>,
     /// A fixed diagnostic when cached states are stale; none after success.
     pub error: Option<&'static str>,
     /// Last successful response time, or none before any successful response.
@@ -345,8 +352,8 @@ impl Snapshot {
         }
     }
 
-    /// Apply one response from the swarms endpoint, or its failure. Swarms only
-    /// group agents, so an unreadable list clears them without marking states stale.
+    /// Apply one swarms response. A failed read clears the swarm list and
+    /// leaves the freshness of agent states unchanged.
     pub fn update_swarms(&mut self, response: Option<&[u8]>) {
         let (swarms, complete) = response.and_then(decode_swarms).unwrap_or_default();
         self.swarms_read = complete;
@@ -375,12 +382,31 @@ impl Snapshot {
     }
 
     /// Apply a state (with its issue, when the frame says), wait or terminal
-    /// queue the push stream reported for one agent, as the next agents read
-    /// would show it. False, changing nothing, for
-    /// [`profiles::Change::Read`] or when no agent of that name has that
-    /// registration. A state just reported is no longer stale.
+    /// queue the push stream reported for one agent, or the owner's
+    /// presence, as the next read would show it. False, changing nothing,
+    /// for [`profiles::Change::Read`], a presence chosen before the one
+    /// held, or when no agent of that name has that registration. A state just reported is no longer stale.
     pub fn apply(&mut self, change: &profiles::Change) -> bool {
         use profiles::Change;
+        if let Change::Presence(presence) = change {
+            // A change replayed over a newer read keeps the read: the
+            // service writes `set_at` in one RFC 3339 form, so its text
+            // orders by time.
+            // A presence never chosen is older than any chosen one.
+            if let Some(held) = self
+                .presence
+                .as_ref()
+                .and_then(|held| held.set_at.as_deref())
+                && presence
+                    .set_at
+                    .as_deref()
+                    .is_none_or(|pushed| pushed < held)
+            {
+                return false;
+            }
+            self.presence = Some(presence.clone());
+            return true;
+        }
         let (Change::State {
             agent,
             registration_id,
@@ -433,7 +459,7 @@ impl Snapshot {
                     details.queued = *queued;
                 }
             }
-            Change::Read => {}
+            Change::Read | Change::Presence(_) => {}
         }
         true
     }
@@ -519,6 +545,8 @@ fn decode_swarms(response: &[u8]) -> Option<(Vec<Swarm>, bool)> {
         initiator: Option<String>,
         coordinator: Option<String>,
         members: Option<Vec<Box<RawValue>>>,
+        #[serde(deserialize_with = "lenient_object")]
+        integration: Option<swarm_integration::Integration>,
     }
     #[derive(serde::Deserialize)]
     struct Document {
@@ -572,6 +600,7 @@ fn decode_swarms(response: &[u8]) -> Option<(Vec<Swarm>, bool)> {
             name,
             initiator,
             members,
+            integration: swarm.integration,
         });
     }
     Some((swarms, complete))
@@ -719,6 +748,7 @@ mod tests {
                 name: "fix-7".into(),
                 initiator: "lead".into(),
                 members: vec!["fix-7-coordinator".into(), "fix-7-coder".into()],
+                ..Default::default()
             }]
         );
         assert!(snapshot.error.is_none());
@@ -747,9 +777,42 @@ mod tests {
                 name: "docs".into(),
                 initiator: "docs-coordinator".into(),
                 members: vec!["docs-coder".into()],
+                ..Default::default()
             }]
         );
         assert!(snapshot.swarms_read);
+    }
+
+    #[test]
+    fn optional_integration_preserves_swarm_identity_and_known_details() {
+        use swarm_integration::Stage;
+
+        let mut snapshot = Snapshot::default();
+        snapshot.update_swarms(Some(br#"{"items":[
+            {"name":"older","initiator":"lead","integration":null},
+            {"name":"future","initiator":"lead","members":["worker"],"integration":{"stage":"future_stage"}},
+            {"name":"bad","initiator":"lead","integration":[]},
+            {"name":"merge","initiator":"lead","integration":{"stage":"merging","step":"future_step","limit_seconds":30}},
+            {"name":"stall","initiator":"lead","integration":{"stage":"stalled","stall":{"code":"future_reason","detail":"Waiting on a peer."}}},
+            {"name":"past","initiator":"lead","status":"disbanded","members":["worker"],"integration":{"stage":"merged"}},
+            {"name":"gone","initiator":"lead","status":"done","integration":{"stage":"future_stage"}}
+        ]}"#));
+        assert!(snapshot.swarms_read);
+        assert!(snapshot.swarms.iter().all(|swarm| swarm.name != "past"));
+        assert_eq!(snapshot.swarms.len(), 5);
+        assert!(snapshot.swarms[..3].iter().all(|s| s.integration.is_none()));
+        assert_eq!(snapshot.swarms[1].members, ["worker"]);
+        let merging = snapshot.swarms[3].integration.as_ref().unwrap();
+        assert_eq!(
+            (merging.stage, merging.step, merging.limit_seconds),
+            (Stage::Merging, None, Some(30))
+        );
+        let stalled = snapshot.swarms[4].integration.as_ref().unwrap();
+        let reason = stalled.stall.as_ref().unwrap();
+        assert_eq!(
+            (stalled.stage, reason.code, reason.detail.as_str()),
+            (Stage::Stalled, None, "Waiting on a peer.")
+        );
     }
 
     #[test]

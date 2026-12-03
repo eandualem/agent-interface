@@ -250,6 +250,13 @@ pub const FIXTURES: &[Fixture] = &[
         expected: &[],
     },
     Fixture {
+        name: "wide-overwrite",
+        draw: r"printf '\033[999G\033[44md\033[0m\r'",
+        more: r"printf '\033[999G\347\225\214'",
+        runs: Runs::Everywhere,
+        expected: &[],
+    },
+    Fixture {
         name: "wide-pending-wrap",
         draw: r"printf '\033[1;39H\347\225\214'",
         more: r"printf 'N'",

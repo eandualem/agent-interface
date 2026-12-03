@@ -1,0 +1,6 @@
+{
+  "detail": {
+    "code": "not_awaiting_confirmation",
+    "message": "join 019a8f3e7c2b7d4e9a1f2b3c4d5e6f72 does not wait for this confirmation: it is not awaiting_confirmation; ask where it stands, and confirm the number it shows under a new request ID"
+  }
+}

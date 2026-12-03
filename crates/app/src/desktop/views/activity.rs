@@ -83,26 +83,54 @@ fn lanes<'a>(
             AgentState::Working | AgentState::Starting | AgentState::NeedsYou | AgentState::Blocked
         )
     };
+    let changes: &[Change] = match &activity.history {
+        History::Observed { changes, .. } => changes,
+        _ => &[],
+    };
+    let mut delivered_by_agent: std::collections::HashMap<&str, Vec<f64>> =
+        std::collections::HashMap::new();
+    for entry in &activity.entries {
+        if delivered(entry)
+            && let Some(at) = entry.at
+        {
+            delivered_by_agent
+                .entry(entry.agent.as_str())
+                .or_default()
+                .push(at);
+        }
+    }
+    let mut changes_by_agent: std::collections::HashMap<&str, Vec<(f64, &str)>> =
+        std::collections::HashMap::new();
+    for change in changes {
+        if let Some(at) = change.at {
+            changes_by_agent
+                .entry(change.agent.as_str())
+                .or_default()
+                .push((at, change.state.as_str()));
+        }
+    }
     let mut lanes: Vec<(Lane<'_>, f64)> = Vec::new();
     let mut ahead: Option<f64> = None;
     for member in &activity.members {
-        let ticks: Vec<f64> = activity
-            .entries
+        let member_deliveries = delivered_by_agent
+            .get(member.name.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let ticks: Vec<f64> = member_deliveries
             .iter()
-            .filter(|entry| entry.agent == member.name && delivered(entry))
-            .filter_map(|entry| entry.at.filter(|at| *at >= start && *at <= end))
+            .copied()
+            .filter(|&at| at >= start && at <= end)
             .collect();
         // Observed states, each lasting until the next observation. Before
         // the first one in the hour the lane says nothing.
-        let changes: &[Change] = match &activity.history {
-            History::Observed { changes, .. } => changes,
-            _ => &[],
-        };
-        let observed: Vec<(f64, &str)> = changes
+        let member_changes = changes_by_agent
+            .get(member.name.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let observed: Vec<(f64, &str)> = member_changes
             .iter()
-            .filter(|change| change.agent == member.name)
-            .filter_map(|change| change.at.map(|at| (at, change.state.as_str())))
-            .filter(|(at, _)| *at <= end)
+            .copied()
+            .filter(|&(at, _)| at <= end)
             .collect();
         let mut spans: Vec<(f32, f32, &str)> = observed
             .iter()
@@ -127,18 +155,14 @@ fn lanes<'a>(
         // What is still ahead and will change the lanes as it enters the
         // hour: a delivery, a state that brings a lane, or any state of an
         // agent whose lane is drawn.
-        let soonest = activity
-            .entries
+        let soonest = member_deliveries
             .iter()
-            .filter(|entry| entry.agent == member.name && delivered(entry))
-            .filter_map(|entry| entry.at)
+            .copied()
             .chain(
-                changes
+                member_changes
                     .iter()
-                    .filter(|change| {
-                        change.agent == member.name && (drawn || worked_state(&change.state))
-                    })
-                    .filter_map(|change| change.at),
+                    .filter(|(_, state)| drawn || worked_state(state))
+                    .map(|&(at, _)| at),
             )
             .filter(|at| *at > end)
             .reduce(f64::min);

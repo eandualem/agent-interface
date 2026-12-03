@@ -192,3 +192,18 @@ fn exact_connections_query_targets_the_selected_workspace_before_global_tabs() {
             .any(|hit| matches!(hit.target, super::super::jump::Target::Tab { .. }))
     );
 }
+
+#[test]
+fn browsers_in_jump_finds_access_for_the_selected_workspace() {
+    let (_a, a, a_server) = provider("a", vec![]);
+    let (_b, b, b_server) = provider("b", vec![]);
+    a_server.join().unwrap();
+    b_server.join().unwrap();
+    let browser = browser(&a, &b);
+    for query in ["browsers", "access"] {
+        let hits = browser.jump_hits_for(query);
+        assert!(
+            matches!(&hits[0].target, super::super::jump::Target::Access(target) if browser.creation_is_current(target))
+        );
+    }
+}

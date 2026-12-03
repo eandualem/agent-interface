@@ -4,6 +4,7 @@
 //! /api/runs/{run_id}` reads one run, ended or not. An older service has
 //! neither route. Nothing here starts, cancels or retries a run.
 
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -117,8 +118,8 @@ pub struct Review {
 pub struct Runs {
     /// Queued and running runs, as the last read listed them.
     pub active: Vec<Run>,
-    /// Runs that ended while the worker watched them, newest first. Empty
-    /// after the app starts, since the service lists only active runs.
+    /// Runs that ended while the worker watched them, newest first, and
+    /// those an earlier start of the app kept, once read back by their IDs.
     pub finished: Vec<Run>,
     /// The list has failed to read for a while, so `active` may no longer be
     /// what runs and isn't shown.
@@ -158,6 +159,13 @@ pub struct Book {
     listed_at: Option<Instant>,
     /// When ended runs with a view were last due to be read again.
     viewed_at: Option<Instant>,
+    /// IDs of ended runs an earlier start of the app kept, still to read
+    /// back, in the order they are asked for: the service lists only active
+    /// runs.
+    recalled: Vec<String>,
+    /// The IDs as that start kept them, newest first, so the order they are
+    /// kept in again doesn't change while some can't be read.
+    kept_order: Vec<String>,
 }
 
 /// Runs that left the list at one read, to read by their IDs until `deadline`.
@@ -178,6 +186,48 @@ impl Gone {
 }
 
 impl Book {
+    /// A book that reads back, by their IDs, the ended runs an earlier start
+    /// of the app kept, newest first, as [`Self::finished_ids`] gave them.
+    pub fn recalling(run_ids: Vec<String>) -> Self {
+        let mut recalled: Vec<String> = Vec::new();
+        for id in run_ids {
+            if id.len() == 32 && is_uuid(&id) && !recalled.contains(&id) {
+                recalled.push(id);
+            }
+        }
+        recalled.truncate(FINISHED);
+        Self {
+            kept_order: recalled.clone(),
+            recalled,
+            // The runs read back are new: their views aren't read again
+            // until the usual interval has passed.
+            viewed_at: Some(Instant::now()),
+            ..Self::default()
+        }
+    }
+
+    /// The IDs of the ended runs kept, newest first, for the next start of
+    /// the app to recall: those that ended since this start, then those an
+    /// earlier start kept, in the order it kept them, whether read back yet
+    /// or not.
+    pub fn finished_ids(&self) -> Vec<String> {
+        let finished = |id: &String| self.runs.finished.iter().any(|run| &run.run_id == id);
+        let mut ids: Vec<String> = self
+            .runs
+            .finished
+            .iter()
+            .map(|run| run.run_id.clone())
+            .filter(|id| !self.kept_order.contains(id))
+            .collect();
+        for id in &self.kept_order {
+            if finished(id) || self.recalled.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        ids.truncate(FINISHED);
+        ids
+    }
+
     /// The runs as last read.
     pub fn runs(&self) -> &Runs {
         &self.runs
@@ -193,12 +243,34 @@ impl Book {
         self.list_at(connection, roster, Instant::now())
     }
 
+    /// Read active runs using scalar roster facts captured under the source
+    /// lock, avoiding a full [`Snapshot`] clone when only staleness timestamp
+    /// and whether any agent reports background work are needed.
+    pub fn list_for(
+        &mut self,
+        connection: &Connection,
+        observed_at: Option<Instant>,
+        reported: bool,
+    ) -> Gone {
+        self.list_for_at(connection, observed_at, reported, Instant::now())
+    }
+
     fn list_at(&mut self, connection: &Connection, roster: &Snapshot, now: Instant) -> Gone {
         let reported = roster
             .details
             .values()
             .filter_map(|details| details.background)
             .any(|counts| counts.running.saturating_add(counts.queued) > 0);
+        self.list_for_at(connection, roster.observed_at, reported, now)
+    }
+
+    fn list_for_at(
+        &mut self,
+        connection: &Connection,
+        observed_at: Option<Instant>,
+        reported: bool,
+        now: Instant,
+    ) -> Gone {
         if self.unserved || (!reported && self.runs.active.is_empty()) {
             return Gone::default();
         }
@@ -221,13 +293,10 @@ impl Book {
                 };
             }
         };
-        self.listed_at = Some(roster.observed_at.unwrap_or(now));
+        self.listed_at = Some(observed_at.unwrap_or(now));
         self.runs.stale = false;
-        let runs = std::mem::replace(&mut self.runs.active, listed)
-            .into_iter()
-            .filter(|run| self.runs.active.iter().all(|now| now.run_id != run.run_id))
-            .take(LOOKUPS)
-            .collect();
+        let previous = std::mem::replace(&mut self.runs.active, listed);
+        let runs = departed_runs(previous, &self.runs.active);
         Gone {
             runs,
             deadline: Some(deadline),
@@ -294,20 +363,87 @@ impl Book {
     /// before the deadline or while `live`, is forgotten. Then read again the
     /// ended runs whose views are due. Runs on an I/O worker.
     pub fn settle(&mut self, connection: &Connection, gone: Gone, live: &dyn Fn() -> bool) {
-        self.settle_gone(connection, gone, live);
-        self.review_views(connection, Instant::now(), live);
+        // Runs read back share the round's lookups and its deadline, and
+        // wait while the list can't be read.
+        let missed = gone.missed;
+        let deadline = gone.deadline.unwrap_or_else(|| Instant::now() + LOOKING);
+        let asked = self.settle_gone(connection, gone, live);
+        let recalled = if missed {
+            0
+        } else {
+            self.recall(connection, deadline, LOOKUPS.saturating_sub(asked), live)
+        };
+        // Views wait for a round in which no run was read back.
+        if recalled == 0 {
+            self.review_views(connection, Instant::now(), live);
+        }
     }
 
-    fn settle_gone(&mut self, connection: &Connection, gone: Gone, live: &dyn Fn() -> bool) {
+    /// Read back, at most `lookups` of them by `deadline`, the ended runs an
+    /// earlier start kept. One the service no longer knows, that doesn't
+    /// decode or that is active is dropped; one that can't be read now goes
+    /// to the back, to be tried again after the next roster read, unless the
+    /// service has no runs. Returns how many it read back.
+    fn recall(
+        &mut self,
+        connection: &Connection,
+        deadline: Instant,
+        lookups: usize,
+        live: &dyn Fn() -> bool,
+    ) -> usize {
+        if self.unserved {
+            self.recalled.clear();
+        }
+        let mut ended = Vec::new();
+        let mut retry = Vec::new();
+        let mut read = 0;
+        for _ in 0..lookups {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if self.recalled.is_empty() || left.is_zero() || !live() {
+                break;
+            }
+            let id = self.recalled.remove(0);
+            match connection.run_within(&id, left.min(WAIT)) {
+                Ok(run) => {
+                    read += 1;
+                    if !matches!(run.state.as_str(), "queued" | "running") {
+                        ended.push(run);
+                    }
+                }
+                Err(Error::Unsupported) => {
+                    self.recalled.clear();
+                    retry.clear();
+                    break;
+                }
+                Err(Error::Refused(404) | Error::Invalid) => {}
+                Err(_) => retry.push(id),
+            }
+        }
+        self.recalled.append(&mut retry);
+        if !ended.is_empty() {
+            self.keep_ended(ended);
+        }
+        read
+    }
+
+    /// Returns how many runs it asked for.
+    fn settle_gone(
+        &mut self,
+        connection: &Connection,
+        gone: Gone,
+        live: &dyn Fn() -> bool,
+    ) -> usize {
         let Some(deadline) = gone.deadline else {
-            return;
+            return 0;
         };
         let mut ended = Vec::new();
+        let mut asked = 0;
         for run in gone.runs {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() || !live() {
                 break;
             }
+            asked += 1;
             let Ok(run) = connection.run_within(&run.run_id, left.min(WAIT)) else {
                 continue;
             };
@@ -315,6 +451,13 @@ impl Book {
                 ended.push(run);
             }
         }
+        self.keep_ended(ended);
+        asked
+    }
+
+    /// Keep `ended` with the ended runs already kept, newest first, at most
+    /// [`FINISHED`].
+    fn keep_ended(&mut self, mut ended: Vec<Run>) {
         self.runs
             .finished
             .retain(|kept| ended.iter().all(|run| run.run_id != kept.run_id));
@@ -389,6 +532,35 @@ impl Connection {
         }
         Ok(run)
     }
+}
+
+/// Below this active-run count, a linear scan avoids allocating and hashing a
+/// lookup set on the common small-list path.
+const LINEAR_DIFF_LIMIT: usize = 16;
+
+fn departed_runs(previous: Vec<Run>, current: &[Run]) -> Vec<Run> {
+    if previous.is_empty() {
+        return Vec::new();
+    }
+    if current.is_empty() {
+        return previous.into_iter().take(LOOKUPS).collect();
+    }
+    if previous.len() <= LINEAR_DIFF_LIMIT || current.len() <= LINEAR_DIFF_LIMIT {
+        return previous
+            .into_iter()
+            .filter(|run| current.iter().all(|now| now.run_id != run.run_id))
+            .take(LOOKUPS)
+            .collect();
+    }
+    let mut active = HashSet::with_capacity(current.len());
+    for run in current {
+        active.insert(run.run_id.as_str());
+    }
+    previous
+        .into_iter()
+        .filter(|run| !active.contains(run.run_id.as_str()))
+        .take(LOOKUPS)
+        .collect()
 }
 
 #[cfg(test)]

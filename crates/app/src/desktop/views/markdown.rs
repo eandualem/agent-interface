@@ -7,7 +7,8 @@
 use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
 
 use gpui::{
-    Context, FontStyle, FontWeight, HighlightStyle, StrikethroughStyle, div, prelude::*, px,
+    Context, FontStyle, FontWeight, HighlightStyle, SharedString, StrikethroughStyle, div,
+    prelude::*, px,
 };
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd, TextMergeStream};
 
@@ -101,6 +102,8 @@ pub(super) enum Block {
     Table {
         head: Vec<Inline>,
         rows: Vec<Vec<Inline>>,
+        /// Precomputed flex-grow weight per column (longest cell char count clamped 6..=48).
+        widths: Vec<f32>,
     },
 }
 
@@ -125,6 +128,11 @@ thread_local! {
 }
 
 fn cached(text: &str, front_matter: bool) -> Rc<Vec<Block>> {
+    // Oversized sources are never cached; skip hashing the whole text in the
+    // thread-local map before parsing.
+    if text.len() > CACHE_BYTES / 4 {
+        return Rc::new(parse_with(text, front_matter));
+    }
     CACHE.with_borrow_mut(|cache| {
         cache.used += 1;
         let used = cache.used;
@@ -133,9 +141,6 @@ fn cached(text: &str, front_matter: bool) -> Rc<Vec<Block>> {
             return blocks.clone();
         }
         let blocks = Rc::new(parse_with(text, front_matter));
-        if text.len() > CACHE_BYTES / 4 {
-            return blocks;
-        }
         if cache.bytes + text.len() > CACHE_BYTES {
             // Make room down to half the limit, oldest first, so a full
             // cache is not sorted again on the next new text.
@@ -247,7 +252,12 @@ fn blocks<'a>(events: &mut impl Iterator<Item = Event<'a>>) -> Vec<Block> {
                         _ => {}
                     }
                 }
-                Block::Code(code.trim_end_matches('\n').to_owned())
+                let trimmed = code.trim_end_matches('\n').len();
+                code.truncate(trimmed);
+                if code.capacity() > code.len().saturating_mul(2) {
+                    code.shrink_to_fit();
+                }
+                Block::Code(code)
             }
             Event::Start(Tag::List(start)) => {
                 let mut items = Vec::new();
@@ -290,6 +300,28 @@ fn blocks<'a>(events: &mut impl Iterator<Item = Event<'a>>) -> Vec<Block> {
     out
 }
 
+/// A column's share of a table's width follows its longest cell, within bounds
+/// so no column vanishes or takes the table.
+fn table_widths(head: &[Inline], rows: &[Vec<Inline>]) -> Vec<f32> {
+    let cols = head.len().max(1);
+    let mut max_chars = vec![0usize; cols];
+    for cells in std::iter::once(head).chain(rows.iter().map(Vec::as_slice)) {
+        for (column, cell) in cells.iter().take(cols).enumerate() {
+            if max_chars[column] >= 48 {
+                continue;
+            }
+            let count = cell.text.chars().take(48).count();
+            if count > max_chars[column] {
+                max_chars[column] = count;
+            }
+        }
+    }
+    max_chars
+        .into_iter()
+        .map(|n| n.clamp(6, 48) as f32)
+        .collect()
+}
+
 fn table<'a>(events: &mut impl Iterator<Item = Event<'a>>) -> Block {
     let (mut head, mut rows, mut row) = (Vec::new(), Vec::new(), Vec::new());
     while let Some(event) = events.next() {
@@ -301,7 +333,8 @@ fn table<'a>(events: &mut impl Iterator<Item = Event<'a>>) -> Block {
             _ => {}
         }
     }
-    Block::Table { head, rows }
+    let widths = table_widths(&head, &rows);
+    Block::Table { head, rows, widths }
 }
 
 /// The text of a paragraph, heading or table cell, to its end.
@@ -553,6 +586,7 @@ pub(super) fn render_in<V: Selectable>(
 ) -> gpui::Div {
     let document = ui::text(
         div()
+            .w_full()
             .flex()
             .flex_col()
             .cursor_text()
@@ -572,7 +606,11 @@ fn column<V: Selectable>(
     cx: &mut Context<V>,
 ) -> gpui::Div {
     let (t, c, look) = (tokens(), colors(), reading::look());
-    let mut out = div().flex().flex_col().gap(px(gap)).min_w_0();
+    // Blocks, lists and table rows take their parent's width explicitly:
+    // without a known width, layout measures each nested level twice
+    // (sized, then placed), so nested lists and tables in a long chat cost
+    // exponentially more text measurement on every frame.
+    let mut out = div().flex().flex_col().gap(px(gap)).min_w_0().w_full();
     for (at, block) in blocks.iter().enumerate() {
         out = out.child(match block {
             Block::Heading(level, text) => {
@@ -598,17 +636,19 @@ fn column<V: Selectable>(
             Block::Paragraph(text) => div().child(styled(text, pane, cx)).into_any_element(),
             Block::List { start, items } => {
                 let mut list = div()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .gap(px(t.space.s4))
                     .pl(px(t.space.s4));
                 for (index, item) in items.iter().enumerate() {
                     let marker = match start {
-                        Some(first) => format!("{}.", first + index as u64),
-                        None => "•".into(),
+                        Some(first) => SharedString::from(format!("{}.", first + index as u64)),
+                        None => SharedString::new_static("•"),
                     };
                     list = list.child(
                         div()
+                            .w_full()
                             .flex()
                             .gap(px(t.space.s8))
                             .child(
@@ -629,6 +669,8 @@ fn column<V: Selectable>(
                 list.into_any_element()
             }
             Block::Quote(blocks) => div()
+                .w_full()
+                .min_w_0()
                 .pl(px(t.space.s12))
                 .border_l(px(t.space.s2))
                 .border_color(look.quote_bar)
@@ -656,22 +698,10 @@ fn column<V: Selectable>(
                 .h(px(t.size.hairline))
                 .bg(look.rule)
                 .into_any_element(),
-            Block::Table { head, rows } => {
-                // A column's share of the width follows its longest cell,
-                // within bounds so no column vanishes or takes the table.
-                let widths: Vec<f32> = (0..head.len().max(1))
-                    .map(|column| {
-                        std::iter::once(head)
-                            .chain(rows)
-                            .filter_map(|cells| cells.get(column))
-                            .map(|cell| cell.text.chars().count())
-                            .max()
-                            .unwrap_or(0)
-                            .clamp(6, 48) as f32
-                    })
-                    .collect();
+            Block::Table { head, rows, widths } => {
                 let row = |cells: &[Inline], header: bool, cx: &mut Context<V>| {
                     let mut line = div()
+                        .w_full()
                         .flex()
                         .border_t(px(t.size.hairline))
                         .border_color(look.table_line)
@@ -691,6 +721,7 @@ fn column<V: Selectable>(
                     line
                 };
                 let mut table = div()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .rounded(px(t.radius.slot))
@@ -947,6 +978,7 @@ mod tests {
             Block::Table {
                 head: vec![plain("a"), plain("b")],
                 rows: vec![vec![plain("1"), plain("2")]],
+                widths: vec![6.0, 6.0],
             }
         );
     }
@@ -1032,5 +1064,43 @@ mod tests {
             address("https://example.com/[x]"),
             "https://example.com/[x]"
         );
+    }
+
+    #[test]
+    fn table_widths_clamps_unicode_columns_and_matches_full_scan() {
+        let long_utf8 = "é".repeat(60);
+        let mid_utf8 = "é".repeat(12);
+        let doc = format!("| a | {mid_utf8} | c |\n| --- | --- | --- |\n| 1 | 2 | {long_utf8} |\n");
+        let blocks = parse(&doc);
+        let Block::Table { head, rows, widths } = &blocks[0] else {
+            panic!("expected table block");
+        };
+        let oracle: Vec<f32> = (0..head.len().max(1))
+            .map(|column| {
+                std::iter::once(head)
+                    .chain(rows)
+                    .filter_map(|cells| cells.get(column))
+                    .map(|cell| cell.text.chars().count())
+                    .max()
+                    .unwrap_or(0)
+                    .clamp(6, 48) as f32
+            })
+            .collect();
+        assert_eq!(*widths, oracle);
+        assert_eq!(*widths, vec![6.0, 12.0, 48.0]);
+        assert_eq!(table_widths(&[], &[]), vec![6.0]);
+    }
+
+    #[test]
+    fn oversized_document_bypasses_cache_without_mutating_entries() {
+        let small = "cached small entry";
+        let _ = document(small);
+        let before_bytes = CACHE.with_borrow(|c| c.bytes);
+        let before_used = CACHE.with_borrow(|c| c.used);
+        let oversized = "a".repeat(CACHE_BYTES / 4 + 16);
+        let parsed = document(&oversized);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(CACHE.with_borrow(|c| c.bytes), before_bytes);
+        assert_eq!(CACHE.with_borrow(|c| c.used), before_used);
     }
 }

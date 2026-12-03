@@ -1,7 +1,7 @@
 //! Explicit schema-3 setup execution in the captured operator context.
 
 use super::{Client, Error, OUTPUT_LIMIT};
-use agent_interface_roster::profiles::setup::{Action, Event, Prepared, Stream};
+use agent_interface_roster::profiles::setup::{Action, Event, Prepared, Stream, join};
 use std::{
     fs::File,
     os::unix::fs::FileExt,
@@ -102,65 +102,135 @@ impl Setup {
         mut emit: impl FnMut(Event),
         timeout: Duration,
     ) -> Result<Event, Error> {
+        execute(
+            &self.client,
+            self.bytes(action),
+            self.prepared.stream(action),
+            live,
+            &mut emit,
+            timeout,
+        )
+    }
+}
+
+/// The lines of one run of a setup request, as its decoder reads them.
+pub(super) trait Lines {
+    type Event;
+    fn push(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<Vec<Self::Event>, agent_interface_roster::profiles::Error>;
+    fn finish(self) -> Result<Self::Event, agent_interface_roster::profiles::Error>;
+    /// Whether `event` is progress, which is shown while the run goes on.
+    fn progress(event: &Self::Event) -> bool;
+    /// The result's status and code, which its exit code must agree with.
+    fn verdict(event: &Self::Event) -> (&str, Option<&str>);
+}
+
+impl Lines for Stream {
+    type Event = Event;
+    fn push(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<Vec<Event>, agent_interface_roster::profiles::Error> {
+        Stream::push(self, bytes)
+    }
+    fn finish(self) -> Result<Event, agent_interface_roster::profiles::Error> {
+        Stream::finish(self)
+    }
+    fn progress(event: &Event) -> bool {
+        event.step.is_some()
+    }
+    fn verdict(event: &Event) -> (&str, Option<&str>) {
+        (&event.status, event.code.as_deref())
+    }
+}
+
+impl Lines for join::Stream {
+    type Event = join::Event;
+    fn push(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<Vec<join::Event>, agent_interface_roster::profiles::Error> {
+        join::Stream::push(self, bytes)
+    }
+    fn finish(self) -> Result<join::Event, agent_interface_roster::profiles::Error> {
+        join::Stream::finish(self)
+    }
+    fn progress(event: &join::Event) -> bool {
+        event.step.is_some()
+    }
+    fn verdict(event: &join::Event) -> (&str, Option<&str>) {
+        (&event.status, event.code.as_deref())
+    }
+}
+
+/// Run `backbone setup` once with `bytes`, emitting validated progress and
+/// returning the result once the process has exited as that result says.
+/// Run off the UI thread.
+pub(super) fn execute<L: Lines>(
+    client: &Client,
+    bytes: &[u8],
+    mut stream: L,
+    live: &dyn Fn() -> bool,
+    emit: &mut dyn FnMut(L::Event),
+    timeout: Duration,
+) -> Result<L::Event, Error> {
+    if !live() {
+        return Err(Error::Cancelled);
+    }
+    let input = super::invocation_file::InvocationFile::new(bytes)?;
+    // A regular anonymous sink does not SIGPIPE a service/agent that
+    // inherits stdout after this invocation finishes. Provider owns logging.
+    let output = super::invocation_file::InvocationFile::new(&[])?.into_file();
+    let child = client
+        .command()
+        .args(["setup", "--file"])
+        .arg(input.path())
+        .arg("--jsonl")
+        .stdin(Stdio::null())
+        .stdout(output.try_clone().map_err(|_| Error::Unavailable)?)
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| Error::Unavailable)?;
+    let mut running = Invocation(child);
+    let mut offset = 0;
+    let deadline = Instant::now() + timeout;
+    loop {
         if !live() {
             return Err(Error::Cancelled);
         }
-        let input = super::invocation_file::InvocationFile::new(self.bytes(action))?;
-        // A regular anonymous sink does not SIGPIPE a service/agent that
-        // inherits stdout after this invocation finishes. Provider owns logging.
-        let output = super::invocation_file::InvocationFile::new(&[])?.into_file();
-        let child = self
-            .client
-            .command()
-            .args(["setup", "--file"])
-            .arg(input.path())
-            .arg("--jsonl")
-            .stdin(Stdio::null())
-            .stdout(output.try_clone().map_err(|_| Error::Unavailable)?)
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| Error::Unavailable)?;
-        let mut running = Invocation(child);
-        let mut stream = self.prepared.stream(action);
-        let mut offset = 0;
-        let deadline = Instant::now() + timeout;
-        loop {
+        if Instant::now() >= deadline {
+            return Err(Error::TimedOut);
+        }
+        drain(&output, &mut offset, &mut stream, emit)?;
+        if let Some(status) = running.0.try_wait().map_err(|_| Error::Unavailable)? {
+            drain(&output, &mut offset, &mut stream, emit)?;
             if !live() {
                 return Err(Error::Cancelled);
             }
             if Instant::now() >= deadline {
                 return Err(Error::TimedOut);
             }
-            drain(&output, &mut offset, &mut stream, &mut emit)?;
-            if let Some(status) = running.0.try_wait().map_err(|_| Error::Unavailable)? {
-                drain(&output, &mut offset, &mut stream, &mut emit)?;
-                if !live() {
-                    return Err(Error::Cancelled);
-                }
-                if Instant::now() >= deadline {
-                    return Err(Error::TimedOut);
-                }
-                let event = stream.finish().map_err(Error::Profile)?;
-                // As setup exits: 2 for an invalid request, else by status.
-                let invalid = event.code.as_deref() == Some("invalid_request");
-                let consistent = match event.status.as_str() {
-                    "completed" | "failed" | "action_required" if invalid => {
-                        status.code() == Some(2)
-                    }
-                    "completed" => status.code() == Some(0),
-                    "failed" => status.code() == Some(1),
-                    "action_required" => status.code() == Some(3),
-                    // A status this app doesn't know has no exit code to match.
-                    _ => true,
-                };
-                return if consistent {
-                    Ok(event)
-                } else {
-                    Err(Error::CommandFailed)
-                };
-            }
-            std::thread::sleep(Duration::from_millis(10));
+            let event = stream.finish().map_err(Error::Profile)?;
+            let (status_text, code) = L::verdict(&event);
+            // As setup exits: 2 for an invalid request, else by status.
+            let invalid = code == Some("invalid_request");
+            let consistent = match status_text {
+                "completed" | "failed" | "action_required" if invalid => status.code() == Some(2),
+                "completed" => status.code() == Some(0),
+                "failed" => status.code() == Some(1),
+                "action_required" => status.code() == Some(3),
+                // A status this app doesn't know has no exit code to match.
+                _ => true,
+            };
+            return if consistent {
+                Ok(event)
+            } else {
+                Err(Error::CommandFailed)
+            };
         }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -179,11 +249,11 @@ impl Client {
     }
 }
 
-fn drain(
+fn drain<L: Lines>(
     file: &File,
     offset: &mut u64,
-    stream: &mut Stream,
-    emit: &mut impl FnMut(Event),
+    stream: &mut L,
+    emit: &mut dyn FnMut(L::Event),
 ) -> Result<(), Error> {
     let length = file.metadata().map_err(|_| Error::Unavailable)?.len();
     if length > OUTPUT_LIMIT as u64 {
@@ -197,7 +267,7 @@ fn drain(
             Ok(n) => {
                 *offset += n as u64;
                 for event in stream.push(&chunk[..n]).map_err(Error::Profile)? {
-                    if event.step.is_some() {
+                    if L::progress(&event) {
                         emit(event);
                     }
                 }

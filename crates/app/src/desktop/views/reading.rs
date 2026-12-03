@@ -247,9 +247,9 @@ mod tests {
         // these rules, which set none.
         assert!(!view.contains("color-scheme"));
         let script = include_str!("../../../assets/document/theme.js");
-        assert!(
-            script.contains("const view = `.ai-git.ai-git{color-scheme:${T.scheme}!important}`;")
-        );
+        assert!(script.contains(
+            "const view = `.ai-git.ai-git,.ai-json.ai-json{color-scheme:${T.scheme}!important}`;"
+        ));
         assert!(script.contains("${T.css}${view}"));
         let mut closed = None;
         for rule in view
@@ -286,7 +286,10 @@ mod tests {
             }
             for selector in list {
                 // The prefix is the view's classes, and only those.
-                let rest = selector.trim().strip_prefix(".ai-git.ai-git");
+                let rest = selector
+                    .trim()
+                    .strip_prefix(".ai-git.ai-git")
+                    .or_else(|| selector.trim().strip_prefix(".ai-json.ai-json"));
                 let after = rest.map(|rest| rest.chars().next());
                 assert!(
                     after.is_some_and(
@@ -314,6 +317,7 @@ mod tests {
             closed,
             Some((
                 vec![
+                    ".ai-json.ai-json details:not([open])::details-content",
                     ".ai-git.ai-git:not([open])::details-content",
                     ".ai-git.ai-git details:not([open])::details-content",
                 ],

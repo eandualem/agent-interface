@@ -243,10 +243,36 @@ index 6c4db32..ffe65e3 100644
 +    s.assertIntegrity();
 +}
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index 0892012..e95a26c 100644
+index 0892012..dfbcd73 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -1421,8 +1421,26 @@ fn printWrap(self: *Terminal) !void {
+@@ -661,6 +661,8 @@ fn printSliceFill(
+ 
+         if (comptime width == .wide) {
+             if (avail == 1) {
++                // Let print() wrap past an occupied screen edge without replacing it.
++                if (right_limit == self.cols and !cells[0].isZero()) break;
+                 // Only one cell left in the row: print() writes a
+                 // spacer head (or a blank narrow cell if we're inside
+                 // a right margin) and wraps. We require a simple cell,
+@@ -1206,8 +1208,14 @@ pub fn print(self: *Terminal, c: u21) !void {
+                     // though we call printWrap below because if there is
+                     // a page resize during printCell then it'll fail
+                     // integrity checks.
+-                    self.screens.active.cursor.page_row.wrap = true;
+-                    self.printCell(0, .spacer_head);
++                    const cursor = &self.screens.active.cursor;
++                    cursor.page_row.wrap = true;
++                    // tmux keeps the cell a wide character wraps past.
++                    if (cursor.page_cell.isZero()) {
++                        self.printCell(0, .spacer_head);
++                    } else {
++                        cursor.page_row.dirty = true;
++                    }
+                 } else {
+                     self.printCell(0, .narrow);
+                 }
+@@ -1421,8 +1429,26 @@ fn printWrap(self: *Terminal) !void {
      const old_semantic = cursor.semantic_content;
      const old_semantic_clear = cursor.semantic_content_clear_eol;
  
@@ -274,7 +300,7 @@ index 0892012..e95a26c 100644
      self.screens.active.cursorHorizontalAbsolute(self.scrolling_region.left);
  
      // Our pointer should never move
-@@ -14398,3 +14416,41 @@ test "Terminal: glyph APC stores session glossary entries" {
+@@ -14398,3 +14424,41 @@ test "Terminal: glyph APC stores session glossary entries" {
      t.fullReset();
      try testing.expect(!t.glyph_glossary.contains(0xE0A0));
  }

@@ -23,13 +23,17 @@ mod creation_origin;
 mod layout_edit;
 mod name;
 mod new_pane;
+mod swarm_stage;
 use chooser::{Choice, SessionChooser};
 use layout_edit::{Create, Selection};
 mod components;
 mod connections;
 mod design;
+mod earlier_folders;
+pub(crate) use earlier_folders::in_place_library;
 mod frame;
 mod icons;
+mod join_requests;
 mod jump;
 mod menus;
 mod navigation_origin;
@@ -39,10 +43,12 @@ mod pane_drag;
 mod pane_motion;
 mod peer_inbox;
 mod pro_banner;
+mod profile_join;
 mod profile_management;
 mod profile_picker;
 mod profile_shells;
 mod settings;
+pub(crate) use settings::path as settings_path;
 mod settings_pro;
 mod settings_profiles;
 mod settings_window;
@@ -103,9 +109,17 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     views::artifact_web::initialize_linux()?;
     let source = crate::sessions::source_socket(None).map_err(|e| e.to_string());
+    let earlier = earlier_folders::Offer::at_launch(directory.as_deref());
+    let has_folder_step = !matches!(earlier, Ok(None));
     let preferences = settings::load();
     preferences.apply();
-    let mut logging = crate::diagnostics::start(preferences.logging);
+    // On Linux the log and data roots can coincide. Reserve neither destination
+    // while the person is deciding what to do with the earlier folders.
+    let logging = Rc::new(RefCell::new(if has_folder_step {
+        None
+    } else {
+        crate::diagnostics::start(preferences.logging)
+    }));
     #[cfg(target_os = "macos")]
     {
         use rustix::process::{Resource, getrlimit, setrlimit};
@@ -138,6 +152,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             #[cfg(target_os = "linux")]
             views::artifact_web::pump_linux(cx);
             configure_menu(cx);
+            let quit_logging = Rc::clone(&logging);
             cx.on_app_quit(move |_| {
                 // The synchronous observer runs before GPUI's short async quit
                 // deadline. These workers finish without a foreground update.
@@ -145,7 +160,7 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
                 settings::finish_saves(std::time::Duration::from_secs(2));
                 // AppKit termination does not unwind the run() stack. Drain
                 // diagnostics here, after the workers have logged their saves.
-                drop(logging.take());
+                drop(quit_logging.borrow_mut().take());
                 std::future::ready(())
             })
             .detach();
@@ -253,14 +268,23 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             });
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
+                    // A Join page closed with the last window gives its join
+                    // up; let that start before the app ends.
+                    profile_join::settle_cancellations(std::time::Duration::from_secs(3));
                     cx.quit();
                 }
             })
             .detach();
             // A fresh install opens with first run over the window; an explicit
             // library never does.
-            let first = directory.is_none() && onboarding::first_run(&preferences);
+            let deferred_logging = has_folder_step;
             let launch = move |cx: &mut App| {
+                let preferences = settings::Settings::current();
+                if deferred_logging {
+                    *logging.borrow_mut() = crate::diagnostics::start(preferences.logging);
+                    configure_menu(cx);
+                }
+                let first = directory.is_none() && onboarding::first_run(&preferences);
                 let result = open_browser(directory, source, cx);
                 if first
                     && result.is_ok()
@@ -280,9 +304,9 @@ pub fn run(directory: Option<PathBuf>) -> Result<(), String> {
             };
             // Nothing opens or starts until the terms in force are accepted:
             // a fresh install, an upgrade and a changed version all ask once.
-            if terms::accepted(&preferences) {
+            if !has_folder_step && terms::accepted(&preferences) {
                 launch(cx);
-            } else if let Err(error) = terms::show(launch, cx) {
+            } else if let Err(error) = terms::show(earlier, launch, cx) {
                 *failure_message.borrow_mut() = Some(format!("cannot open window: {error}"));
                 cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
             } else {
@@ -698,15 +722,67 @@ fn close_pane_proposal(
     proposed.close_pane().then_some((base, proposed))
 }
 
+/// `label` as a tab's name: what the library rejects, such as control
+/// characters and other spaces, becomes a plain space; empty, "Run".
+fn tab_name(label: &str) -> String {
+    use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+    let words: Vec<String> = label
+        .split(|ch: char| {
+            matches!(
+                ch.general_category_group(),
+                GeneralCategoryGroup::Other | GeneralCategoryGroup::Separator
+            )
+        })
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if words.is_empty() {
+        "Run".into()
+    } else {
+        words.join(" ")
+    }
+}
+
+#[cfg(test)]
 fn saved_view(layout: &Layout, id: &str, view: &View) -> bool {
     layout.workspaces.iter().any(|workspace| {
         workspace.tabs.iter().any(|tab| {
             tab.tree
-                .leaves()
-                .into_iter()
-                .any(|leaf| leaf.id == id && leaf.view.as_ref() == Some(view))
+                .any_leaf(&mut |leaf| leaf.id == id && leaf.view.as_ref() == Some(view))
         })
     })
+}
+
+/// Frame-local first-match index of every leaf in a layout, avoiding repeated
+/// full-layout scans during render reconciliation.
+struct LeafIndex<'a> {
+    by_id: HashMap<&'a str, (&'a agent_interface_core::Workspace, &'a Leaf)>,
+}
+
+impl<'a> LeafIndex<'a> {
+    fn from_layout(layout: &'a Layout) -> Self {
+        let mut by_id = HashMap::new();
+        for space in &layout.workspaces {
+            for tab in &space.tabs {
+                tab.tree.for_each_leaf(&mut |leaf| {
+                    by_id.entry(leaf.id.as_str()).or_insert((space, leaf));
+                });
+            }
+        }
+        Self { by_id }
+    }
+
+    fn contains_target(&self, target: &terminal::Target) -> bool {
+        self.by_id
+            .get(target.leaf.id.as_str())
+            .is_some_and(|(space, leaf)| target.matches_entry(space, leaf))
+    }
+
+    fn has_view(&self, id: &str, view: &View) -> bool {
+        self.by_id
+            .get(id)
+            .is_some_and(|(_, leaf)| leaf.view.as_ref() == Some(view))
+    }
 }
 
 struct AgentMenu {
@@ -812,6 +888,15 @@ struct Browser {
             gpui::Subscription,
         ),
     >,
+    /// Each bound workspace's machines asking to join its profile.
+    join_requests: HashMap<
+        String,
+        (
+            agent_interface_roster::profiles::ConnectionKey,
+            gpui::Entity<join_requests::Requests>,
+            gpui::Subscription,
+        ),
+    >,
     peer_to_open: Option<(
         String,
         agent_interface_roster::profiles::ConnectionKey,
@@ -828,6 +913,19 @@ struct Browser {
     name_click: Option<(String, bool)>,
     tab_menu: Option<TabMenu>,
     agent_menu: Option<AgentMenu>,
+    /// The presence picker: the workspace it was opened in and the
+    /// connection of the profile it sets.
+    presence_menu: Option<(String, agent_interface_roster::profiles::Connection)>,
+    /// Profiles whose presence choice is on its way; another choice for
+    /// one of them, over any connection, is ignored until its answer, so
+    /// a late answer never overwrites a newer choice.
+    presence_writing: std::collections::HashSet<String>,
+    /// Whether the picker was open when the press on the pill began, so
+    /// that press closes it rather than opening it again.
+    presence_press_closes: bool,
+    /// Why a presence choice failed, with the workspace and connection it
+    /// was made for.
+    presence_notice: Option<status::PresenceNotice>,
     chooser: Option<Attaching>,
     // A failed proposed edit remains detached until its transaction succeeds.
     pending_save: Option<(Document, Layout)>,
@@ -1240,6 +1338,8 @@ impl Browser {
         self.name_click = None;
         self.tab_menu = None;
         self.agent_menu = None;
+        self.presence_menu = None;
+        self.presence_notice = None;
         self.expanded_agents.clear();
         self.collapsed_swarms.clear();
         self.agent_actions_in_flight.clear();
@@ -1285,6 +1385,53 @@ impl Browser {
             }
         } else {
             self.save_notice = Some("The original agent destination is unavailable.".into());
+        }
+        self.close_menus();
+        if let Some(focus) = &self.navigation {
+            window.focus(focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// Show a run's view, a session on the tmux server of the profile of
+    /// `origin`, the workspace its row was drawn in: the pane already showing
+    /// it, else a new tab there named after `name`.
+    fn open_run_view(
+        &mut self,
+        origin: &navigation_origin::Origin,
+        session: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = navigation_origin::AgentTarget {
+            origin: origin.clone(),
+            name: session.to_owned(),
+            remote_profile: None,
+        };
+        if self.select_agent_target(&target) {
+            self.save_notice = None;
+        } else if !self.saving
+            && !self.save_failed
+            && self.select_workspace_origin(origin)
+            && let Some(layout) = &self.layout
+            && let Some(space) = layout.model().workspace()
+            && let workspace_profiles::Route::Bound(connection) =
+                self.workspace_profiles.route(space)
+        {
+            let (base, mut proposed) = layout.save_snapshot();
+            if proposed.add_tab(Some(tab_name(name)), "/".into(), true)
+                && proposed.attach(Some(Attachment {
+                    session: session.to_owned(),
+                    remote_profile: None,
+                    source_socket: connection.tmux_socket().to_str().map(str::to_owned),
+                }))
+            {
+                self.creation_from = Some(Selection::capture(layout.model()));
+                self.save_edit((base, proposed), window, cx);
+            }
+        } else {
+            self.save_notice = Some("The run's view is unavailable.".into());
         }
         self.close_menus();
         if let Some(focus) = &self.navigation {
@@ -2359,6 +2506,7 @@ impl Browser {
         self.profile_change = None;
         self.tab_menu = None;
         self.agent_menu = None;
+        self.presence_menu = None;
         self.workspace_menu = false;
         self.icon_picker = false;
     }
@@ -2375,6 +2523,10 @@ impl Browser {
             || self.icon_picker
             || self.tab_menu.is_some()
             || self.agent_menu.is_some()
+            || self
+                .presence_menu
+                .as_ref()
+                .is_some_and(|(workspace, connection)| self.presence_shown(workspace, connection))
             || self.editing.is_some()
             || self.chooser.is_some()
             || self.jump.is_some()
@@ -3327,6 +3479,8 @@ impl Render for Browser {
             .filter(|leaf| leaf.runs_terminal())
             .cloned()
             .collect::<Vec<_>>();
+        let drawn_terminal_ids: std::collections::HashSet<&str> =
+            leaves.iter().map(|leaf| leaf.id.as_str()).collect();
         // Hidden tabs retain their clients. Record window choices for targets
         // that may need to reconnect after a saved arrangement changes.
         for (id, terminal) in &self.terminals {
@@ -3336,49 +3490,44 @@ impl Render for Browser {
                     .insert(id.clone(), (terminal.target.clone(), selected));
             }
         }
-        self.window_choices.retain(|_, (target, _)| {
-            self.layout
-                .as_ref()
-                .is_some_and(|layout| target.exists_in(layout.model()))
-        });
-        self.terminals.retain(|_, terminal| {
-            self.layout
-                .as_ref()
-                .is_some_and(|layout| terminal.read(cx).target.exists_in(layout.model()))
-        });
+        if let Some(layout) = &self.layout {
+            let index = LeafIndex::from_layout(layout.model());
+            self.window_choices
+                .retain(|_, (target, _)| index.contains_target(target));
+            self.terminals
+                .retain(|_, terminal| index.contains_target(&terminal.read(cx).target));
+        } else {
+            self.window_choices.clear();
+            self.terminals.clear();
+        }
         // Terminals in hidden tabs also restart lost shells, so every retained
         // terminal follows its saved directory.
         if let Some(layout) = &self.layout {
-            for leaf in layout
-                .model()
-                .workspaces
-                .iter()
-                .flat_map(|workspace| &workspace.tabs)
-                .flat_map(|tab| tab.tree.leaves())
-            {
-                if let Some(terminal) = self.terminals.get(&leaf.id) {
-                    // A hidden pane follows its agent's restart too, so it
-                    // does not miss the restart leaving the list, while it
-                    // still holds the connection that roster comes from.
-                    let hidden = !leaves.iter().any(|drawn| drawn.id == leaf.id);
-                    let current = self
-                        .pane_connection(&leaf.id)
-                        .ok()
-                        .flatten()
-                        .map(|connection| connection.connection_key());
-                    let held = terminal
-                        .read(cx)
-                        .target
-                        .connection
-                        .as_ref()
-                        .map(|connection| connection.connection_key());
-                    let status = (hidden && current.is_some() && held == current)
-                        .then(|| self.pane_agent(leaf))
-                        .flatten();
-                    terminal.update(cx, |terminal, cx| {
-                        terminal.set_cwd(leaf);
-                        if let Some(status) = status {
-                            terminal.set_restart(Some(status), cx);
+            for space in &layout.model().workspaces {
+                for tab in &space.tabs {
+                    tab.tree.for_each_leaf(&mut |leaf| {
+                        if let Some(terminal) = self.terminals.get(&leaf.id) {
+                            // A hidden pane follows its agent's restart too, so it
+                            // does not miss the restart leaving the list, while it
+                            // still holds the connection that roster comes from.
+                            let hidden = !drawn_terminal_ids.contains(leaf.id.as_str());
+                            let status = if hidden
+                                && let workspace_profiles::Route::Bound(connection) =
+                                    self.workspace_profiles.route(space)
+                                && terminal.read(cx).target.connection.as_ref().is_some_and(
+                                    |held| held.connection_key() == connection.connection_key(),
+                                ) {
+                                self.workspace_agents(space)
+                                    .and_then(|agents| attached_agent(leaf, connection, agents))
+                            } else {
+                                None
+                            };
+                            terminal.update(cx, |terminal, cx| {
+                                terminal.set_cwd(leaf);
+                                if let Some(status) = status {
+                                    terminal.set_restart(Some(status), cx);
+                                }
+                            });
                         }
                     });
                 }
@@ -3575,17 +3724,26 @@ impl Render for Browser {
             .iter()
             .filter_map(|leaf| Some((leaf.id.clone(), leaf.view.clone()?)))
             .collect();
+        let shown_ids: std::collections::HashSet<&str> =
+            shown.iter().map(|(id, _)| id.as_str()).collect();
+        let view_index = self
+            .layout
+            .as_ref()
+            .map(|layout| LeafIndex::from_layout(layout.model()));
         self.views.retain(|id, (pane, _)| {
             let pane = pane.read(cx);
             shown
                 .iter()
                 .any(|(leaf, view)| leaf == id && &pane.view == view)
-                || (pane.has_conversations()
-                    && self
-                        .layout
+                // A hidden saved pane keeps where it was, such as an open
+                // document, its scroll and its chat. Access is read afresh:
+                // a hidden one would keep its browser stream open.
+                || (pane.view.kind != agent_interface_core::ViewKind::Access
+                    && view_index
                         .as_ref()
-                        .is_some_and(|layout| saved_view(layout.model(), id, &pane.view)))
+                        .is_some_and(|index| index.has_view(id, &pane.view)))
         });
+        drop(view_index);
         for (id, view) in shown.clone() {
             let connections = view.kind == agent_interface_core::ViewKind::Connections;
             // Access panes are told their profile's name too.
@@ -3728,10 +3886,18 @@ impl Render for Browser {
                             views::ViewEvent::Focus => {
                                 // Page IPC is asynchronous: a click notification can
                                 // arrive after a native overlay has taken focus.
+                                // Only a pane drawn now: not one an expanded
+                                // pane hides, nor in a hidden window.
                                 if !browser.web_content_occluded()
+                                    && !browser.window_hidden
                                     && let Some(layout) = &mut browser.layout
+                                    && (!layout.model().focus_mode()
+                                        || layout
+                                            .model()
+                                            .tab()
+                                            .is_some_and(|tab| tab.focus == leaf))
+                                    && layout.model_mut().choose_pane(&leaf)
                                 {
-                                    layout.model_mut().choose_pane(&leaf);
                                     // GPUI also handles key equivalents forwarded by
                                     // child webviews. Leave any terminal's dispatch
                                     // path without changing AppKit's first responder.
@@ -3756,10 +3922,12 @@ impl Render for Browser {
         self.sync_browser_views(&drawn, focused.as_deref(), window, cx);
         let expanded = focused.as_deref();
         for (id, terminal) in &self.terminals {
-            if !leaves.iter().any(|leaf| &leaf.id == id)
+            if !drawn_terminal_ids.contains(id.as_str())
                 || expanded.is_some_and(|focused| focused != id)
             {
-                terminal.update(cx, |terminal, cx| terminal.hide(cx));
+                if terminal.read(cx).needs_hide(cx) {
+                    terminal.update(cx, |terminal, cx| terminal.hide(cx));
+                }
             } else if !terminal.read(cx).is_shown() {
                 terminal.update(cx, |terminal, cx| terminal.show(cx));
             }
@@ -3768,7 +3936,7 @@ impl Render for Browser {
             // A pane the layout hides goes with its native page; one hidden
             // only with the window pauses.
             let in_layout = !self.profile_content_unavailable()
-                && shown.iter().any(|(shown, _)| shown == id)
+                && shown_ids.contains(id.as_str())
                 && expanded.is_none_or(|focused| focused == id);
             let appeared =
                 view.read(cx)
@@ -4151,6 +4319,7 @@ impl Render for Browser {
                     }
                     if (browser.tab_menu.is_some()
                         || browser.agent_menu.is_some()
+                        || browser.presence_menu.is_some()
                         || browser.workspace_menu
                         || browser.icon_picker)
                         && key.key == "escape"
@@ -4258,6 +4427,7 @@ impl Render for Browser {
                         && browser.chooser.is_none()
                         && browser.tab_menu.is_none()
                         && browser.agent_menu.is_none()
+                        && browser.presence_menu.is_none()
                         && !browser.workspace_menu
                         && !browser.icon_picker
                         && browser
@@ -4477,6 +4647,13 @@ fn navigate_key(model: &mut agent_interface_core::Layout, key: &gpui::Keystroke)
 mod tests {
     use super::*;
     use agent_interface_store::{Document, Error, Store};
+
+    #[test]
+    fn a_runs_label_becomes_a_name_the_library_keeps() {
+        assert_eq!(tab_name("Research\u{a0}sizing\tnow"), "Research sizing now");
+        assert_eq!(tab_name("gpt-example"), "gpt-example");
+        assert_eq!(tab_name("\u{200b} \n"), "Run");
+    }
 
     #[test]
     fn saved_reader_survives_tab_navigation_but_not_detach() {

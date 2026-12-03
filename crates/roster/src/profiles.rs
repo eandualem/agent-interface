@@ -15,14 +15,17 @@ pub mod operations;
 use serde::Deserialize;
 
 pub mod accounts;
+pub mod join_requests;
 pub mod peers;
+pub mod presence;
 pub mod runs;
 pub mod runtime_catalog;
 pub mod runtime_context;
 pub mod secrets;
 mod served;
 pub mod setup;
-mod stream;
+pub mod sharing;
+pub(crate) mod stream;
 pub mod terminal;
 
 pub use stream::Change;
@@ -65,6 +68,10 @@ pub enum Error {
     Outdated(ReportedVersion),
     /// The service reported no version this app can read.
     VersionUnknown,
+    /// The earlier Agent Backbone, which speaks protocol 1, listed the
+    /// profiles. Its `backbone upgrade` doesn't reach protocol 2: it is
+    /// replaced instead.
+    Earlier,
 }
 
 /// The lowest Agent Backbone version this app works with, compared with the
@@ -370,6 +377,13 @@ impl Connection {
             Ok(response) => successful(&response).is_ok().then_some(response),
         };
         snapshot.update_machines(services.as_ref().map(|response| response.body.as_slice()));
+        // An older service has no presence; one that can't be read is not
+        // shown either, and neither fails the roster.
+        snapshot.presence = match self.presence() {
+            Err(error @ (Error::BindingRequired | Error::BindingMismatch)) => return Err(error),
+            Err(_) => None,
+            Ok(presence) => presence,
+        };
         Ok(snapshot)
     }
 
@@ -592,7 +606,13 @@ impl Connection {
             "supersedes_id": null,
         }))
         .map_err(|_| Error::Invalid)?;
-        let response = self.write("POST", "/api/documents", Some(body), Some(request_id))?;
+        let response = self.write_within(
+            "POST",
+            "/api/documents",
+            Some(body),
+            Some(request_id),
+            crate::views::DOCUMENT_WAIT,
+        )?;
         // A server error leaves the outcome unknown, whatever its message says;
         // 503 and 507 refuse before anything is stored.
         if response.status >= 500 && !matches!(response.status, 503 | 507) {
@@ -633,7 +653,7 @@ impl Connection {
     }
 
     /// As [`Self::response`], waiting at most `wait` for each attempt.
-    fn response_within(
+    pub(crate) fn response_within(
         &self,
         path: &str,
         body: Option<Vec<u8>>,

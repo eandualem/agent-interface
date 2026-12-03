@@ -133,7 +133,7 @@ const VIEWS: [ViewChoice; 9] = [
     ViewChoice {
         glyph: "⚷",
         label: "Access",
-        description: "What each agent may reach, and requests for more",
+        description: "What each agent may reach, requests and browsers",
         scope: "this profile",
         kind: ViewKind::Access,
     },
@@ -418,6 +418,7 @@ fn numbered_row(presented: &[String], number: usize, choices: Vec<Row>) -> Optio
     choices.into_iter().find(|row| row_key(row) == *key)
 }
 
+#[cfg(test)]
 fn reconcile_selection(
     rows: &[Row],
     selected: &mut Option<String>,
@@ -425,12 +426,27 @@ fn reconcile_selection(
     reading: bool,
     own: impl Fn(&Row) -> bool,
 ) {
+    let keys: Vec<String> = rows.iter().map(row_key).collect();
+    reconcile_selection_keyed(rows, &keys, selected, disarmed, reading, |_, row| own(row));
+}
+
+fn reconcile_selection_keyed(
+    rows: &[Row],
+    keys: &[String],
+    selected: &mut Option<String>,
+    disarmed: &mut bool,
+    reading: bool,
+    own: impl Fn(usize, &Row) -> bool,
+) {
     if reading && selected.is_some() {
         return;
     }
-    let mut choices = rows.iter().filter(|row| NewPane::selectable(row));
+    let mut choices = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| NewPane::selectable(row));
     if let Some(key) = selected {
-        if !choices.any(|row| row_key(row) == *key) {
+        if !choices.any(|(idx, _)| keys[idx] == *key) {
             *selected = None;
             *disarmed = true;
         }
@@ -440,8 +456,11 @@ fn reconcile_selection(
         // The first choice waits; a person's own choice never does. Under a
         // filter it takes the first row that matches by itself, not one
         // kept above a match to show its place.
-        let mut first = choices.clone().filter(|row| own(row));
-        *selected = first.next().or_else(|| choices.next()).map(row_key);
+        let mut first = choices.clone().filter(|&(idx, row)| own(idx, row));
+        *selected = first
+            .next()
+            .or_else(|| choices.next())
+            .map(|(idx, _)| keys[idx].clone());
     }
 }
 
@@ -504,6 +523,7 @@ pub(super) struct NewPane {
     pane: String,
     field: Entity<NameField>,
     query: String,
+    query_lower: String,
     mode: Mode,
     /// The chosen row by identity, so refreshes that reorder or remove rows
     /// never move Enter onto another session.
@@ -591,6 +611,7 @@ impl NewPane {
             match event {
                 NameEvent::Changed(query) => {
                     chooser.query = query.clone();
+                    chooser.query_lower = query.to_lowercase();
                     chooser.selected = None;
                     chooser.disarmed = false;
                     chooser.scroll.scroll_to_item(0);
@@ -627,6 +648,7 @@ impl NewPane {
             pane,
             field,
             query: String::new(),
+            query_lower: String::new(),
             mode: Mode::Sessions,
             selected: None,
             presented: Vec::new(),
@@ -712,7 +734,23 @@ impl NewPane {
     }
 
     fn matches(&self, text: &str) -> bool {
-        self.query.is_empty() || text.to_lowercase().contains(&self.query.to_lowercase())
+        self.query_lower.is_empty() || text.to_lowercase().contains(&self.query_lower)
+    }
+
+    /// Build separate indexes for all team names (to exclude from "other tmux
+    /// sessions") and the first listed member per name (preserving served order).
+    fn index_team_members(
+        &self,
+    ) -> (
+        HashSet<&str>,
+        std::collections::HashMap<&str, &Member>,
+        Vec<&Member>,
+    ) {
+        let members = self
+            .team
+            .as_ref()
+            .map_or(&[][..], |team| team.members.as_slice());
+        index_members(members, &self.sessions, &self.origin)
     }
 
     /// Local sessions and remote agent streams, needing attention first.
@@ -720,22 +758,31 @@ impl NewPane {
         let mut rows = Vec::new();
         match self.mode {
             Mode::Sessions => {
-                let mut entries: Vec<(String, AgentState)> = Vec::new();
-                for member in self
-                    .team
+                let (all_team_names, listed_first, listed_order) = self.index_team_members();
+                let entries: Vec<(String, AgentState)> = listed_order
                     .iter()
-                    .flat_map(|team| team.members.iter())
-                    .filter(|member| self.listed(member))
-                {
-                    if entries.iter().all(|(name, _)| *name != member.name) {
-                        entries.push((member.name.clone(), self.agents.get(&member.name).state));
-                    }
+                    .map(|member| (member.name.clone(), self.agents.get(&member.name).state))
+                    .collect();
+                let mut browsers_by_agent: std::collections::HashMap<&str, &str> =
+                    std::collections::HashMap::with_capacity(self.browsers.len());
+                for (agent, host) in &self.browsers {
+                    browsers_by_agent
+                        .entry(agent.as_str())
+                        .or_insert(host.as_str());
                 }
-                let local = |name: &str| self.member(name).is_some() && self.remote(name).is_none();
+                let local = |name: &str| {
+                    listed_first
+                        .get(name)
+                        .is_some_and(|member| self.origin.remote_profile(member).is_none())
+                };
                 let local_machine = self.agents.local_machine_id();
                 let (machines, machines_read) = self.agents.machines();
                 let matches = |row: &agent_groups::Row| {
-                    tree_matches(row, |name| self.member(name), |text| self.matches(text))
+                    tree_matches(
+                        row,
+                        |name| listed_first.get(name).copied(),
+                        |text| self.matches(text),
+                    )
                 };
                 let tree = agent_rows(
                     &entries,
@@ -746,33 +793,28 @@ impl NewPane {
                             .activity(name)
                             .map(|activity| activity.reviews.clone())
                             .unwrap_or_default(),
-                        browser: self
-                            .browsers
-                            .iter()
-                            .find(|(agent, _)| agent == name && local(name))
-                            .map(|(_, host)| host.clone()),
+                        browser: if local(name) {
+                            browsers_by_agent.get(name).map(|host| (*host).to_owned())
+                        } else {
+                            None
+                        },
                     },
                     |name| {
                         agent_groups::machine_tag(
                             local_machine.as_deref(),
                             &machines,
                             machines_read,
-                            self.member(name)?.machine.as_ref(),
+                            listed_first.get(name)?.machine.as_ref(),
                         )
                     },
                     (&self.expanded, &self.collapsed_swarms),
-                    (!self.query.is_empty())
+                    (!self.query_lower.is_empty())
                         .then_some(&matches as &dyn Fn(&agent_groups::Row) -> bool),
                 );
                 let others: Vec<String> = self
                     .sessions
                     .iter()
-                    .filter(|name| {
-                        !self
-                            .team
-                            .iter()
-                            .any(|team| team.members.iter().any(|m| &&m.name == name))
-                    })
+                    .filter(|name| !all_team_names.contains(name.as_str()))
                     .filter(|name| self.matches(name))
                     .cloned()
                     .collect();
@@ -782,8 +824,8 @@ impl NewPane {
                         let choosable = choosable(&row, local);
                         let machine = match &row {
                             agent_groups::Row::Agent { name, .. }
-                            | agent_groups::Row::Member { name, .. } => self
-                                .member(name)
+                            | agent_groups::Row::Member { name, .. } => listed_first
+                                .get(name.as_str())
                                 .and_then(|member| member.machine.as_ref())
                                 .map(|machine| machine.id.clone())
                                 .unwrap_or_default(),
@@ -931,6 +973,7 @@ impl NewPane {
         self.disarmed = false;
         // A filter typed for one list means nothing in the next.
         self.query.clear();
+        self.query_lower.clear();
         self.field.update(cx, |field, cx| field.clear(cx));
         cx.notify();
     }
@@ -1028,10 +1071,12 @@ impl Render for NewPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
         let rows = self.rows();
+        let keys: Vec<String> = rows.iter().map(row_key).collect();
         self.presented = rows
             .iter()
-            .filter(|row| Self::numbered(row))
-            .map(row_key)
+            .zip(&keys)
+            .filter(|(row, _)| Self::numbered(row))
+            .map(|(_, key)| key.clone())
             .collect();
         let count = rows.iter().filter(|row| Self::selectable(row)).count();
         let reading = reading(
@@ -1040,23 +1085,33 @@ impl Render for NewPane {
             self.team_loading,
             self.origin.has_provider().then(|| self.agents.observed()),
         );
-        let own: HashSet<String> = rows
+        let (_, listed_first, _) = if self.mode == Mode::Sessions {
+            self.index_team_members()
+        } else {
+            (HashSet::new(), std::collections::HashMap::new(), Vec::new())
+        };
+        let own_flags: Vec<bool> = rows
             .iter()
-            .filter(|row| match row {
+            .map(|row| match row {
                 Row::Tree(line, ..) => {
-                    self.query.is_empty()
-                        || tree_matches(line, |name| self.member(name), |text| self.matches(text))
+                    self.query_lower.is_empty()
+                        || tree_matches(
+                            line,
+                            |name| listed_first.get(name).copied(),
+                            |text| self.matches(text),
+                        )
                 }
                 _ => true,
             })
-            .map(row_key)
             .collect();
-        reconcile_selection(
+        drop(listed_first);
+        reconcile_selection_keyed(
             &rows,
+            &keys,
             &mut self.selected,
             &mut self.disarmed,
             reading,
-            |row| own.contains(&row_key(row)),
+            |idx, _| own_flags[idx],
         );
         let views = matches!(self.mode, Mode::Views | Mode::Agents);
         let buttons = div()
@@ -1147,12 +1202,25 @@ impl Render for NewPane {
                 cx,
             )));
         }
+        let connections_by_selection: std::collections::HashMap<
+            (u8, &str, &str),
+            &peer_rows::Entry,
+        > = {
+            let mut map = std::collections::HashMap::with_capacity(self.connections.len());
+            for entry in &self.connections {
+                map.entry(selection_key(&entry.selection)).or_insert(entry);
+            }
+            map
+        };
         let mut number = 0;
         let mut selected_remote = false;
         // Children before the rows: the list's heading in the views lists.
-        for (child, row) in (usize::from(self.mode != Mode::Sessions)..).zip(rows) {
+        for ((child, row), chosen) in (usize::from(self.mode != Mode::Sessions)..)
+            .zip(rows)
+            .zip(keys)
+        {
             let selectable = Self::selectable(&row);
-            let selected = selectable && self.selected.as_deref() == Some(row_key(&row).as_str());
+            let selected = selectable && self.selected.as_deref() == Some(chosen.as_str());
             let numbered = Self::numbered(&row);
             if numbered {
                 number += 1;
@@ -1162,12 +1230,10 @@ impl Render for NewPane {
             } else {
                 String::new()
             };
-            let chosen = row_key(&row);
             if selected && std::mem::take(&mut self.reveal) {
                 self.scroll.scroll_to_item(child);
             }
-            let id =
-                SharedString::from(format!("new-pane-{}-{number}-{}", self.pane, row_key(&row)));
+            let id = SharedString::from(format!("new-pane-{}-{number}-{chosen}", self.pane));
             let element = match &row {
                 Row::Heading(label, note) => ui::view_heading(*label, *note).into_any_element(),
                 Row::Tree(line, choosable, _) => {
@@ -1187,9 +1253,13 @@ impl Render for NewPane {
                         (t.space.s2, depth),
                     )
                 }
-                Row::Connection(selection) => self
-                    .connection_row(id, selection.as_ref(), key, selected)
-                    .into_any_element(),
+                Row::Connection(selection) => {
+                    let entry = selection
+                        .as_ref()
+                        .and_then(|s| connections_by_selection.get(&selection_key(s)).copied());
+                    self.connection_row(id, entry, key, selected)
+                        .into_any_element()
+                }
                 Row::Session(name) => ui::choice_frame(id, selected)
                     .child(ui::icon("terminal", t.size.icon, c.muted))
                     .child(mono(name.clone()).flex_1().text_color(c.text))
@@ -1398,6 +1468,40 @@ fn cycle(mode: Mode, back: bool) -> Mode {
         (Mode::Sessions, false) | (Mode::Views | Mode::Agents, true) => Mode::Reports,
         (Mode::Reports, false) | (Mode::Sessions, true) => Mode::Views,
         (Mode::Views | Mode::Agents, false) | (Mode::Reports, true) => Mode::Sessions,
+    }
+}
+
+fn index_members<'a>(
+    members: &'a [Member],
+    sessions: &[String],
+    origin: &Origin,
+) -> (
+    HashSet<&'a str>,
+    std::collections::HashMap<&'a str, &'a Member>,
+    Vec<&'a Member>,
+) {
+    let sessions: HashSet<&str> = sessions.iter().map(String::as_str).collect();
+    let cap = members.len();
+    let mut all_names = HashSet::with_capacity(cap);
+    let mut listed_first = std::collections::HashMap::with_capacity(cap);
+    let mut listed_order = Vec::with_capacity(cap);
+    for member in members {
+        let name = member.name.as_str();
+        all_names.insert(name);
+        if (origin.remote_profile(member).is_some() || sessions.contains(name))
+            && !listed_first.contains_key(name)
+        {
+            listed_first.insert(name, member);
+            listed_order.push(member);
+        }
+    }
+    (all_names, listed_first, listed_order)
+}
+
+fn selection_key(selection: &Selection) -> (u8, &str, &str) {
+    match selection {
+        Selection::Request(id) => (0, id.as_str(), ""),
+        Selection::Peer(peer) => (1, peer.peer_id.as_str(), peer.generation.as_str()),
     }
 }
 
@@ -1617,7 +1721,7 @@ impl NewPane {
                         .child(member.map(folder).unwrap_or_default()),
                     )
                     .children(tag(machine))
-                    .children(ui::glance_counts(counts))
+                    .children(ui::glance_counts(counts, None))
                     .child(ui::text(
                         ui::agent_status_text(&status).flex_shrink_0(),
                         &t.text.meta,
@@ -1663,9 +1767,10 @@ impl NewPane {
             .children(symbol)
             .children(label.map(filling))
             .child(meta(
-                match &review.effort {
-                    Some(effort) => format!("review · {effort}"),
-                    None => "review".to_owned(),
+                match (&review.effort, review.review) {
+                    (_, false) => "run".to_owned(),
+                    (Some(effort), true) => format!("review · {effort}"),
+                    (None, true) => "review".to_owned(),
                 },
                 c.muted,
             ))
@@ -1718,17 +1823,12 @@ impl NewPane {
     fn connection_row(
         &self,
         id: SharedString,
-        selection: Option<&Selection>,
+        entry: Option<&peer_rows::Entry>,
         key: String,
         selected: bool,
     ) -> gpui::Stateful<Div> {
         let (t, c) = (tokens(), colors());
         let row = ui::choice_frame(id, selected).child(chevron_slot());
-        let entry = selection.and_then(|selection| {
-            self.connections
-                .iter()
-                .find(|entry| entry.selection == *selection)
-        });
         let Some(entry) = entry else {
             return row
                 .child(ui::icon_slot("link-2"))
@@ -1811,6 +1911,7 @@ mod tests {
             name: "fix".into(),
             initiator: "lead".into(),
             members: vec!["fix-coordinator".into(), "fix-coder".into()],
+            ..Default::default()
         }
     }
 
@@ -1819,6 +1920,7 @@ mod tests {
             reviewer: reviewer.into(),
             effort: Some("high".into()),
             running: true,
+            review: true,
             view: view.map(str::to_owned),
         };
         match name {
@@ -2320,5 +2422,29 @@ mod tests {
         assert!(disarmed);
         reconcile_selection(&rows, &mut selected, &mut disarmed, false, |_| true);
         assert!(selected.is_none());
+    }
+
+    #[test]
+    fn index_team_members_preserves_first_occurrence_for_duplicates() {
+        let make = |name: &str, runtime: &str| agent_interface_roster::views::Member {
+            name: name.into(),
+            runtime: runtime.into(),
+            dir: "/tmp".into(),
+            ..Default::default()
+        };
+        let members = vec![
+            make("alpha", "first"),
+            make("beta", "second"),
+            make("alpha", "duplicate"),
+        ];
+        let sessions = vec!["alpha".to_owned(), "beta".to_owned()];
+        let (all_names, listed_first, listed_order) =
+            index_members(&members, &sessions, &Origin::Standalone { socket: None });
+        assert!(all_names.contains("alpha"));
+        assert!(all_names.contains("beta"));
+        assert_eq!(listed_first["alpha"].runtime, "first");
+        assert_eq!(listed_order.len(), 2);
+        assert_eq!(listed_order[0].name, "alpha");
+        assert_eq!(listed_order[1].name, "beta");
     }
 }

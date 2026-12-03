@@ -111,15 +111,32 @@ The navigation panel on the left shows the current workspace (click it for the
 workspace menu), a **Jump** field (Command-K) that finds tabs, panes, agents and
 commands across every workspace, the tabs with a thumbnail of each layout, and,
 in a workspace with a profile, the **AGENTS** section: agents needing you first,
-each with a state symbol. Click an agent to show the tab holding its session;
+each with a state symbol. Click an agent to show the tab holding its session,
+in this workspace or another one of the same profile;
 an agent on another machine without a pane opens in a new tab named after it,
 and clicking an offline agent opens its menu with **Resume** and **Start new**.
+Beside an agent or swarm member, a triangle counts running background runs
+and a clock counts queued runs. An idle ring with a dot means the agent has
+background work between turns. If the panel is too narrow for a count, hover
+over the state symbol to read both counts. A stale state symbol can still
+have current run counts. Offline rows and agents with no runs show neither count.
 What an agent started sits under it: its reviews, running or queued, its
+other runs that Agent Backbone keeps a view of, such as research, its
 browser by its page's site, and its swarms with their members, each member
 shown by its name without the swarm's. Beside the name, counts of running reviews, swarm
 members and browsers stay in view while the agent is folded. Click the arrow
 to list what is under the agent; a swarm has its own arrow for its members.
-Click a swarm to show it in a tab named after it: the
+Click a run that has a view, under an agent on this machine, to watch its
+output read-only in a new tab, or in the pane already showing it.
+When Agent Backbone reports a swarm’s stage, it appears below the swarm name.
+**Developing** shows elapsed time against the expected duration. **Ready to merge**
+shows the swarm’s place in the queue. **Merging** shows the current merge step
+and time against the lock limit. Either timed stage reads **overdue** after its
+limit. **PR open** awaits verification by the initiating agent. **Stalled** shows
+the reason. Hover over the row to read a stage that doesn't fit.
+**Merged** means the pull request has landed. Once the swarm ends, its row disappears.
+
+Click a running swarm to show it in a tab named after it: the
 agent that started it on the left and its members tiled on the right.
 The tab closes by itself when the swarm finishes, unless you renamed it or
 added a pane of your own. A swarm stays grouped under the agent that started it
@@ -130,6 +147,16 @@ resize it. Panes are cards with a header naming what runs there; the focused
 pane has an accent ring and the others are slightly dimmed. The status row
 names the workspace, tab and pane, shows the keys for the current mode and the
 saved state, and **agents shown** hides the agents section.
+
+In a workspace with a profile, the status row also shows your presence after
+the pane: **Active** (green dot) when you are at the desk, **Reachable** (amber
+dot) when you are away from the app but reachable through Telegram or another
+channel, or **Do not disturb** (moon) when you are unavailable. Click it to
+choose another. Presence belongs to the profile, so you can be Active in one
+profile and Do not disturb in another, and the row follows a change made
+elsewhere, such as with `backbone presence`. The app never guesses your
+presence from what you do, and what each state changes is up to Agent
+Backbone. Without an Agent Backbone that supports presence, it is not shown.
 
 Double-click a pane header to expand it, then double-click again or press Escape
 to restore the split layout. Expansion belongs to that tab: switching tabs leaves
@@ -233,7 +260,9 @@ plans or Interactions, and reads again at once when you return to them. A pane
 that opens on Current plans reads a list once, for its agent filter.
 An agent's card rereads its overview and connections every three
 seconds, its usage every 15 and its skills and policies every 30. Its
-Background section lists the agent's runs, such as reviews and builds. A run
+Background section lists the agent's runs, such as reviews and builds. Runs
+that ended stay listed after the app restarts, while Agent Backbone still
+has them. A run
 that Agent Backbone keeps a view of shows **View** when the agent runs on this
 machine. It opens the run's output read-only in a pane beside the card. A view
 lasts about 30 minutes after the run's output ends; then the pane says it has
@@ -330,10 +359,22 @@ folder path. On Linux, run
 `agent-interface --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER`.
 With the standard macOS installation, run
 `"$HOME/Applications/Agent Interface.app/Contents/MacOS/agent-interface" --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER`.
-Reopen the destination library to reach its existing sessions. Choose
-**Open terminal** to start a separate shell for a copy. If you already started
-separate shells in the destination, exit them before recovering the original
-server.
+Reopen the destination library to reach its existing sessions. If you moved
+the library to a different path and already started separate shells there,
+exit them before recovering the original server.
+
+If the original volume was remounted at the same location, **run recovery
+before choosing Open terminal**. Open terminal starts fresh shells and
+replaces the marker needed to reconnect at that path. Use the library's
+physical folder path for both arguments. If you reach it through a symlink,
+run `pwd -P` from inside the library folder to get that path. Same-path
+recovery works on volumes that support hard links and report file creation
+times.
+
+If you copied the library to a replacement volume mounted at the old path,
+the app cannot verify it as the original there. Move the copied library
+folder to a different path and run the command above with the new and former
+paths. To start fresh shells for the copy, choose **Open terminal**.
 
 Pick a session from the list in an empty pane, or use **Attach session** in tab options or
 Command-Shift-A, to
@@ -351,15 +392,16 @@ which open from their agent's card, and the shells the profile opened for panes,
 which belong to their panes.
 
 In a profile's workspace the empty pane lists the profile's agents first, with
-what each one started folded under it: its reviews, its browser and its swarms,
+what each one started folded under it: its reviews and other runs with a
+view, its browser and its swarms,
 whose members show by their short names. Right arrow opens the selected agent
 or swarm; Left arrow closes it, or from a row under another goes up to that
 row. Once the filter holds text, the arrows move its caret instead, and the
 list shows every matching row under its agent, so typing `coder` finds the
 swarm members named so. Enter attaches the selected agent or member in the
 pane, opens a browser's view, opens a swarm's members together as a tab, or
-shows a review's output, read-only, when the service names a view for it; a
-review without one, or whose agent runs on another machine, cannot be chosen. **CONNECTIONS** follows, one row per
+shows a run's output, read-only, when the service names a view for it; a
+review without one, or a run whose agent runs on another machine, cannot be chosen. **CONNECTIONS** follows, one row per
 connection of the profile and then **All connections**, each opening
 Connections in the pane. The number keys choose top-level rows only.
 
@@ -401,8 +443,9 @@ A profile can run agents on more than one machine. In the sidebar's **AGENTS**
 section, every agent is in one list, and an agent on another machine carries a
 tag with that machine's name. When that machine is offline or no longer in the
 profile, the tag says so, and pointing at it shows when the machine was last
-seen. Offline agents on another machine are dimmed and listed last unless
-something is listed under them. Right-click an agent,
+seen. An offline agent on another machine is listed, like one on this
+machine, only while its reviews or swarms go on; it is dimmed and listed last
+unless something under it needs you or works. Right-click an agent,
 or use its **⋯** button, for **Open remote terminal**, **Restart**,
 **Restart (resume)** and **Stop**, or **Resume** and **Start new** when it is
 offline. The Team view can group agents by **Machine**, and Jump shows each
@@ -412,6 +455,50 @@ A remote agent's pane is drawn natively like any other terminal. It shows
 **Remote terminal · Watch only** or **Remote terminal · Can type**, depending on
 what the profile allows. While it connects the pane shows **Connecting…**; after
 a failure it shows the reason with **Open again** and **Detach**.
+
+### Join a profile from this machine
+
+To add this machine to a profile another machine is home to, first open that
+profile for joining on one of its machines: in **Settings → Profiles**, choose
+the profile, then **Open for joining** under **Machines**. It stays open for 15
+minutes. Then, on this machine, choose **Settings → Profiles → Join a profile**.
+It lists the profiles open for joining on the local network; **Look again**
+searches again.
+
+Choose the profile. Both machines then show the same six-digit number. Check
+that a machine of the profile shows this number for this machine, then choose
+**The numbers match**. The owner approves the request on a machine of the
+profile after comparing the number there too. Nothing joins until both sides
+have checked it.
+
+The page follows the join and says how it ended: joined, not approved, lapsed,
+cancelled, or why it couldn't join. **Cancel**, or leaving the page with
+**Back**, gives a join in progress up. Adding a machine needs Pro on the
+profile's home, and a machine that serves a profile already needs Pro to join
+another.
+
+### Approve a machine that asks to join
+
+While a machine asks to join the profile of the current workspace, the sidebar
+shows a **JOIN REQUESTS** section above **CONNECTIONS**, and the workspace's
+slot is marked as needing you. Each request names the machine, the time it
+lapses and its six-digit number. Check that the asking machine shows the same
+number, then choose **Approve**, or **Deny** to refuse it. Every machine of the
+profile shows the request, and it goes away on all of them once it is answered,
+lapses or the machine gives it up. The section then says briefly how it ended,
+unless the app was out of touch with Agent Backbone at the time.
+The oldest two requests show at a time, with a count of the rest. Agent
+Backbone shows join requests only to an app you opened yourself, not one
+started from an agent's terminal; such an app says so instead.
+
+On another network, use a join code instead. On a machine of the profile,
+choose **Get a join code** under **Machines** and copy the code; it works once,
+for 15 minutes, and also opens the profile for joining on that machine's
+network for as long. On this machine, choose **Join with a code** on the **Join
+a profile** page, enter the code and choose **Join**. The code approves the
+join, so there is no number to compare. The **Machines** section also lists
+the profile's machines, which is home and whether each is online;
+**Refresh** reads them again.
 
 ## Watch and use an agent's browser
 
@@ -487,6 +574,25 @@ for each direction of a connection. When Connections can't be read, the pane
 says why, with **Retry** and **Preview with sample data**, which shows example
 records that change nothing. Delivering messages between profiles needs a later
 Agent Backbone release.
+
+## Access and named browsers
+
+**Access** shows what each agent in a profile may reach, who it answers to,
+and what it has asked for. Open it from Jump (type `access` or `browsers`) or
+in an empty pane under **Skills, usage, team…**. Jump shows the workspace's
+Access pane if it has one, else takes an empty pane in the current tab, else
+opens a new tab, as Access needs the room. Tabs in its header switch
+between **Agents**, **Requests** (with how many wait) and **Browsers**.
+
+Under **MAIN AGENTS**, agents that are asking for something come first, then
+those running, so neither is folded away under **Show N more agents**. Choose an agent to see and change its role, place,
+confinement, GitHub repositories, browsers, folders and secrets. Its
+**BROWSERS** section lists the browser requests it is waiting on, with
+**Review**, or **Make it** when the browser asked for doesn't exist yet on this
+computer, and a switch for each named browser. A named browser is a Chrome profile of its
+own that you sign in to once; an agent given it opens those sites signed in,
+in tabs of its own, and never sees a password. Make one under **Browsers**
+with **New browser**.
 
 ## Pro
 
@@ -616,9 +722,11 @@ only revision metadata; the notice that a newer one is published then offers
 revision when no correction is linked yet. Its refresh button rereads the
 revision and its correction information.
 An update never silently replaces the revision being read. Documents remain
-stored across agent restarts and ordinary report retention. Inline controls
-reset when the document is closed or its pane is hidden; hiding, minimising or
-covering the window keeps them.
+stored across agent restarts and ordinary report retention. A pane keeps the
+open document, its scroll and its inline controls while you switch to another
+tab or workspace and back, as it does when the window is hidden, minimised or
+covered; closing the document resets them. A document's conversation opens or
+stays closed as you last left it, in every revision and pane of that document.
 
 Publish from an agent's configured Agent Backbone environment:
 
@@ -627,10 +735,24 @@ backbone documents publish --file explanation.html --title "Explanation"
 backbone documents publish --file revised.html --title "Explanation" --supersedes 7
 ```
 
+To show collapsible JSON, put the JSON text inside a tagged `pre` element.
+Escape literal `&` and `<` in the HTML as `&amp;` and `&lt;`.
+
+```html
+<pre data-backbone-json="1">{"name": "app", "items": [1, 2, 3]}</pre>
+```
+
+The reader opens the first two levels and shows item counts. Select a summary
+to expand or collapse it. Other HTML viewers display the plain JSON. Keep each
+block within 1 MiB and use text only. Invalid blocks and blocks beyond the
+reader’s limits retain their original content.
+
 An Agent Backbone that can't provide Documents shows an explicit error. Rich HTML renders inside the app
 on macOS and Linux, including Windows through WSLg. Linux uses WebKitGTK 4.1
 and X11 (XWayland on Wayland desktops and WSLg).
-Self-contained HTML is limited to 4 MiB, including inline assets. Network
+Self-contained HTML is limited to 32 MiB, including inline assets. A
+document larger than this version opens is still listed, and opening it says
+to update the app. Network
 requests, external resources, new windows, downloads and host-command access
 are disabled. Native terminal rendering is unchanged.
 
@@ -692,8 +814,10 @@ important colour overrides. Keep text selectable. For example:
 
 ## Choose and recover a library
 
-Omit `--data-dir` to use `AGENT_INTERFACE_DATA_DIR`, then
-`$XDG_DATA_HOME/agent-interface`, or `~/.local/share/agent-interface` by default.
+Omit `--data-dir` to use the library named by `AGENT_INTERFACE_DATA_DIR`,
+then the earlier library if you chose **Open library in place** at first start.
+The default folder is `$XDG_DATA_HOME/agent-interface`, or
+`~/.local/share/agent-interface` when `XDG_DATA_HOME` is unset.
 On first launch, an absent library is created with one empty workspace. Add a
 tab and choose **Open terminal** or pick a tmux session to start working; no other
 setup is required. Existing libraries are opened without

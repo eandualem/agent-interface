@@ -564,13 +564,14 @@ fn agent_list_reads_again_while_registrations_settle_but_not_forever() {
         (200, json!({"items": [], "total": 0})),
         (200, json!({"items": []})),
         (200, json!({"machines": []})),
+        (200, json!({"state": "active", "set_at": null})),
     ];
     replies.extend(std::iter::repeat_n(settling, 41));
     let server = serve(listener, replies);
     let connection = profile.connect().unwrap();
     assert!(connection.roster().is_ok());
     assert_eq!(connection.roster().err(), Some(Error::Refused(409)));
-    assert_eq!(server.join().unwrap().len(), 46);
+    assert_eq!(server.join().unwrap().len(), 47);
 }
 
 #[test]
@@ -581,6 +582,7 @@ fn bound_roster_preserves_typed_failures_and_decodes_success() {
         json!({"detail": {"code": "binding_required", "message": "Profile binding is required."}});
     let required_again = required.clone();
     let required_services = required.clone();
+    let required_presence = required.clone();
     let server = serve(
         listener,
         vec![
@@ -597,9 +599,15 @@ fn bound_roster_preserves_typed_failures_and_decodes_success() {
                 200,
                 json!({"machines": [{"id": "5f2c9e0d1b7a4e38", "name": "laptop", "home": true, "state": "online"}]}),
             ),
+            (
+                200,
+                json!({"state": "dnd", "set_at": "2026-11-28T22:15:00Z"}),
+            ),
             (200, json!({"items": []})),
-            // An unreadable swarm list and missing services leave the roster usable.
+            // An unreadable swarm list and missing services or presence leave
+            // the roster usable.
             (500, json!({})),
+            (404, json!({})),
             (404, json!({})),
             // A binding refused on the swarm read is still a refused binding.
             (200, json!({"items": []})),
@@ -608,6 +616,11 @@ fn bound_roster_preserves_typed_failures_and_decodes_success() {
             (200, json!({"items": []})),
             (200, json!({"items": []})),
             (409, required_services),
+            // And so is one refused on the presence read.
+            (200, json!({"items": []})),
+            (200, json!({"items": []})),
+            (200, json!({"machines": []})),
+            (409, required_presence),
         ],
     );
     let connection = profile.connect().unwrap();
@@ -621,17 +634,25 @@ fn bound_roster_preserves_typed_failures_and_decodes_success() {
     assert!(roster.machines_read);
     assert_eq!(roster.machines.len(), 1);
     assert_eq!(roster.machines[0].name, "laptop");
+    assert_eq!(
+        roster.presence.map(|presence| presence.state),
+        Some(presence::PresenceState::Dnd)
+    );
     let empty = connection.roster().unwrap();
     assert!(empty.states.is_empty() && empty.swarms.is_empty() && !empty.machines_read);
+    assert!(empty.presence.is_none());
+    assert_eq!(connection.roster().err(), Some(Error::BindingRequired));
     assert_eq!(connection.roster().err(), Some(Error::BindingRequired));
     assert_eq!(connection.roster().err(), Some(Error::BindingRequired));
     let requests = server.join().unwrap();
-    assert_eq!(requests.len(), 15);
+    assert_eq!(requests.len(), 21);
     for (index, request) in requests.iter().enumerate().skip(1) {
-        let path = if [5, 8, 11, 13].contains(&index) {
+        let path = if [5, 9, 13, 15, 18].contains(&index) {
             "/api/swarms"
-        } else if [6, 9, 14].contains(&index) {
+        } else if [6, 10, 16, 19].contains(&index) {
             "/api/status/services"
+        } else if [7, 11, 20].contains(&index) {
+            "/api/presence"
         } else {
             "/api/agents"
         };
@@ -871,6 +892,31 @@ fn served_entry(socket: &str) -> Value {
 }
 
 #[test]
+fn the_earlier_agent_backbones_list_is_told_apart() {
+    let earlier = json!({"schema_version": 1, "items": [{"profile_id": "default",
+        "display_name": "Default", "kind": "legacy_default", "state": "ready"}]});
+    assert_eq!(
+        list(&serde_json::to_vec(&earlier).unwrap()).err(),
+        Some(Error::Earlier)
+    );
+    assert_eq!(
+        list(&serde_json::to_vec(&json!({"schema_version": 1, "items": []})).unwrap()).err(),
+        Some(Error::Earlier)
+    );
+    for other in [
+        json!({"items": []}),
+        json!({"schema_version": 1}),
+        json!({}),
+    ] {
+        assert_eq!(
+            list(&serde_json::to_vec(&other).unwrap()).err(),
+            Some(Error::Invalid),
+            "{other}"
+        );
+    }
+}
+
+#[test]
 fn rust_service_entries_list_and_connect_without_a_key() {
     let (_directory, listener, socket) = crate::transport::tests::local_listener();
     let entry = served_entry(&socket);
@@ -976,6 +1022,7 @@ fn rust_service_entries_list_and_connect_without_a_key() {
             (200, agents),
             (200, json!({"items": []})),
             (200, json!({"machines": []})),
+            (200, json!({"state": "active", "set_at": null})),
             (200, opened.clone()),
             (200, foreign),
             (200, restarted.clone()),
@@ -1532,4 +1579,132 @@ fn an_addition_refused_for_want_of_pro_says_where_to_sign_up() {
     ));
     let other = response(json!({"detail": {"code": "forbidden", "message": "Not allowed."}}));
     assert!(matches!(added(&other), Err(AddError::Refused(why)) if why == "Not allowed."));
+}
+
+#[test]
+fn a_join_request_is_answered_under_its_id_and_keeps_a_refusal() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
+    let id = "0190c3a2c1107a3b8c9d0e1f2a3b4c5e";
+    let key = "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71";
+    let closed: Value =
+        serde_json::from_str(include_str!("setup/fixtures/join-request-closed.json")).unwrap();
+    let list: Value =
+        serde_json::from_str(include_str!("setup/fixtures/join-requests.json")).unwrap();
+    let server = serve(
+        listener,
+        vec![
+            (200, identity),
+            (200, list),
+            (200, closed),
+            (
+                409,
+                json!({"detail": {"code": "conflict", "message": "The request closed already."}}),
+            ),
+            (
+                404,
+                json!({"detail": {"code": "not_found", "message": "No route."}}),
+            ),
+            (404, json!({})),
+            (404, json!({})),
+        ],
+    );
+    let connection = profile.connect().unwrap();
+    assert_eq!(connection.join_requests().unwrap()[0].number, "042917");
+    let answer = connection.answer_join_request(id, true, key).unwrap();
+    assert_eq!(answer.outcome, join_requests::Outcome::Approved);
+    assert_eq!(
+        connection.answer_join_request(id, false, key),
+        Err(AddError::Refused("The request closed already.".into()))
+    );
+    // A missing request keeps Backbone's reason; one without a reason, its status.
+    assert_eq!(
+        connection.answer_join_request(id, false, key),
+        Err(AddError::Refused("No route.".into()))
+    );
+    assert_eq!(
+        connection.answer_join_request(id, false, key),
+        Err(AddError::Connection(Error::Refused(404)))
+    );
+    assert_eq!(connection.join_requests(), Err(Error::Unsupported));
+    let requests = server.join().unwrap();
+    assert!(requests[1].starts_with("get /api/profile/join-requests "));
+    assert!(requests[2].starts_with(&format!("post /api/profile/join-requests/{id}/approve ")));
+    assert!(requests[3].starts_with(&format!("post /api/profile/join-requests/{id}/deny ")));
+    // An empty body, under the caller's request ID.
+    assert!(requests[2].ends_with("\r\n\r\n"));
+    assert!(requests[2].contains(&format!("\r\nx-backbone-request-id: {key}\r\n")));
+}
+
+#[test]
+fn sharing_opens_the_profile_or_issues_a_code_under_the_callers_id() {
+    let (directory, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(directory.path(), &socket);
+    let key = "019a8f3e7c2b7d4e9a1f2b3c4d5e6f71";
+    let window: Value =
+        serde_json::from_str(include_str!("setup/fixtures/join-window.json")).unwrap();
+    let code: Value = serde_json::from_str(include_str!("setup/fixtures/join-code.json")).unwrap();
+    let server = serve(
+        listener,
+        vec![
+            (200, identity),
+            (200, window),
+            (200, code),
+            (
+                403,
+                json!({"detail": {"code": "forbidden", "message": "Open it from a terminal."}}),
+            ),
+            (404, json!({})),
+            (200, json!("not a window")),
+            (200, json!({"open_until": "soon"})),
+            (
+                200,
+                json!({"code": "", "expires_at": "2026-11-10T12:15:00Z"}),
+            ),
+            (
+                200,
+                json!({"code": "a".repeat(257), "expires_at": "2026-11-10T12:15:00Z"}),
+            ),
+            (200, json!({"code": "a1b2", "expires_at": "later"})),
+        ],
+    );
+    let connection = profile.connect().unwrap();
+    assert_eq!(
+        connection.open_for_joining(key).unwrap().open_until,
+        "2026-11-10T12:15:00Z"
+    );
+    assert_eq!(
+        connection.issue_join_code(key).unwrap().expires_at,
+        "2026-11-10T12:15:00Z"
+    );
+    assert_eq!(
+        connection.issue_join_code(key),
+        Err(AddError::Refused("Open it from a terminal.".into()))
+    );
+    // A service without the route keeps its status; a reply that can't be
+    // read leaves the outcome unknown, as a lost one does.
+    assert_eq!(
+        connection.open_for_joining(key),
+        Err(AddError::Connection(Error::Refused(404)))
+    );
+    assert_eq!(
+        connection.open_for_joining(key),
+        Err(AddError::Connection(Error::Unavailable))
+    );
+    // So does a success reply without a usable deadline or code.
+    assert_eq!(
+        connection.open_for_joining(key),
+        Err(AddError::Connection(Error::Unavailable))
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            connection.issue_join_code(key),
+            Err(AddError::Connection(Error::Unavailable))
+        );
+    }
+    let requests = server.join().unwrap();
+    assert!(requests[1].starts_with("post /api/profile/join-window "));
+    assert!(requests[2].starts_with("post /api/profile/join-codes "));
+    assert!(requests[1].ends_with("\r\n\r\n"));
+    assert!(requests[1].contains(&format!("\r\nx-backbone-request-id: {key}\r\n")));
 }

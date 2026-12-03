@@ -313,12 +313,16 @@ impl Writer<'_> {
                 link = segment.link.as_ref();
                 match link {
                     Some(Link { params, uri }) => {
-                        self.put(format!("\x1b]8;{params};{uri}\x1b\\").as_bytes());
+                        self.put(b"\x1b]8;");
+                        self.put(params.as_bytes());
+                        self.put(b";");
+                        self.put(uri.as_bytes());
+                        self.put(b"\x1b\\");
                     }
                     None => self.put(b"\x1b]8;;\x1b\\"),
                 }
             }
-            self.put(&sgr(&segment.style, segment.underline_color));
+            write_sgr(&mut self.bytes, &segment.style, segment.underline_color);
             if segment.line_drawing {
                 self.put(b"\x0e");
             }
@@ -381,47 +385,80 @@ impl Writer<'_> {
     }
 }
 
-/// Returns the SGR sequences that set exactly `style` and
-/// `underline_color`. The colours go in sequences of their own, as the
+/// Appends the SGR sequences that set exactly `style` and `underline_color`
+/// directly into `out`. The colours go in sequences of their own, as the
 /// engine reads at most 24 parameters in one.
-fn sgr(style: &Style, underline_color: Color) -> Vec<u8> {
-    let mut sgr = String::from("\x1b[0");
-    for (attribute, code) in [
-        (Attributes::BOLD, "1"),
-        (Attributes::FAINT, "2"),
-        (Attributes::ITALIC, "3"),
-        (Attributes::BLINK, "5"),
-        (Attributes::INVERSE, "7"),
-        (Attributes::INVISIBLE, "8"),
-        (Attributes::STRIKETHROUGH, "9"),
-        (Attributes::OVERLINE, "53"),
-    ] {
-        if style.attributes.contains(attribute) {
-            sgr.push(';');
-            sgr.push_str(code);
+fn write_sgr(out: &mut Vec<u8>, style: &Style, underline_color: Color) {
+    if *style == Style::default() && underline_color == Color::Default {
+        out.extend_from_slice(b"\x1b[0m");
+        return;
+    }
+    out.extend_from_slice(b"\x1b[0");
+    if style.attributes != Attributes::default() {
+        for (attribute, code) in [
+            (Attributes::BOLD, b";1".as_slice()),
+            (Attributes::FAINT, b";2"),
+            (Attributes::ITALIC, b";3"),
+            (Attributes::BLINK, b";5"),
+            (Attributes::INVERSE, b";7"),
+            (Attributes::INVISIBLE, b";8"),
+            (Attributes::STRIKETHROUGH, b";9"),
+            (Attributes::OVERLINE, b";53"),
+        ] {
+            if style.attributes.contains(attribute) {
+                out.extend_from_slice(code);
+            }
         }
     }
     match style.underline {
         Underline::None => {}
-        Underline::Single => sgr.push_str(";4"),
-        Underline::Double => sgr.push_str(";4:2"),
-        Underline::Curly => sgr.push_str(";4:3"),
-        Underline::Dotted => sgr.push_str(";4:4"),
-        Underline::Dashed => sgr.push_str(";4:5"),
+        Underline::Single => out.extend_from_slice(b";4"),
+        Underline::Double => out.extend_from_slice(b";4:2"),
+        Underline::Curly => out.extend_from_slice(b";4:3"),
+        Underline::Dotted => out.extend_from_slice(b";4:4"),
+        Underline::Dashed => out.extend_from_slice(b";4:5"),
     }
-    sgr.push('m');
-    for (color, code) in [
-        (style.foreground, 38),
-        (style.background, 48),
-        (underline_color, 58),
+    out.push(b'm');
+    for (color, palette_prefix, rgb_prefix) in [
+        (
+            style.foreground,
+            b"\x1b[38;5;".as_slice(),
+            b"\x1b[38;2;".as_slice(),
+        ),
+        (style.background, b"\x1b[48;5;", b"\x1b[48;2;"),
+        (underline_color, b"\x1b[58;5;", b"\x1b[58;2;"),
     ] {
         match color {
             Color::Default => {}
-            Color::Palette(index) => sgr.push_str(&format!("\x1b[{code};5;{index}m")),
-            Color::Rgb(r, g, b) => sgr.push_str(&format!("\x1b[{code};2;{r};{g};{b}m")),
+            Color::Palette(index) => {
+                out.extend_from_slice(palette_prefix);
+                push_u8_dec(out, index);
+                out.push(b'm');
+            }
+            Color::Rgb(r, g, b) => {
+                out.extend_from_slice(rgb_prefix);
+                push_u8_dec(out, r);
+                out.push(b';');
+                push_u8_dec(out, g);
+                out.push(b';');
+                push_u8_dec(out, b);
+                out.push(b'm');
+            }
         }
     }
-    sgr.into_bytes()
+}
+
+fn push_u8_dec(out: &mut Vec<u8>, value: u8) {
+    if value >= 100 {
+        out.push(b'0' + value / 100);
+        out.push(b'0' + (value / 10) % 10);
+        out.push(b'0' + value % 10);
+    } else if value >= 10 {
+        out.push(b'0' + value / 10);
+        out.push(b'0' + value % 10);
+    } else {
+        out.push(b'0' + value);
+    }
 }
 
 #[cfg(test)]
@@ -933,5 +970,55 @@ mod tests {
         let screen = read(&mut terminal);
         let (text, cell) = screen.cell(0, 0).unwrap();
         assert_eq!((text, cell.style.foreground), ("x", Color::Palette(1)));
+    }
+
+    #[test]
+    fn write_sgr_emits_exact_sequences_for_default_attributes_underlines_and_colors() {
+        let emit = |style: &Style, underline_color: Color| {
+            let mut out = Vec::new();
+            write_sgr(&mut out, style, underline_color);
+            String::from_utf8(out).unwrap()
+        };
+
+        assert_eq!(emit(&Style::default(), Color::Default), "\x1b[0m");
+
+        let mut all = Attributes::default();
+        for attr in [
+            Attributes::BOLD,
+            Attributes::FAINT,
+            Attributes::ITALIC,
+            Attributes::BLINK,
+            Attributes::INVERSE,
+            Attributes::INVISIBLE,
+            Attributes::STRIKETHROUGH,
+            Attributes::OVERLINE,
+        ] {
+            all.insert(attr);
+        }
+        let styled = Style {
+            foreground: Color::Palette(0),
+            background: Color::Rgb(9, 10, 99),
+            underline: Underline::Dashed,
+            attributes: all,
+        };
+        assert_eq!(
+            emit(&styled, Color::Rgb(100, 200, 255)),
+            "\x1b[0;1;2;3;5;7;8;9;53;4:5m\x1b[38;5;0m\x1b[48;2;9;10;99m\x1b[58;2;100;200;255m"
+        );
+
+        for (underline, expected) in [
+            (Underline::None, "\x1b[0m\x1b[58;5;255m"),
+            (Underline::Single, "\x1b[0;4m\x1b[58;5;255m"),
+            (Underline::Double, "\x1b[0;4:2m\x1b[58;5;255m"),
+            (Underline::Curly, "\x1b[0;4:3m\x1b[58;5;255m"),
+            (Underline::Dotted, "\x1b[0;4:4m\x1b[58;5;255m"),
+            (Underline::Dashed, "\x1b[0;4:5m\x1b[58;5;255m"),
+        ] {
+            let style = Style {
+                underline,
+                ..Style::default()
+            };
+            assert_eq!(emit(&style, Color::Palette(255)), expected);
+        }
     }
 }

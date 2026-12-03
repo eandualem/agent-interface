@@ -621,8 +621,8 @@
       const variables = Object.entries(T.variables || {})
         .map(([name, value]) => `--ai-${name}:${value}!important;`)
         .join('');
-      // A Git view takes the theme's scheme, not the nearest the document set.
-      const view = `.ai-git.ai-git{color-scheme:${T.scheme}!important}`;
+      // Inline Git and JSON views follow the reader's colour scheme.
+      const view = `.ai-git.ai-git,.ai-json.ai-json{color-scheme:${T.scheme}!important}`;
       const css = `:root{color-scheme:${T.scheme}!important;${variables}}${T.css}${view}${
         selecting ? '' : SELECTION
       }${held}`;
