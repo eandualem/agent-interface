@@ -357,14 +357,22 @@ folder path. On Linux, run
 `agent-interface --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER`.
 With the standard macOS installation, run
 `"$HOME/Applications/Agent Interface.app/Contents/MacOS/agent-interface" --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER`.
-If the library's volume was remounted at the same location, use the library's
-absolute folder path for both arguments. Recovery needs the original database
-and a hard link to the library's marker. It is available only on filesystems
-that report the database's creation time.
-Reopen the destination library to reach its existing sessions. Choose
-**Open terminal** to start a separate shell for a copy. If you already started
-separate shells in the destination, exit them before recovering the original
-server.
+Reopen the destination library to reach its existing sessions. If you moved
+the library to a different path and already started separate shells there,
+exit them before recovering the original server.
+
+If the original volume was remounted at the same location, **run recovery
+before choosing Open terminal**. Open terminal starts fresh shells and
+replaces the marker needed to reconnect at that path. Use the library's
+physical folder path for both arguments. If you reach it through a symlink,
+run `pwd -P` from inside the library folder to get that path. Same-path
+recovery works on volumes that support hard links and report file creation
+times.
+
+If you copied the library to a replacement volume mounted at the old path,
+the app cannot verify it as the original there. Move the copied library
+folder to a different path and run the command above with the new and former
+paths. To start fresh shells for the copy, choose **Open terminal**.
 
 Pick a session from the list in an empty pane, or use **Attach session** in tab options or
 Command-Shift-A, to

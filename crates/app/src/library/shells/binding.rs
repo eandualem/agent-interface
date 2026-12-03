@@ -17,6 +17,9 @@ use std::{
 const MARKER: &str = ".shell-server.json";
 const REGISTRY: &str = "library-shell-owners.json";
 pub(super) const RECOVERY: &str = "Existing shells may belong to this library. To reconnect them, use --reconnect-shells-from with the former library folder. Choose Open terminal for a separate shell server.";
+pub(super) const REMOUNT_RECOVERY: &str = "To reconnect the original shells, use the library's physical folder path for both --data-dir and --reconnect-shells-from before choosing Open terminal. Open terminal starts fresh shells and replaces the original shell marker.";
+const REMOUNT_REFUSED: &str = "The volume changed and the original library could not be verified at this path. Its old shells cannot be reconnected here. Open terminal starts fresh shells.";
+pub(super) const COPIED_VOLUME: &str = "The volume changed and the original library could not be verified at this path. If you copied it to a replacement volume, move the library folder to a different path and try --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER. Open terminal starts fresh shells.";
 
 #[derive(Serialize, Deserialize)]
 struct Marker {
@@ -197,25 +200,42 @@ impl Owner {
         format!("{}.witness", self.token.simple())
     }
 
-    fn verify_remount(&self, root: &Path, identity: Identity) -> io::Result<()> {
+    fn linked_marker(&self, root: &Path, device: u64) -> io::Result<bool> {
         let uid = uzers::get_current_uid();
         let dir = self.witness_dir(root)?;
-        if !self.identity.matches_remount(identity) || !super::private_socket_directory(&dir, uid)?
-        {
-            return Err(io::Error::other("Cannot verify the remounted library"));
+        if !super::private_socket_directory(&dir, uid)? {
+            return Ok(false);
         }
         let witness = fs::symlink_metadata(dir.join(self.witness_name()))?;
         let marker = fs::symlink_metadata(self.path().join(MARKER))?;
-        if !witness.is_file()
-            || !marker.is_file()
-            || witness.uid() != uid
-            || marker.uid() != uid
-            || witness.dev() != identity.device
-            || (witness.dev(), witness.ino()) != (marker.dev(), marker.ino())
+        Ok(witness.is_file()
+            && marker.is_file()
+            && witness.uid() == uid
+            && marker.uid() == uid
+            && witness.dev() == device
+            && (witness.dev(), witness.ino()) == (marker.dev(), marker.ino()))
+    }
+
+    fn verify_remount(&self, root: &Path, identity: Identity) -> io::Result<()> {
+        if self.identity.matches_remount(identity)
+            && self.linked_marker(root, identity.device).unwrap_or(false)
         {
-            return Err(io::Error::other("Invalid shell-server witness"));
+            return Ok(());
         }
-        Ok(())
+        Err(io::Error::other(self.remount_refusal(root)))
+    }
+
+    fn remount_refusal(&self, root: &Path) -> &'static str {
+        // Only suggest moving the copy if different-path recovery can consider
+        // this owner after the folder leaves its recorded location.
+        match self.original_removed(root) {
+            Ok(None | Some(true)) => COPIED_VOLUME,
+            _ => REMOUNT_REFUSED,
+        }
+    }
+
+    fn changed_device_at(&self, library: &Path, identity: Identity) -> bool {
+        self.path() == library && self.identity.device != identity.device
     }
 
     // A missing pathname alone cannot establish a move. A renamed original
@@ -372,7 +392,13 @@ fn candidate_socket(root: &Path, name: &str) -> io::Result<Option<PathBuf>> {
     }
 }
 
-fn unclaimed_match(root: &Path, records: &Registry, leaves: &[String]) -> io::Result<bool> {
+fn unclaimed_recovery(
+    root: &Path,
+    records: &Registry,
+    library: &Path,
+    identity: Identity,
+    leaves: &[String],
+) -> io::Result<Option<&'static str>> {
     // Start with existing sockets, so obsolete owners on unavailable volumes
     // do not participate. Apply ownership to the final socket, including when
     // an old path-named alias points at it.
@@ -390,17 +416,21 @@ fn unclaimed_match(root: &Path, records: &Registry, leaves: &[String]) -> io::Re
         if !visited.insert(key.to_owned()) {
             continue;
         }
-        match records.get(key) {
+        let owner = records.get(key);
+        match owner {
             Some(owner) if !owner.may_have_moved(root) => continue,
             None if key.len() != 16 => continue,
             _ => {}
         }
         // Unknown ownership and an exact live match require explicit recovery.
         if sessions_match(&socket, leaves)? {
-            return Ok(true);
+            return Ok(Some(match owner {
+                Some(o) if o.changed_device_at(library, identity) => o.remount_refusal(root),
+                _ => RECOVERY,
+            }));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 // Several generations of a library can have occupied the same folder.
@@ -417,8 +447,7 @@ fn recovery_key(
 ) -> io::Result<String> {
     if former == library
         && let Some((marker, owner)) = marked
-        && owner.path() == library
-        && owner.identity.device != identity.device
+        && owner.changed_device_at(library, identity)
     {
         owner.verify_remount(root, identity)?;
         return live_match(root, &marker.key, leaves)?
@@ -435,13 +464,11 @@ fn recovery_key(
     // On a remount the original still holds its marker. Missing or replaced
     // evidence must not fall through to the copy-and-remove or legacy paths.
     if former == library
-        && records
+        && let Some(owner) = records
             .values()
-            .any(|o| o.path() == library && o.identity.device != identity.device)
+            .find(|o| o.changed_device_at(library, identity))
     {
-        return Err(io::Error::other(
-            "Cannot verify the remounted library's marker",
-        ));
+        return Err(io::Error::other(owner.remount_refusal(root)));
     }
     let eligible = |key: &str, owner: Option<&Owner>| -> io::Result<bool> {
         if let Some(owner) = owner
@@ -568,6 +595,10 @@ pub(super) fn bind(root: &Path, library: &Path, mode: Use<'_>) -> io::Result<Opt
             && owner.may_have_moved(root)
             && sessions_match(&socket, &leaves)?
         {
+            if owner.changed_device_at(library, identity) {
+                owner.verify_remount(root, identity)?;
+                return Err(io::Error::other(REMOUNT_RECOVERY));
+            }
             return Err(io::Error::other(RECOVERY));
         }
         uuid::Uuid::new_v4().simple().to_string()
@@ -583,9 +614,9 @@ pub(super) fn bind(root: &Path, library: &Path, mode: Use<'_>) -> io::Result<Opt
                 automatic: true,
                 ..
             }
-        ) && unclaimed_match(root, &records, &leaves)?
+        ) && let Some(guidance) = unclaimed_recovery(root, &records, library, identity, &leaves)?
         {
-            return Err(io::Error::other(RECOVERY));
+            return Err(io::Error::other(guidance));
         }
         uuid::Uuid::new_v4().simple().to_string()
     };

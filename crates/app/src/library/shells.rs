@@ -457,6 +457,16 @@ mod tests {
         }
     }
 
+    fn change_recorded_device(registry: &Path, key: &str) -> serde_json::Value {
+        use std::fs;
+        let mut records: serde_json::Value =
+            serde_json::from_slice(&fs::read(registry).unwrap()).unwrap();
+        let identity = &mut records[key]["identity"];
+        identity["device"] = (identity["device"].as_u64().unwrap() ^ 1).into();
+        fs::write(registry, serde_json::to_vec(&records).unwrap()).unwrap();
+        records
+    }
+
     #[test]
     fn remounted_library_recovers_only_with_its_database_and_linked_marker() {
         use std::fs;
@@ -471,11 +481,7 @@ mod tests {
         // Model a remounted external volume: its witness was made beside the
         // library on the old device. Keep the real marker/witness hard link.
         let registry = root.join("library-shell-owners.json");
-        let mut records: serde_json::Value =
-            serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
-        let identity = &mut records[key]["identity"];
-        identity["device"] = (identity["device"].as_u64().unwrap() ^ 1).into();
-        fs::write(&registry, serde_json::to_vec(&records).unwrap()).unwrap();
+        let records = change_recorded_device(&registry, key);
         let witness = fs::read_dir(&root)
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -490,13 +496,11 @@ mod tests {
         assert!(recover().is_err()); // No live saved session yet.
         let _server = expose_private_server(&root, &socket, &leaf);
         assert!(lookup_in(&root, uid, &library).unwrap().is_none());
-        assert_eq!(
-            creation_in(&root, uid, &library, &leaf, true)
-                .unwrap_err()
-                .to_string(),
-            binding::RECOVERY
-        );
         let db = library.join("layouts.db");
+        let banner = creation_in(&root, uid, &library, &leaf, true).unwrap_err();
+        if fs::metadata(&db).unwrap().created().is_ok() {
+            assert_eq!(banner.to_string(), binding::REMOUNT_RECOVERY);
+        }
         let original_db = base.path().join("original.db");
         fs::rename(&db, &original_db).unwrap();
         fs::copy(&original_db, &db).unwrap();
@@ -540,6 +544,44 @@ mod tests {
         fs::write(registry, serde_json::to_vec(&recovered).unwrap()).unwrap();
         assert_eq!(recover().unwrap().as_deref(), Some(key));
         assert_eq!(lookup_in(&root, uid, &library).unwrap(), Some(socket));
+    }
+
+    #[test]
+    fn a_copied_library_on_a_replacement_volume_can_recover_at_a_different_path() {
+        use std::fs;
+        let base = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let root = base.path().join("sockets");
+        let former = base.path().join("library");
+        let destination = base.path().join("moved-library");
+        let uid = uzers::get_current_uid();
+        let leaf = create_saved_shell(&former);
+        let socket = creation_in(&root, uid, &former, &leaf, false).unwrap();
+        let key = binding::socket_key(&socket).unwrap();
+        let _server = expose_private_server(&root, &socket, &leaf);
+        change_recorded_device(&root.join("library-shell-owners.json"), key);
+
+        fs::create_dir(&destination).unwrap();
+        for file in ["layouts.db", ".shell-server.json"] {
+            fs::copy(former.join(file), destination.join(file)).unwrap();
+        }
+        fs::remove_dir_all(&former).unwrap();
+        fs::rename(&destination, &former).unwrap();
+        assert_eq!(
+            creation_in(&root, uid, &former, &leaf, true)
+                .unwrap_err()
+                .to_string(),
+            binding::COPIED_VOLUME
+        );
+        assert_eq!(
+            binding::bind(&root, &former, binding::Use::Recover(&former))
+                .unwrap_err()
+                .to_string(),
+            binding::COPIED_VOLUME
+        );
+        fs::rename(&former, &destination).unwrap();
+        let recovered = binding::bind(&root, &destination, binding::Use::Recover(&former)).unwrap();
+        assert_eq!(recovered.as_deref(), Some(key));
+        assert_eq!(lookup_in(&root, uid, &destination).unwrap(), Some(socket));
     }
 
     #[test]
