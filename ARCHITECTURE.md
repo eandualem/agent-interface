@@ -917,11 +917,17 @@ go up first (`POST …/attachments`, the raw bytes with their type, each at most
 message then names their IDs; an image kept without its answer is one no
 message names, which Backbone removes after a day. The view keeps each image's
 ID once kept, so a retry names it instead of sending it again, and uploads it
-again only when Backbone no longer knows it. A stored message's images are read
-back (`GET …/attachments/{id}`) one at a time while its panel is open, and kept
-for the view's lifetime; `conversation/images.rs` turns pasted or chosen files
-into PNG, JPEG, GIF or WebP, converting other formats the `image` crate reads
-to PNG. Feedback verifies the author and
+again only when Backbone no longer knows it, under a new request ID. Send waits
+while images are read or an earlier message's images go up, so messages keep
+their order. A stored message's images are read back (`GET …/attachments/{id}`)
+one at a time while its panel is shown, and only a thumbnail is kept.
+`conversation/images.rs` turns pasted or chosen files into PNG, JPEG, GIF or
+WebP, converting other formats the `image` crate reads to PNG, and decodes every
+image itself, within dimension and memory limits, to one still frame of bounded
+size: GPUI never decodes an image from a file or from Backbone. The full view is
+decoded when opened, read again from Backbone if stored, and released from the
+window's atlas when closed. While it covers the window, the desktop hides native
+pages as it does for popovers. Feedback verifies the author and
 submits on that same binding, with no automatic retry after an unknown result.
 Binding refusals remain explicit. Native retained-content readers can use these adapters while keeping their
 connection for the pane's lifetime. Deferred operations capture that pane's

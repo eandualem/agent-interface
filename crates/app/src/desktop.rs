@@ -3932,6 +3932,10 @@ impl Render for Browser {
                 terminal.update(cx, |terminal, cx| terminal.show(cx));
             }
         }
+        let covered = self
+            .views
+            .values()
+            .any(|(view, _)| view.read(cx).covers_window(cx));
         for (id, (view, _)) in &self.views {
             // A pane the layout hides goes with its native page; one hidden
             // only with the window pauses.
@@ -3950,8 +3954,10 @@ impl Render for Browser {
                 });
             }
             // Native child views are above GPUI drawing. Hide them while a
-            // popover or geometry gesture needs that space or its pointer input.
-            view.read(cx).occlude_web(self.web_content_occluded(), cx);
+            // popover, an image shown over the window or a geometry gesture
+            // needs that space or its pointer input.
+            view.read(cx)
+                .occlude_web(self.web_content_occluded() || covered, cx);
         }
         let empty: Vec<String> = drawn
             .iter()

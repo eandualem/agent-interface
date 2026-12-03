@@ -162,14 +162,18 @@ pub(super) struct Conversation {
     /// Last presented `(draft_is_empty, can_send)` pair, so typing characters
     /// that keep both unchanged does not notify the conversation panel.
     presented_draft: (bool, bool),
-    /// Images added to the draft, and why the last one could not be.
+    /// Images added to the draft, how many are still being read, and why
+    /// the last one could not be.
     draft_images: Vec<images::Picked>,
+    loading_images: usize,
     image_note: Option<String>,
     /// Images stored messages carry, by ID, read one at a time.
     shown_images: HashMap<String, images::Shown>,
     reading_image: bool,
-    /// The image shown at full size over the window, and its focus.
-    viewing: Option<Arc<gpui::Image>>,
+    /// The image shown at full size over the window, which opening counts,
+    /// and its focus.
+    viewing: Option<images::Viewing>,
+    viewing_generation: u64,
     viewer_focus: FocusHandle,
     _poll: Option<Task<()>>,
     _input: Subscription,
@@ -975,10 +979,12 @@ impl Conversation {
             painted: None,
             presented_draft: (true, false),
             draft_images: Vec::new(),
+            loading_images: 0,
             image_note: None,
             shown_images: HashMap::new(),
             reading_image: false,
             viewing: None,
+            viewing_generation: 0,
             viewer_focus: cx.focus_handle(),
             _poll: None,
             _input: input,
@@ -1367,7 +1373,7 @@ impl Conversation {
             .iter()
             .enumerate()
             .filter(|(_, picked)| picked.uploaded.is_none())
-            .map(|(at, picked)| (at, picked.media_type, picked.image.bytes.clone()))
+            .map(|(at, picked)| (at, picked.media_type, picked.bytes.to_vec()))
             .collect();
         let worker = cx.background_executor().spawn(async move {
             for (at, media_type, bytes) in uploads {
@@ -1406,9 +1412,10 @@ impl Conversation {
                         // Its images are already here; nothing reads them back.
                         for picked in &conversation.messages[index].images {
                             if let Some(id) = &picked.uploaded {
-                                conversation
-                                    .shown_images
-                                    .insert(id.clone(), images::Shown::Ready(picked.image.clone()));
+                                conversation.shown_images.insert(
+                                    id.clone(),
+                                    images::Shown::Ready(picked.thumbnail.clone()),
+                                );
                             }
                         }
                         conversation.add_entry(*entry);
@@ -1417,12 +1424,15 @@ impl Conversation {
                     stored::Outcome::Refused { message, .. } if uncertain => {
                         Delivery::Unconfirmed(message)
                     }
-                    // An image no longer kept goes up again on a retry.
+                    // An image no longer kept goes up again on a retry, which
+                    // is then a new request: the refused one named the old.
                     stored::Outcome::Refused { error, message } => {
+                        let sent = &mut conversation.messages[index];
                         if error == "unknown_attachment" {
-                            for picked in &mut conversation.messages[index].images {
+                            for picked in &mut sent.images {
                                 picked.uploaded = None;
                             }
+                            sent.request_id = uuid::Uuid::now_v7().simple().to_string();
                         }
                         Delivery::NotSent(message)
                     }
@@ -1614,6 +1624,7 @@ impl Conversation {
             && !field.composing()
             && !field.value().trim().is_empty()
             && (self.recipient.is_some() || !self.needs_recipient())
+            && self.images_busy().is_none()
     }
 
     fn send(&mut self, cx: &mut Context<Self>) {
@@ -1787,28 +1798,51 @@ impl Conversation {
             })
     }
 
+    /// Why Send waits for images, if it does: some are still being read, or
+    /// an earlier message's are still going up, which its later messages
+    /// must not overtake.
+    fn images_busy(&self) -> Option<&'static str> {
+        if self.loading_images > 0 {
+            Some("Adding images…")
+        } else if self
+            .messages
+            .iter()
+            .any(|message| !message.images.is_empty() && message.delivery == Delivery::Sending)
+        {
+            Some("Sending images…")
+        } else {
+            None
+        }
+    }
+
     /// Add images from `sources` to the draft, up to a message's most.
     fn attach(&mut self, sources: Vec<images::Source>, cx: &mut Context<Self>) {
         if !self.attachable() || sources.is_empty() {
             return;
         }
-        let room = stored::IMAGES_PER_MESSAGE.saturating_sub(self.draft_images.len());
-        self.image_note = (sources.len() > room)
-            .then(|| format!("A message can carry {} images.", stored::IMAGES_PER_MESSAGE));
+        let most = stored::IMAGES_PER_MESSAGE;
+        let room = most.saturating_sub(self.draft_images.len() + self.loading_images);
+        self.image_note =
+            (sources.len() > room).then(|| format!("A message can carry {most} images."));
         let sources: Vec<images::Source> = sources.into_iter().take(room).collect();
+        if sources.is_empty() {
+            cx.notify();
+            return;
+        }
+        self.loading_images += sources.len();
+        let count = sources.len();
         let worker = cx
             .background_executor()
             .spawn(async move { sources.into_iter().map(images::load).collect::<Vec<_>>() });
         cx.spawn(async move |this, cx| {
             let loaded = worker.await;
             let _ = this.update(cx, |conversation, cx| {
+                conversation.loading_images = conversation.loading_images.saturating_sub(count);
                 for picked in loaded {
                     match picked {
-                        Ok(_) if conversation.draft_images.len() >= stored::IMAGES_PER_MESSAGE => {
-                            conversation.image_note = Some(format!(
-                                "A message can carry {} images.",
-                                stored::IMAGES_PER_MESSAGE
-                            ));
+                        Ok(_) if conversation.draft_images.len() >= most => {
+                            conversation.image_note =
+                                Some(format!("A message can carry {most} images."));
                         }
                         Ok(picked) => conversation.draft_images.push(picked),
                         Err(why) => conversation.image_note = Some(why),
@@ -1842,9 +1876,10 @@ impl Conversation {
     }
 
     /// Read the next image a stored message carries that isn't here yet,
-    /// one at a time, so a long thread never crowds Backbone's readers.
+    /// one at a time and only while the thread is in view, so a long
+    /// thread never crowds Backbone's readers. Only its thumbnail is kept.
     fn read_images(&mut self, cx: &mut Context<Self>) {
-        if self.reading_image {
+        if self.reading_image || !self.open || !self.shown() {
             return;
         }
         let Some(stored) = self.stored.as_ref().filter(|stored| stored.live()) else {
@@ -1860,25 +1895,24 @@ impl Conversation {
             })
             .flatten()
             .find(|attachment| !self.shown_images.contains_key(&attachment.attachment_id))
-            .cloned();
-        let (Some(attachment), Some(target)) = (wanted, self.target()) else {
+            .map(|attachment| attachment.attachment_id.clone());
+        let (Some(id), Some(target)) = (wanted, self.target()) else {
             return;
         };
-        let id = attachment.attachment_id.clone();
         self.shown_images.insert(id.clone(), images::Shown::Loading);
         self.reading_image = true;
+        let read = id.clone();
         let worker = cx.background_executor().spawn(async move {
-            let format = images::format(&attachment.media_type)?;
-            let bytes = target.image(&attachment.attachment_id).ok()?;
-            Some(Arc::new(gpui::Image::from_bytes(format, bytes)))
+            let bytes = target.image(&read).ok()?;
+            images::still(&bytes, images::THUMBNAIL)
         });
         cx.spawn(async move |this, cx| {
-            let image = worker.await;
+            let thumbnail = worker.await;
             let _ = this.update(cx, |conversation, cx| {
                 conversation.reading_image = false;
                 conversation.shown_images.insert(
                     id,
-                    image.map_or(images::Shown::Failed, images::Shown::Ready),
+                    thumbnail.map_or(images::Shown::Failed, images::Shown::Ready),
                 );
                 conversation.read_images(cx);
                 cx.notify();
@@ -1887,13 +1921,60 @@ impl Conversation {
         .detach();
     }
 
-    /// Small copies of `pictures`, each opening its image full size; with
+    /// Show `original` over the window, decoding it at a bounded size, and
+    /// reading it from Backbone first if it is stored.
+    fn open_image(
+        &mut self,
+        original: images::Original,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.target();
+        self.release_view(window);
+        self.viewing = Some(images::Viewing::Loading);
+        self.viewing_generation += 1;
+        let generation = self.viewing_generation;
+        window.focus(&self.viewer_focus, cx);
+        let worker = cx.background_executor().spawn(async move {
+            let bytes = match original {
+                images::Original::Bytes(bytes) => bytes,
+                images::Original::Stored(id) => Arc::new(target?.image(&id).ok()?),
+            };
+            images::still(&bytes, images::FULL)
+        });
+        cx.spawn(async move |this, cx| {
+            let image = worker.await;
+            let _ = this.update(cx, |conversation, cx| {
+                if conversation.viewing_generation == generation && conversation.viewing.is_some() {
+                    conversation.viewing =
+                        Some(image.map_or(images::Viewing::Failed, images::Viewing::Ready));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Whether an image covers the window, so native pages must be hidden.
+    pub fn covers_window(&self) -> bool {
+        self.viewing.is_some()
+    }
+
+    /// Let go of the full view's pixels, in the window's atlas too.
+    fn release_view(&mut self, window: &mut Window) {
+        if let Some(images::Viewing::Ready(image)) = self.viewing.take() {
+            let _ = window.drop_image(image);
+        }
+    }
+
+    /// Small copies of images, each opening its image full size; with
     /// `removable`, each has a button that takes it out of the draft. A
     /// stored image that could not be read is read again when chosen.
     fn thumbnails<'a>(
         &self,
         key: &str,
-        pictures: impl Iterator<Item = (Option<&'a str>, Option<&'a images::Shown>)>,
+        pictures: impl Iterator<Item = (Option<&'a images::Shown>, images::Original)>,
         removable: bool,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
@@ -1901,7 +1982,7 @@ impl Conversation {
         let side = px(t.size.send_button * if removable { 2.0 } else { 3.0 });
         let mut row = div().flex().flex_wrap().gap(px(t.space.s6));
         let mut any = false;
-        for (at, (id, picture)) in pictures.enumerate() {
+        for (at, (picture, original)) in pictures.enumerate() {
             any = true;
             let frame = div()
                 .id(SharedString::from(format!("{key}-image-{at}")))
@@ -1917,40 +1998,32 @@ impl Conversation {
                 .border_color(c.line_strong)
                 .bg(c.surface);
             let frame = match picture {
-                Some(images::Shown::Ready(image)) => {
-                    let image = image.clone();
-                    frame
-                        .cursor_pointer()
-                        .role(gpui::accesskit::Role::Button)
-                        .aria_label("Open image")
-                        .child(
-                            gpui::img(image.clone())
-                                .size_full()
-                                .object_fit(gpui::ObjectFit::Cover),
-                        )
-                        .on_click(cx.listener(move |conversation, _, window, cx| {
-                            conversation.viewing = Some(image.clone());
-                            window.focus(&conversation.viewer_focus, cx);
-                            cx.notify();
-                        }))
-                }
-                Some(images::Shown::Failed) => {
-                    let id = id.map(str::to_owned);
-                    ui::text(frame, &t.text.meta)
-                        .text_color(c.muted)
-                        .text_center()
-                        .cursor_pointer()
-                        .role(gpui::accesskit::Role::Button)
-                        .aria_label("Image not read. Try again")
-                        .child("Try again")
-                        .on_click(cx.listener(move |conversation, _, _, cx| {
-                            if let Some(id) = &id {
-                                conversation.shown_images.remove(id);
-                                conversation.read_images(cx);
-                            }
-                            cx.notify();
-                        }))
-                }
+                Some(images::Shown::Ready(image)) => frame
+                    .cursor_pointer()
+                    .role(gpui::accesskit::Role::Button)
+                    .aria_label("Open image")
+                    .child(
+                        gpui::img(image.clone())
+                            .size_full()
+                            .object_fit(gpui::ObjectFit::Cover),
+                    )
+                    .on_click(cx.listener(move |conversation, _, window, cx| {
+                        conversation.open_image(original.clone(), window, cx)
+                    })),
+                Some(images::Shown::Failed) => ui::text(frame, &t.text.meta)
+                    .text_color(c.muted)
+                    .text_center()
+                    .cursor_pointer()
+                    .role(gpui::accesskit::Role::Button)
+                    .aria_label("Image not read. Try again")
+                    .child("Try again")
+                    .on_click(cx.listener(move |conversation, _, _, cx| {
+                        if let images::Original::Stored(id) = &original {
+                            conversation.shown_images.remove(id);
+                            conversation.read_images(cx);
+                        }
+                        cx.notify();
+                    })),
                 _ => frame.child(ui::sending_spinner(SharedString::from(format!(
                     "{key}-image-{at}-reading"
                 )))),
@@ -1985,11 +2058,24 @@ impl Conversation {
     }
 
     /// The image the person opened, over the whole window; a click or
-    /// Escape closes it.
+    /// Escape closes it. Native pages are hidden meanwhile (see
+    /// [`Self::covers_window`]).
     fn viewer(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let image = self.viewing.clone()?;
+        let viewing = self.viewing.as_ref()?;
         let (t, c) = (tokens(), colors());
         let size = window.viewport_size();
+        let content = match viewing {
+            images::Viewing::Ready(image) => gpui::img(image.clone())
+                .size_full()
+                .object_fit(gpui::ObjectFit::Contain)
+                .into_any_element(),
+            images::Viewing::Loading => {
+                ui::sending_spinner("conversation-image-viewer-reading").into_any_element()
+            }
+            images::Viewing::Failed => ui::text(div().text_color(c.muted), &t.text.body)
+                .child("The image could not be read.")
+                .into_any_element(),
+        };
         Some(
             gpui::deferred(
                 gpui::anchored()
@@ -2012,11 +2098,7 @@ impl Conversation {
                             })
                             .occlude()
                             .cursor_pointer()
-                            .child(
-                                gpui::img(image)
-                                    .size_full()
-                                    .object_fit(gpui::ObjectFit::Contain),
-                            )
+                            .child(content)
                             .on_click(cx.listener(|conversation, _, window, cx| {
                                 conversation.close_viewer(window, cx)
                             }))
@@ -2036,7 +2118,7 @@ impl Conversation {
     }
 
     fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.viewing = None;
+        self.release_view(window);
         let focus = self.field.read(cx).focus.clone();
         window.focus(&focus, cx);
         cx.notify();
@@ -2555,8 +2637,8 @@ impl Conversation {
                             &group,
                             attachments.iter().map(|attachment| {
                                 (
-                                    Some(attachment.attachment_id.as_str()),
                                     self.shown_images.get(&attachment.attachment_id),
+                                    images::Original::Stored(attachment.attachment_id.clone()),
                                 )
                             }),
                             false,
@@ -2845,14 +2927,21 @@ impl Conversation {
                     )))
                 }
             };
-            let shown: Vec<images::Shown> = message
+            let shown: Vec<(images::Shown, images::Original)> = message
                 .images
                 .iter()
-                .map(|picked| images::Shown::Ready(picked.image.clone()))
+                .map(|picked| {
+                    (
+                        images::Shown::Ready(picked.thumbnail.clone()),
+                        images::Original::Bytes(picked.bytes.clone()),
+                    )
+                })
                 .collect();
             let pictures = self.thumbnails(
                 &group,
-                shown.iter().map(|shown| (None, Some(shown))),
+                shown
+                    .iter()
+                    .map(|(shown, original)| (Some(shown), original.clone())),
                 false,
                 cx,
             );
@@ -3053,14 +3142,21 @@ impl Conversation {
         });
         let chooser = self.chooser(cx);
         let reference = self.anchor.clone().map(ui::composer_reference);
-        let draft_images: Vec<images::Shown> = self
+        let draft_images: Vec<(images::Shown, images::Original)> = self
             .draft_images
             .iter()
-            .map(|picked| images::Shown::Ready(picked.image.clone()))
+            .map(|picked| {
+                (
+                    images::Shown::Ready(picked.thumbnail.clone()),
+                    images::Original::Bytes(picked.bytes.clone()),
+                )
+            })
             .collect();
         let pictures = self.thumbnails(
             "conversation-draft",
-            draft_images.iter().map(|shown| (None, Some(shown))),
+            draft_images
+                .iter()
+                .map(|(shown, original)| (Some(shown), original.clone())),
             true,
             cx,
         );
@@ -3134,6 +3230,8 @@ impl Conversation {
                     }),
                 if self.blocked {
                     Some("Waiting to send".into())
+                } else if let Some(busy) = self.images_busy() {
+                    Some(busy.into())
                 } else {
                     self.image_note.clone().map(SharedString::from)
                 },
