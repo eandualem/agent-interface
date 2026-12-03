@@ -917,9 +917,9 @@ go up first (`POST …/attachments`, the raw bytes with their type, each at most
 message then names their IDs; an image kept without its answer is one no
 message names, which Backbone removes after a day. The view keeps each image's
 ID once kept, so a retry names it instead of sending it again, and uploads it
-again only when Backbone no longer knows it, under a new request ID. Send and Retry wait
-while images are read or an earlier message's images go up, so messages keep
-their order. A stored message's images are read back (`GET …/attachments/{id}`)
+again only when Backbone no longer knows it, under a new request ID. Send waits while
+images are read or an earlier message's images go up, and Retry while an
+earlier message's images go up, so messages keep their order. A stored message's images are read back (`GET …/attachments/{id}`)
 one at a time while its panel is shown, newest first, and only a thumbnail is
 kept, released from the window's atlas once the thread no longer holds it.
 `conversation/images.rs` turns pasted or chosen files into PNG, JPEG, GIF or

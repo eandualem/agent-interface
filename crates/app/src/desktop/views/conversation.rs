@@ -1390,16 +1390,16 @@ impl Conversation {
             .iter()
             .map(|picked| picked.uploaded.clone())
             .collect();
-        let uploads: Vec<(usize, &'static str, Vec<u8>)> = message
+        let uploads: Vec<(usize, &'static str, Arc<Vec<u8>>)> = message
             .images
             .iter()
             .enumerate()
             .filter(|(_, picked)| picked.uploaded.is_none())
-            .map(|(at, picked)| (at, picked.media_type, picked.bytes.to_vec()))
+            .map(|(at, picked)| (at, picked.media_type, picked.bytes.clone()))
             .collect();
         let worker = cx.background_executor().spawn(async move {
             for (at, media_type, bytes) in uploads {
-                match target.upload(media_type, bytes) {
+                match target.upload(media_type, bytes.to_vec()) {
                     stored::Upload::Kept(id) => kept[at] = Some(id),
                     // The message was never posted, so nothing was sent.
                     stored::Upload::Refused(why) => return (kept, Err(why)),
@@ -3210,6 +3210,9 @@ impl Conversation {
         if std::mem::take(&mut self.toggle_requested) {
             self.toggle(window, cx);
         }
+        if let Some(image) = self.retired_view.take() {
+            let _ = window.drop_image(image);
+        }
         let t = tokens();
         if !self.open {
             return match context {
@@ -3236,9 +3239,6 @@ impl Conversation {
         }
         let can_send = self.can_send(cx);
         self.presented_draft = (self.draft(cx).is_empty(), can_send);
-        if let Some(image) = self.retired_view.take() {
-            let _ = window.drop_image(image);
-        }
         self.forget_images(window);
         let attachable = self.attachable();
         self.field

@@ -151,7 +151,9 @@ fn prepare(bytes: Vec<u8>) -> Result<(&'static str, Vec<u8>), String> {
     let (media_type, bytes) = match kept {
         Some(media_type) => (media_type, bytes),
         None => {
-            let decoded = decode(&bytes).ok_or_else(|| UNSUPPORTED.to_owned())?;
+            let (mut decoded, orientation) =
+                decode(&bytes).ok_or_else(|| UNSUPPORTED.to_owned())?;
+            decoded.apply_orientation(orientation);
             let mut png = Bounded(Vec::new());
             let written = decoded.write_with_encoder(image::codecs::png::PngEncoder::new(&mut png));
             if png.0.len() > IMAGE_LIMIT {
@@ -187,9 +189,9 @@ impl std::io::Write for Bounded {
     }
 }
 
-/// The first frame of `bytes`, within the decoding limits, turned upright
-/// as its orientation says.
-fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
+/// The first frame of `bytes`, within the decoding limits, and how to turn
+/// it upright.
+fn decode(bytes: &[u8]) -> Option<(image::DynamicImage, image::metadata::Orientation)> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -203,26 +205,36 @@ fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
         return None;
     }
     let orientation = decoder.orientation().ok()?;
-    let mut decoded = image::DynamicImage::from_decoder(decoder).ok()?;
-    decoded.apply_orientation(orientation);
-    Some(decoded)
+    let decoded = image::DynamicImage::from_decoder(decoder).ok()?;
+    Some((decoded, orientation))
 }
 
 /// `bytes` as one still frame no longer than `side` on either side, in the
 /// pixels GPUI draws, or `None` when they are not an image this app reads.
-/// It shrinks by averaging areas, which needs no room beyond the result.
 pub(super) fn still(bytes: &[u8], side: u32) -> Option<Arc<RenderImage>> {
-    let decoded = decode(bytes)?;
-    let decoded = if decoded.width() > side || decoded.height() > side {
-        decoded.thumbnail(side, side)
-    } else {
-        decoded
-    };
-    let mut pixels = decoded.into_rgba8();
+    let (decoded, orientation) = decode(bytes)?;
+    let mut pixels = upright(decoded, orientation, side).into_rgba8();
     for pixel in pixels.pixels_mut() {
         pixel.0.swap(0, 2);
     }
     Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
+}
+
+/// `image` no longer than `side` on either side, then turned upright. It
+/// shrinks first, by averaging areas, so neither step needs room beyond a
+/// copy of the result; the square bound fits either way it ends up turned.
+fn upright(
+    image: image::DynamicImage,
+    orientation: image::metadata::Orientation,
+    side: u32,
+) -> image::DynamicImage {
+    let mut image = if image.width() > side || image.height() > side {
+        image.thumbnail(side, side)
+    } else {
+        image
+    };
+    image.apply_orientation(orientation);
+    image
 }
 
 #[cfg(test)]
@@ -326,6 +338,28 @@ mod tests {
         assert!(load(Source::File(PathBuf::from("/nonexistent/shot.png"))).is_err());
         // A folder is not a file to read.
         assert!(read(&std::env::temp_dir()).is_err());
+    }
+
+    #[test]
+    fn a_still_is_shrunk_then_turned_upright() {
+        let wide = image::DynamicImage::new_rgba8(1000, 500);
+        let turned = upright(wide, image::metadata::Orientation::Rotate90, THUMBNAIL);
+        assert_eq!((turned.width(), turned.height()), (128, 256));
+    }
+
+    #[test]
+    fn files_are_read_up_to_their_limit() {
+        let directory = tempfile::tempdir().unwrap();
+        let shot = directory.path().join("shot.png");
+        let png = encoded(image::ImageFormat::Png);
+        std::fs::write(&shot, &png).unwrap();
+        assert_eq!(read(&shot).unwrap(), png);
+        let large = directory.path().join("large.png");
+        std::fs::File::create(&large)
+            .unwrap()
+            .set_len(FILE_LIMIT + 1)
+            .unwrap();
+        assert_eq!(read(&large).unwrap_err(), TOO_LARGE);
     }
 
     #[test]
