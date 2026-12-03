@@ -504,8 +504,15 @@ ask_earlier_backbone() (
     IFS= read -r answer <&3 || exit 1
     case $answer in [Yy]|[Yy][Ee][Ss]) ;; *) exit 1 ;; esac
     # What the person agreed to remove, checked again just before removing.
-    printf '%s\n%s\n%s' "$tool" "$service" "$entry"
+    earlier_identity
 )
+
+# The earlier installation's places, and its receipt's and service's contents.
+earlier_identity() {
+    printf '%s\n%s\n%s\n' "$tool" "$service" "$entry"
+    cksum < "$tool/uv-receipt.toml"
+    if path_present "$service"; then cksum < "$service"; fi
+}
 
 # Remove the earlier installation `agreed` names, once the release that
 # replaces it has been downloaded and verified. Exits 1 when it is no longer
@@ -515,7 +522,7 @@ remove_earlier_backbone() (
     agreed=$1
     uv=$(command -v uv) || uv=$HOME/.local/bin/uv
     [ -x "$uv" ] && earlier_uv_installation || exit 1
-    [ "$(printf '%s\n%s\n%s' "$tool" "$service" "$entry")" = "$agreed" ] || exit 1
+    [ "$(earlier_identity)" = "$agreed" ] || exit 1
     if [ "$service" = "$plist" ]; then
         job=gui/$(id -u)/dev.agent-backbone
         if loaded=$(launchctl print "$job" 2>/dev/null); then
@@ -585,6 +592,13 @@ install_backbone() {
             break
         else
             backbone_status=$?
+        fi
+        # An app older than this installer refuses to verify while the
+        # earlier Backbone is in place, which it then leaves.
+        if [ "$backbone_status" -eq 4 ]; then
+            printf '%s\n' "$check_message" \
+                'Replacing it needs a newer Agent Interface than the one installed now.' >&2
+            return 0
         fi
         if [ "$backbone_status" -ne 5 ] || [ "$attempt" -eq 2 ]; then
             printf '%s\n' "$retry" >&2

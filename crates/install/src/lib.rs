@@ -10,7 +10,7 @@
 //! 2. `verify-manifest` verifies the downloaded manifest and its signature
 //!    against the release key and the installed version, and prints the
 //!    release's version and this target's archive name. Given the archive
-//!    too, it also checks the archive's digest. It allows an earlier
+//!    too, it also checks the archive's digest and that it unpacks. It allows an earlier
 //!    Backbone still in place, so the installer can verify the release
 //!    before it removes that one.
 //! 3. `install` verifies the manifest again, checks the archive's digest
@@ -399,9 +399,9 @@ fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<Stri
                 )));
             }
             if let Some(archive) = archive {
-                manifest
-                    .check(target, &read_archive(archive)?)
-                    .map_err(refused)?;
+                let archive = read_archive(archive)?;
+                manifest.check(target, &archive).map_err(refused)?;
+                unpacks(&archive, Layout::of(target))?;
             }
             Ok(format!("{}\n{name}\n", manifest.version()))
         }
@@ -424,6 +424,23 @@ fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<Stri
             Ok(format!("{}\n", release.version))
         }
     }
+}
+
+/// Whether `archive` passes the checks `install` makes as it unpacks it,
+/// unpacked into a folder of its own that is then removed.
+fn unpacks(archive: &[u8], layout: Layout) -> Result<(), Failure> {
+    let folder = tempfile::tempdir().map_err(Failure::failed)?;
+    match layout {
+        Layout::Program => {
+            let mut program =
+                File::create(folder.path().join("backbone")).map_err(Failure::failed)?;
+            unpack(archive, &mut program)?;
+        }
+        Layout::Bundle | Layout::Launcher => {
+            unpack_bundle(archive, folder.path())?;
+        }
+    }
+    Ok(())
 }
 
 fn read_archive(archive: &Path) -> Result<Vec<u8>, Failure> {
@@ -1872,6 +1889,15 @@ mod tests {
         let offer = format!("0.2.0\nbackbone-0.2.0-{TARGET}.tar.gz\n");
         assert_eq!(fixture.run(&manifest_only(&release)), Ok(offer.clone()));
         assert_eq!(fixture.run(&verify_only(&release)), Ok(offer));
+        // A signed archive `install` would refuse as it unpacks is refused
+        // before then.
+        let program = program("0.2.1");
+        let unpackable = fixture.release(
+            "0.2.1",
+            &[("backbone", &program[..]), ("LICENSE", &b"MIT"[..])],
+        );
+        let failure = fixture.run(&verify_only(&unpackable)).unwrap_err();
+        assert_eq!(failure.status(), status::REFUSED, "{failure}");
         for command in [check(TARGET), release] {
             let failure = fixture.run(&command).unwrap_err();
             assert_eq!(failure, Failure::Earlier);

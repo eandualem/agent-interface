@@ -1587,7 +1587,8 @@ its manifest changed.
 2. `verify-manifest` verifies the manifest's signature against the release key
    built into the app, refuses a version older than the installed one, and
    prints the version and this target's archive name. Given the archive as
-   well, it also checks the archive's SHA-256. It allows an earlier Backbone
+   well, it also checks the archive's SHA-256 and unpacks it into a throwaway
+   folder with the checks `install` makes. It allows an earlier Backbone
    still in place, which only `check` and `install` refuse. The two files of
    `backbone-latest` are replaced one after the other, so a signature that does
    not hold, or a missing file, gets one more download five seconds later.
@@ -1700,7 +1701,8 @@ its receipt and linked entry point. If its user service is present
 program must match the tool. With affirmative consent on the controlling
 terminal the installer first downloads the signed release and verifies its
 manifest and archive, so a failed download or refused release removes nothing.
-It then rechecks that the paths are those the person agreed to remove, stops
+It then rechecks that the paths, the uv receipt and the service definition are
+those the person agreed to remove, stops
 and removes the per-user service through launchd or systemd, uninstalls the
 uv tool by package name and reruns the app's ownership check before installing.
 The earlier data and profile registry stay in place.
