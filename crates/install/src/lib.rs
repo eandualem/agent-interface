@@ -428,16 +428,40 @@ fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<Stri
 
 /// Whether `archive` passes the checks `install` makes as it unpacks it,
 /// staged where `install` stages it and then removed, so a destination
-/// that cannot take it is refused before anything is replaced.
+/// that cannot take it is refused before anything is replaced: each folder
+/// `install` writes must take a new file and open to be synced, and its
+/// texts must not land on folders.
 fn unpacks(
     places: &Places,
     archive: &[u8],
     layout: Layout,
     release: &Version,
 ) -> Result<(), Failure> {
+    let mut folders = vec![&places.bin, &places.share];
+    if layout != Layout::Program {
+        folders.push(&places.applications);
+    }
+    for folder in folders {
+        fs::create_dir_all(folder)
+            .and_then(|()| File::open(folder))
+            .and_then(|_| {
+                tempfile::Builder::new()
+                    .prefix(".backbone.")
+                    .tempfile_in(folder)
+            })
+            .map_err(Failure::failed)?;
+    }
+    for name in TEXTS {
+        let text = places.share.join(name);
+        if fs::metadata(&text).is_ok_and(|metadata| metadata.is_dir()) {
+            return Err(Failure::failed(format_args!(
+                "{} is a folder",
+                text.display()
+            )));
+        }
+    }
     match layout {
         Layout::Program => {
-            fs::create_dir_all(&places.bin).map_err(Failure::failed)?;
             let mut program = tempfile::Builder::new()
                 .prefix(".backbone.")
                 .tempfile_in(&places.bin)
@@ -445,15 +469,14 @@ fn unpacks(
             unpack(archive, program.as_file_mut())?;
         }
         Layout::Bundle | Layout::Launcher => {
-            for directory in [&places.bin, &places.applications] {
-                fs::create_dir_all(directory).map_err(Failure::failed)?;
-            }
+            fs::read_dir(&places.applications).map_err(Failure::failed)?;
             let staging = tempfile::Builder::new()
                 .prefix(STAGING)
                 .tempdir_in(&places.applications)
                 .map_err(Failure::failed)?;
             if unpack_bundle(archive, staging.path())?.1 == Layout::Launcher {
                 stage_program(places, &staging.path().join("backbone"), release)?;
+                File::open(&places.programs).map_err(Failure::failed)?;
             }
         }
     }
@@ -2703,15 +2726,33 @@ mod tests {
     }
 
     #[test]
-    fn a_program_folder_that_cannot_take_it_is_refused_before_replacing() {
+    fn a_folder_that_cannot_take_it_is_refused_before_replacing() {
         let fixture = Fixture::new();
         fixture.install_bundle("0.2.0");
-        fs::create_dir_all(&fixture.places.programs).unwrap();
-        fs::set_permissions(&fixture.places.programs, fs::Permissions::from_mode(0o555)).unwrap();
         let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
+        // A file where a folder goes fails whatever the account, root too.
+        for folder in [&fixture.places.programs, &fixture.places.share] {
+            let kept = folder.with_extension("kept");
+            if folder.exists() {
+                fs::rename(folder, &kept).unwrap();
+            }
+            fs::create_dir_all(folder.parent().unwrap()).unwrap();
+            fs::write(folder, b"").unwrap();
+            let failure = fixture.run(&verify_only(&release)).unwrap_err();
+            assert_eq!(failure.status(), status::FAILED, "{failure}");
+            fs::remove_file(folder).unwrap();
+            if kept.exists() {
+                fs::rename(&kept, folder).unwrap();
+            }
+        }
+        let license = fixture.places.share.join("LICENSE");
+        let text = fs::read(&license).unwrap();
+        fs::remove_file(&license).unwrap();
+        fs::create_dir(&license).unwrap();
         let failure = fixture.run(&verify_only(&release)).unwrap_err();
-        assert_eq!(failure.status(), status::FAILED, "{failure}");
-        fs::set_permissions(&fixture.places.programs, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(failure.to_string().contains("is a folder"), "{failure}");
+        fs::remove_dir(&license).unwrap();
+        fs::write(&license, text).unwrap();
         fixture.assert_bundle("0.2.0");
         // Verifying stages it there, then leaves nothing behind.
         let applications = names(&fixture.places.applications);

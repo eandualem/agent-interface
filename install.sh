@@ -515,7 +515,9 @@ ask_earlier_backbone() (
 # reinstall replaces, and its program's, receipt's and service's contents.
 earlier_identity() {
     printf '%s\n%s\n%s\n' "$tool" "$service" "$entry"
-    ls -di "$tool" | awk '{ print $1 }' || return 1
+    inode=$(ls -di -- "$tool") || return 1
+    inode=${inode#"${inode%%[! ]*}"}
+    printf '%s\n' "${inode%% *}"
     cksum < "$old" || return 1
     cksum < "$tool/uv-receipt.toml" || return 1
     if path_present "$service"; then cksum < "$service" || return 1; fi

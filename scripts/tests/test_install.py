@@ -1027,6 +1027,15 @@ esac''')
         self.assertFalse(actions.exists())
         for name in ("backbone-release-manifest", "backbone-release-manifest.minisig"):
             shutil.copyfile(self.releases / "backbone-v0.2.0" / name, self.releases / "backbone-latest" / name)
+        # A release that cannot be downloaded removes nothing.
+        archive = f"backbone-0.2.0-{target}.tar.gz"
+        (self.releases / "backbone-v0.2.0" / (archive + ".gone")).touch()
+        result, prompt = self.install_with_terminal("yes")
+        self.assertIn("earlier uv tool agent-backbone", prompt)
+        self.assertIn("could not be downloaded", result.stderr)
+        self.assertTrue(self.backbone.samefile(old))
+        self.assertEqual(service.read_bytes(), definition)
+        self.assertFalse(actions.exists())
         # An installation that changes after the person agreed is not removed.
         for changed in (tool / "uv-receipt.toml", old):
             self.env["TEST_CHANGE"] = str(changed)

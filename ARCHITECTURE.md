@@ -1707,8 +1707,8 @@ its receipt and linked entry point. If its user service is present
 program must match the tool. With affirmative consent on the controlling
 terminal the installer first downloads the signed release and verifies its
 manifest and archive, so a failed download or refused release removes nothing.
-It then rechecks that the paths, the uv receipt and the service definition are
-those the person agreed to remove, stops
+It then rechecks that the paths, the tool folder, its program, the uv receipt
+and the service definition are those the person agreed to remove, stops
 and removes the per-user service through launchd or systemd, uninstalls the
 uv tool by package name and reruns the app's ownership check before installing.
 The earlier data and profile registry stay in place.
