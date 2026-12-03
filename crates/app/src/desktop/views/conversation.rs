@@ -425,17 +425,18 @@ enum Redelivery {
     Unconfirmed {
         request: String,
         since: std::time::Instant,
+        refusal: Option<String>,
     },
     /// What Backbone said when it did not queue it.
     Note(String),
 }
 
 impl Redelivery {
-    fn begin(states: &mut HashMap<u64, Self>, entry: u64) -> Option<String> {
+    fn begin(states: &mut HashMap<u64, Self>, entry: u64) -> Option<(String, bool)> {
         let request = match states.get(&entry) {
             Some(Self::Asking | Self::Queued(_)) => return None,
-            Some(Self::Unconfirmed { request, .. }) => request.clone(),
-            _ => uuid::Uuid::now_v7().simple().to_string(),
+            Some(Self::Unconfirmed { request, .. }) => (request.clone(), true),
+            _ => (uuid::Uuid::now_v7().simple().to_string(), false),
         };
         states.insert(entry, Self::Asking);
         Some(request)
@@ -445,25 +446,34 @@ impl Redelivery {
         target: &stored::Client,
         entry: u64,
         request: String,
+        previously_unconfirmed: bool,
     ) -> (Self, Option<Box<stored::Entry>>) {
-        match target.redeliver(entry, &request) {
+        let refusal = match target.redeliver(entry, &request) {
             stored::Outcome::Accepted(entry) => {
-                (Self::Queued(std::time::Instant::now()), Some(entry))
+                return (Self::Queued(std::time::Instant::now()), Some(entry));
             }
-            stored::Outcome::AlreadyPending => (Self::Queued(std::time::Instant::now()), None),
-            stored::Outcome::Refused { message, .. } => (Self::Note(message), None),
-            stored::Outcome::Conflict => (
-                Self::Note("Agent Backbone did not take the retry. Try again.".into()),
-                None,
-            ),
-            stored::Outcome::Unknown => (
-                Self::Unconfirmed {
-                    request,
-                    since: std::time::Instant::now(),
-                },
-                None,
-            ),
-        }
+            stored::Outcome::AlreadyPending => {
+                return (Self::Queued(std::time::Instant::now()), None);
+            }
+            stored::Outcome::Conflict => {
+                return (
+                    Self::Note("Agent Backbone did not take the retry. Try again.".into()),
+                    None,
+                );
+            }
+            // A refusal of this replay cannot settle the earlier attempt.
+            stored::Outcome::Refused { message, .. } if previously_unconfirmed => Some(message),
+            stored::Outcome::Refused { message, .. } => return (Self::Note(message), None),
+            stored::Outcome::Unknown => None,
+        };
+        (
+            Self::Unconfirmed {
+                request,
+                since: std::time::Instant::now(),
+                refusal,
+            },
+            None,
+        )
     }
 }
 
@@ -1362,12 +1372,14 @@ impl Conversation {
         let Some(stored) = self.stored.as_mut() else {
             return;
         };
-        let Some(request) = Redelivery::begin(&mut stored.redelivery, entry) else {
+        let Some((request, previously_unconfirmed)) =
+            Redelivery::begin(&mut stored.redelivery, entry)
+        else {
             return;
         };
-        let worker = cx
-            .background_executor()
-            .spawn(async move { Redelivery::send(&target, entry, request) });
+        let worker = cx.background_executor().spawn(async move {
+            Redelivery::send(&target, entry, request, previously_unconfirmed)
+        });
         cx.spawn(async move |this, cx| {
             let (state, accepted) = worker.await;
             let _ = this.update(cx, |conversation, cx| {
@@ -2111,6 +2123,9 @@ impl Conversation {
                             ui::message_meta()
                                 .text_color(c.attention_text)
                                 .child(match redelivery {
+                                    Some(Redelivery::Unconfirmed {
+                                        refusal: Some(why), ..
+                                    }) => format!("Retry not confirmed: {why}"),
                                     Some(Redelivery::Unconfirmed { .. }) => {
                                         "Agent Backbone did not confirm the retry.".to_owned()
                                     }
@@ -2887,6 +2902,8 @@ mod tests {
                 body,
             )
         };
+        let rate_limited =
+            json!({"result":"refused","error":"rate_limited","message":"Try again later."});
         let (_dir, connection, server) = provider(
             "a",
             vec![
@@ -2894,7 +2911,9 @@ mod tests {
                     drop_reply: true,
                     ..reply(1, 200, json!(null))
                 },
+                reply(2, 429, rate_limited.clone()),
                 reply(2, 200, json!({"result": "already_pending"})),
+                reply(1, 429, rate_limited),
                 reply(1, 409, json!({"detail": {"code": "request_conflict"}})),
                 reply(1, 200, json!({"result": "already_pending"})),
             ],
@@ -2908,9 +2927,9 @@ mod tests {
         .unwrap();
         let mut states = HashMap::new();
         let attempt = |states: &mut HashMap<_, _>, entry| {
-            let id = Redelivery::begin(states, entry).unwrap();
+            let (id, previously_unconfirmed) = Redelivery::begin(states, entry).unwrap();
             assert!(Redelivery::begin(states, entry).is_none());
-            let (state, _) = Redelivery::send(&client, entry, id);
+            let (state, _) = Redelivery::send(&client, entry, id, previously_unconfirmed);
             states.insert(entry, state);
             requests.try_recv().unwrap()
         };
@@ -2918,7 +2937,14 @@ mod tests {
         let original = attempt(&mut states, 1);
         assert!(matches!(states[&1], Redelivery::Unconfirmed { .. }));
         assert_eq!(original.1, b"{}");
-        assert_ne!(attempt(&mut states, 2).0, original.0);
+        let refused_first = attempt(&mut states, 2);
+        assert_ne!(refused_first.0, original.0);
+        assert_eq!(states[&2], Redelivery::Note("Try again later.".into()));
+        assert_ne!(attempt(&mut states, 2).0, refused_first.0);
+        assert_eq!(attempt(&mut states, 1), original);
+        assert!(
+            matches!(&states[&1], Redelivery::Unconfirmed { refusal: Some(why), .. } if why == "Try again later.")
+        );
         assert_eq!(attempt(&mut states, 1), original);
         assert!(matches!(states[&1], Redelivery::Note(_)));
         assert_ne!(attempt(&mut states, 1).0, original.0);
@@ -3019,6 +3045,7 @@ mod tests {
         let unconfirmed = |since| Redelivery::Unconfirmed {
             request: "saved".into(),
             since,
+            refusal: None,
         };
         let mut initial_page = page(&[], None);
         initial_page.entries = vec![

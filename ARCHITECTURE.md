@@ -884,6 +884,9 @@ client request ID in its `X-Backbone-Request-ID` header, so a send whose
 outcome is unknown is retried with the same ID and stored at most once. A
 stored message whose delivery failed is redelivered without a new entry. Each
 entry keeps its redelivery request ID while the outcome is unconfirmed.
+A refused replay shows Backbone's reason and retains the ID because the
+earlier attempt may have been queued. A refusal on the first attempt or a
+request conflict lets the next click start a new request.
 Opening the panel reveals the newest messages; later arrivals follow only
 while the reader stays at the bottom. A painted frame at the bottom advances
 the owner's read marker through that frame's fetched entries. The "new" divider
