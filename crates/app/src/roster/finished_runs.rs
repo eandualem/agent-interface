@@ -21,9 +21,9 @@ pub(crate) fn load(profile_id: &str) -> Vec<String> {
     directory().map_or_else(Vec::new, |directory| load_from(&directory, profile_id))
 }
 
-/// Keep `ids` for `profile_id`. `known` is every ID this worker has loaded
-/// or kept: one it doesn't know, kept by another window's worker, stays,
-/// after `ids`.
+/// Keep `ids` for `profile_id`. `known` is what this worker kept and the
+/// IDs it dropped most recently: one it doesn't know, kept by another
+/// window's worker, stays, after `ids`.
 pub(crate) fn save(profile_id: &str, ids: &[String], known: &[String]) -> io::Result<()> {
     let directory = directory().ok_or_else(|| io::Error::other("no folder for app state"))?;
     save_to(&directory, profile_id, ids, known)

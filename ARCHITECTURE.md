@@ -677,7 +677,8 @@ within 5 seconds of the list read starting, each runs read waiting at most 3
 seconds. To keep it across a restart, the worker writes the kept runs' IDs,
 newest first, to `${XDG_STATE_HOME:-~/.local/state}/agent-interface/finished-runs/`,
 one owner-only file per profile, whenever they change; under a lock, a save
-keeps the IDs another window's worker kept that this one never held, and
+keeps the IDs another window's worker kept that this one neither holds nor
+dropped among its last 64, and
 a save that finds the lock busy waits for the next roster read. At its next start it
 reads each of them again by its ID, within the lookups and seconds the list
 read leaves and not while the list can't be read, keeps those that ended, drops one the service answers 404 for, and

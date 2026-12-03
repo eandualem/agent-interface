@@ -124,8 +124,8 @@ impl BoundRosterSource {
             .spawn(move || {
                 // Ended runs survive a restart only as the IDs kept here.
                 let profile = connection.identity().profile_id.clone();
-                // Every ID this worker has loaded or kept: only those may
-                // leave the file when it saves.
+                // The IDs this worker kept and those it dropped most
+                // recently: only those may leave the file when it saves.
                 let mut known = super::finished_runs::load(&profile);
                 let mut book = Book::recalling(known.clone());
                 let mut kept = book.finished_ids();
@@ -204,18 +204,13 @@ impl BoundRosterSource {
                                 }
                             }
                             match super::finished_runs::save(&profile, &ids, &known) {
-                                // What the file now holds of this worker's,
-                                // and the runs it dropped most recently, so
-                                // another window's stale copy of one is not
-                                // kept; older ones are forgotten.
                                 Ok(()) => {
-                                    known.retain(|id| !ids.contains(id));
-                                    let older = known.len().saturating_sub(DROPPED);
-                                    known.drain(..older);
-                                    known.extend(ids.iter().cloned());
+                                    remember(&mut known, &ids);
                                     kept = ids;
                                 }
                                 Err(error) => {
+                                    // Bounded all the same, while saves fail.
+                                    remember(&mut known, &ids);
                                     tracing::warn!(event = "finished_runs_not_kept", %error, "Ended runs not kept for the next start");
                                 }
                             }
@@ -274,6 +269,16 @@ impl BoundRosterSource {
     pub fn take_update(&self) -> Option<BoundRosterUpdate> {
         lock(&self.state).take()
     }
+}
+
+/// After a save of `ids`: what the file holds of this worker's, and the runs
+/// it dropped most recently, so another window's stale copy of one is not
+/// kept; older ones are forgotten.
+fn remember(known: &mut Vec<String>, ids: &[String]) {
+    known.retain(|id| !ids.contains(id));
+    let older = known.len().saturating_sub(DROPPED);
+    known.drain(..older);
+    known.extend(ids.iter().cloned());
 }
 
 /// The failure to report after `error`. A refusal stands until a read

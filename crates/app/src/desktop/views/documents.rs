@@ -441,13 +441,19 @@ fn revision_step(
     let Some(to) = to else {
         return step;
     };
+    let revision = revision_of(metadata, to);
+    step.on_click(cx.listener(move |pane, _, _, cx| open(pane, revision.clone(), cx)))
+}
+
+/// Revision `to` of `metadata`'s Document, to open. Its size and
+/// neighbours are its own: unknown until read, which checks them.
+fn revision_of(metadata: &DocumentMetadata, to: u64) -> DocumentMetadata {
     let mut revision = metadata.clone();
     revision.id = to;
-    // Its size is its own: unknown until read, which checks it.
     revision.content_bytes = 0;
     revision.supersedes_id = None;
     revision.superseded_by = None;
-    step.on_click(cx.listener(move |pane, _, _, cx| open(pane, revision.clone(), cx)))
+    revision
 }
 
 /// Why a Document larger than this app opens is not shown.
@@ -538,9 +544,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
             )),
         );
     let newer = next.map(|next| {
-        let mut newer = metadata.clone();
-        newer.id = next;
-        newer.superseded_by = None;
+        let newer = revision_of(metadata, next);
         div()
             .flex()
             .flex_shrink_0()
@@ -687,6 +691,19 @@ mod tests {
             },
             html: html.into(),
         }
+    }
+
+    #[test]
+    fn another_revision_of_one_too_large_opens_as_its_own() {
+        let mut large = document(5, "<p>a</p>").metadata;
+        large.content_bytes = 40 * 1024 * 1024;
+        large.supersedes_id = Some(4);
+        large.superseded_by = Some(6);
+        assert!(!large.openable());
+        let newer = revision_of(&large, 6);
+        assert_eq!(newer.id, 6);
+        assert!(newer.openable());
+        assert_eq!((newer.supersedes_id, newer.superseded_by), (None, None));
     }
 
     #[test]

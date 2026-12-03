@@ -259,7 +259,9 @@ mod tests {
             "BACKBONE_SOCKET",
             "BACKBONE_REGISTRATION_ID",
             "BACKBONE_STATE_DIR",
+            "BACKBONE_LAUNCH_ID",
             "BACKBONE_PROFILE_ID",
+            "BACKBONE_DATA_DIR",
             "TMUX",
             "TMUX_PANE",
             "GH_TOKEN",
@@ -284,7 +286,13 @@ mod tests {
         // The second start keeps what it has.
         assert_eq!(person_environment(cleaned.unwrap().into_iter()), None);
         // Any one of the agent's session markers is enough.
-        for marker in ["BACKBONE_SOCKET", "BACKBONE_STATE_DIR"] {
+        for marker in [
+            "BACKBONE_AGENT",
+            "BACKBONE_SOCKET",
+            "BACKBONE_STATE_DIR",
+            "BACKBONE_REGISTRATION_ID",
+            "BACKBONE_LAUNCH_ID",
+        ] {
             let only = variables(&[marker, "HOME"]);
             assert_eq!(
                 person_environment(only.into_iter()),
