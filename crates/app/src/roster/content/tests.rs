@@ -18,6 +18,8 @@ pub(crate) struct Reply {
     pub(crate) delay: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     pub(crate) replace: bool,
     pub(crate) post: bool,
+    pub(crate) capture: Option<mpsc::Sender<(String, Vec<u8>)>>,
+    pub(crate) drop_reply: bool,
 }
 
 impl Reply {
@@ -30,6 +32,8 @@ impl Reply {
             delay: None,
             replace: false,
             post: false,
+            capture: None,
+            drop_reply: false,
         }
     }
 
@@ -89,7 +93,7 @@ pub(crate) fn provider_with_tmux(
             // The roster's push stream, which these providers don't have, is
             // refused, and the version check answered, without taking a
             // scripted reply.
-            let (mut stream, request) = loop {
+            let (mut stream, headers, request) = loop {
                 let mut stream = loop {
                     match listener.accept() {
                         Ok((stream, _)) => break stream,
@@ -114,7 +118,8 @@ pub(crate) fn provider_with_tmux(
                     bytes.push(byte[0]);
                     assert!(bytes.len() < 8192);
                 }
-                let request = String::from_utf8(bytes).unwrap().to_ascii_lowercase();
+                let headers = String::from_utf8(bytes).unwrap();
+                let request = headers.to_ascii_lowercase();
                 if request.starts_with("get /api/stream") {
                     write!(
                         stream,
@@ -134,13 +139,14 @@ pub(crate) fn provider_with_tmux(
                     .unwrap();
                     continue;
                 }
-                break (stream, request);
+                break (stream, headers, request);
             };
+            let mut body = Vec::new();
             if let Some(length) = request
                 .lines()
                 .find_map(|line| line.strip_prefix("content-length: "))
             {
-                let mut body = vec![0; length.trim().parse().unwrap()];
+                body.resize(length.trim().parse().unwrap(), 0);
                 stream.read_exact(&mut body).unwrap();
             }
             if reply.prefix {
@@ -160,6 +166,19 @@ pub(crate) fn provider_with_tmux(
                 request.contains(&format!("x-backbone-profile-id: profile-{label}\r\n")),
                 "{request}"
             );
+            if let Some(capture) = reply.capture {
+                let request_id = headers
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("X-Backbone-Request-ID"))
+                    .expect("request ID header")
+                    .1
+                    .trim();
+                capture.send((request_id.to_owned(), body)).unwrap();
+            }
+            if reply.drop_reply {
+                continue;
+            }
             if let Some((arrived, release)) = reply.delay {
                 arrived.send(()).unwrap();
                 release.recv_timeout(Duration::from_secs(5)).unwrap();
