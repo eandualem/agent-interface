@@ -66,20 +66,6 @@ impl Browsing {
         }
     }
 
-    /// Whether the new browser has been made, its Chrome runs (a read served
-    /// its DevTools endpoint), and Backbone has found it signed in to nothing
-    /// yet. Checking starts its Chrome when none runs, so a closed window is
-    /// not checked; Show the window starts it again.
-    pub fn waits_for_sign_in(&self) -> bool {
-        let made = self.new.as_ref().and_then(|new| new.id.as_deref());
-        made.is_some()
-            && self.detail.as_ref().is_some_and(|d| {
-                Some(d.browser.id.as_str()) == made
-                    && d.signed_in_to.is_empty()
-                    && d.devtools.is_some()
-            })
-    }
-
     /// Choose the browser `id`: what was read or asked of another is dropped.
     pub fn choose(&mut self, id: Option<String>) {
         if self.chosen != id {
@@ -1297,7 +1283,9 @@ impl Pane {
                         &t.text.status,
                     ))
                     .child(div().flex_1())
-                    .when(first, |el| {
+                    // A check closes a sign-in window first, so none is
+                    // offered while the browser is signing in.
+                    .when(first && browser.state != State::SigningIn, |el| {
                         let id = id.clone();
                         el.child(self.busy(
                             "access-browser-check",
@@ -1595,7 +1583,7 @@ impl Pane {
                             .flex_1()
                             .text_color(c.text)
                             .font_weight(t.text.row_selected.weight())
-                            .child("Sign in, in the window that opened"),
+                            .child("Sign in in the window that opened, then Save browser"),
                     )
                     .child(
                         self.busy(

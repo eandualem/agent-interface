@@ -170,9 +170,6 @@ pub(super) struct Pane {
     dismissed: Option<(Menu, std::time::Instant)>,
     /// The browsers view: the chosen browser and the new browser sheet.
     browsing: browsers::Browsing,
-    /// Whether the next read is the poll's, which may check a new browser's
-    /// sign-in.
-    check_due: bool,
     /// Whether the browsers' newest sessions are to be read again, and
     /// whether a read of them is under way.
     newest_due: bool,
@@ -314,7 +311,6 @@ impl Pane {
             return_focus: None,
             dismissed: None,
             browsing: browsers::Browsing::default(),
-            check_due: false,
             newest_due: true,
             reading_newest: false,
             name_field,
@@ -334,7 +330,6 @@ impl Pane {
                     pane.reading,
                     pane.model.is_some() || pane.error.is_some(),
                 ) {
-                    pane.check_due = true;
                     pane.read(cx);
                     pane.ensure_polling(cx);
                 } else if pane.visible.get() {
@@ -357,7 +352,6 @@ impl Pane {
                         pane._poll = None;
                         return false;
                     }
-                    pane.check_due = true;
                     pane.read(cx);
                     true
                 });
@@ -374,7 +368,6 @@ impl Pane {
         if !self.visible.get() {
             return;
         }
-        self.check_due = true;
         self.read(cx);
         self.ensure_polling(cx);
         cx.notify();
@@ -404,20 +397,15 @@ impl Pane {
         let writes = self.writes;
         let connection = self.connection.clone();
         let shown = self.browsing.shown_id(self.shown == Shown::Browsers);
-        // Backbone reads a new browser's sign-in only when it is checked, so
-        // the poll checks it while the sheet waits for one and its Chrome
-        // runs; a read the check itself sets off does not check again.
-        let check = self.browsing.waits_for_sign_in() && std::mem::take(&mut self.check_due);
         let read = cx.background_executor().spawn(async move {
             let overview = connection.access_overview()?;
             let pending = connection.access_requests(Requests::Pending)?;
             // Browsers only add to the pane, so their own failure keeps the
             // last ones read.
             let browsers = connection.browsers(None).ok();
-            let detail = shown.and_then(|id| match check {
-                true => connection.check_browser(&id).ok(),
-                false => connection.browser(&id).ok(),
-            });
+            // The poll never checks a browser: a check closes a sign-in
+            // window first, so only the person's Save or check does that.
+            let detail = shown.and_then(|id| connection.browser(&id).ok());
             Ok::<Read, Error>((overview, pending, browsers, detail))
         });
         cx.spawn(async move |this, cx| {
