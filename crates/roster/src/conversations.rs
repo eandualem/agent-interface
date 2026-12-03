@@ -69,6 +69,9 @@ pub enum Body {
         /// Owner messages: how far delivery got.
         #[serde(default)]
         delivery: Option<Delivery>,
+        /// Owner messages: the images it carries, in order.
+        #[serde(default)]
+        attachments: Vec<Attachment>,
     },
     /// A new version of the artifact appeared.
     Revision {
@@ -81,6 +84,30 @@ pub enum Body {
         step: Step,
     },
 }
+
+/// An image a message carries, read back with [`Client::image`].
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Attachment {
+    /// Its identity within the conversation.
+    pub attachment_id: String,
+    /// `image/png`, `image/jpeg`, `image/gif` or `image/webp`.
+    pub media_type: String,
+    /// Its size.
+    pub bytes: u64,
+}
+
+/// The types of image a message may carry.
+pub const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/// The largest image Backbone keeps: 10 MiB.
+pub const IMAGE_LIMIT: usize = 10 * 1024 * 1024;
+
+/// The most images one message carries.
+pub const IMAGES_PER_MESSAGE: usize = 4;
+
+/// How long an image may take to go up or come back. A joined machine gives
+/// a transfer 90 seconds, enough for the largest image on a slow link.
+const IMAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
 
 /// Who wrote an entry.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -293,6 +320,22 @@ pub struct Message {
     /// What the owner was looking at.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Anchor>,
+    /// Images uploaded with [`Client::upload`], by ID, at most
+    /// [`IMAGES_PER_MESSAGE`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+}
+
+/// What became of an image's upload.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Upload {
+    /// Kept under this ID, for a message to name.
+    Kept(String),
+    /// Refused, with text safe to show the person.
+    Refused(String),
+    /// No answer that says either way. An image kept without its answer is
+    /// one no message names, which Backbone removes after a day.
+    Unknown,
 }
 
 /// What became of a send or a redelivery.
@@ -399,6 +442,43 @@ impl Client {
     /// Retry delivery of the original entry; preserve the request ID on retry.
     pub fn redeliver(&self, entry: u64, request_id: &str) -> Outcome {
         redeliver_using(&self.connection, self.kind, &self.id, entry, request_id)
+    }
+
+    /// Upload an image of type `media_type` for a message to name, on an I/O
+    /// worker.
+    pub fn upload(&self, media_type: &str, bytes: Vec<u8>) -> Upload {
+        let Some(path) = base(self.kind, &self.id).map(|base| base + "/attachments") else {
+            return Upload::Unknown;
+        };
+        if !IMAGE_TYPES.contains(&media_type) {
+            return Upload::Refused("Only PNG, JPEG, GIF and WebP images can be sent.".into());
+        }
+        if bytes.len() > IMAGE_LIMIT {
+            return Upload::Refused("An image can be at most 10 MB.".into());
+        }
+        let response = self
+            .connection
+            .upload(&path, bytes, media_type, LIMIT, IMAGE_WAIT);
+        uploaded(response.map_err(Error::Connection))
+    }
+
+    /// The bytes of image `attachment_id`, on an I/O worker.
+    pub fn image(&self, attachment_id: &str) -> Result<Vec<u8>, Error> {
+        let path = base(self.kind, &self.id)
+            .filter(|_| token(attachment_id))
+            .ok_or(Error::Unreadable)?
+            + "/attachments/"
+            + attachment_id;
+        let response = self
+            .connection
+            .response_within(&path, None, IMAGE_LIMIT, IMAGE_WAIT)
+            .map_err(Error::Connection)?;
+        match response.status {
+            200 => Ok(response.body),
+            404 => Err(missing(&response.body)),
+            401 | 403 => Err(Error::Forbidden),
+            _ => Err(Error::Unavailable),
+        }
     }
 
     /// Advance this artifact's read marker without changing its origin.
@@ -533,6 +613,51 @@ fn missing(body: &[u8]) -> Error {
         Error::UnknownArtifact
     } else {
         Error::Unavailable
+    }
+}
+
+/// Read an upload's answer: 201 with the ID, or a refusal in the
+/// conversation's body (415) or the error envelope (413 and others).
+fn uploaded(response: Result<crate::transport::local::Response, Error>) -> Upload {
+    #[derive(Deserialize)]
+    struct Kept {
+        attachment_id: String,
+    }
+    let response = match response {
+        Ok(response) => response,
+        Err(
+            error @ Error::Connection(
+                crate::profiles::Error::BindingRequired | crate::profiles::Error::BindingMismatch,
+            ),
+        ) => return Upload::Refused(error.message().into()),
+        Err(_) => return Upload::Unknown,
+    };
+    if response.status == 201 {
+        return match parse::<Kept>(&response.body) {
+            Ok(kept) if token(&kept.attachment_id) => Upload::Kept(kept.attachment_id),
+            _ => Upload::Unknown,
+        };
+    }
+    let refusal: serde_json::Value = serde_json::from_slice(&response.body).unwrap_or_default();
+    let code = refusal["error"]
+        .as_str()
+        .or_else(|| refusal["detail"]["code"].as_str());
+    match (response.status, code) {
+        (413, _) | (_, Some("too_large")) => {
+            Upload::Refused("An image can be at most 10 MB.".into())
+        }
+        (415, _) | (_, Some("unsupported_type")) => {
+            Upload::Refused("Only whole PNG, JPEG, GIF and WebP images can be sent.".into())
+        }
+        (401 | 403, _) => {
+            Upload::Refused("Agent Backbone did not let this app send images.".into())
+        }
+        // An Agent Backbone without images has no such route.
+        (404 | 405, _) if refusal["detail"]["code"] != "not_found" => Upload::Refused(
+            "This Agent Backbone cannot take images. Update it to send them.".into(),
+        ),
+        (404, _) => Upload::Refused("Agent Backbone has no record of this item.".into()),
+        _ => Upload::Unknown,
     }
 }
 
@@ -740,5 +865,85 @@ mod tests {
             ),
             Outcome::AlreadyPending
         );
+    }
+
+    /// Shapes from Backbone's fixtures for images in conversations.
+    #[test]
+    fn images_go_up_by_id_and_come_back_listed() {
+        let message = Message {
+            request_id: "r".into(),
+            text: "The chart in this screenshot looks off; can you check the totals?".into(),
+            recipient: None,
+            anchor: None,
+            attachments: vec![
+                "019a7c3e5b2a7d419c3e2f1b6a8d4e11".into(),
+                "019a7c3e5b2a7d419c3e2f1b6a8d4e12".into(),
+            ],
+        };
+        let sent = serde_json::to_value(&message).unwrap();
+        assert_eq!(
+            sent["attachments"],
+            serde_json::json!([
+                "019a7c3e5b2a7d419c3e2f1b6a8d4e11",
+                "019a7c3e5b2a7d419c3e2f1b6a8d4e12"
+            ])
+        );
+        let plain = Message {
+            attachments: Vec::new(),
+            ..message
+        };
+        assert!(
+            serde_json::to_value(&plain)
+                .unwrap()
+                .get("attachments")
+                .is_none()
+        );
+
+        let entry: Entry = serde_json::from_str(
+            r#"{"id":5,"kind":"message","created_at":"2026-11-10T12:05:00Z",
+                "author":{"type":"owner"},"text":"See this","delivery":"pending",
+                "attachments":[{"attachment_id":"019a7c3e5b2a7d419c3e2f1b6a8d4e11",
+                  "media_type":"image/png","bytes":48213}]}"#,
+        )
+        .unwrap();
+        assert!(matches!(&entry.body, Body::Message { attachments, .. }
+            if attachments[0].media_type == "image/png" && attachments[0].bytes == 48213));
+
+        let answer = |status, body: &str| {
+            uploaded(Ok(crate::transport::local::Response {
+                status,
+                body: body.as_bytes().to_vec(),
+                sheet_warnings: None,
+            }))
+        };
+        assert_eq!(
+            answer(
+                201,
+                r#"{"attachment_id":"019a7c3e5b2a7d419c3e2f1b6a8d4e11","media_type":"image/png",
+                    "bytes":48213,"sha256":"9f2c"}"#
+            ),
+            Upload::Kept("019a7c3e5b2a7d419c3e2f1b6a8d4e11".into())
+        );
+        assert!(matches!(
+            answer(413, r#"{"detail":{"code":"too_large","message":"At most 10485760 bytes."}}"#),
+            Upload::Refused(why) if why.contains("10 MB")
+        ));
+        assert!(matches!(
+            answer(415, r#"{"result":"refused","error":"unsupported_type","message":"No."}"#),
+            Upload::Refused(why) if why.contains("PNG")
+        ));
+        assert!(matches!(
+            answer(404, ""),
+            Upload::Refused(why) if why.contains("Update it")
+        ));
+        assert!(matches!(
+            answer(404, r#"{"detail":{"code":"not_found","message":"No document x."}}"#),
+            Upload::Refused(why) if why.contains("no record")
+        ));
+        assert_eq!(
+            answer(503, r#"{"detail":{"code":"unavailable"}}"#),
+            Upload::Unknown
+        );
+        assert_eq!(answer(201, "{}"), Upload::Unknown);
     }
 }

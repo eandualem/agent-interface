@@ -17,6 +17,34 @@ pub(super) enum NameEvent {
     Changed(String),
 }
 
+/// Images pasted into a field that takes them: the clipboard's contents,
+/// image data or image files, for its owner to attach.
+pub(super) struct PastedImages(pub ClipboardItem);
+
+/// Whether `item` holds an image, or only files that look like images.
+fn holds_images(item: &ClipboardItem) -> bool {
+    use gpui::ClipboardEntry;
+    if let Some(paths) = item.entries().iter().find_map(|entry| match entry {
+        ClipboardEntry::ExternalPaths(paths) => Some(paths),
+        _ => None,
+    }) {
+        return !paths.paths().is_empty()
+            && paths.paths().iter().all(|path| {
+                path.extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| {
+                        matches!(
+                            extension.to_ascii_lowercase().as_str(),
+                            "png" | "jpg" | "jpeg" | "gif" | "webp" | "tif" | "tiff" | "heic"
+                        )
+                    })
+            });
+    }
+    item.entries()
+        .iter()
+        .any(|entry| matches!(entry, ClipboardEntry::Image(_)))
+}
+
 /// Editable text with a selection and an input method's marked range,
 /// shared by the one-line fields here and the theme editor.
 #[derive(Default)]
@@ -220,10 +248,13 @@ pub(super) struct NameField {
     read_only: bool,
     /// Drawn without its own frame, inside a caller's field frame.
     bare: bool,
+    /// A paste of images goes to the owner as [`PastedImages`].
+    takes_images: bool,
     _blur: Subscription,
 }
 
 impl EventEmitter<NameEvent> for NameField {}
+impl EventEmitter<PastedImages> for NameField {}
 
 impl NameField {
     pub fn new(value: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -251,6 +282,7 @@ impl NameField {
             cancel_on_blur: true,
             read_only: false,
             bare: false,
+            takes_images: false,
             _blur: blur,
         }
     }
@@ -328,6 +360,11 @@ impl NameField {
         self.text.marked = None;
         cx.emit(NameEvent::Changed(self.text.value.clone()));
         cx.notify();
+    }
+
+    /// Whether a paste of images goes to the owner instead of the text.
+    pub fn take_images(&mut self, takes: bool) {
+        self.takes_images = takes;
     }
 
     pub fn set_read_only(&mut self, read_only: bool) {
@@ -425,11 +462,17 @@ impl NameField {
                     }
                 }
             }
-            "v" if command => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.text.replace(None, &text, false);
+            "v" if command => match cx.read_from_clipboard() {
+                Some(item) if self.takes_images && holds_images(&item) => {
+                    cx.emit(PastedImages(item))
                 }
-            }
+                Some(item) => {
+                    if let Some(text) = item.text() {
+                        self.text.replace(None, &text, false);
+                    }
+                }
+                None => {}
+            },
             "left" | "right" | "home" | "end" if !mods.alt && !mods.control && !mods.platform => {
                 self.text.cursor = match key.key.as_str() {
                     "home" => 0,
@@ -884,6 +927,25 @@ impl Render for NameField {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_images_or_image_files_are_pasted_as_images() {
+        use gpui::{ClipboardEntry, ExternalPaths, Image, ImageFormat};
+        let files = |names: &[&str]| ClipboardItem {
+            entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths(
+                names.iter().map(std::path::PathBuf::from).collect(),
+            ))],
+        };
+        assert!(holds_images(&files(&["Shot.PNG", "photo.jpeg"])));
+        assert!(!holds_images(&files(&["Shot.png", "notes.txt"])));
+        assert!(holds_images(&ClipboardItem {
+            entries: vec![ClipboardEntry::Image(Image::from_bytes(
+                ImageFormat::Png,
+                vec![1]
+            ))],
+        }));
+        assert!(!holds_images(&ClipboardItem::new_string("text".into())));
+    }
 
     #[test]
     fn feedback_preserves_paragraphs_and_unicode_without_a_length_limit() {

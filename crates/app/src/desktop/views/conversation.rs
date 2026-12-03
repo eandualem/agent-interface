@@ -17,6 +17,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -39,9 +40,11 @@ use super::{
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
-    name::{NameEvent, NameField},
+    name::{NameEvent, NameField, PastedImages},
     settings,
 };
+
+mod images;
 
 /// What became of one message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +83,8 @@ struct Message {
     /// What it referred to when it was written.
     anchor: Option<String>,
     stored_anchor: Option<stored::Anchor>,
+    /// Images it carries, which go up before the message does.
+    images: Vec<images::Picked>,
     at: f64,
     delivery: Delivery,
 }
@@ -157,8 +162,18 @@ pub(super) struct Conversation {
     /// Last presented `(draft_is_empty, can_send)` pair, so typing characters
     /// that keep both unchanged does not notify the conversation panel.
     presented_draft: (bool, bool),
+    /// Images added to the draft, and why the last one could not be.
+    draft_images: Vec<images::Picked>,
+    image_note: Option<String>,
+    /// Images stored messages carry, by ID, read one at a time.
+    shown_images: HashMap<String, images::Shown>,
+    reading_image: bool,
+    /// The image shown at full size over the window, and its focus.
+    viewing: Option<Arc<gpui::Image>>,
+    viewer_focus: FocusHandle,
     _poll: Option<Task<()>>,
     _input: Subscription,
+    _paste: Subscription,
 }
 
 /// A conversation as Backbone keeps it.
@@ -924,6 +939,9 @@ impl Conversation {
                 }
             },
         );
+        let paste = cx.subscribe(&field, |conversation, _, PastedImages(item), cx| {
+            conversation.attach(images::sources(item), cx)
+        });
         Self {
             agents: crate::desktop::agent_status::LiveAgents::default(),
             record: None,
@@ -956,8 +974,15 @@ impl Conversation {
             clock: super::Clock::default(),
             painted: None,
             presented_draft: (true, false),
+            draft_images: Vec::new(),
+            image_note: None,
+            shown_images: HashMap::new(),
+            reading_image: false,
+            viewing: None,
+            viewer_focus: cx.focus_handle(),
             _poll: None,
             _input: input,
+            _paste: paste,
         }
     }
 
@@ -1324,27 +1349,83 @@ impl Conversation {
         // been stored.
         let uncertain = matches!(message.delivery, Delivery::Unconfirmed(_));
         message.delivery = Delivery::Sending;
-        let request = stored::Message {
+        let mut request = stored::Message {
             request_id: message.request_id.clone(),
             text: message.text.clone(),
             recipient,
             anchor: message.stored_anchor.clone(),
+            attachments: Vec::new(),
         };
-        let worker = cx
-            .background_executor()
-            .spawn(async move { target.send(&request) });
+        // Each image goes up once; the message then names them all.
+        let mut kept: Vec<Option<String>> = message
+            .images
+            .iter()
+            .map(|picked| picked.uploaded.clone())
+            .collect();
+        let uploads: Vec<(usize, &'static str, Vec<u8>)> = message
+            .images
+            .iter()
+            .enumerate()
+            .filter(|(_, picked)| picked.uploaded.is_none())
+            .map(|(at, picked)| (at, picked.media_type, picked.image.bytes.clone()))
+            .collect();
+        let worker = cx.background_executor().spawn(async move {
+            for (at, media_type, bytes) in uploads {
+                match target.upload(media_type, bytes) {
+                    stored::Upload::Kept(id) => kept[at] = Some(id),
+                    // The message was never posted, so nothing was sent.
+                    stored::Upload::Refused(why) => return (kept, Err(why)),
+                    stored::Upload::Unknown => {
+                        return (
+                            kept,
+                            Err("An image did not finish uploading. Nothing was sent.".into()),
+                        );
+                    }
+                }
+            }
+            request.attachments = kept.iter().flatten().cloned().collect();
+            let outcome = target.send(&request);
+            (kept, Ok(outcome))
+        });
         cx.spawn(async move |this, cx| {
-            let outcome = worker.await;
+            let (kept, outcome) = worker.await;
             let _ = this.update(cx, |conversation, cx| {
+                for (picked, id) in conversation.messages[index].images.iter_mut().zip(kept) {
+                    picked.uploaded = id;
+                }
+                let outcome = match outcome {
+                    Ok(outcome) => outcome,
+                    Err(why) => {
+                        conversation.messages[index].delivery = Delivery::NotSent(why);
+                        conversation.redraw(cx);
+                        return;
+                    }
+                };
                 conversation.messages[index].delivery = match outcome {
                     stored::Outcome::Accepted(entry) => {
+                        // Its images are already here; nothing reads them back.
+                        for picked in &conversation.messages[index].images {
+                            if let Some(id) = &picked.uploaded {
+                                conversation
+                                    .shown_images
+                                    .insert(id.clone(), images::Shown::Ready(picked.image.clone()));
+                            }
+                        }
                         conversation.add_entry(*entry);
                         Delivery::Stored
                     }
                     stored::Outcome::Refused { message, .. } if uncertain => {
                         Delivery::Unconfirmed(message)
                     }
-                    stored::Outcome::Refused { message, .. } => Delivery::NotSent(message),
+                    // An image no longer kept goes up again on a retry.
+                    stored::Outcome::Refused { error, message } => {
+                        if error == "unknown_attachment" {
+                            for picked in &mut conversation.messages[index].images {
+                                picked.uploaded = None;
+                            }
+                        }
+                        Delivery::NotSent(message)
+                    }
                     // Nothing was stored under this ID, so sending again takes a new one.
                     stored::Outcome::Conflict => {
                         conversation.messages[index].request_id =
@@ -1541,6 +1622,8 @@ impl Conversation {
         }
         let text = self.field.read(cx).value().to_owned();
         self.field.update(cx, |field, cx| field.clear(cx));
+        let images = std::mem::take(&mut self.draft_images);
+        self.image_note = None;
         self.presented_draft = self.draft_state(cx);
         let at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1558,6 +1641,7 @@ impl Conversation {
                     ..stored::Anchor::default()
                 })
             }),
+            images,
             at,
             delivery: Delivery::Sending,
         });
@@ -1621,11 +1705,13 @@ impl Conversation {
     fn edit(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.blocked
             || !self.draft(cx).is_empty()
+            || !self.draft_images.is_empty()
             || !matches!(self.messages[index].delivery, Delivery::NotSent(_))
         {
             return;
         }
         let text = self.messages[index].text.clone();
+        self.draft_images = std::mem::take(&mut self.messages[index].images);
         self.messages[index].delivery = Delivery::Moved;
         self.field
             .update(cx, |field, cx| field.set_value(&text, cx));
@@ -1641,6 +1727,13 @@ impl Conversation {
         };
         let message = &mut self.messages[index];
         message.via = Some(Via::Feedback);
+        if !message.images.is_empty() {
+            message.delivery = Delivery::NotSent(
+                "Images go only into a conversation Agent Backbone keeps. Nothing was sent.".into(),
+            );
+            self.redraw(cx);
+            return;
+        }
         message.delivery = Delivery::Sending;
         let text = message.text.clone();
         let (sender, worker) = futures::channel::oneshot::channel();
@@ -1681,6 +1774,272 @@ impl Conversation {
         })
         .detach();
         self.redraw(cx);
+    }
+}
+
+impl Conversation {
+    /// Whether the person may add images: in a Document's conversation that
+    /// Backbone keeps, which stores them with the message.
+    fn attachable(&self) -> bool {
+        !self.blocked
+            && self.stored.as_ref().is_some_and(|stored| {
+                stored.kind == Kind::Document && stored.supported == Some(true)
+            })
+    }
+
+    /// Add images from `sources` to the draft, up to a message's most.
+    fn attach(&mut self, sources: Vec<images::Source>, cx: &mut Context<Self>) {
+        if !self.attachable() || sources.is_empty() {
+            return;
+        }
+        let room = stored::IMAGES_PER_MESSAGE.saturating_sub(self.draft_images.len());
+        self.image_note = (sources.len() > room)
+            .then(|| format!("A message can carry {} images.", stored::IMAGES_PER_MESSAGE));
+        let sources: Vec<images::Source> = sources.into_iter().take(room).collect();
+        let worker = cx
+            .background_executor()
+            .spawn(async move { sources.into_iter().map(images::load).collect::<Vec<_>>() });
+        cx.spawn(async move |this, cx| {
+            let loaded = worker.await;
+            let _ = this.update(cx, |conversation, cx| {
+                for picked in loaded {
+                    match picked {
+                        Ok(_) if conversation.draft_images.len() >= stored::IMAGES_PER_MESSAGE => {
+                            conversation.image_note = Some(format!(
+                                "A message can carry {} images.",
+                                stored::IMAGES_PER_MESSAGE
+                            ));
+                        }
+                        Ok(picked) => conversation.draft_images.push(picked),
+                        Err(why) => conversation.image_note = Some(why),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Ask for image files to add to the draft.
+    fn choose_images(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let _ = this.update(cx, |conversation, cx| {
+                let sources = paths.into_iter().map(images::Source::File).collect();
+                conversation.attach(sources, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Read the next image a stored message carries that isn't here yet,
+    /// one at a time, so a long thread never crowds Backbone's readers.
+    fn read_images(&mut self, cx: &mut Context<Self>) {
+        if self.reading_image {
+            return;
+        }
+        let Some(stored) = self.stored.as_ref().filter(|stored| stored.live()) else {
+            return;
+        };
+        let wanted = stored
+            .earlier
+            .iter()
+            .chain(stored.page.iter().flat_map(|page| &page.entries))
+            .filter_map(|entry| match &entry.body {
+                Body::Message { attachments, .. } => Some(attachments),
+                _ => None,
+            })
+            .flatten()
+            .find(|attachment| !self.shown_images.contains_key(&attachment.attachment_id))
+            .cloned();
+        let (Some(attachment), Some(target)) = (wanted, self.target()) else {
+            return;
+        };
+        let id = attachment.attachment_id.clone();
+        self.shown_images.insert(id.clone(), images::Shown::Loading);
+        self.reading_image = true;
+        let worker = cx.background_executor().spawn(async move {
+            let format = images::format(&attachment.media_type)?;
+            let bytes = target.image(&attachment.attachment_id).ok()?;
+            Some(Arc::new(gpui::Image::from_bytes(format, bytes)))
+        });
+        cx.spawn(async move |this, cx| {
+            let image = worker.await;
+            let _ = this.update(cx, |conversation, cx| {
+                conversation.reading_image = false;
+                conversation.shown_images.insert(
+                    id,
+                    image.map_or(images::Shown::Failed, images::Shown::Ready),
+                );
+                conversation.read_images(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Small copies of `pictures`, each opening its image full size; with
+    /// `removable`, each has a button that takes it out of the draft. A
+    /// stored image that could not be read is read again when chosen.
+    fn thumbnails<'a>(
+        &self,
+        key: &str,
+        pictures: impl Iterator<Item = (Option<&'a str>, Option<&'a images::Shown>)>,
+        removable: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let (t, c) = (tokens(), colors());
+        let side = px(t.size.send_button * if removable { 2.0 } else { 3.0 });
+        let mut row = div().flex().flex_wrap().gap(px(t.space.s6));
+        let mut any = false;
+        for (at, (id, picture)) in pictures.enumerate() {
+            any = true;
+            let frame = div()
+                .id(SharedString::from(format!("{key}-image-{at}")))
+                .relative()
+                .size(side)
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(t.radius.pane))
+                .overflow_hidden()
+                .border(px(t.size.hairline))
+                .border_color(c.line_strong)
+                .bg(c.surface);
+            let frame = match picture {
+                Some(images::Shown::Ready(image)) => {
+                    let image = image.clone();
+                    frame
+                        .cursor_pointer()
+                        .role(gpui::accesskit::Role::Button)
+                        .aria_label("Open image")
+                        .child(
+                            gpui::img(image.clone())
+                                .size_full()
+                                .object_fit(gpui::ObjectFit::Cover),
+                        )
+                        .on_click(cx.listener(move |conversation, _, window, cx| {
+                            conversation.viewing = Some(image.clone());
+                            window.focus(&conversation.viewer_focus, cx);
+                            cx.notify();
+                        }))
+                }
+                Some(images::Shown::Failed) => {
+                    let id = id.map(str::to_owned);
+                    ui::text(frame, &t.text.meta)
+                        .text_color(c.muted)
+                        .text_center()
+                        .cursor_pointer()
+                        .role(gpui::accesskit::Role::Button)
+                        .aria_label("Image not read. Try again")
+                        .child("Try again")
+                        .on_click(cx.listener(move |conversation, _, _, cx| {
+                            if let Some(id) = &id {
+                                conversation.shown_images.remove(id);
+                                conversation.read_images(cx);
+                            }
+                            cx.notify();
+                        }))
+                }
+                _ => frame.child(ui::sending_spinner(SharedString::from(format!(
+                    "{key}-image-{at}-reading"
+                )))),
+            };
+            let frame = if removable {
+                frame.child(
+                    div()
+                        .absolute()
+                        .top(px(t.space.s2))
+                        .right(px(t.space.s2))
+                        .child(
+                            ui::icon_button(SharedString::from(format!("{key}-remove-{at}")), "x")
+                                .role(gpui::accesskit::Role::Button)
+                                .aria_label("Remove image")
+                                .bg(c.panel)
+                                .on_click(cx.listener(move |conversation, _, _, cx| {
+                                    if at < conversation.draft_images.len() {
+                                        conversation.draft_images.remove(at);
+                                    }
+                                    conversation.image_note = None;
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            } else {
+                frame
+            };
+            row = row.child(frame);
+        }
+        any.then_some(row)
+    }
+
+    /// The image the person opened, over the whole window; a click or
+    /// Escape closes it.
+    fn viewer(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let image = self.viewing.clone()?;
+        let (t, c) = (tokens(), colors());
+        let size = window.viewport_size();
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(gpui::point(px(0.), px(0.)))
+                    .child(
+                        div()
+                            .id("conversation-image-viewer")
+                            .track_focus(&self.viewer_focus)
+                            .role(gpui::accesskit::Role::Dialog)
+                            .aria_label("Image. Click or press Escape to close.")
+                            .w(size.width)
+                            .h(size.height)
+                            .p(px(t.space.s28))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(gpui::Rgba {
+                                a: 0.92,
+                                ..c.ground
+                            })
+                            .occlude()
+                            .cursor_pointer()
+                            .child(
+                                gpui::img(image)
+                                    .size_full()
+                                    .object_fit(gpui::ObjectFit::Contain),
+                            )
+                            .on_click(cx.listener(|conversation, _, window, cx| {
+                                conversation.close_viewer(window, cx)
+                            }))
+                            .on_key_down(cx.listener(
+                                |conversation, event: &gpui::KeyDownEvent, window, cx| {
+                                    if event.keystroke.key == "escape" {
+                                        cx.stop_propagation();
+                                        conversation.close_viewer(window, cx);
+                                    }
+                                },
+                            )),
+                    ),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
+    }
+
+    fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.viewing = None;
+        let focus = self.field.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        cx.notify();
     }
 }
 
@@ -2135,7 +2494,12 @@ impl Conversation {
                 .as_ref()
                 .and_then(|anchor| anchor.label.clone());
             out.push(match &entry.body {
-                Body::Message { text, delivery, .. } => {
+                Body::Message {
+                    text,
+                    delivery,
+                    attachments,
+                    ..
+                } => {
                     let id = entry.id;
                     let occurrence = {
                         let count = seen_stored_ids.entry(id).or_insert(0);
@@ -2187,7 +2551,25 @@ impl Conversation {
                         } else {
                             self.actions(&group, time, text, true, false, cx)
                         };
+                        let pictures = self.thumbnails(
+                            &group,
+                            attachments.iter().map(|attachment| {
+                                (
+                                    Some(attachment.attachment_id.as_str()),
+                                    self.shown_images.get(&attachment.attachment_id),
+                                )
+                            }),
+                            false,
+                            cx,
+                        );
                         let body = self.own_body(&group, text, cx);
+                        let body = div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(t.space.s6))
+                            .min_w_0()
+                            .children(pictures)
+                            .child(body);
                         ui::message_sent(
                             group,
                             label.map(ui::message_reference),
@@ -2463,7 +2845,25 @@ impl Conversation {
                     )))
                 }
             };
+            let shown: Vec<images::Shown> = message
+                .images
+                .iter()
+                .map(|picked| images::Shown::Ready(picked.image.clone()))
+                .collect();
+            let pictures = self.thumbnails(
+                &group,
+                shown.iter().map(|shown| (None, Some(shown))),
+                false,
+                cx,
+            );
             let body = self.own_body(&group, &message.text, cx);
+            let body = div()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s6))
+                .min_w_0()
+                .children(pictures)
+                .child(body);
             thread = thread.child(ui::message_sent(
                 group,
                 message.anchor.clone().map(ui::message_reference),
@@ -2637,6 +3037,10 @@ impl Conversation {
         }
         let can_send = self.can_send(cx);
         self.presented_draft = (self.draft(cx).is_empty(), can_send);
+        let attachable = self.attachable();
+        self.field
+            .update(cx, |field, _| field.take_images(attachable));
+        self.read_images(cx);
         let agent = self.agent();
         let status = self.status().map(|status| {
             div().child(ui::agent_symbol(status.state)).child(
@@ -2649,13 +3053,25 @@ impl Conversation {
         });
         let chooser = self.chooser(cx);
         let reference = self.anchor.clone().map(ui::composer_reference);
-        let above = (chooser.is_some() || reference.is_some()).then(|| {
+        let draft_images: Vec<images::Shown> = self
+            .draft_images
+            .iter()
+            .map(|picked| images::Shown::Ready(picked.image.clone()))
+            .collect();
+        let pictures = self.thumbnails(
+            "conversation-draft",
+            draft_images.iter().map(|shown| (None, Some(shown))),
+            true,
+            cx,
+        );
+        let above = (chooser.is_some() || reference.is_some() || pictures.is_some()).then(|| {
             div()
                 .flex()
                 .flex_col()
                 .gap(px(t.space.s6))
                 .children(chooser)
                 .children(reference.map(|reference| div().flex().child(reference)))
+                .children(pictures)
         });
         let placeholder = if self.unchosen() {
             "Choose who to ask…".to_owned()
@@ -2716,16 +3132,39 @@ impl Conversation {
                                 .child(placeholder),
                         )
                     }),
-                self.blocked.then(|| "Waiting to send".into()),
-                ui::send_button("conversation-send", can_send)
-                    .role(gpui::accesskit::Role::Button)
-                    .aria_label("Send")
-                    .on_click(cx.listener(|conversation, _, _, cx| conversation.send(cx))),
+                if self.blocked {
+                    Some("Waiting to send".into())
+                } else {
+                    self.image_note.clone().map(SharedString::from)
+                },
+                div()
+                    .id("conversation-actions")
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s4))
+                    .when(attachable, |actions| {
+                        actions.child(
+                            ui::icon_button("conversation-attach", "image-plus")
+                                .role(gpui::accesskit::Role::Button)
+                                .aria_label("Attach images")
+                                .on_click(cx.listener(|conversation, _, _, cx| {
+                                    conversation.choose_images(cx)
+                                })),
+                        )
+                    })
+                    .child(
+                        ui::send_button("conversation-send", can_send)
+                            .role(gpui::accesskit::Role::Button)
+                            .aria_label("Send")
+                            .on_click(cx.listener(|conversation, _, _, cx| conversation.send(cx))),
+                    ),
                 focused,
                 self.blocked,
             ));
+        let viewer = self.viewer(window, cx);
         ui::conversation_panel()
             .child(card)
+            .children(viewer)
             // Last, so the edge is above the thread where they overlap.
             .children(self.resize_handle(cx))
             .into_any_element()

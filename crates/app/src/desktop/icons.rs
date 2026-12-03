@@ -121,6 +121,7 @@ icons!(
     "corner-down-right",
     "panel-right-close",
     "sheet",
+    "image-plus",
 );
 
 /// Icons a workspace can show, in the order the picker offers them.
