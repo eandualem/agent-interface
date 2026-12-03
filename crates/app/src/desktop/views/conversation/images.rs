@@ -8,12 +8,14 @@
 
 use std::{
     io::{Cursor, Read},
+    os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     sync::Arc,
 };
 
 use agent_interface_roster::conversations::IMAGE_LIMIT;
 use gpui::{ClipboardEntry, ClipboardItem, RenderImage};
+use image::ImageDecoder;
 
 /// The most a file may be before it is read: enough for an image in another
 /// format whose PNG fits [`IMAGE_LIMIT`].
@@ -106,14 +108,19 @@ pub(super) fn load(source: Source) -> Result<Picked, String> {
 }
 
 /// A regular file's bytes, refusing one larger than [`FILE_LIMIT`] however
-/// it grows while being read.
+/// it grows while being read. It opens without waiting, so a named pipe is
+/// refused rather than read forever.
 fn read(path: &std::path::Path) -> Result<Vec<u8>, String> {
     let name = path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into(),
     );
     let unreadable = || format!("Could not read {name}.");
-    let file = std::fs::File::open(path).map_err(|_| unreadable())?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| unreadable())?;
     let metadata = file.metadata().map_err(|_| unreadable())?;
     if !metadata.is_file() {
         return Err(unreadable());
@@ -180,7 +187,8 @@ impl std::io::Write for Bounded {
     }
 }
 
-/// The first frame of `bytes`, within the decoding limits.
+/// The first frame of `bytes`, within the decoding limits, turned upright
+/// as its orientation says.
 fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -190,15 +198,23 @@ fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
     limits.max_image_height = Some(DIMENSION_LIMIT);
     limits.max_alloc = Some(DECODE_LIMIT);
     reader.limits(limits);
-    reader.decode().ok()
+    let mut decoder = reader.into_decoder().ok()?;
+    if decoder.total_bytes() > DECODE_LIMIT {
+        return None;
+    }
+    let orientation = decoder.orientation().ok()?;
+    let mut decoded = image::DynamicImage::from_decoder(decoder).ok()?;
+    decoded.apply_orientation(orientation);
+    Some(decoded)
 }
 
 /// `bytes` as one still frame no longer than `side` on either side, in the
 /// pixels GPUI draws, or `None` when they are not an image this app reads.
+/// It shrinks by averaging areas, which needs no room beyond the result.
 pub(super) fn still(bytes: &[u8], side: u32) -> Option<Arc<RenderImage>> {
     let decoded = decode(bytes)?;
     let decoded = if decoded.width() > side || decoded.height() > side {
-        decoded.resize(side, side, image::imageops::FilterType::Triangle)
+        decoded.thumbnail(side, side)
     } else {
         decoded
     };
@@ -310,5 +326,17 @@ mod tests {
         assert!(load(Source::File(PathBuf::from("/nonexistent/shot.png"))).is_err());
         // A folder is not a file to read.
         assert!(read(&std::env::temp_dir()).is_err());
+    }
+
+    #[test]
+    fn a_named_pipe_is_refused_without_waiting_for_a_writer() {
+        let directory = tempfile::tempdir().unwrap();
+        let pipe = directory.path().join("shot.png");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert!(read(&pipe).is_err());
     }
 }

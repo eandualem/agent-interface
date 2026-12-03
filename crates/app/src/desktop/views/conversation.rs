@@ -177,9 +177,14 @@ pub(super) struct Conversation {
     /// A full view closed without the window, to release when it can.
     retired_view: Option<Arc<gpui::RenderImage>>,
     viewer_focus: FocusHandle,
+    /// The latest batch of images being added; each waits for the one
+    /// before, so images land in the order they were added.
+    attaching: Option<Task<()>>,
     _poll: Option<Task<()>>,
     _input: Subscription,
     _paste: Subscription,
+    _viewer_blur: Subscription,
+    _release: Subscription,
 }
 
 /// A conversation as Backbone keeps it.
@@ -948,6 +953,17 @@ impl Conversation {
         let paste = cx.subscribe(&field, |conversation, _, PastedImages(item), cx| {
             conversation.attach(images::sources(item), cx)
         });
+        let viewer_focus = cx.focus_handle();
+        // Focus moved elsewhere, such as to another pane, closes the full
+        // view, which would otherwise cover the window and miss Escape.
+        let viewer_blur = cx.on_blur(&viewer_focus, window, |conversation, window, cx| {
+            conversation.release_view(window);
+            cx.notify();
+        });
+        // GPUI keeps an image's pixels until told to drop them.
+        let release = cx.on_release_in(window, |conversation, window, _| {
+            conversation.release_images(window)
+        });
         Self {
             agents: crate::desktop::agent_status::LiveAgents::default(),
             record: None,
@@ -988,10 +1004,13 @@ impl Conversation {
             viewing: None,
             viewing_generation: 0,
             retired_view: None,
-            viewer_focus: cx.focus_handle(),
+            viewer_focus,
+            attaching: None,
             _poll: None,
             _input: input,
             _paste: paste,
+            _viewer_blur: viewer_blur,
+            _release: release,
         }
     }
 
@@ -1703,7 +1722,12 @@ impl Conversation {
     /// request when the outcome was unknown. An owning view's refused message
     /// is edited and sent anew, since its context may have changed. One that
     /// never went out is sent as a new message would be.
+    /// Nothing is retried while an earlier message's images go up, which
+    /// it must not overtake.
     fn retry(&mut self, index: usize, cx: &mut Context<Self>) {
+        if images_busy(0, &self.messages).is_some() {
+            return;
+        }
         let message = &self.messages[index];
         match (message.via, &message.delivery) {
             (Some(Via::Stored), Delivery::NotSent(_) | Delivery::Unconfirmed(_)) => {
@@ -1831,8 +1855,12 @@ impl Conversation {
         let worker = cx
             .background_executor()
             .spawn(async move { sources.into_iter().map(images::load).collect::<Vec<_>>() });
-        cx.spawn(async move |this, cx| {
+        let earlier = self.attaching.take();
+        self.attaching = Some(cx.spawn(async move |this, cx| {
             let loaded = worker.await;
+            if let Some(earlier) = earlier {
+                earlier.await;
+            }
             let _ = this.update(cx, |conversation, cx| {
                 conversation.loading_images = conversation.loading_images.saturating_sub(count);
                 for picked in loaded {
@@ -1847,8 +1875,7 @@ impl Conversation {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
         cx.notify();
     }
 
@@ -1874,7 +1901,8 @@ impl Conversation {
 
     /// Read the next image a stored message carries that isn't here yet,
     /// one at a time and only while the thread is in view, so a long
-    /// thread never crowds Backbone's readers. Only its thumbnail is kept.
+    /// thread never crowds Backbone's readers. The newest come first, as
+    /// the thread opens at its end. Only its thumbnail is kept.
     fn read_images(&mut self, cx: &mut Context<Self>) {
         if self.reading_image || !self.open || !self.shown() {
             return;
@@ -1891,6 +1919,7 @@ impl Conversation {
                 _ => None,
             })
             .flatten()
+            .rev()
             .find(|attachment| !self.shown_images.contains_key(&attachment.attachment_id))
             .map(|attachment| attachment.attachment_id.clone());
         let (Some(id), Some(target)) = (wanted, self.target()) else {
@@ -1968,6 +1997,57 @@ impl Conversation {
         }
     }
 
+    /// Drop the thumbnails of images the thread no longer holds, such as
+    /// after moving to another document, so they don't pile up.
+    fn forget_images(&mut self, window: &mut Window) {
+        let Some(stored) = self.stored.as_ref().filter(|stored| stored.live()) else {
+            return;
+        };
+        let held: std::collections::HashSet<&str> = stored
+            .earlier
+            .iter()
+            .chain(stored.page.iter().flat_map(|page| &page.entries))
+            .filter_map(|entry| match &entry.body {
+                Body::Message { attachments, .. } => Some(attachments),
+                _ => None,
+            })
+            .flatten()
+            .map(|attachment| attachment.attachment_id.as_str())
+            .collect();
+        let gone: Vec<String> = self
+            .shown_images
+            .keys()
+            .filter(|id| !held.contains(id.as_str()))
+            .cloned()
+            .collect();
+        for id in gone {
+            if let Some(images::Shown::Ready(image)) = self.shown_images.remove(&id) {
+                let _ = window.drop_image(image);
+            }
+        }
+    }
+
+    /// Drop every image's pixels from the window, as the conversation goes.
+    fn release_images(&mut self, window: &mut Window) {
+        self.release_view(window);
+        let thumbnails = std::mem::take(&mut self.shown_images)
+            .into_values()
+            .filter_map(|shown| match shown {
+                images::Shown::Ready(image) => Some(image),
+                _ => None,
+            })
+            .chain(self.draft_images.drain(..).map(|picked| picked.thumbnail))
+            .chain(
+                self.messages
+                    .iter_mut()
+                    .flat_map(|message| message.images.drain(..))
+                    .map(|picked| picked.thumbnail),
+            );
+        for image in thumbnails {
+            let _ = window.drop_image(image);
+        }
+    }
+
     /// Small copies of images, each opening its image full size; with
     /// `removable`, each has a button that takes it out of the draft. A
     /// stored image that could not be read is read again when chosen.
@@ -2039,9 +2119,10 @@ impl Conversation {
                                 .role(gpui::accesskit::Role::Button)
                                 .aria_label("Remove image")
                                 .bg(c.panel)
-                                .on_click(cx.listener(move |conversation, _, _, cx| {
+                                .on_click(cx.listener(move |conversation, _, window, cx| {
                                     if at < conversation.draft_images.len() {
-                                        conversation.draft_images.remove(at);
+                                        let removed = conversation.draft_images.remove(at);
+                                        let _ = window.drop_image(removed.thumbnail);
                                     }
                                     conversation.image_note = None;
                                     cx.stop_propagation();
@@ -2887,6 +2968,8 @@ impl Conversation {
             // A short thread rests on the message box, as a chat does.
             .child(div().flex_1())
             .children(entries);
+        // A retry waits, like Send, while an earlier message's images go up.
+        let retryable = images_busy(0, &self.messages).is_none();
         for (index, message) in self.messages.iter().enumerate() {
             if matches!(message.delivery, Delivery::Moved | Delivery::Stored) {
                 continue;
@@ -2920,7 +3003,7 @@ impl Conversation {
                 Delivery::NotSent(reason) => ui::message_meta()
                     .text_color(c.attention_text)
                     .child(SharedString::from(format!("Not sent: {reason}")))
-                    .when(message.via != Some(Via::Owner), |meta| {
+                    .when(message.via != Some(Via::Owner) && retryable, |meta| {
                         meta.child(
                             action("retry", "Retry")
                                 .text_color(c.attention_text)
@@ -2939,11 +3022,13 @@ impl Conversation {
                 Delivery::Unconfirmed(reason) if message.via != Some(Via::Feedback) => {
                     ui::message_meta()
                         .child(SharedString::from(format!("Not confirmed: {reason}")))
-                        .child(action("retry", "Retry the same request").on_click(
-                            cx.listener(move |conversation, _, _, cx| {
-                                conversation.retry(index, cx)
-                            }),
-                        ))
+                        .when(retryable, |meta| {
+                            meta.child(action("retry", "Retry the same request").on_click(
+                                cx.listener(move |conversation, _, _, cx| {
+                                    conversation.retry(index, cx)
+                                }),
+                            ))
+                        })
                 }
                 Delivery::Unconfirmed(reason) => {
                     ui::message_meta().child(SharedString::from(format!(
@@ -3154,6 +3239,7 @@ impl Conversation {
         if let Some(image) = self.retired_view.take() {
             let _ = window.drop_image(image);
         }
+        self.forget_images(window);
         let attachable = self.attachable();
         self.field
             .update(cx, |field, _| field.take_images(attachable));
