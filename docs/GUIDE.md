@@ -699,6 +699,21 @@ ones. Retrying a message Agent Backbone did not confirm is safe: it is stored on
 A message whose delivery failed after Agent Backbone stored it offers **Retry**,
 which delivers it again without adding it twice.
 
+In a Document's conversation you can add up to four images to a message, such
+as screenshots: paste them with **⌘V**, either copied image data or copied
+image files, or choose them with the image button beside **Send**. On Linux,
+Ctrl-V pastes copied image data; choose image files with the button. Each shows as a thumbnail in the message box until you send it, with
+a button that removes it. PNG, JPEG, GIF and WebP images go as they are, up to
+10 MB each; another image the app can read, such as a TIFF, goes as PNG. A
+message still needs text, and **Send** waits while images are being added or
+an earlier message's images are still going up. Images go up first and the message then names them,
+so a message whose images could not all go up shows **Not sent**, and nothing
+reaches the author. In the thread, a message shows its images as thumbnails;
+choose one to see it over the whole window, and click or press Esc to close it.
+An image that could not be read shows **Try again**.
+The author gets each image as a file it can open. Images need an Agent Backbone
+that keeps them; an earlier one says so when you send.
+
 When Agent Backbone has no record of the item, the thread shows only
 the messages sent from this pane, and if delivery is uncertain the message
 says so: check with the author before sending it again. Delivered or queued

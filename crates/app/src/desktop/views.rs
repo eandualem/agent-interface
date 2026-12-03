@@ -373,6 +373,18 @@ impl ViewPane {
         documents::wake(self, cx);
     }
 
+    /// Whether the open record's conversation shows an image over the
+    /// whole window, above which no native page may draw.
+    pub fn covers_window(&self, cx: &gpui::App) -> bool {
+        self.conversation
+            .as_ref()
+            .is_some_and(|conversation| conversation.read(cx).covers_window())
+            || self
+                .interactions
+                .as_ref()
+                .is_some_and(|interactions| interactions.read(cx).covers_window(cx))
+    }
+
     pub fn occlude_web(&self, occluded: bool, cx: &gpui::App) {
         self.documents.surface.borrow_mut().occlude(occluded);
         if let Some(artifacts) = &self.artifacts {

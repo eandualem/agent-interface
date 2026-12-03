@@ -25,6 +25,8 @@ struct Step {
     replace: bool,
     /// The `X-Backbone-Request-ID` the request must carry.
     request_id: Option<&'static str>,
+    /// A file the request must post: its `Content-Type` and bytes.
+    upload: Option<(&'static str, &'static [u8])>,
 }
 
 impl Step {
@@ -37,6 +39,7 @@ impl Step {
             delay: None,
             replace: false,
             request_id: None,
+            upload: None,
         }
     }
     fn post(path: &'static str, request: Value, reply: Value) -> Self {
@@ -113,7 +116,7 @@ fn provider_with_probe(
                 assert!(bytes.len() < 8192);
             }
             let headers = String::from_utf8(bytes).unwrap().to_ascii_lowercase();
-            let method = if step.request.is_some() {
+            let method = if step.request.is_some() || step.upload.is_some() {
                 "post"
             } else {
                 "get"
@@ -141,6 +144,15 @@ fn provider_with_probe(
                     headers.contains(&format!("\r\nx-backbone-request-id: {id}\r\n")),
                     "{headers}"
                 );
+            }
+            if let Some((content_type, expected)) = step.upload {
+                assert!(
+                    headers.contains(&format!("\r\ncontent-type: {content_type}\r\n")),
+                    "{headers}"
+                );
+                let mut body = vec![0; expected.len()];
+                stream.read_exact(&mut body).unwrap();
+                assert_eq!(body, expected);
             }
             if let Some(expected) = step.request {
                 let length = headers
@@ -194,6 +206,7 @@ fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_b
         text: "Draft".into(),
         recipient: Some("worker-id".into()),
         anchor: None,
+        attachments: Vec::new(),
     };
     let body = serde_json::to_value(&message).unwrap();
     // The request ID travels in its header, never in the body.
@@ -666,3 +679,42 @@ fn a_detail_read_of_a_record_no_longer_retained_is_missing() {
 }
 #[path = "bound_actions/general_views.rs"]
 mod general_views;
+
+#[test]
+fn images_go_up_with_their_type_and_come_back_on_the_original_binding() {
+    let base = "/api/conversations/document/d7/attachments";
+    let (_directory, connection, server) = provider(
+        "images",
+        vec![
+            Step {
+                upload: Some(("image/png", b"\x89PNG fixture")),
+                reply: Some((
+                    201,
+                    json!({"attachment_id":"019a7c3e5b2a7d419c3e2f1b6a8d4e11",
+                        "media_type":"image/png","bytes":13,"sha256":"9f2c"}),
+                )),
+                ..Step::get(base, Value::Null)
+            },
+            Step::get(
+                "/api/conversations/document/d7/attachments/019a7c3e5b2a7d419c3e2f1b6a8d4e11",
+                json!("image bytes"),
+            ),
+        ],
+    );
+    let identity = connection.identity().clone();
+    let client = Client::new(connection, &identity, Kind::Document, "d7".into()).unwrap();
+    assert_eq!(
+        client.upload("image/png", b"\x89PNG fixture".to_vec()),
+        conversations::Upload::Kept("019a7c3e5b2a7d419c3e2f1b6a8d4e11".into())
+    );
+    assert_eq!(
+        client.image("019a7c3e5b2a7d419c3e2f1b6a8d4e11").unwrap(),
+        b"\"image bytes\"".to_vec()
+    );
+    // Refused before anything is sent.
+    assert!(matches!(
+        client.upload("image/tiff", vec![1]),
+        conversations::Upload::Refused(_)
+    ));
+    server.join().unwrap();
+}

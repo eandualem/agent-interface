@@ -73,7 +73,7 @@ pub(crate) fn machine_write(
         profile_id: None,
         request_id,
     };
-    exchange_if(socket, "POST", path, auth, None, go, limit, timeout)
+    exchange_if(socket, "POST", path, auth, None, JSON, go, limit, timeout)
 }
 
 /// Remove a resource on a verified profile connection.
@@ -110,6 +110,38 @@ pub(crate) fn profile_write(
     };
     exchange(socket, method, path, auth, body, limit, timeout)
 }
+
+/// Post `body`, a file of type `content_type` such as `image/png`, on a
+/// verified profile connection.
+pub(crate) fn profile_upload(
+    socket: &str,
+    path: &str,
+    profile_id: &str,
+    body: Vec<u8>,
+    content_type: &str,
+    limit: usize,
+    timeout: Duration,
+) -> Result<Response, Option<u16>> {
+    let auth = Authentication {
+        profile_id: Some(profile_id),
+        request_id: None,
+    };
+    let go = || true;
+    exchange_if(
+        socket,
+        "POST",
+        path,
+        auth,
+        Some(body),
+        content_type,
+        &go,
+        limit,
+        timeout,
+    )
+}
+
+/// The type of every body but an uploaded file's.
+const JSON: &str = "application/json";
 
 fn method(body: &Option<Vec<u8>>) -> &'static str {
     if body.is_some() { "POST" } else { "GET" }
@@ -150,7 +182,17 @@ fn exchange(
     limit: usize,
     timeout: Duration,
 ) -> Result<Response, Option<u16>> {
-    exchange_if(socket, method, path, auth, body, &|| true, limit, timeout)
+    exchange_if(
+        socket,
+        method,
+        path,
+        auth,
+        body,
+        JSON,
+        &|| true,
+        limit,
+        timeout,
+    )
 }
 
 /// As [`exchange`], sending the request only if `go` still holds once the
@@ -162,6 +204,7 @@ fn exchange_if(
     path: &str,
     auth: Authentication<'_>,
     body: Option<Vec<u8>>,
+    content_type: &str,
     go: &dyn Fn() -> bool,
     limit: usize,
     timeout: Duration,
@@ -191,7 +234,7 @@ fn exchange_if(
                 .header("Host", "localhost")
                 .header("Connection", "close");
             if body.is_some() {
-                request = request.header("Content-Type", "application/json");
+                request = request.header("Content-Type", content_type);
             }
             if let Some(id) = auth.profile_id {
                 request = request.header("X-Backbone-Profile-ID", id);

@@ -44,7 +44,8 @@ html5ever = "=0.39.0"
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 # Decode the screencast's frames: base64 text and JPEG pixels (MIT OR Apache-2.0).
 base64.workspace = true
-image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
+# Also decode a conversation's images within limits, and convert others to PNG.
+image = { version = "=0.25.10", default-features = false, features = ["gif", "jpeg", "png", "tiff", "webp"] }
 agent-interface-core = { path = "../core" }
 agent-interface-store = { path = "../store" }
 agent-interface-roster = { path = "../roster" }
