@@ -201,7 +201,13 @@ impl BoundRosterSource {
                                 }
                             }
                             match super::finished_runs::save(&profile, &ids, &known) {
-                                Ok(()) => kept = ids,
+                                // What the file now holds of this worker's is
+                                // all it can drop later, so the rest is
+                                // forgotten rather than kept for good.
+                                Ok(()) => {
+                                    known.clone_from(&ids);
+                                    kept = ids;
+                                }
                                 Err(error) => {
                                     tracing::warn!(event = "finished_runs_not_kept", %error, "Ended runs not kept for the next start");
                                 }

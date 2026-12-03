@@ -81,8 +81,9 @@ fn fetch(
     path: &str,
     body: Option<Vec<u8>>,
     limit: usize,
+    wait: std::time::Duration,
 ) -> Result<Vec<u8>, Error> {
-    let response = connection.response(path, body, limit)?;
+    let response = connection.response_within(path, body, limit, wait)?;
     if (200..300).contains(&response.status) {
         Ok(response.body)
     } else {
@@ -109,12 +110,16 @@ fn send_using(connection: &Connection, item: &ReportItem, text: &str) -> Outcome
     };
     // Documents include their HTML in this endpoint; the existing document wire
     // limit accounts for JSON escaping. None of that content is included in feedback.
-    let limit = if matches!(item.content, ReportContent::Document(_)) {
-        6 * crate::views::DOCUMENT_HTML_LIMIT + 8192
+    // A large one can take as long to arrive as when it is read.
+    let (limit, wait) = if matches!(item.content, ReportContent::Document(_)) {
+        (
+            6 * crate::views::DOCUMENT_HTML_LIMIT + 8192,
+            crate::views::DOCUMENT_WAIT,
+        )
     } else {
-        4 * 1024 * 1024
+        (4 * 1024 * 1024, std::time::Duration::from_secs(15))
     };
-    let body = match fetch(connection, &path, None, limit) {
+    let body = match fetch(connection, &path, None, limit, wait) {
         Ok(body) => body,
         Err(Error::Refused(404)) => {
             return refused("This record is no longer available. Your feedback has not been sent.");
@@ -146,7 +151,13 @@ fn send_using(connection: &Connection, item: &ReportItem, text: &str) -> Outcome
     let unknown = || {
         Outcome::Unknown("Delivery could not be confirmed. Your text is kept here; check with the author before sending it again.".into())
     };
-    let body = match fetch(connection, "/api/messages", Some(body), 65536) {
+    let body = match fetch(
+        connection,
+        "/api/messages",
+        Some(body),
+        65536,
+        std::time::Duration::from_secs(15),
+    ) {
         Ok(body) => body,
         Err(Error::Refused(401 | 403)) => {
             return refused(

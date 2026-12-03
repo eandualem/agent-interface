@@ -394,17 +394,15 @@ impl Browser {
         menu
     }
 
-    /// The workspace shown now, when it is bound to the profile `connection`
-    /// connects to.
+    /// The workspace shown now, when it is bound through `connection` itself:
+    /// a connection replaced since, even to the same profile, is not.
     pub(super) fn presence_workspace(
         &self,
         connection: &agent_interface_roster::profiles::Connection,
     ) -> Option<String> {
         let space = self.layout.as_ref()?.model().workspace()?;
         match self.workspace_profiles.route(space) {
-            Route::Bound(current)
-                if current.identity().profile_id == connection.identity().profile_id =>
-            {
+            Route::Bound(current) if current.connection_key() == connection.connection_key() => {
                 Some(space.id.clone())
             }
             _ => None,

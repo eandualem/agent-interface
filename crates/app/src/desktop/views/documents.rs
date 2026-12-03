@@ -443,6 +443,8 @@ fn revision_step(
     };
     let mut revision = metadata.clone();
     revision.id = to;
+    // Its size is its own: unknown until read, which checks it.
+    revision.content_bytes = 0;
     revision.supersedes_id = None;
     revision.superseded_by = None;
     step.on_click(cx.listener(move |pane, _, _, cx| open(pane, revision.clone(), cx)))
