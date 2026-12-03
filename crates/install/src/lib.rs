@@ -451,12 +451,13 @@ fn unpacks(
             })
             .map_err(Failure::failed)?;
     }
-    for name in TEXTS {
-        let text = places.share.join(name);
-        if fs::metadata(&text).is_ok_and(|metadata| metadata.is_dir()) {
+    // Renamed over: a link is replaced, a folder is not.
+    let replaced = TEXTS.iter().map(|name| places.share.join(name));
+    for path in replaced.chain([places.marker()]) {
+        if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
             return Err(Failure::failed(format_args!(
                 "{} is a folder",
-                text.display()
+                path.display()
             )));
         }
     }
@@ -2753,6 +2754,14 @@ mod tests {
         assert!(failure.to_string().contains("is a folder"), "{failure}");
         fs::remove_dir(&license).unwrap();
         fs::write(&license, text).unwrap();
+        let marker = fixture.places.marker();
+        let text = fs::read(&marker).unwrap();
+        fs::remove_file(&marker).unwrap();
+        fs::create_dir(&marker).unwrap();
+        let failure = fixture.run(&verify_only(&release)).unwrap_err();
+        assert!(failure.to_string().contains("is a folder"), "{failure}");
+        fs::remove_dir(&marker).unwrap();
+        fs::write(&marker, text).unwrap();
         fixture.assert_bundle("0.2.0");
         // Verifying stages it there, then leaves nothing behind.
         let applications = names(&fixture.places.applications);
