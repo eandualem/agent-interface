@@ -377,14 +377,15 @@ waits for that profile again rather than sending setup another request. An
 older service that answers says to upgrade. A failure stays on the name screen, in
 setup's words, with Try again and Continue with terminals.
 
-A first run that closed partway carries on with what it saved: the profile
-setup named, with any Git name and email typed for it, or an earlier
-version's create request. When that profile doesn't answer then (another
-profile answering is not enough), first run runs the same `initialize`
-first, which keeps the profile, and waits for the saved one; if it still
-doesn't answer, "Agents can't start yet" offers Try again and Continue
-with terminals, and Details holds the technical reason and where the
-service's log is. An earlier version's request that the service refused for
+An interrupted first run resumes the saved profile by ID, with any Git name
+and email typed for it. If the local profile list is unavailable, first run
+sends `discover_profiles` with `service: user` to start this installation's
+login service. Discovery also listens for LAN announcements for about two
+seconds. First run uses only the local list to find the saved ID. Once that
+list shows the ID is gone, first run asks for a name and sends `initialize`
+with the person's choice. If the saved profile still doesn't answer,
+"Agents can't start yet" offers Try again and Continue with terminals.
+Details shows the reason and the service log location. An earlier version's request that the service refused for
 want of Pro goes on with the profile this computer has. Without a `backbone` command nothing has failed: "Agent
 Backbone isn't installed" offers Continue with terminals and Check again. tmux and Git, when missing, are one screen with one Install
 button. They install through the system's own installer: Apple's command line
