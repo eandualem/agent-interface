@@ -174,8 +174,9 @@ pub(super) struct Conversation {
     /// and its focus.
     viewing: Option<images::Viewing>,
     viewing_generation: u64,
-    /// A full view closed without the window, to release when it can.
-    retired_view: Option<Arc<gpui::RenderImage>>,
+    /// Images no longer drawn, such as a full view closed without the
+    /// window, to release from its atlas when it can.
+    retired: Vec<Arc<gpui::RenderImage>>,
     viewer_focus: FocusHandle,
     /// The latest batch of images being added; each waits for the one
     /// before, so images land in the order they were added.
@@ -1004,7 +1005,7 @@ impl Conversation {
             reading_image: false,
             viewing: None,
             viewing_generation: 0,
-            retired_view: None,
+            retired: Vec::new(),
             viewer_focus,
             attaching: None,
             _poll: None,
@@ -1437,9 +1438,17 @@ impl Conversation {
                         let sent = std::mem::take(&mut conversation.messages[index].images);
                         for picked in sent {
                             if let Some(id) = picked.uploaded {
-                                conversation
-                                    .shown_images
-                                    .insert(id, images::Shown::Ready(picked.thumbnail));
+                                // One drawn already, read back meanwhile, stays.
+                                match conversation.shown_images.get(&id) {
+                                    Some(images::Shown::Ready(_)) => {
+                                        conversation.retired.push(picked.thumbnail)
+                                    }
+                                    _ => {
+                                        conversation
+                                            .shown_images
+                                            .insert(id, images::Shown::Ready(picked.thumbnail));
+                                    }
+                                }
                             }
                         }
                         conversation.add_entry(*entry);
@@ -1582,7 +1591,7 @@ impl Conversation {
         self.return_focus = None;
         if !open && let Some(images::Viewing::Ready(image)) = self.viewing.take() {
             // Its pixels leave the window's atlas when the panel next draws.
-            self.retired_view = Some(image);
+            self.retired.push(image);
         }
         self.viewing = None;
         if let Some(stored) = &mut self.stored {
@@ -1937,10 +1946,17 @@ impl Conversation {
             let thumbnail = worker.await;
             let _ = this.update(cx, |conversation, cx| {
                 conversation.reading_image = false;
-                conversation.shown_images.insert(
-                    id,
-                    thumbnail.map_or(images::Shown::Failed, images::Shown::Ready),
-                );
+                // A sent image's own thumbnail may have arrived meanwhile;
+                // it is drawn already, and this one never was.
+                if !matches!(
+                    conversation.shown_images.get(&id),
+                    Some(images::Shown::Ready(_))
+                ) {
+                    conversation.shown_images.insert(
+                        id,
+                        thumbnail.map_or(images::Shown::Failed, images::Shown::Ready),
+                    );
+                }
                 conversation.read_images(cx);
                 cx.notify();
             });
@@ -1993,7 +2009,7 @@ impl Conversation {
         if let Some(images::Viewing::Ready(image)) = self.viewing.take() {
             let _ = window.drop_image(image);
         }
-        if let Some(image) = self.retired_view.take() {
+        for image in self.retired.drain(..) {
             let _ = window.drop_image(image);
         }
     }
@@ -3211,7 +3227,7 @@ impl Conversation {
         if std::mem::take(&mut self.toggle_requested) {
             self.toggle(window, cx);
         }
-        if let Some(image) = self.retired_view.take() {
+        for image in self.retired.drain(..) {
             let _ = window.drop_image(image);
         }
         let t = tokens();

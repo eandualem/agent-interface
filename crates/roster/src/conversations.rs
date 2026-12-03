@@ -569,8 +569,11 @@ fn base(kind: Kind, id: &str) -> Option<String> {
 }
 
 /// Identifiers and cursors are opaque but never need escaping.
+/// An ID fit to name in a path: never `.` or `..`, which a path resolves.
 fn token(text: &str) -> bool {
     !text.is_empty()
+        && text != "."
+        && text != ".."
         && text.len() <= 128
         && text
             .bytes()
@@ -794,6 +797,7 @@ mod tests {
         assert_eq!(page.older.as_deref(), Some("e4178"));
         assert!(page.participants[0].responsible);
         assert!(token("c2:report:3144") && !token("a/b") && !token("x&y"));
+        assert!(!token(".") && !token("..") && token("v1.2"));
         assert_eq!(
             show_path(Kind::Report, "3144", &Page::Before("e4178".into())).as_deref(),
             Some("/api/conversations/report/3144?limit=50&before=e4178")
