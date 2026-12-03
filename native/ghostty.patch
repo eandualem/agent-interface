@@ -243,10 +243,75 @@ index 6c4db32..ffe65e3 100644
 +    s.assertIntegrity();
 +}
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index 0892012..e95a26c 100644
+index 0892012..aabcbc4 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -1421,8 +1421,26 @@ fn printWrap(self: *Terminal) !void {
+@@ -661,21 +661,7 @@ fn printSliceFill(
+ 
+         if (comptime width == .wide) {
+             if (avail == 1) {
+-                // Only one cell left in the row: print() writes a
+-                // spacer head (or a blank narrow cell if we're inside
+-                // a right margin) and wraps. We require a simple cell,
+-                // otherwise fall back to print() for the cleanup.
+-                if (!SimpleMask.eqlScalar(cells[0], check_expected)) break;
+-
+-                var spacer = template;
+-                if (right_limit == self.cols) {
+-                    cursor.page_row.wrap = true;
+-                    spacer.wide = .spacer_head;
+-                }
+-                cursor.page_row.dirty = true;
+-                if (style_id != style.default_id) cursor.page_row.styled = true;
+-                cells[0] = spacer;
+-                try self.printWrap();
++                try self.wrapBeforeWide(right_limit);
+                 continue :outer;
+             }
+         }
+@@ -1198,20 +1184,7 @@ pub fn print(self: *Terminal, c: u21) !void {
+                 // how xterm behaves.
+                 if (!self.modes.get(.wraparound)) return;
+ 
+-                // We only create a spacer head if we're at the real edge
+-                // of the screen. Otherwise, we clear the space with a narrow.
+-                // This allows soft wrapping to work correctly.
+-                if (right_limit == self.cols) {
+-                    // Special-case: we need to set wrap to true even
+-                    // though we call printWrap below because if there is
+-                    // a page resize during printCell then it'll fail
+-                    // integrity checks.
+-                    self.screens.active.cursor.page_row.wrap = true;
+-                    self.printCell(0, .spacer_head);
+-                } else {
+-                    self.printCell(0, .narrow);
+-                }
+-                try self.printWrap();
++                try self.wrapBeforeWide(right_limit);
+             }
+ 
+             self.screens.active.cursorMarkDirty();
+@@ -1407,6 +1380,19 @@ fn printCell(
+     }
+ }
+ 
++/// tmux wraps a wide scalar before touching the last column. Keep a
++/// spacer for reflow only in an unused cell, without applying the pen.
++fn wrapBeforeWide(self: *Terminal, right_limit: usize) !void {
++    const cursor = &self.screens.active.cursor;
++    if (right_limit == self.cols) {
++        if (cursor.page_cell.isZero()) cursor.page_cell.wide = .spacer_head;
++    } else {
++        self.printCell(0, .narrow);
++    }
++    cursor.page_row.dirty = true;
++    try self.printWrap();
++}
++
+ fn printWrap(self: *Terminal) !void {
+     // We only mark that we soft-wrapped if we're at the edge of our
+     // full screen. We don't mark the row as wrapped if we're in the
+@@ -1421,8 +1407,26 @@ fn printWrap(self: *Terminal) !void {
      const old_semantic = cursor.semantic_content;
      const old_semantic_clear = cursor.semantic_content_clear_eol;
  
@@ -274,7 +339,7 @@ index 0892012..e95a26c 100644
      self.screens.active.cursorHorizontalAbsolute(self.scrolling_region.left);
  
      // Our pointer should never move
-@@ -14398,3 +14416,41 @@ test "Terminal: glyph APC stores session glossary entries" {
+@@ -14398,3 +14402,41 @@ test "Terminal: glyph APC stores session glossary entries" {
      t.fullReset();
      try testing.expect(!t.glyph_glossary.contains(0xE0A0));
  }

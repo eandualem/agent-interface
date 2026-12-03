@@ -192,10 +192,6 @@ can report; it cannot reconstruct every historical parser or input mode.
 tmux does not report a partly received UTF-8 character as pending, so when the
 first output after a snapshot starts inside a character, the pane is rebuilt
 again instead of drawing the rest as replacement characters.
-The worker also requests a capture before a wide character would wrap from
-the last column. tmux preserves the existing cell there while the engine
-writes a spacer. The worker uses the engine's character widths, so a narrow
-box-drawing border can still fill the last column as it streams.
 
 tmux writes a capture's text into the control connection unchanged, so a
 captured line could match the line that ends tmux's reply and make the reader
@@ -1466,7 +1462,11 @@ MPL-2.0 for `cbindgen`, a build dependency of GPUI's Apple backend, and
 The native terminal source is prepared from a pinned Ghostty commit plus
 [`native/ghostty.patch`](native/ghostty.patch). Among its changes, the patch
 discards an operating system command (OSC) longer than 1 MiB, tmux's default
-input limit, so a sequence that never ends holds bounded memory. The preparation
+input limit, so a sequence that never ends holds bounded memory. When a
+two-column Unicode scalar reaches the last column with only one cell left,
+both scalar and batched printing wrap before drawing it, as tmux does. A
+previously unused cell gets a blank spacer for reflow. An occupied or styled
+cell retains its text and attributes. The preparation
 script checks the source and patch digests and reuses immutable prepared directories. See
 [the native build instructions](CONTRIBUTING.md#the-terminal-engines-native-build)
 for Zig, build modes, CPU targets and offline builds.

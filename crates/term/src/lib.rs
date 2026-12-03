@@ -18,7 +18,6 @@ pub mod input;
 mod rename;
 pub mod restore;
 mod screen;
-mod wide_wrap;
 
 use libghostty_vt::build_info;
 use libghostty_vt::render::{CellIterator, RenderState, RowIterator};
@@ -60,7 +59,6 @@ pub struct Terminal {
     last_mouse_motion: Vec<u8>,
     mouse_button: Option<input::Button>,
     rename: rename::Rename,
-    wide_wrap: wide_wrap::Utf8Prefix,
     /// The last cell of the newest history row when the screen was last
     /// read, or of the active area's first row while there is no history,
     /// and its row then, counted from the oldest retained row. How far it
@@ -132,7 +130,6 @@ impl Terminal {
             last_mouse_motion: Vec::new(),
             mouse_button: None,
             rename: rename::Rename::default(),
-            wide_wrap: wide_wrap::Utf8Prefix::default(),
             anchor,
             anchor_row: 0,
             anchor_col: cols.saturating_sub(1),
@@ -862,6 +859,51 @@ mod tests {
         write(&mut terminal, held * 2);
         terminal.read_screen(&mut screen).unwrap();
         assert!(screen.history_epoch() != epoch || row < screen.first());
+    }
+
+    #[test]
+    fn a_wide_scalar_wraps_before_overwriting_the_last_column() {
+        for (glyph, last, next) in [("界", "d", "界"), ("┐", "┐", "")] {
+            for split in 0..=glyph.len() {
+                let mut terminal = Terminal::new(4, 3, 0).unwrap();
+                terminal.write(b"abcd\rabc");
+                terminal.write(&glyph.as_bytes()[..split]);
+                terminal.write(&glyph.as_bytes()[split..]);
+                let mut screen = Screen::default();
+                terminal.read_screen(&mut screen).unwrap();
+                assert_eq!(screen.cell(0, 3).unwrap().0, last);
+                assert_eq!(screen.cell(1, 0).unwrap().0, next);
+            }
+        }
+    }
+
+    #[test]
+    fn a_batched_wide_run_keeps_the_old_margin_cell_and_its_style() {
+        let mut terminal = Terminal::new(5, 4, 0).unwrap();
+        terminal.write(b"\x1b[44mabcdE\r");
+        // A run starting at column zero takes the engine's batched print path.
+        terminal.write("天地界".as_bytes());
+        let mut screen = Screen::default();
+        terminal.read_screen(&mut screen).unwrap();
+        let (text, edge) = screen.cell(0, 4).unwrap();
+        assert_eq!(text, "E");
+        assert_eq!(edge.style.background, Color::Palette(4));
+        assert_eq!(screen.cell(1, 0).unwrap().0, "界");
+
+        // A fresh margin gets a reflow spacer without the active pen's blue
+        // background. An existing wide character keeps both its cells.
+        terminal.write("\r天地界".as_bytes());
+        terminal.read_screen(&mut screen).unwrap();
+        let (_, edge) = screen.cell(1, 4).unwrap();
+        assert_eq!(
+            (edge.width, edge.style.background),
+            (Width::WrapSpacer, Color::Default)
+        );
+        terminal.write("\rabc漢\x1b[3;5H字".as_bytes());
+        terminal.read_screen(&mut screen).unwrap();
+        assert_eq!(screen.cell(2, 3).unwrap().0, "漢");
+        assert_eq!(screen.cell(2, 4).unwrap().1.width, Width::Spacer);
+        assert_eq!(screen.cell(3, 0).unwrap().0, "字");
     }
 
     #[test]
