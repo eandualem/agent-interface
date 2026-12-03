@@ -1586,7 +1586,16 @@ its manifest changed.
    other two, because the target's archive decides the layout below.
 2. `verify-manifest` verifies the manifest's signature against the release key
    built into the app, refuses a version older than the installed one, and
-   prints the version and this target's archive name. The two files of
+   prints the version and this target's archive name. Given the archive as
+   well, it also checks the archive's SHA-256 and stages it where `install`
+   would, with the checks `install` makes, then removes what it staged: the
+   launcher layout's program must be placed, run and report the release, in
+   a folder that is this account's alone.
+   It allows an earlier Backbone still in place, which only `check` and
+   `install` refuse; `check` refuses an unusable `BACKBONE_DIR` first. The
+   installer records the earlier installation before asking (its places, its
+   tool folder and the contents of its program, receipt and service), and
+   removes it only if it is unchanged after the download. The two files of
    `backbone-latest` are replaced one after the other, so a signature that does
    not hold, or a missing file, gets one more download five seconds later.
 3. `install` verifies the manifest again, checks the archive's SHA-256 against
@@ -1696,9 +1705,12 @@ On that refusal the shell installer can recognize the 0.3.0 uv tool by
 its receipt and linked entry point. If its user service is present
 (`dev.agent-backbone.plist` or `agent-backbone.service`), the service's
 program must match the tool. With affirmative consent on the controlling
-terminal the installer rechecks those paths, stops and removes the per-user
-service through launchd or systemd, uninstalls the uv tool by package name
-and reruns the app's ownership check before downloading the signed release.
+terminal the installer first downloads the signed release and verifies its
+manifest and archive, so a failed download or refused release removes nothing.
+It then rechecks that the paths, the tool folder, its program, the uv receipt
+and the service definition are those the person agreed to remove, stops
+and removes the per-user service through launchd or systemd, uninstalls the
+uv tool by package name and reruns the app's ownership check before installing.
 The earlier data and profile registry stay in place.
 Each outcome has its own exit status for the installer to report. A refusal
 or failure leaves the app installed, and the installer still exits 0, since

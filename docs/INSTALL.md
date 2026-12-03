@@ -284,8 +284,10 @@ that installation yourself if you want to replace it.
 Run the install command in a terminal. When it finds the earlier
 `agent-backbone` uv tool, the installer names its location and any login
 service it recognizes. Answer **yes** to remove the tool and install the
-current signed release. If the login service is present, the installer
-stops the agents it runs and removes the service first. Press
+current signed release. The installer first downloads the release and
+verifies it, and removes nothing if that fails. If the login service is
+present, the installer then stops the agents it runs and removes the service
+before the tool. Press
 **Enter** or answer **no** to keep the earlier installation. Without a
 controlling terminal the installer also leaves it in place. In each case
 Agent Interface itself finishes installing.
