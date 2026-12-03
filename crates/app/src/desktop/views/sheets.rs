@@ -1171,7 +1171,7 @@ mod tests {
         assert_eq!(err, api::Error::RequestConflict);
         assert_eq!(
             feedback_error(&mut pending, &mut uncertain, &err),
-            Outcome::Refused("This request was not sent. You can send it again.".into())
+            Outcome::Refused("Nothing changed. Use Edit to send it again.".into())
         );
         assert_eq!(requests.try_recv().unwrap(), original);
         assert!(!uncertain);
