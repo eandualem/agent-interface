@@ -18,6 +18,7 @@ pub mod input;
 mod rename;
 pub mod restore;
 mod screen;
+mod wide_wrap;
 
 use libghostty_vt::build_info;
 use libghostty_vt::render::{CellIterator, RenderState, RowIterator};
@@ -59,6 +60,7 @@ pub struct Terminal {
     last_mouse_motion: Vec<u8>,
     mouse_button: Option<input::Button>,
     rename: rename::Rename,
+    wide_wrap: wide_wrap::Utf8Prefix,
     /// The last cell of the newest history row when the screen was last
     /// read, or of the active area's first row while there is no history,
     /// and its row then, counted from the oldest retained row. How far it
@@ -130,6 +132,7 @@ impl Terminal {
             last_mouse_motion: Vec::new(),
             mouse_button: None,
             rename: rename::Rename::default(),
+            wide_wrap: wide_wrap::Utf8Prefix::default(),
             anchor,
             anchor_row: 0,
             anchor_col: cols.saturating_sub(1),

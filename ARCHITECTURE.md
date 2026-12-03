@@ -192,6 +192,10 @@ can report; it cannot reconstruct every historical parser or input mode.
 tmux does not report a partly received UTF-8 character as pending, so when the
 first output after a snapshot starts inside a character, the pane is rebuilt
 again instead of drawing the rest as replacement characters.
+The worker also requests a capture before a wide character would wrap from
+the last column. tmux preserves the existing cell there while the engine
+writes a spacer. The worker uses the engine's character widths, so a narrow
+box-drawing border can still fill the last column as it streams.
 
 tmux writes a capture's text into the control connection unchanged, so a
 captured line could match the line that ends tmux's reply and make the reader

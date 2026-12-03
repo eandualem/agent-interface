@@ -2,7 +2,7 @@
 
 use agent_interface_term::{Error, Terminal};
 
-/// Feed output until pending wrap requires a new tmux snapshot. Return the
+/// Feed output until a margin difference requires a new tmux snapshot. Return the
 /// number of bytes fed and whether a capture is needed; the remainder must not
 /// be streamed into this terminal. Check before control bytes because a cursor
 /// edit can clear pending wrap inside a single output event.
@@ -31,8 +31,11 @@ pub(crate) fn write_until_wrap(
             .position(|byte| *byte < 0x20 || *byte == 0x7f)
             .map_or(remaining.len(), |index| index + 1);
         let part = &remaining[..end];
-        terminal.write(part);
-        fed += end;
+        let written = terminal.write_before_wide_wrap(part)?;
+        fed += written;
+        if written < end {
+            return Ok((fed, true));
+        }
         // The engine ends an unfinished character when an escape starts,
         // which can bring its cursor to the margin before tmux's, and the
         // rest of the escape would then pass the check as text.
@@ -125,6 +128,47 @@ mod tests {
         terminal.write(b"abcd");
         assert!(terminal.cursor_pending_wrap().unwrap());
         terminal
+    }
+
+    #[test]
+    fn overwriting_the_last_column_with_a_wide_character_needs_a_snapshot() {
+        for prefix in [&b"abcd\rabc"[..], b"abcd\x1b[1;4H"] {
+            for wide in ["界", "🦀"] {
+                let output = [prefix, wide.as_bytes()].concat();
+                for split in std::iter::once(0).chain(prefix.len()..output.len()) {
+                    let mut terminal = Terminal::new(4, 3, 10).unwrap();
+                    assert_eq!(
+                        write_until_wrap(&mut terminal, &output[..split]).unwrap(),
+                        (split, false)
+                    );
+                    assert_eq!(
+                        write_until_wrap(&mut terminal, &output[split..]).unwrap(),
+                        (prefix.len().saturating_sub(split), true)
+                    );
+                    let mut screen = agent_interface_term::Screen::default();
+                    terminal.read_screen(&mut screen).unwrap();
+                    assert_eq!(screen.cell(0, 3).unwrap().0, "d");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn characters_that_fit_the_last_columns_keep_streaming() {
+        for (output, col, glyph) in [("abcd\r───┐", 3, "┐"), ("abcd\rab界", 2, "界")] {
+            for split in 0..=output.len() {
+                let mut terminal = Terminal::new(4, 3, 10).unwrap();
+                for part in [&output.as_bytes()[..split], &output.as_bytes()[split..]] {
+                    assert_eq!(
+                        write_until_wrap(&mut terminal, part).unwrap(),
+                        (part.len(), false)
+                    );
+                }
+                let mut screen = agent_interface_term::Screen::default();
+                terminal.read_screen(&mut screen).unwrap();
+                assert_eq!(screen.cell(0, col).unwrap().0, glyph);
+            }
+        }
     }
 
     #[test]
