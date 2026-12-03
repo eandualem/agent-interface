@@ -3216,9 +3216,11 @@ mod tests {
         let received_input = server.address().0.join("received-input");
         let producer_done = received_input.with_file_name("producer-done");
         // Every thousandth full-width line backs up from the margin, so
-        // recoveries run while the input is in flight.
+        // recoveries run while the input is in flight. The start byte is read
+        // on its own: `head -c 1` reads a whole block, and on a busy machine
+        // the input that follows it arrives in that block and is lost.
         let script = format!(
-            "stty -echo -icanon; {signal}; head -c 1 >/dev/null; \
+            "stty -echo -icanon; {signal}; dd bs=1 count=1 >/dev/null 2>&1; \
              c=$(stty size | cut -d' ' -f2); \
              (awk -v c=\"$c\" 'BEGIN {{ l = sprintf(\"%\" c \"s\", \"\"); gsub(/ /, \"x\", l); for (i = 0; i < 6291456 / c; i++) {{ printf \"%s\", l; if (i % 1000 == 0) printf \"\\b\\r\\n\" }} }}'; echo $? > '{}') & producer=$!; \
              head -c 524288 > '{}'; wait $producer; \
