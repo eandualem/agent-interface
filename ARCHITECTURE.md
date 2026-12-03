@@ -613,8 +613,8 @@ its agent filter, so a pane that opens on them reads the feed once for the
 filter's choices, redrawing only if they change. The feed reads at once when a
 feed section is chosen again. The choosers redraw only when a session or
 Team read changes what they list. A window hidden
-that way keeps its panes' Document and artifact pages, which a pane the layout
-hides lets go. Revealing a
+that way keeps its panes' Document and artifact pages. A pane the layout hides
+keeps its open Document's page hidden and lets its artifact pages go. Revealing a
 chooser refreshes session availability and Team data, preserving its filter and
 selection while those reads finish. Agent Usage refreshes every 15 seconds, like
 the team-wide Usage view. Skill previews keep their 256 KiB limit.
@@ -858,8 +858,9 @@ the authored content: a pill at the end of the reader's toolbar while
 closed, a card with a thread and a message box while open.
 No authored HTML can reach it. It retains its thread and draft by provider,
 author and record identity while its saved pane exists, including hidden tabs.
-Hidden readers pause polling; one the layout hides, as on switching tabs, also
-releases its web surface, which a minimised or covered window keeps. Delivery workers
+Hidden readers pause polling. One the layout hides, as on switching tabs, keeps
+an open Document's web surface hidden and releases an artifact's; a minimised or
+covered window keeps both. Delivery workers
 can still finish and retain their result. On explicit send,
 `roster::feedback` re-reads the exact record, checks the original stable author ID
 and current registered name, then uses the existing authenticated `/api/messages`
