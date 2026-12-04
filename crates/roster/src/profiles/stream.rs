@@ -94,6 +94,36 @@ impl Connection {
             None => Error::Unavailable,
         })
     }
+
+    /// As [`Self::watch`], woken directly by `cancel` instead of polling while
+    /// the stream is quiet.
+    pub fn watch_with_cancel(
+        &self,
+        cancel: &crate::StreamCancel,
+        changed: &mut dyn FnMut(Change),
+    ) -> Result<(), Error> {
+        let mut frames = Frames::default();
+        local::stream_with_cancel(
+            self.socket.to_str().ok_or(Error::Invalid)?,
+            "/api/stream?kinds=agent.state,agent.changed,agent.restart,run.changed,presence,resync",
+            Some(&self.identity.profile_id),
+            None,
+            QUIET,
+            cancel,
+            &mut |bytes| {
+                frames.push(bytes, &mut |kind, data| {
+                    if let Some(change) = change(kind, data) {
+                        changed(change);
+                    }
+                })
+            },
+        )
+        .map_err(|status| match status {
+            Some(404) => Error::Unsupported,
+            Some(status) => Error::Refused(status),
+            None => Error::Unavailable,
+        })
+    }
 }
 
 /// Server-Sent Events, read as far as each frame's kind and data.

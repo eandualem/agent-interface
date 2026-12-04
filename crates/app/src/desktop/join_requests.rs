@@ -7,14 +7,7 @@ use agent_interface_roster::profiles::{
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, AppContext, Context, Entity, Global, Task, WeakEntity};
-use std::{
-    collections::HashMap,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::{collections::HashMap, time::Duration};
 
 /// Quarter seconds between attempts to open the stream, and the most they
 /// grow to while the service refuses it.
@@ -67,7 +60,7 @@ pub(super) struct Requests {
     /// still list its request, so it is read again instead.
     closures: u64,
     service: Connection,
-    alive: Arc<AtomicBool>,
+    alive: agent_interface_roster::StreamCancel,
     reading: bool,
     dirty: bool,
     _events: Task<()>,
@@ -78,7 +71,7 @@ pub(super) struct Requests {
 
 impl Drop for Requests {
     fn drop(&mut self) {
-        self.alive.store(false, Ordering::Release);
+        self.alive.stop();
     }
 }
 
@@ -103,7 +96,7 @@ impl Requests {
     }
 
     fn new(service: Connection, cx: &mut Context<Self>) -> Self {
-        let alive = Arc::new(AtomicBool::new(true));
+        let alive = agent_interface_roster::StreamCancel::new();
         let running = alive.clone();
         let c = service.clone();
         // Unbounded, so no closure is dropped while the window is busy.
@@ -111,15 +104,14 @@ impl Requests {
         let _ = std::thread::Builder::new()
             .name("join-requests".into())
             .spawn(move || {
-                let live = || running.load(Ordering::Acquire);
                 let mut wait = RETRY;
-                while live() {
+                while running.is_live() {
                     let mut opened = false;
-                    let watched = c.watch_join_requests(&live, &mut |closed| {
+                    let watched = c.watch_join_requests_with_cancel(&running, &mut |closed| {
                         opened = true;
                         let _ = tx.unbounded_send(closed);
                     });
-                    if !live() || watched == Err(Error::Unsupported) {
+                    if !running.is_live() || watched == Err(Error::Unsupported) {
                         // A service without join requests has none to show.
                         let _ = tx.unbounded_send(None);
                         break;
@@ -135,7 +127,7 @@ impl Requests {
                         wait = (wait * 2).min(RETRY_REFUSED_MAX);
                     }
                     for _ in 0..quarters {
-                        if !live() {
+                        if !running.is_live() {
                             return;
                         }
                         std::thread::sleep(Duration::from_millis(250));

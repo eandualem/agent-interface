@@ -2109,6 +2109,18 @@ pub fn step_dot(step: Step) -> Div {
     }
 }
 
+/// Whether a turning arc should register its view for the shared spinner clock:
+/// only while the window is visible, reduced motion is off, and the arc's laid-out
+/// rectangle intersects the active clip mask.
+fn should_schedule_arc(
+    visible: bool,
+    reduce_motion: bool,
+    bounds: gpui::Bounds<gpui::Pixels>,
+    clip: gpui::Bounds<gpui::Pixels>,
+) -> bool {
+    visible && !reduce_motion && !bounds.is_empty() && !clip.is_empty() && bounds.intersects(&clip)
+}
+
 /// The accent arc that turns around a working mark of `size`.
 fn turning_arc(size: f32) -> Div {
     let turn = ARC_STEP.load(Ordering::Relaxed) as f32 / ARC_STEPS as f32;
@@ -2119,14 +2131,23 @@ fn turning_arc(size: f32) -> Div {
             icon("agent-arc", size, colors().accent)
                 .with_transformation(Transformation::rotate(percentage(turn))),
         )
-        .child(gpui::canvas(
-            |_, window, cx| {
-                if window.visibility() == gpui::WindowVisibility::Visible && !cx.reduce_motion() {
-                    turn_arcs_in(window.current_view(), cx);
-                }
-            },
-            |_, _, _, _| (),
-        ))
+        .child(
+            gpui::canvas(
+                |bounds, window, cx| {
+                    if should_schedule_arc(
+                        window.visibility() == gpui::WindowVisibility::Visible,
+                        cx.reduce_motion(),
+                        bounds,
+                        window.content_mask().bounds,
+                    ) {
+                        turn_arcs_in(window.current_view(), cx);
+                    }
+                },
+                |_, _, _, _| (),
+            )
+            .absolute()
+            .inset_0(),
+        )
 }
 
 /// Positions in one turn of the working-agent arc.
@@ -3007,5 +3028,25 @@ mod tests {
             frame.style().size.width,
             Some(Length::Definite(relative(1.0)))
         );
+    }
+
+    #[test]
+    fn turning_arc_schedules_only_when_visible_and_within_clip() {
+        use gpui::{Bounds, point, px, size};
+
+        let clip = Bounds::new(point(px(0.0), px(0.0)), size(px(240.0), px(300.0)));
+        let inside = Bounds::new(point(px(16.0), px(48.0)), size(px(14.0), px(14.0)));
+        let below = Bounds::new(point(px(16.0), px(340.0)), size(px(14.0), px(14.0)));
+        let partial = Bounds::new(point(px(16.0), px(295.0)), size(px(14.0), px(14.0)));
+        let empty_bounds = Bounds::new(point(px(16.0), px(48.0)), size(px(0.0), px(0.0)));
+        let empty_clip = Bounds::new(point(px(20.0), px(52.0)), size(px(0.0), px(0.0)));
+
+        assert!(super::should_schedule_arc(true, false, inside, clip));
+        assert!(super::should_schedule_arc(true, false, partial, clip));
+        assert!(!super::should_schedule_arc(true, false, below, clip));
+        assert!(!super::should_schedule_arc(false, false, inside, clip));
+        assert!(!super::should_schedule_arc(true, true, inside, clip));
+        assert!(!super::should_schedule_arc(true, false, empty_bounds, clip));
+        assert!(!super::should_schedule_arc(true, false, inside, empty_clip));
     }
 }

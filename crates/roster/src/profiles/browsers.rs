@@ -502,6 +502,35 @@ impl Connection {
         })
     }
 
+    /// As [`Self::watch_browsers`], woken directly by `cancel` without idle polling.
+    pub fn watch_browsers_with_cancel(
+        &self,
+        cancel: &crate::StreamCancel,
+        changed: &mut dyn FnMut(Change),
+    ) -> Result<(), Error> {
+        let mut frames = Frames::default();
+        local::stream_with_cancel(
+            self.socket.to_str().ok_or(Error::Invalid)?,
+            "/api/stream?kinds=browser.changed,resync",
+            Some(&self.identity.profile_id),
+            None,
+            QUIET,
+            cancel,
+            &mut |bytes| {
+                frames.push(bytes, &mut |kind, data| {
+                    if let Some(change) = change(kind, data) {
+                        changed(change);
+                    }
+                })
+            },
+        )
+        .map_err(|status| match status {
+            Some(404) => Error::Unsupported,
+            Some(status) => Error::Refused(status),
+            None => Error::Unavailable,
+        })
+    }
+
     fn browser_change(
         &self,
         method: &'static str,

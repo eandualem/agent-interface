@@ -138,6 +138,35 @@ impl Connection {
             None => Error::Unavailable,
         })
     }
+
+    /// As [`Self::watch_join_requests`], woken directly by `cancel` without idle polling.
+    pub fn watch_join_requests_with_cancel(
+        &self,
+        cancel: &crate::StreamCancel,
+        changed: &mut dyn FnMut(Option<Closed>),
+    ) -> Result<(), Error> {
+        let mut frames = Frames::default();
+        local::stream_with_cancel(
+            self.socket.to_str().ok_or(Error::Invalid)?,
+            "/api/stream?kinds=join.request,join.request.closed,resync",
+            Some(&self.identity.profile_id),
+            None,
+            QUIET,
+            cancel,
+            &mut |bytes| {
+                frames.push(bytes, &mut |kind, data| {
+                    if let Some(closed) = frame(kind, data) {
+                        changed(closed);
+                    }
+                })
+            },
+        )
+        .map_err(|status| match status {
+            Some(404) => Error::Unsupported,
+            Some(status) => Error::Refused(status),
+            None => Error::Unavailable,
+        })
+    }
 }
 
 /// What a frame of `kind` with `data` changes: none when it changes no

@@ -17,10 +17,6 @@ use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
     time::Duration,
 };
 
@@ -184,13 +180,13 @@ pub(super) struct Pane {
 
 /// The worker that follows `browser.changed`, stopped when the pane goes.
 struct BrowserStream {
-    live: Arc<AtomicBool>,
+    live: agent_interface_roster::StreamCancel,
     _changes: Task<()>,
 }
 
 impl Drop for BrowserStream {
     fn drop(&mut self) {
-        self.live.store(false, Ordering::Relaxed);
+        self.live.stop();
     }
 }
 
@@ -1103,21 +1099,20 @@ impl BrowserStream {
     /// lives: a change replaces its browser in the list, or drops a deleted
     /// one, and the pane reads again, which reads the shown browser anew.
     fn start(connection: Connection, cx: &mut Context<Pane>) -> Self {
-        let live = Arc::new(AtomicBool::new(true));
+        let live = agent_interface_roster::StreamCancel::new();
         let (sender, mut changes) = futures::channel::mpsc::unbounded();
-        let following = Arc::clone(&live);
+        let following = live.clone();
         let started = std::thread::Builder::new()
             .name("access browsers stream".into())
             .spawn(move || {
-                let live = || following.load(Ordering::Relaxed);
-                while live() {
-                    let ended = connection.watch_browsers(&live, &mut |change| {
+                while following.is_live() {
+                    let ended = connection.watch_browsers_with_cancel(&following, &mut |change| {
                         let _ = sender.unbounded_send(change);
                     });
                     if ended == Err(Error::Unsupported) {
                         break;
                     }
-                    if live() {
+                    if following.is_live() {
                         std::thread::park_timeout(Duration::from_secs(2));
                     }
                 }

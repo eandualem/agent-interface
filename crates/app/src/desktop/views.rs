@@ -350,16 +350,13 @@ impl ViewPane {
                 conversation.update(cx, |conversation, cx| conversation.follow_panel(cx));
         }
         if let Some(artifacts) = &self.artifacts {
-            artifacts.update(cx, |artifacts, cx| {
-                artifacts.rescan(cx);
-                cx.notify();
-            });
+            artifacts.update(cx, |artifacts, cx| artifacts.wake(cx));
         }
         match self.shown {
             Shown::Plans => {
                 self.hold_plans(cx);
                 if let Some(plans) = &self.plans {
-                    plans.update(cx, |plans, cx| plans.refresh(cx));
+                    plans.update(cx, |plans, cx| plans.wake(cx));
                 }
             }
             Shown::Interactions => {

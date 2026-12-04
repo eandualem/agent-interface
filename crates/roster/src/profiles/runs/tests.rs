@@ -764,3 +764,50 @@ fn runs_that_end_now_come_before_those_kept_and_leave_fewer_lookups() {
     let requests = server.join().unwrap();
     assert_eq!(requests.len(), 19);
 }
+
+#[test]
+fn indexed_runs_of_matches_linear_order_and_respects_stale() {
+    let make_run = |ix: usize, reg: Option<&str>, state: &str| Run {
+        run_id: format!("a0{:030x}", ix),
+        agent_id: reg.map(str::to_owned),
+        agent: reg.map(|r| format!("agent-{r}")),
+        kind: "review".into(),
+        label: format!("run-{ix}"),
+        state: state.into(),
+        waiting_on: None,
+        queued_at: None,
+        started_at: None,
+        finished_at: None,
+        exit_code: None,
+        progress: None,
+        session: None,
+        review: None,
+    };
+    let active: Vec<Run> = (0..40)
+        .map(|i| make_run(i, Some(&format!("reg-{}", i % 5)), "running"))
+        .collect();
+    let finished: Vec<Run> = (100..112)
+        .map(|i| make_run(i, Some(&format!("reg-{}", i % 5)), "finished"))
+        .collect();
+    let mut runs = Runs::new(active, finished, false);
+    let r2 = runs.of("reg-2");
+    assert_eq!(r2.active.len(), 8);
+    assert_eq!(r2.finished.len(), 2);
+    assert!(
+        r2.active
+            .iter()
+            .all(|r| r.agent_id.as_deref() == Some("reg-2"))
+    );
+    assert_eq!(runs.of("reg-missing").active.len(), 0);
+    assert_eq!(runs.of("reg-missing").finished.len(), 0);
+    // Cloned Runs shares index and stays equal.
+    let cloned = runs.clone();
+    assert_eq!(cloned, runs);
+    assert_eq!(cloned.of("reg-2"), r2);
+    // Stale suppresses active runs while keeping finished runs.
+    runs.stale = true;
+    let stale_r2 = runs.of("reg-2");
+    assert!(stale_r2.stale);
+    assert!(stale_r2.active.is_empty());
+    assert_eq!(stale_r2.finished.len(), 2);
+}

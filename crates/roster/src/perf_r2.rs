@@ -215,7 +215,7 @@ fn perf_r2_load1_uds_transport() {
         drop(held);
     });
 
-    let live = Arc::new(AtomicBool::new(true));
+    let cancel = local::Cancel::new();
     let live_checks = Arc::new(AtomicUsize::new(0));
     let hello_seen = Arc::new(AtomicUsize::new(0));
     let mut clients = Vec::with_capacity(20);
@@ -223,22 +223,18 @@ fn perf_r2_load1_uds_transport() {
         let path = sse_sock.to_str().unwrap().to_owned();
         let target = format!("/api/stream?id={id:02}");
         let expected_needle = format!(r#"data: {{"target":"{target}"}}"#);
-        let l = Arc::clone(&live);
-        let checks = Arc::clone(&live_checks);
+        let cancel_worker = cancel.clone();
         let hellos = Arc::clone(&hello_seen);
         clients.push(thread::spawn(move || -> String {
             let mut got_hello = false;
             let mut buf = String::new();
-            let res = local::stream(
+            let res = local::stream_with_cancel(
                 &path,
                 &target,
                 Some("5e7e55000438"),
                 None,
                 Duration::from_secs(30),
-                &|| {
-                    checks.fetch_add(1, Ordering::Relaxed);
-                    l.load(Ordering::Relaxed)
-                },
+                &cancel_worker,
                 &mut |chunk| {
                     if !got_hello {
                         buf.push_str(&String::from_utf8_lossy(chunk));
@@ -274,7 +270,7 @@ fn perf_r2_load1_uds_transport() {
     thread::sleep(Duration::from_secs(1));
     let idle_wakeups = live_checks.load(Ordering::Relaxed) - checks_before;
     let cancel_t0 = Instant::now();
-    live.store(false, Ordering::Relaxed);
+    cancel.stop();
     let mut payloads = Vec::with_capacity(20);
     for c in clients {
         payloads.push(c.join().expect("SSE client thread panicked"));

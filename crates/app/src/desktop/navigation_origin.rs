@@ -88,7 +88,7 @@ impl Browser {
         }
         self.layout
             .as_mut()
-            .is_some_and(|layout| layout.model_mut().choose_workspace(&origin.workspace))
+            .is_some_and(|layout| layout.navigate_mut(|m| m.choose_workspace(&origin.workspace)))
     }
 
     pub(super) fn selected_navigation_origin(&self) -> Option<Origin> {

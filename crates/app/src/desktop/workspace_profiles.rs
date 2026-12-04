@@ -26,6 +26,8 @@ pub(super) struct Registry {
     entries: HashMap<String, Entry>,
     /// Display names by profile id, from verified selections.
     names: HashMap<String, String>,
+    /// Monotonic revision bumped on every route/binding mutation.
+    revision: u64,
 }
 
 struct Entry {
@@ -64,8 +66,13 @@ impl Work {
 }
 
 impl Registry {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Re-resolve only workspaces still using the superseded verified instance.
     pub fn expire_connection(&mut self, key: &agent_interface_roster::profiles::ConnectionKey) {
+        let before = self.entries.len();
         self.entries.retain(|_, entry| {
             !entry
                 .result
@@ -73,6 +80,9 @@ impl Registry {
                 .and_then(|r| r.as_ref().ok())
                 .is_some_and(|c| c.connection_key() == *key)
         });
+        if self.entries.len() != before {
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 
     /// New native windows share successful snapshots, never a selected-profile pointer.
@@ -94,30 +104,39 @@ impl Registry {
                 })
                 .collect(),
             names: self.names.clone(),
+            revision: self.revision,
         }
     }
     /// Reconcile every workspace, not just the currently selected one.
     /// At most two read/handshake attempts run concurrently per native window.
     pub fn reconcile(&mut self, layout: &Layout, client: Option<&Client>) -> Vec<Work> {
+        let before = self.entries.len();
         self.entries.retain(|id, entry| {
             layout.workspaces.iter().any(|space| {
                 &space.id == id && space.profile_id.as_deref() == Some(&entry.profile_id)
             })
         });
+        let mut changed = self.entries.len() != before;
         for space in &layout.workspaces {
             let Some(profile_id) = &space.profile_id else {
                 continue;
             };
-            self.entries
-                .entry(space.id.clone())
-                .or_insert_with(|| Entry {
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                self.entries.entry(space.id.clone())
+            {
+                slot.insert(Entry {
                     profile_id: profile_id.clone(),
                     selection: Selection::default(),
                     result: None,
                     reason: None,
                 });
+                changed = true;
+            }
         }
         let Some(client) = client else {
+            if changed {
+                self.revision = self.revision.wrapping_add(1);
+            }
             return Vec::new();
         };
         let mut running = self
@@ -157,8 +176,14 @@ impl Registry {
                         attempt,
                     });
                 }
-                Err(error) => entry.result = Some(Err(error)),
+                Err(error) => {
+                    entry.result = Some(Err(error));
+                    changed = true;
+                }
             }
+        }
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
         }
         work
     }
@@ -194,6 +219,7 @@ impl Registry {
             entry.result = Some(result);
             entry.reason = reason;
         }
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
@@ -237,6 +263,7 @@ impl Registry {
                 reason: None,
             },
         );
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
@@ -288,7 +315,9 @@ impl Registry {
     /// Retrying affects this workspace only. Retained panes still own their old
     /// connection until desktop reconciliation explicitly closes those panes.
     pub fn retry(&mut self, space: &Workspace) {
-        self.entries.remove(&space.id);
+        if self.entries.remove(&space.id).is_some() {
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 }
 
@@ -487,6 +516,13 @@ impl Browser {
     }
 
     pub(super) fn retire_profile_panes(&mut self) {
+        let key = (
+            self.layout.as_ref().map(|l| l.structure_revision()),
+            self.workspace_profiles.revision(),
+        );
+        if self.reconcile.retire_key == Some(key) {
+            return;
+        }
         let mut owners = HashMap::new();
         let mut changed = Vec::new();
         let mut binding_changed = false;
@@ -527,6 +563,7 @@ impl Browser {
         self.new_panes
             .retain(|id, _| self.pane_owners.get(id) == owners.get(id) && owners.contains_key(id));
         self.pane_owners = owners;
+        self.reconcile.retire_key = Some(key);
         if !changed.is_empty() {
             let closed = "The workspace binding changed. Existing panes were closed.";
             // The shells that a workspace just given a profile left running.

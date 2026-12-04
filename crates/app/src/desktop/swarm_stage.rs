@@ -70,6 +70,50 @@ pub(super) fn label(integration: &Integration, now: DateTime<Utc>) -> String {
     }
 }
 
+/// Earliest timestamp strictly after `now` at which [`label`] could produce
+/// different text for the same `integration`, or `None` when the label does
+/// not depend on the clock.
+pub(super) fn next_change(integration: &Integration, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    if !matches!(integration.stage, Stage::Developing | Stage::Merging) {
+        return None;
+    }
+    let since = integration
+        .since
+        .as_deref()
+        .and_then(|since| DateTime::parse_from_rfc3339(since).ok())?
+        .with_timezone(&Utc);
+    let limit = integration.limit_seconds.filter(|&seconds| seconds > 0);
+    if now < since {
+        return Some(since);
+    }
+    let elapsed = now
+        .signed_duration_since(since)
+        .to_std()
+        .unwrap_or_default();
+    let next_elapsed_secs = (elapsed.as_secs() / 60)
+        .saturating_add(1)
+        .saturating_mul(60);
+    let next_elapsed =
+        since + chrono::Duration::seconds(next_elapsed_secs.min(i64::MAX as u64) as i64);
+    let next_overdue = limit.map(|limit| {
+        let limit_dur = std::time::Duration::from_secs(limit);
+        if elapsed <= limit_dur {
+            since
+                + chrono::Duration::seconds(limit.min(i64::MAX as u64) as i64)
+                + chrono::Duration::nanoseconds(1)
+        } else {
+            let overdue_secs = elapsed.saturating_sub(limit_dur).as_secs();
+            let next_overdue_secs =
+                limit.saturating_add((overdue_secs / 60).saturating_add(1).saturating_mul(60));
+            since + chrono::Duration::seconds(next_overdue_secs.min(i64::MAX as u64) as i64)
+        }
+    });
+    Some(match next_overdue {
+        Some(overdue) => next_elapsed.min(overdue),
+        None => next_elapsed,
+    })
+}
+
 fn elapsed_label(seconds: u64) -> String {
     if seconds < 60 {
         "<1m".to_owned()
@@ -134,5 +178,29 @@ mod tests {
             let stage = serde_json::from_str(&fields.to_string()).unwrap();
             assert_eq!(label(&stage, now), expected);
         }
+    }
+
+    #[test]
+    fn next_change_matches_elapsed_and_overdue_boundaries() {
+        let integration: Integration = serde_json::from_value(json!({
+            "stage": "developing",
+            "since": "2026-11-30T08:00:00Z",
+            "limit_seconds": 90
+        }))
+        .unwrap();
+        let at = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+        assert_eq!(
+            next_change(&integration, at("2026-11-30T08:00:00Z")),
+            Some(at("2026-11-30T08:01:00Z"))
+        );
+        let roll = next_change(&integration, at("2026-11-30T08:01:00Z")).unwrap();
+        assert_eq!(
+            label(&integration, at("2026-11-30T08:01:30Z")),
+            "Developing · 1m / 90s"
+        );
+        assert!(roll > at("2026-11-30T08:01:30Z"));
+        assert!(label(&integration, roll).contains("overdue"));
+        let merged: Integration = serde_json::from_value(json!({"stage": "merged"})).unwrap();
+        assert_eq!(next_change(&merged, at("2026-11-30T08:00:00Z")), None);
     }
 }

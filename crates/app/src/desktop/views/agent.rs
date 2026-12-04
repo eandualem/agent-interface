@@ -1161,11 +1161,7 @@ mod tests {
             }],
             ..Agent::default()
         };
-        let book = Runs {
-            active: vec![runs[0].clone()],
-            finished: vec![failed; 7],
-            ..Runs::default()
-        };
+        let book = Runs::new(vec![runs[0].clone()], vec![failed; 7], false);
         let rows = background_rows(&agent, &book, at("2026-11-10T10:24:02Z"));
         let what: Vec<_> = rows.iter().map(|row| row.what.as_str()).collect();
         assert_eq!(

@@ -163,21 +163,25 @@ struct RetainedView {
     profile_id: Option<String>,
 }
 
-/// Headless mirror of `Browser::render()` reconciliation (`desktop.rs:3496-3538`,
-/// `desktop.rs:3726-3749`): retains live terminals, window choices, and non-Access
-/// views against the layout, tracks hidden-pane cwd updates, and counts actual
+/// Headless mirror of `Browser::render()` revision-gated reconciliation:
+/// retains live terminals, window choices, and non-Access views against the
+/// layout using a single shared `LeafIndex` on structural mutations, drops
+/// hidden `Access` views on selection-only switches without rebuilding
+/// `LeafIndex`, updates hidden-pane cwds from that index, and counts actual
 /// `LeafIndex::from_layout` builds and full library walks.
 #[derive(Default)]
 struct HeadlessReconciler {
     terminals: HashMap<String, RetainedTerminal>,
     window_choices: HashMap<String, (Option<String>, String, usize)>,
     views: HashMap<String, RetainedView>,
+    structure_rev: Option<u64>,
+    selection_rev: Option<u64>,
     index_builds: usize,
     full_walks: usize,
 }
 
 impl HeadlessReconciler {
-    fn reconcile(&mut self, layout: &Layout) {
+    fn reconcile(&mut self, layout: &Layout, structure_rev: u64, selection_rev: u64) {
         let active_space = layout
             .workspaces
             .iter()
@@ -195,53 +199,61 @@ impl HeadlessReconciler {
         active_tab.tree.for_each_leaf(&mut |leaf| {
             drawn.push(leaf.clone());
         });
-        let drawn_terminal_ids: HashSet<&str> = drawn
+        let shown: Vec<(String, View)> = drawn
             .iter()
-            .filter(|l| l.view.is_none())
-            .map(|l| l.id.as_str())
+            .filter_map(|leaf| Some((leaf.id.clone(), leaf.view.clone()?)))
             .collect();
 
-        // 1. Terminal + window_choice retention via LeafIndex (desktop.rs:3497).
-        self.index_builds += 1;
-        let index = LeafIndex::from_layout(layout);
-        self.window_choices.retain(|id, (profile, session, _)| {
-            index.by_id.get(id.as_str()).is_some_and(|(space, leaf)| {
-                &space.profile_id == profile
-                    && leaf
-                        .attachment
-                        .as_ref()
-                        .is_some_and(|att| &att.session == session)
-            })
-        });
-        self.terminals.retain(|id, term| {
-            index.by_id.get(id.as_str()).is_some_and(|(space, leaf)| {
-                space.profile_id == term.profile_id
-                    && leaf
-                        .attachment
-                        .as_ref()
-                        .is_some_and(|att| att.session == term.session)
-            })
-        });
-        drop(index);
-
-        // 2. Full-library walk updating hidden terminal cwds (desktop.rs:3509).
-        self.full_walks += 1;
-        for space in &layout.workspaces {
-            for tab in &space.tabs {
-                tab.tree.for_each_leaf(&mut |leaf| {
-                    if let Some(term) = self.terminals.get_mut(&leaf.id) {
-                        let _hidden = !drawn_terminal_ids.contains(leaf.id.as_str());
-                        term.cwd = leaf.cwd.clone();
-                    }
-                });
+        if self.structure_rev != Some(structure_rev) {
+            // Single shared LeafIndex on structural mutations handles retention
+            // and hidden-terminal cwd updates without a separate full walk.
+            self.index_builds += 1;
+            let index = LeafIndex::from_layout(layout);
+            self.window_choices.retain(|id, (profile, session, _)| {
+                index.by_id.get(id.as_str()).is_some_and(|(space, leaf)| {
+                    &space.profile_id == profile
+                        && leaf
+                            .attachment
+                            .as_ref()
+                            .is_some_and(|att| &att.session == session)
+                })
+            });
+            self.terminals.retain(|id, term| {
+                index.by_id.get(id.as_str()).is_some_and(|(space, leaf)| {
+                    space.profile_id == term.profile_id
+                        && leaf
+                            .attachment
+                            .as_ref()
+                            .is_some_and(|att| att.session == term.session)
+                })
+            });
+            self.views.retain(|id, held| {
+                shown
+                    .iter()
+                    .any(|(leaf, view)| leaf == id && &held.view == view)
+                    || (held.view.kind != ViewKind::Access && index.has_view(id, &held.view))
+            });
+            for (id, term) in &mut self.terminals {
+                if let Some(&(_, leaf)) = index.by_id.get(id.as_str()) {
+                    term.cwd = leaf.cwd.clone();
+                }
             }
+            drop(index);
+            self.structure_rev = Some(structure_rev);
+            self.selection_rev = Some(selection_rev);
+        } else if self.selection_rev != Some(selection_rev) {
+            self.views.retain(|id, held| {
+                held.view.kind != ViewKind::Access
+                    || shown
+                        .iter()
+                        .any(|(leaf, view)| leaf == id && &held.view == view)
+            });
+            self.selection_rev = Some(selection_rev);
         }
 
-        // Ensure drawn terminals are present and routed via workspace_for_pane.
+        // Every drawn leaf belongs to `active_space`; resolve profile once.
+        let active_profile = active_space.profile_id.clone();
         for leaf in drawn.iter().filter(|l| l.view.is_none()) {
-            let profile_id = layout
-                .workspace_for_pane(&leaf.id)
-                .and_then(|s| s.profile_id.clone());
             let session = leaf
                 .attachment
                 .as_ref()
@@ -250,36 +262,19 @@ impl HeadlessReconciler {
             self.terminals
                 .entry(leaf.id.clone())
                 .or_insert_with(|| RetainedTerminal {
-                    profile_id: profile_id.clone(),
+                    profile_id: active_profile.clone(),
                     session: session.clone(),
                     cwd: leaf.cwd.clone(),
                 });
             self.window_choices
                 .entry(leaf.id.clone())
-                .or_insert_with(|| (profile_id, session, 0));
+                .or_insert_with(|| (active_profile.clone(), session, 0));
         }
 
-        // 3. View retention via second LeafIndex (desktop.rs:3735).
-        let shown: Vec<(String, View)> = drawn
-            .iter()
-            .filter_map(|leaf| Some((leaf.id.clone(), leaf.view.clone()?)))
-            .collect();
-        self.index_builds += 1;
-        let view_index = LeafIndex::from_layout(layout);
-        self.views.retain(|id, held| {
-            shown
-                .iter()
-                .any(|(leaf, view)| leaf == id && &held.view == view)
-                || (held.view.kind != ViewKind::Access && view_index.has_view(id, &held.view))
-        });
-        drop(view_index);
         for (id, view) in shown {
-            let pane_id = id.clone();
-            self.views.entry(id).or_insert_with(|| {
-                let profile_id = layout
-                    .workspace_for_pane(&pane_id)
-                    .and_then(|s| s.profile_id.clone());
-                RetainedView { view, profile_id }
+            self.views.entry(id).or_insert_with(|| RetainedView {
+                view,
+                profile_id: active_profile.clone(),
             });
         }
     }
@@ -467,11 +462,7 @@ fn build_bound_update(
     BoundRosterUpdate {
         identity: test_origin(),
         snapshot,
-        runs: Runs {
-            active: active_runs,
-            finished: finished_runs,
-            stale: false,
-        },
+        runs: Runs::new(active_runs, finished_runs, false),
         error: None,
     }
 }
@@ -715,6 +706,8 @@ fn perf_r2_load5_browser_reconcile() {
         // retained terminals and non-Access views are resident.
         let mut seeded_layout = layout.clone();
         let mut seeded_reconciler = HeadlessReconciler::default();
+        let seeded_structure_rev = 1u64;
+        let mut seeded_selection_rev = 1u64;
         for ws_idx in 0..seeded_layout.workspaces.len() {
             let ws_id = seeded_layout.workspaces[ws_idx].id.clone();
             seeded_layout.selected = ws_id;
@@ -725,12 +718,18 @@ fn perf_r2_load5_browser_reconcile() {
                 .collect();
             for tab_id in tab_ids {
                 seeded_layout.workspaces[ws_idx].selected = tab_id;
-                seeded_reconciler.reconcile(&seeded_layout);
+                seeded_selection_rev += 1;
+                seeded_reconciler.reconcile(
+                    &seeded_layout,
+                    seeded_structure_rev,
+                    seeded_selection_rev,
+                );
             }
         }
         seeded_layout.selected = seeded_layout.workspaces[0].id.clone();
         seeded_layout.workspaces[0].selected = seeded_layout.workspaces[0].tabs[0].id.clone();
-        seeded_reconciler.reconcile(&seeded_layout);
+        seeded_selection_rev += 1;
+        seeded_reconciler.reconcile(&seeded_layout, seeded_structure_rev, seeded_selection_rev);
         // 500 terminals retained; hidden Access views dropped, non-Access views retained.
         let expected_non_access = (0..100)
             .filter(|&i| VIEW_KINDS[i % VIEW_KINDS.len()] != ViewKind::Access)
@@ -746,7 +745,7 @@ fn perf_r2_load5_browser_reconcile() {
         for iter in 0..(warmups + runs) {
             let mut rec = HeadlessReconciler::default();
             let t0 = Instant::now();
-            rec.reconcile(&layout);
+            rec.reconcile(&layout, 1, 1);
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             assert_eq!(rec.terminals.len(), 5);
             assert_eq!(rec.views.len(), 1);
@@ -782,7 +781,11 @@ fn perf_r2_load5_browser_reconcile() {
             seeded_reconciler.full_walks = 0;
             let t0 = Instant::now();
             for _ in 0..100 {
-                seeded_reconciler.reconcile(&seeded_layout);
+                seeded_reconciler.reconcile(
+                    &seeded_layout,
+                    seeded_structure_rev,
+                    seeded_selection_rev,
+                );
             }
             let ms = t0.elapsed().as_secs_f64() * 1000.0 / 100.0;
             unchanged_builds = seeded_reconciler.index_builds;
@@ -825,7 +828,8 @@ fn perf_r2_load5_browser_reconcile() {
                 let tab_idx = (step * 3) % l.workspaces[ws_idx].tabs.len();
                 l.selected = l.workspaces[ws_idx].id.clone();
                 l.workspaces[ws_idx].selected = l.workspaces[ws_idx].tabs[tab_idx].id.clone();
-                seeded_reconciler.reconcile(&l);
+                seeded_selection_rev += 1;
+                seeded_reconciler.reconcile(&l, seeded_structure_rev, seeded_selection_rev);
             }
             let ms = t0.elapsed().as_secs_f64() * 1000.0 / 20.0;
             switch_builds = seeded_reconciler.index_builds;
@@ -859,7 +863,9 @@ fn perf_r2_load5_browser_reconcile() {
         for iter in 0..(warmups + runs) {
             let mut l = seeded_layout.clone();
             let mut rec = HeadlessReconciler::default();
-            rec.reconcile(&l);
+            let mut struct_rev = 1u64;
+            let mut sel_rev = 1u64;
+            rec.reconcile(&l, struct_rev, sel_rev);
             rec.index_builds = 0;
             rec.full_walks = 0;
             let t0 = Instant::now();
@@ -872,7 +878,9 @@ fn perf_r2_load5_browser_reconcile() {
                 if let Node::Split { first, .. } = first_leaf {
                     mutate_first_leaf_cwd(first, new_cwd);
                 }
-                rec.reconcile(&l);
+                struct_rev += 1;
+                sel_rev += 1;
+                rec.reconcile(&l, struct_rev, sel_rev);
             }
             let ms = t0.elapsed().as_secs_f64() * 1000.0 / 20.0;
             mut_builds = rec.index_builds;
