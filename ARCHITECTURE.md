@@ -1740,8 +1740,8 @@ it and neither its group nor other accounts can write to it (the installer
 places it with mode 0755); otherwise every command refuses with the same
 message. Each folder the
 installer makes, and each folder `install.sh` makes for it (`~/Applications`
-and `~/.local/bin`), gets mode 0755, which a umask can only narrow, so the
-next run accepts it whatever the umask. Linux has no unpacking folder to sweep: the new folder is removed when
+and `~/.local/bin`), gets mode 0755 narrowed by the umask, never with group
+or other write, so the next run accepts it whatever the umask. Linux has no unpacking folder to sweep: the new folder is removed when
 the command ends, and one a killed run leaves stays as a hidden `.backbone.*`
 folder.
 

@@ -716,13 +716,20 @@ impl ViewPane {
                             pane.documents.pending_reveal_validation = false;
                         }
                         let authors = pane.reports.agents.clone();
-                        let changed = apply_read(
-                            &mut pane.data,
-                            &mut pane.error,
-                            &mut pane.read_at,
-                            &mut pane.reports,
-                            update,
-                        );
+                        let kept = pane
+                            .documents
+                            .history_error
+                            .filter(|_| pane.reports.open.is_some());
+                        let changed =
+                            read_keeping(&mut pane.error, kept, update, |error, update| {
+                                apply_read(
+                                    &mut pane.data,
+                                    error,
+                                    &mut pane.read_at,
+                                    &mut pane.reports,
+                                    update,
+                                )
+                            });
                         // Plans, interactions and sheets draw over a Reports
                         // pane's feed, which is kept and drawn on return; only
                         // its agent filter, in the section bar, shows over plans.
@@ -1736,6 +1743,28 @@ fn apply_read(
     }
 }
 
+/// Applies a feed `update` with `read` while keeping `kept`, what an open
+/// Document's own history check found, such as the Document being gone: a
+/// Document too large to open keeps the feed read under it, and a good feed
+/// read must not hide that. A failed feed read shows its own error. Whether
+/// the data or the error shown changed.
+fn read_keeping(
+    error: &mut Option<&'static str>,
+    kept: Option<&'static str>,
+    update: Result<Data, &'static str>,
+    read: impl FnOnce(&mut Option<&'static str>, Result<Data, &'static str>) -> bool,
+) -> bool {
+    match (kept, update) {
+        (Some(kept), Ok(data)) => {
+            // Read with no error shown, so only the data decides.
+            let changed = read(&mut None, Ok(data));
+            let shown = error.replace(kept) != Some(kept);
+            changed || shown
+        }
+        (_, update) => read(error, update),
+    }
+}
+
 thread_local! {
     /// Seconds until the soonest age or day label drawn since
     /// [`Clock::begin`] reads otherwise.
@@ -2025,6 +2054,44 @@ mod tests {
         assert_eq!(request, Request::Usage(Range::Week));
         drop(source);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_feed_read_under_a_large_document_keeps_its_history_error() {
+        let (mut data, mut read_at) = (None, None);
+        let mut reports = reports::State::default();
+        let missing = Some(views::DOCUMENT_NOT_FOUND);
+        // The history check found the open Document gone.
+        let mut error = missing;
+        let mut read = |error: &mut Option<&'static str>, kept, update| {
+            read_keeping(error, kept, update, |error, update| {
+                apply_read(&mut data, error, &mut read_at, &mut reports, update)
+            })
+        };
+        let page = || Ok(Data::Agent(Box::default()));
+        assert!(read(&mut error, missing, page()));
+        assert_eq!(error, missing);
+        // The same read again changes nothing shown.
+        assert!(!read(&mut error, missing, page()));
+        assert_eq!(error, missing);
+        // The feed failing the same way changes nothing shown either.
+        assert!(!read(&mut error, missing, Err(views::DOCUMENT_NOT_FOUND)));
+        // A feed failure shows its own error, and a good read brings the kept one back.
+        assert!(read(&mut error, missing, Err(views::UNAVAILABLE)));
+        assert_eq!(error, Some(views::UNAVAILABLE));
+        assert!(read(&mut error, missing, page()));
+        assert_eq!(error, missing);
+        // So does a good read with new data.
+        assert!(read(&mut error, missing, Err(views::UNAVAILABLE)));
+        let renamed = Ok(Data::Agent(Box::new(views::Agent {
+            name: "renamed".into(),
+            ..Default::default()
+        })));
+        assert!(read(&mut error, missing, renamed));
+        assert_eq!(error, missing);
+        // With nothing kept, a good read clears it.
+        assert!(read(&mut error, None, page()));
+        assert_eq!(error, None);
     }
 
     #[test]

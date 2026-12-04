@@ -226,7 +226,9 @@ socket. It answers the app's reads with one large Document per tab (up to 32 MiB
 with optional `--document-json-blocks` and `--document-json-bytes`), generated
 on request, and optional synthetic roster, swarm, run, SSE and conversation
 workloads (`--agents`, `--swarms`, `--runs`, `--show-agents`,
-`--conversation-messages`, `--conversation-images`). `--history-limit` sets the
+`--conversation-messages`, `--conversation-images`). Each swarm takes six
+agents of its own, so `--swarms` is at most a sixth of `--agents`, and the
+agents carry the swarm roles the Access view groups by. `--history-limit` sets the
 private tmux server's scrollback lines (default `100000`). A `backbone` command
 in the fixture lets the app find the profile.
 The profile speaks Agent Backbone protocol 2 by default; `--protocol 1` serves app

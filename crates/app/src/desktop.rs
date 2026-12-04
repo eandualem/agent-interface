@@ -3979,15 +3979,14 @@ impl Render for Browser {
             let workspace_origins: HashMap<String, navigation_origin::Origin> = self
                 .layout
                 .as_ref()
+                // Only retained views take an origin.
+                .filter(|_| !self.views.is_empty())
                 .map(|layout| {
                     layout
                         .model()
                         .workspaces
                         .iter()
-                        .filter_map(|space| {
-                            self.navigation_origin(&space.id)
-                                .map(|origin| (space.id.clone(), origin))
-                        })
+                        .map(|space| (space.id.clone(), self.origin_of(space)))
                         .collect()
                 })
                 .unwrap_or_default();

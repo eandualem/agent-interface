@@ -125,6 +125,8 @@ pub struct Served {
     /// Newest, highest ID, first.
     pub revisions: Vec<Revision>,
     pub workload: Workload,
+    /// Each agent's role, by index.
+    roles: Vec<&'static str>,
     pub seed: u64,
     poll_tick: AtomicU64,
 }
@@ -168,6 +170,12 @@ impl Served {
                 document::SERVED_LIMIT
             ));
         }
+        // Each swarm takes six agents of its own, so no agent is in two.
+        if workload.swarms > workload.agents / SWARM_SPAN {
+            return Err(format!(
+                "--swarms: at most one for every {SWARM_SPAN} --agents"
+            ));
+        }
         let workers = thread::available_parallelism().map_or(4, usize::from);
         let ids: Vec<u64> = (1..=count).collect();
         let mut revisions = Vec::new();
@@ -205,10 +213,12 @@ impl Served {
             }
         }
         revisions.sort_by_key(|revision| std::cmp::Reverse(revision.id));
+        let roles = roles(&workload);
         Ok(Self {
             profile,
             revisions,
             workload,
+            roles,
             seed,
             poll_tick: AtomicU64::new(0),
         })
@@ -492,7 +502,7 @@ fn agent_record(served: &Served, index: usize, tick: u64) -> Value {
         "queued": queued,
         "background": {"running": running, "queued": queued},
         "machine": {"id": machine_id, "name": machine_name},
-        "role": if index.is_multiple_of(12) { "coordinator" } else { "worker" },
+        "role": served.roles[index],
         "mode": "sandboxed",
         "grants": [],
         "ceilings": [],
@@ -545,6 +555,41 @@ fn agent_instructions(served: &Served, segments: &[&str], _: &Query) -> (u16, Va
     )
 }
 
+/// Agents each swarm takes: its initiator, the four members after it, and
+/// one agent outside any swarm before the next.
+const SWARM_SPAN: usize = 6;
+
+/// Swarm `idx`: its initiator and its members, the first of them its
+/// coordinator.
+fn swarm(idx: usize) -> (usize, Vec<usize>) {
+    let initiator = idx * SWARM_SPAN;
+    (initiator, (initiator + 1..=initiator + 4).collect())
+}
+
+/// Each agent's role, from the swarms [`swarms_list`] serves.
+fn roles(workload: &Workload) -> Vec<&'static str> {
+    let mut roles: Vec<_> = (0..workload.agents)
+        .map(|index| {
+            if index.is_multiple_of(12) {
+                "coordinator"
+            } else {
+                "main"
+            }
+        })
+        .collect();
+    for idx in 0..workload.swarms {
+        let (_, members) = swarm(idx);
+        for (at, member) in members.into_iter().enumerate() {
+            roles[member] = if at == 0 {
+                "swarm_coordinator"
+            } else {
+                "swarm_member"
+            };
+        }
+    }
+    roles
+}
+
 fn swarms_list(served: &Served, _: &[&str], _: &Query) -> (u16, Value) {
     if served.workload.swarms == 0 || served.workload.agents == 0 {
         return (200, json!({"items": []}));
@@ -560,15 +605,9 @@ fn swarms_list(served: &Served, _: &[&str], _: &Query) -> (u16, Value) {
     let tick = served.poll_tick.load(Ordering::Relaxed);
     let mut items = Vec::with_capacity(served.workload.swarms);
     for idx in 0..served.workload.swarms {
-        let initiator_idx = (idx * 6) % served.workload.agents;
+        let (initiator_idx, member_indices) = swarm(idx);
         let initiator = agent_name(initiator_idx);
-        let mut members = Vec::new();
-        for offset in 1..=4 {
-            let member_idx = (initiator_idx + offset) % served.workload.agents;
-            if member_idx != initiator_idx {
-                members.push(agent_name(member_idx));
-            }
-        }
+        let members: Vec<String> = member_indices.into_iter().map(agent_name).collect();
         let coordinator = members
             .first()
             .cloned()
@@ -1198,6 +1237,20 @@ mod tests {
             conversation_messages: 60,
             conversation_images: 12,
         };
+        // Every swarm needs six agents of its own.
+        for swarms in [41, usize::MAX] {
+            let crowded = Workload {
+                doc_spec: workload.doc_spec,
+                agents: 240,
+                swarms,
+                runs: 0,
+                conversation_messages: 0,
+                conversation_images: 0,
+            };
+            assert!(
+                Served::with_workload(profile.clone(), 1, 24_000, 7, crowded, &|| Ok(())).is_err()
+            );
+        }
         let fixture = Served::with_workload(profile, 1, 24_000, 7, workload, &|| Ok(())).unwrap();
         let (status, agents) = get(&fixture, "/api/agents");
         assert_eq!(status, 200);
@@ -1208,6 +1261,25 @@ mod tests {
         let (status, swarms) = get(&fixture, "/api/swarms");
         assert_eq!(status, 200);
         assert_eq!(swarms["items"].as_array().unwrap().len(), 24);
+        // Roles agree with the swarms served, in the names Access groups by.
+        let roles: std::collections::HashMap<&str, &str> = agents["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| (a["name"].as_str().unwrap(), a["role"].as_str().unwrap()))
+            .collect();
+        for swarm in swarms["items"].as_array().unwrap() {
+            assert_eq!(
+                roles[swarm["coordinator"].as_str().unwrap()],
+                "swarm_coordinator"
+            );
+            for member in swarm["members"].as_array().unwrap().iter().skip(1) {
+                assert_eq!(roles[member.as_str().unwrap()], "swarm_member");
+            }
+        }
+        assert!(roles.values().all(|role| {
+            ["coordinator", "main", "swarm_coordinator", "swarm_member"].contains(role)
+        }));
         let stages: std::collections::HashSet<&str> = swarms["items"]
             .as_array()
             .unwrap()

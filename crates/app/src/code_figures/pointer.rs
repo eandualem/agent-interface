@@ -39,6 +39,18 @@ pub const LIMIT: usize = 64;
 /// the attributes already in its tag; at this size the slowest step measured
 /// late in a 4 MiB tag of distinct attributes took about 0.11 s.
 const STEP: usize = 1024;
+
+/// Bytes between deadline checks: amortized across normal tags (64 KiB), but
+/// every [`STEP`] once markup has not advanced for a `STEP` from `start`. A
+/// `>` inside a quoted attribute ends a feed but not its tag, so a tag whose
+/// attributes grow without end is still checked often enough to stop.
+fn check_every(start: usize, markup_end: usize) -> usize {
+    if start - markup_end.min(start) >= STEP {
+        STEP
+    } else {
+        64 * 1024
+    }
+}
 /// The most paths a diff pointer may name.
 const PATHS: usize = 100;
 
@@ -131,15 +143,12 @@ pub(super) fn scan(html: &str, until: &Until, include_json: bool, stop_after: us
     );
     let queue = BufferQueue::default();
     let bytes = html.as_bytes();
-    // Amortize deadline checks across normal tags (~64 KiB) while still
-    // checking every `STEP` inside oversized tags to bound duplicate-attribute DoS.
-    const CHECK_BYTES: usize = 64 * 1024;
     let mut checked_at = 0usize;
     // Every tag is emitted just as its closing `>` is consumed. End a feed
     // there so the sink knows the exact offset, even with quoted attributes.
     let mut start = 0;
     while start < html.len() {
-        if start - checked_at >= CHECK_BYTES {
+        if start - checked_at >= check_every(start, tokenizer.sink.scan.borrow().markup_end) {
             checked_at = start;
             if until.passed() {
                 return Blocks::default();
@@ -1177,13 +1186,19 @@ mod tests {
 
     #[test]
     fn a_tag_that_is_slow_to_read_stops_at_the_deadline() {
-        let names: String = (0..100_000).map(|n| format!("a{n} ")).collect();
-        let hostile = format!("<p {names}>{}", code(""));
-        let started = std::time::Instant::now();
-        let soon = Until::new(started + std::time::Duration::from_millis(200));
-        assert_eq!(find(&hostile, &soon), vec![]);
-        // One step past the deadline, with room for a slow machine.
-        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        // Names alone, and values holding `>`, which ends a feed but not the tag.
+        for value in ["", "=\">\""] {
+            let names: String = (0..100_000).map(|n| format!("a{n}{value} ")).collect();
+            let hostile = format!("<p {names}>{}", code(""));
+            let started = std::time::Instant::now();
+            let soon = Until::new(started + std::time::Duration::from_millis(200));
+            assert_eq!(find(&hostile, &soon), vec![]);
+            // One step past the deadline, with room for a slow machine.
+            assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        }
+        // Inside a tag that has run on, the deadline is checked every step.
+        assert_eq!(check_every(10 * STEP, 0), STEP);
+        assert_eq!(check_every(10 * STEP, 10 * STEP - 1), 64 * 1024);
         // Steps keep every byte: a page split mid-character still reads.
         let wide = format!("<p title=\"x{}\">{}", "é".repeat(STEP), code(""));
         assert_eq!(find(&wide, &later()).len(), 1);
