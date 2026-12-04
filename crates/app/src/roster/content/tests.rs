@@ -448,8 +448,11 @@ fn delayed_workers_cancel_old_generations_and_clear_pending_results() {
     let observed_b = source_b.take_update().unwrap();
     assert_eq!(observed_b.read.identity, identity_b);
     assert!(format!("{:?}", observed_b.read.result).contains("sentinel-b"));
+    // Paused across both selections, so no read starts for the middle one.
+    source_a.set_active(false);
     source_a.set_request(content::Request::Response(7));
-    let generation = source_a.set_request(request);
+    source_a.set_request(request);
+    let generation = source_a.set_active(true);
     release.send(()).unwrap();
     woken_a.recv_timeout(Duration::from_secs(5)).unwrap();
     {
