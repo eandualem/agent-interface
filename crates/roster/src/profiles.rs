@@ -720,6 +720,34 @@ impl Connection {
         )
     }
 
+    /// Post a file of type `content_type`, waiting at most `wait`.
+    pub(crate) fn upload(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        content_type: &str,
+        limit: usize,
+        wait: Duration,
+    ) -> Result<local::Response, Error> {
+        let response = local::profile_upload(
+            self.socket.to_str().ok_or(Error::Invalid)?,
+            path,
+            &self.identity.profile_id,
+            body,
+            content_type,
+            limit,
+            wait,
+        )
+        .map_err(|_| Error::Unavailable)?;
+        if response.body.len() > limit {
+            return Err(Error::Invalid);
+        }
+        if let Some(error) = binding_refusal(&response) {
+            return Err(error);
+        }
+        Ok(response)
+    }
+
     fn write_within(
         &self,
         method: &'static str,

@@ -911,7 +911,34 @@ record. Both verify that the record belongs to the same profile and machine
 before construction. Clones retain the original connection; reads,
 pagination, read markers, sends and redelivery never resolve the current
 selection. Callers retain the message's request ID, recipient and anchor when
-retrying an uncertain conversation send. Feedback verifies the author and
+retrying an uncertain conversation send. Images in a Document's conversation
+go up first (`POST …/attachments`, the raw bytes with their type, each at most
+10 MiB, 90 seconds per transfer), one at a time on the send's worker, and the
+message then names their IDs; an image kept without its answer is one no
+message names, which Backbone removes after a day. The view keeps each image's
+ID once kept, so a retry names it instead of sending it again, and uploads it
+again only when Backbone no longer knows it, under a new request ID; since
+Backbone answers a repeated request ID as it first did, that refusal means
+nothing was stored, even after an unknown outcome. Send waits while
+images are read or an earlier message's images go up, and Retry while an
+earlier message's images go up, so messages keep their order. That wait is
+shared by every view of the same conversation, such as two panes on one
+revision, through a count kept per conversation for the whole app. A stored message's images are read back (`GET …/attachments/{id}`)
+one at a time while its panel is shown, those the person chose first, then the
+newest. Only thumbnails are kept, of the thread's 48 newest images and up to
+8 older ones chosen; others show a button that reads them. Thumbnails leave the
+window's atlas once the thread no longer keeps them or the conversation is no
+longer shown or its panel closes; the draft keeps its own. Read marks wait while a full view covers the window.
+`conversation/images.rs` turns pasted or chosen files into PNG, JPEG, GIF or
+WebP, converting other formats the `image` crate reads to PNG a few kilobytes at
+a time, so one too large to send stops being encoded once it is, and decodes every
+image itself, within dimension and memory limits, to one still frame of bounded
+size, turned upright as its orientation says: GPUI never decodes an image from a
+file or from Backbone. The full view is decoded when opened, read again from
+Backbone if stored, one read at a time with only the latest choice waiting, and
+released from the window's atlas when closed or when
+focus moves elsewhere. While it covers the window, the desktop hides native
+pages as it does for popovers. Feedback verifies the author and
 submits on that same binding, with no automatic retry after an unknown result.
 Binding refusals remain explicit. Native retained-content readers can use these adapters while keeping their
 connection for the pane's lifetime. Deferred operations capture that pane's
@@ -1407,9 +1434,15 @@ build-time advisory exception are described below.
   0.12.1, `crypto-common` 0.2.2, `hybrid-array` 0.4.15, `const-oid` 0.10.3,
   `cpufeatures` 0.3.1, `rand` 0.10.4, `rand_core` 0.10.1 and `chacha20` 0.10.2
   (each MIT OR Apache-2.0), and `data-encoding` 2.11.1 (MIT).
-- **`image` 0.25.10:** MIT OR Apache-2.0, pinned exactly with only its `jpeg`
-  feature. It decodes the screencast's frames off the UI thread. It was already in
-  the graph through GPUI.
+- **`image` 0.25.10:** MIT OR Apache-2.0, pinned exactly with its `gif`, `jpeg`,
+  `png`, `tiff` and `webp` features. It decodes the screencast's frames off the UI
+  thread, and a conversation's images, within limits, to their thumbnails and
+  full views; it also turns an image added to a message into a format Agent
+  Backbone takes, such as a TIFF from the clipboard into PNG. It was already in the graph
+  through GPUI, which enables those formats too.
+- **`png` 0.18.1:** MIT OR Apache-2.0, pinned exactly to the version `image`
+  uses, with no features. It streams a converted image's PNG in small pieces,
+  where `image`'s own encoder compresses the whole image into memory first.
 - **`objc2-app-kit` 0.3.2:** Zlib OR Apache-2.0 OR MIT, pinned exactly, macOS
   only, with the `NSAccessibility`, `NSApplication`, `NSResponder`,
   `NSRunningApplication` and `NSWorkspace` features: Open in Chrome yields

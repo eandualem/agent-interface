@@ -299,6 +299,22 @@ impl Interactions {
         }
     }
 
+    /// Let go of its conversations' images, as its pane leaves the layout.
+    pub fn release_images(&mut self, cx: &mut Context<Self>) {
+        for conversation in self.conversations.values() {
+            conversation.update(cx, |conversation, cx| conversation.release_hidden(cx));
+        }
+    }
+
+    /// Whether its open conversation shows an image over the window.
+    pub fn covers_window(&self, cx: &gpui::App) -> bool {
+        self.shown
+            && self
+                .conversation
+                .as_ref()
+                .is_some_and(|conversation| conversation.read(cx).covers_window())
+    }
+
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         let returning = shown && !self.shown;
         self.shown = shown;
