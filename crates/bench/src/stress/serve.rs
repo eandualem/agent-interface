@@ -184,7 +184,7 @@ impl Served {
                 .saturating_mul(OWNER_IMAGES)
         {
             return Err(format!(
-                "--conversation-images: at most {OWNER_IMAGES} for every two --conversation-messages"
+                "--conversation-images: at most {OWNER_IMAGES} for each owner message, every other one of --conversation-messages"
             ));
         }
         let workers = thread::available_parallelism().map_or(4, usize::from);
