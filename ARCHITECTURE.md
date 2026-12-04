@@ -628,7 +628,7 @@ selection while those reads finish. Agent Usage refreshes every 15 seconds, like
 the team-wide Usage view. Skill previews keep their 256 KiB limit.
 
 The service also pushes agent state changes on `GET /api/stream`, as
-Server-Sent Events. `Connection::watch` follows that stream on a worker of its
+Server-Sent Events. `Connection::watch_with_cancel` follows that stream on a worker of its
 own. An `agent.state` (state, reason, since and the issue the agent works
 on) or `agent.changed` (what an agent waits on, its background counts and its
 held and waiting deliveries) is applied to the agent with that name and
@@ -1009,12 +1009,16 @@ Interface owns native selection, filtering and rendering. The list is latest
 per document, not per author. Agent-name and stable-author filters persist across
 paging. The reader keeps the selected revision until an explicit navigation;
 checking for a correction does not replace its contents. Document lists poll
-like the report feeds; a body is read only on an explicit request (or on reveal
-if a prior read has not yet satisfied that revision).
+like the report feeds; a body is read on an explicit request, on reveal if a
+prior read has not yet satisfied that revision, or on reveal of a parked older
+openable revision when a newer head exists (`NeedsExactValidation`) so its
+continued availability is verified via the exact revision endpoint.
 While a Document is open and its pane visible, the reader reads
 `/api/documents/{document_id}/revisions?limit=1` every three seconds, metadata
-without HTML, and offers a newer revision it finds. Backbone has no change
-stream for Documents or Sheets, so these poll.
+without HTML; it offers any newer revision it finds, refreshes mutable
+`author_name` and `agent_name` when the head matches the open revision, and
+surfaces missing-document (404) and binding-refusal banners even on periodic
+polls. Backbone has no change stream for Documents or Sheets, so these poll.
 
 Pins (`desktop::views::pins`) live in `pins.json` beside `seen.json`, keyed by
 profile and by a document's `document_id` or a workbook's sheet ID; they change

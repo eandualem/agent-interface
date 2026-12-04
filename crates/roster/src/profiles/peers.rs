@@ -426,28 +426,8 @@ impl Connection {
 /// Follow invalidations. The cursor belongs to this one profile connection.
 /// Read the snapshot on hello, and read it again for changes during the read.
 impl Connection {
-    /// Follow invalidations and resume from the last cursor on reconnect.
-    pub fn watch_peers(
-        &self,
-        cursor: &mut Option<String>,
-        live: &dyn Fn() -> bool,
-        changed: &mut dyn FnMut(),
-    ) -> Result<(), Error> {
-        let mut frame = PeerFrame::default();
-        let resume = cursor.clone();
-        crate::transport::local::stream(
-            self.socket.to_str().ok_or(Error::Invalid)?,
-            "/api/stream?kinds=peer.connections.changed,resync",
-            Some(&self.identity.profile_id),
-            resume.as_deref(),
-            std::time::Duration::from_secs(45),
-            live,
-            &mut |chunk| frame.push(chunk, cursor, changed),
-        )
-        .map_err(|status| status.map(Error::Refused).unwrap_or(Error::Unavailable))
-    }
-
-    /// As [`Self::watch_peers`], woken directly by `cancel` without idle polling.
+    /// Follow invalidations and resume from the last cursor on reconnect,
+    /// waking directly on `cancel` without idle polling.
     pub fn watch_peers_with_cancel(
         &self,
         cursor: &mut Option<String>,

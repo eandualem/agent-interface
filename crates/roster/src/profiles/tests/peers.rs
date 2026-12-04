@@ -127,10 +127,11 @@ fn reconnect_supplies_last_event_id_before_refreshing_the_owner_snapshot() {
             write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{frame}",frame.len()).unwrap();
         }
     });
+    let cancel = crate::StreamCancel::new();
     let mut cursor = None;
     let mut changes = 0;
     for expected in ["run:4", "run:6"] {
-        let _ = c.watch_peers(&mut cursor, &|| true, &mut || changes += 1);
+        let _ = c.watch_peers_with_cancel(&mut cursor, &cancel, &mut || changes += 1);
         assert_eq!(cursor.as_deref(), Some(expected));
     }
     assert_eq!(changes, 4);

@@ -646,11 +646,13 @@ fn a_loaded_document_stays_parked_across_hide_reveal_until_explicit_refresh() {
     woken.recv_timeout(Duration::from_secs(5)).unwrap();
     let first = source.take_update().unwrap();
     assert!(format!("{:?}", first.read.result).contains("sentinel-first"));
+    assert!(source.is_explicit_satisfied());
     let gen0 = first.generation;
 
     // Hide and reveal an already-loaded immutable Document: no generation bump, no GET.
     assert_eq!(source.set_active(false), gen0);
     assert_eq!(source.set_active(true), gen0);
+    assert!(source.is_explicit_satisfied());
     assert!(woken.recv_timeout(Duration::from_millis(150)).is_err());
     assert!(source.take_update().is_none());
 
@@ -660,6 +662,7 @@ fn a_loaded_document_stays_parked_across_hide_reveal_until_explicit_refresh() {
     woken.recv_timeout(Duration::from_secs(5)).unwrap();
     let refreshed = source.take_update().unwrap();
     assert_eq!(refreshed.generation, gen1);
+    assert!(source.is_explicit_satisfied());
     assert!(format!("{:?}", refreshed.read.result).contains("sentinel-refreshed"));
     drop(source);
     server.join().unwrap();
@@ -690,6 +693,7 @@ fn a_failed_document_read_retries_when_hidden_and_revealed() {
     .unwrap();
     woken.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(source.take_update().unwrap().read.result.is_err());
+    assert!(!source.is_explicit_satisfied());
 
     let gen_hidden = source.set_active(false);
     let gen_shown = source.set_active(true);
@@ -697,6 +701,7 @@ fn a_failed_document_read_retries_when_hidden_and_revealed() {
     woken.recv_timeout(Duration::from_secs(5)).unwrap();
     let recovered = source.take_update().unwrap();
     assert_eq!(recovered.generation, gen_shown);
+    assert!(source.is_explicit_satisfied());
     assert!(format!("{:?}", recovered.read.result).contains("sentinel-recovered"));
     drop(source);
     server.join().unwrap();

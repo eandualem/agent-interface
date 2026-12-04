@@ -153,6 +153,14 @@ impl BoundContentSource {
         state.generation
     }
 
+    /// Whether the current selection is an explicit request (such as a
+    /// Document revision) that has already been satisfied and therefore stays
+    /// parked across hide/reveal instead of being re-read by [`Self::set_active`].
+    pub fn is_explicit_satisfied(&self) -> bool {
+        let state = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.request.explicit() && state.satisfied
+    }
+
     /// Take the latest result for the current selection. Deferred consumers must
     /// still check the read's identity and generation against their own owner.
     pub fn take_update(&self) -> Option<BoundContentUpdate> {

@@ -467,42 +467,13 @@ impl Connection {
             .map(drop)
     }
 
-    /// Follow the browsers' changes on the push stream until `live` is
-    /// false, calling `changed` with each. No cursor is kept: a stream that
+    /// Follow the browsers' changes on the push stream until `cancel` is
+    /// stopped, calling `changed` with each. No cursor is kept: a stream that
     /// is opened again starts with [`Change::Read`].
     ///
     /// A service without the stream is `Unsupported`. A stream that ends
-    /// while `live` is an error. Blocks its caller, which is an I/O worker
-    /// of its own.
-    pub fn watch_browsers(
-        &self,
-        live: &dyn Fn() -> bool,
-        changed: &mut dyn FnMut(Change),
-    ) -> Result<(), Error> {
-        let mut frames = Frames::default();
-        local::stream(
-            self.socket.to_str().ok_or(Error::Invalid)?,
-            "/api/stream?kinds=browser.changed,resync",
-            Some(&self.identity.profile_id),
-            None,
-            QUIET,
-            live,
-            &mut |bytes| {
-                frames.push(bytes, &mut |kind, data| {
-                    if let Some(change) = change(kind, data) {
-                        changed(change);
-                    }
-                })
-            },
-        )
-        .map_err(|status| match status {
-            Some(404) => Error::Unsupported,
-            Some(status) => Error::Refused(status),
-            None => Error::Unavailable,
-        })
-    }
-
-    /// As [`Self::watch_browsers`], woken directly by `cancel` without idle polling.
+    /// while live is an error. Blocks its caller, which is an I/O worker
+    /// of its own, waking directly on `cancel` without idle polling.
     pub fn watch_browsers_with_cancel(
         &self,
         cancel: &crate::StreamCancel,

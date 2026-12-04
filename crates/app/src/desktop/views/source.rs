@@ -79,6 +79,10 @@ impl Source {
             .set(self.worker.set_request(request(&wanted)));
     }
 
+    pub fn is_explicit_satisfied(&self) -> bool {
+        self.worker.is_explicit_satisfied()
+    }
+
     pub fn take_update(&self) -> Option<ViewUpdate> {
         let update = self.worker.take_update()?;
         if !accepts(&self.identity, self.generation.get(), &update) {

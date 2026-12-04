@@ -341,7 +341,7 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
                     &mut pane.read_at,
                     outcome,
                 );
-                if needs_refetch {
+                if should_dispatch_refetch(needs_refetch, document_source_parked(pane)) {
                     pane.refetch(false, cx);
                 }
                 if changed && pane.visible.get() {
@@ -356,6 +356,25 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
     pane.documents.watching = Some((document_id.to_owned(), task));
 }
 
+fn document_source_parked(pane: &ViewPane) -> bool {
+    pane.source
+        .as_ref()
+        .is_some_and(super::source::Source::is_explicit_satisfied)
+}
+
+/// Whether reveal should arm `pending_reveal_validation` and run an immediate
+/// history check: only when the Document source is parked (satisfied). When an
+/// exact read is already in flight or was unsatisfied, `set_active(true)` has
+/// already started a fresh exact Document read and we must not abort and
+/// restart it via `NeedsExactValidation`.
+fn should_validate_reveal(source_parked: bool) -> bool {
+    source_parked
+}
+
+fn should_dispatch_refetch(needs_refetch: bool, source_parked: bool) -> bool {
+    needs_refetch && source_parked
+}
+
 /// Resume document revision watching and refresh pinned documents immediately
 /// when a hidden pane becomes visible again.
 pub(super) fn wake(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
@@ -368,8 +387,11 @@ pub(super) fn wake(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
         .as_ref()
         .map(|meta| meta.document_id.clone())
     {
-        pane.documents.pending_reveal_validation = true;
-        watch(pane, &document_id, true, cx);
+        let parked = should_validate_reveal(document_source_parked(pane));
+        if parked {
+            pane.documents.pending_reveal_validation = true;
+        }
+        watch(pane, &document_id, parked, cx);
     } else {
         watch_unread(pane, cx);
     }
@@ -1413,6 +1435,15 @@ mod tests {
         assert_eq!(author, "renamed-agent");
         assert_eq!(open_meta.author_name, "renamed-agent");
         assert_eq!(open_meta.agent_name, None);
+    }
+
+    #[test]
+    fn reveal_does_not_arm_validation_or_refetch_while_exact_read_is_unsatisfied() {
+        assert!(should_validate_reveal(true));
+        assert!(!should_validate_reveal(false));
+        assert!(should_dispatch_refetch(true, true));
+        assert!(!should_dispatch_refetch(true, false));
+        assert!(!should_dispatch_refetch(false, true));
     }
 }
 

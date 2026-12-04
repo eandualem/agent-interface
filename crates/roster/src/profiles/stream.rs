@@ -58,45 +58,16 @@ pub enum Change {
 }
 
 impl Connection {
-    /// Follow this profile's push stream until `live` is false, calling
+    /// Follow this profile's push stream until `cancel` is stopped, calling
     /// `changed` with each frame that changes the roster: a state or wait to
-    /// apply to an agent, the owner's presence, or [`Change::Read`] when the stream opens, a run or
-    /// an agent's own restart changes or the service says events were missed. A service that doesn't
-    /// know a kind ignores it. No cursor is kept: a stream that is opened
-    /// again starts with a read.
+    /// apply to an agent, the owner's presence, or [`Change::Read`] when the
+    /// stream opens, a run or an agent's own restart changes or the service
+    /// says events were missed. A service that doesn't know a kind ignores it.
+    /// No cursor is kept: a stream that is opened again starts with a read.
     ///
-    /// A service without the stream is `Unsupported`. A stream that ends while `live` is an error. Blocks its
-    /// caller, which is an I/O worker of its own.
-    pub fn watch(
-        &self,
-        live: &dyn Fn() -> bool,
-        changed: &mut dyn FnMut(Change),
-    ) -> Result<(), Error> {
-        let mut frames = Frames::default();
-        local::stream(
-            self.socket.to_str().ok_or(Error::Invalid)?,
-            "/api/stream?kinds=agent.state,agent.changed,agent.restart,run.changed,presence,resync",
-            Some(&self.identity.profile_id),
-            None,
-            QUIET,
-            live,
-            &mut |bytes| {
-                frames.push(bytes, &mut |kind, data| {
-                    if let Some(change) = change(kind, data) {
-                        changed(change);
-                    }
-                })
-            },
-        )
-        .map_err(|status| match status {
-            Some(404) => Error::Unsupported,
-            Some(status) => Error::Refused(status),
-            None => Error::Unavailable,
-        })
-    }
-
-    /// As [`Self::watch`], woken directly by `cancel` instead of polling while
-    /// the stream is quiet.
+    /// A service without the stream is `Unsupported`. A stream that ends while
+    /// live is an error. Blocks its caller, which is an I/O worker of its own,
+    /// waking directly on `cancel` without idle polling.
     pub fn watch_with_cancel(
         &self,
         cancel: &crate::StreamCancel,
