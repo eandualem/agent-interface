@@ -2023,7 +2023,8 @@ mod tests {
             ])
             .unwrap();
         let pid = client.id();
-        let panes = Arc::new(Panes::start(client, &socket(&server), &layout, 100, || {}).unwrap());
+        let panes =
+            Arc::new(Panes::start(client, &server.socket().unwrap(), &layout, 100, || {}).unwrap());
         assert!(
             std::process::Command::new("kill")
                 .args(["-STOP", &pid.to_string()])
@@ -2066,7 +2067,8 @@ mod tests {
                 TmuxServer::SESSION,
             ])
             .unwrap();
-        let mut panes = Panes::start(client, &socket(&server), &layout, 100, || {}).unwrap();
+        let mut panes =
+            Panes::start(client, &server.socket().unwrap(), &layout, 100, || {}).unwrap();
         // Hold the command before acknowledgement, independent of the OS
         // pipe capacity or the server resuming a stopped control client.
         let (commands, _pending) = mpsc::channel();
@@ -2364,8 +2366,14 @@ mod tests {
                 TmuxServer::SESSION,
             ])
             .unwrap();
-        let seed =
-            crate::seed::attach(&mut client, &socket(&server), layout.window, None, 100).unwrap();
+        let seed = crate::seed::attach(
+            &mut client,
+            &server.socket().unwrap(),
+            layout.window,
+            None,
+            100,
+        )
+        .unwrap();
         let snapshots = seed.snapshots.clone();
         let mut margin_snapshot = snapshots[0].clone();
         margin_snapshot.state.cursor.0 = margin_snapshot.state.width;
@@ -2489,9 +2497,15 @@ mod tests {
             ])
             .unwrap();
         let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &initial, 100, move || {
-            let _ = wake.send(());
-        })
+        let panes = Panes::start(
+            client,
+            &server.socket().unwrap(),
+            &initial,
+            100,
+            move || {
+                let _ = wake.send(());
+            },
+        )
         .unwrap();
         // No later layout change may be needed to discover the added pane.
         wait_for_row(&panes, &woken, added, "NEW");
@@ -2525,7 +2539,7 @@ mod tests {
             ])
             .unwrap();
         let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
+        let panes = Panes::start(client, &server.socket().unwrap(), &layout, 100, move || {
             let _ = wake.send(());
         })
         .unwrap();
@@ -2572,7 +2586,7 @@ mod tests {
             ])
             .unwrap();
         let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
+        let panes = Panes::start(client, &server.socket().unwrap(), &layout, 100, move || {
             let _ = wake.send(());
         })
         .unwrap();
@@ -2657,7 +2671,7 @@ mod tests {
             ])
             .unwrap();
         let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
+        let panes = Panes::start(client, &server.socket().unwrap(), &layout, 100, move || {
             let _ = wake.send(());
         })
         .unwrap();
@@ -2725,7 +2739,7 @@ mod tests {
         let go = server.shell_command(&["wait-for", "go"]);
         let command = format!("exec sh -c 'stty -echo; read x; printf done; {go}'");
         let (server, panes, woken, pane) = hidden_after_resize_on(server, &command);
-        let socket = socket(&server);
+        let socket = server.socket().unwrap();
         let signal = server.shell_command(&["wait-for", "-S", "go"]);
         let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let gone = socket.clone();
@@ -2827,9 +2841,15 @@ mod tests {
             ])
             .unwrap();
         let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &initial, 100, move || {
-            let _ = wake.send(());
-        })
+        let panes = Panes::start(
+            client,
+            &server.socket().unwrap(),
+            &initial,
+            100,
+            move || {
+                let _ = wake.send(());
+            },
+        )
         .unwrap();
         wait_for_row(&panes, &woken, first, "FIRST");
         let content_layout = || {
@@ -2955,7 +2975,7 @@ mod tests {
             ])
             .unwrap();
         let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
+        let panes = Panes::start(client, &server.socket().unwrap(), &layout, 100, move || {
             let _ = wake.send(());
         })
         .unwrap();
@@ -2992,7 +3012,13 @@ mod tests {
                 TmuxServer::SESSION,
             ])
             .unwrap();
-        let result = Panes::start(client, &socket(&server), &layout(&server), 100, || {});
+        let result = Panes::start(
+            client,
+            &server.socket().unwrap(),
+            &layout(&server),
+            100,
+            || {},
+        );
         assert!(result.err().unwrap().to_string().contains("recovery hooks"));
         assert!(
             server
@@ -3060,7 +3086,7 @@ mod tests {
             ])
             .unwrap();
         let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
+        let panes = Panes::start(client, &server.socket().unwrap(), &layout, 100, move || {
             let _ = wake.send(());
         })
         .unwrap();
@@ -3117,7 +3143,7 @@ mod tests {
             .unwrap();
         let (wake, woken) = mpsc::channel();
         let panes = Arc::new(
-            Panes::start(client, &socket(&server), &layout, 100, move || {
+            Panes::start(client, &server.socket().unwrap(), &layout, 100, move || {
                 let _ = wake.send(());
             })
             .unwrap(),
@@ -3200,9 +3226,15 @@ mod tests {
             ])
             .unwrap();
         let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &initial, 100, move || {
-            let _ = wake.send(());
-        })
+        let panes = Panes::start(
+            client,
+            &server.socket().unwrap(),
+            &initial,
+            100,
+            move || {
+                let _ = wake.send(());
+            },
+        )
         .unwrap();
         // Waits for a screen of `cols` columns that shows every line as text.
         let shows_lines = |cols: u16| {
@@ -3281,7 +3313,7 @@ mod tests {
             ])
             .unwrap();
         let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
+        let panes = Panes::start(client, &server.socket().unwrap(), &layout, 100, move || {
             let _ = wake.send(());
         })
         .unwrap();
@@ -3346,7 +3378,7 @@ mod tests {
             ])
             .unwrap();
         let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
+        let panes = Panes::start(client, &server.socket().unwrap(), &layout, 100, move || {
             let _ = wake.send(());
         })
         .unwrap();
@@ -3439,7 +3471,7 @@ mod tests {
             ])
             .unwrap();
         let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
+        let panes = Panes::start(client, &server.socket().unwrap(), &layout, 100, move || {
             let _ = wake.send(());
         })
         .unwrap();
@@ -3556,7 +3588,7 @@ mod tests {
             ])
             .unwrap();
         let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
+        let panes = Panes::start(client, &server.socket().unwrap(), &layout, 100, move || {
             let _ = wake.send(());
         })
         .unwrap();
@@ -3680,7 +3712,7 @@ mod tests {
             ])
             .unwrap();
         let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
+        let panes = Panes::start(client, &server.socket().unwrap(), &layout, 100, move || {
             let _ = wake.send(());
         })
         .unwrap();
@@ -3712,14 +3744,6 @@ mod tests {
     }
 
     /// Returns the visible panes of the server's session.
-    fn socket(server: &TmuxServer) -> std::path::PathBuf {
-        server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap()
-            .trim()
-            .into()
-    }
-
     fn layout(server: &TmuxServer) -> layout::Change {
         let fields = server
             .run(&[
@@ -3793,7 +3817,7 @@ mod tests {
             ])
             .unwrap();
         let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
+        let panes = Panes::start(client, &server.socket().unwrap(), &layout, 100, move || {
             let _ = wake.send(());
         })
         .unwrap();
@@ -3852,7 +3876,7 @@ mod tests {
             ])
             .unwrap();
         let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
+        let panes = Panes::start(client, &server.socket().unwrap(), &layout, 100, move || {
             let _ = wake.send(());
         })
         .unwrap();
@@ -3973,7 +3997,7 @@ mod tests {
             ])
             .unwrap();
         let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
+        let panes = Panes::start(client, &server.socket().unwrap(), &layout, 100, move || {
             let _ = wake.send(());
         })
         .unwrap();
@@ -4088,9 +4112,15 @@ mod tests {
             ])
             .unwrap();
         let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &initial, 100, move || {
-            let _ = wake.send(());
-        })
+        let panes = Panes::start(
+            client,
+            &server.socket().unwrap(),
+            &initial,
+            100,
+            move || {
+                let _ = wake.send(());
+            },
+        )
         .unwrap();
         wait_for_row(&panes, &woken, pane, "");
         let prunes_before = panes.prunes();

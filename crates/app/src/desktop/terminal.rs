@@ -1311,16 +1311,8 @@ mod tests {
                 .run(&["new-session", "-d", "-s", "same-name", "cat"])
                 .unwrap();
         }
-        let socket: PathBuf = a
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap()
-            .trim()
-            .into();
-        let other: PathBuf = b
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap()
-            .trim()
-            .into();
+        let socket = a.socket().unwrap();
+        let other = b.socket().unwrap();
         let identity = json!({"protocol_version":2,"profile_id":"profile-a","instance_id":"instance-a","machine":{"id":"machine-a"}});
         let (_dir, connection, server) = provider_with_tmux(
             "a",
@@ -1364,11 +1356,7 @@ mod tests {
         use crate::roster::content::tests::{Reply, provider_with_tmux};
         use serde_json::json;
         let tmux = TmuxServer::start().unwrap();
-        let socket: PathBuf = tmux
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap()
-            .trim()
-            .into();
+        let socket = tmux.socket().unwrap();
         let identity = json!({"protocol_version":2,"profile_id":"profile-a","instance_id":"instance-a","machine":{"id":"machine-a"}});
         let (_dir, connection, server) = provider_with_tmux(
             "a",
@@ -1515,9 +1503,7 @@ mod tests {
     #[test]
     fn retry_waits_for_the_exact_saved_session_without_creating_it() {
         let server = TmuxServer::start().unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
+        let socket = server.socket().unwrap();
         let target = Target {
             connection: None,
             leaf: Leaf {
@@ -1528,7 +1514,7 @@ mod tests {
                 attachment: Some(Attachment {
                     remote_profile: None,
                     session: "returning".into(),
-                    source_socket: Some(socket.trim().into()),
+                    source_socket: Some(socket.to_string_lossy().into_owned()),
                 }),
             },
             directory: None,
@@ -1569,11 +1555,8 @@ mod tests {
             .run(&["kill-window", "-t", &format!("@{}", selected.id)])
             .unwrap();
         assert!(connect_selected(target.clone(), Some(selected.clone()), true).is_err());
-        let remaining = agent_interface_tmux::connection::session_windows(
-            PathBuf::from(socket.trim()).as_path(),
-            &selected,
-        )
-        .unwrap();
+        let remaining =
+            agent_interface_tmux::connection::session_windows(&socket, &selected).unwrap();
         assert_eq!(remaining.len(), 1);
         let recovered =
             connect_selected(target.clone(), Some(remaining[0].clone()), false).unwrap();
@@ -1629,9 +1612,7 @@ mod tests {
                 "printf 'second-window-ready\\n'; exec cat",
             ])
             .unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
+        let socket = server.socket().unwrap();
         let current = || {
             server
                 .run(&[
@@ -1654,7 +1635,7 @@ mod tests {
                 attachment: Some(Attachment {
                     remote_profile: None,
                     session: "window-source".into(),
-                    source_socket: Some(socket.trim().into()),
+                    source_socket: Some(socket.to_string_lossy().into_owned()),
                 }),
             },
             directory: None,
@@ -1724,12 +1705,9 @@ mod tests {
                 "off",
             ])
             .unwrap();
-        let moved = agent_interface_tmux::connection::connect_window(
-            std::path::Path::new(socket.trim()),
-            "window-source",
-            &selected,
-        )
-        .unwrap();
+        let moved =
+            agent_interface_tmux::connection::connect_window(&socket, "window-source", &selected)
+                .unwrap();
         // Move after discovery/attachment, before the attached capture starts.
         server
             .run(&["move-window", "-s", second.trim(), "-t", "=fixture:1"])
@@ -1744,7 +1722,7 @@ mod tests {
         assert!(
             Panes::start_in_session(
                 moved.client,
-                std::path::Path::new(socket.trim()),
+                &socket,
                 &moved.layout,
                 moved.session,
                 100,
@@ -1779,9 +1757,7 @@ mod tests {
                 ])
                 .unwrap();
         }
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
+        let socket = server.socket().unwrap();
         let open = |session: &str| {
             connect(Target {
                 connection: None,
@@ -1792,7 +1768,7 @@ mod tests {
                     view: None,
                     attachment: Some(Attachment {
                         session: session.into(),
-                        source_socket: Some(socket.trim().into()),
+                        source_socket: Some(socket.to_string_lossy().into_owned()),
                         remote_profile: None,
                     }),
                 },
@@ -1907,9 +1883,7 @@ mod tests {
         server
             .run(&["new-window", "-d", "-t", "=sized:", "cat"])
             .unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
+        let socket = server.socket().unwrap();
         let sizes = || {
             server
                 .run(&[
@@ -1931,7 +1905,7 @@ mod tests {
                 attachment: Some(Attachment {
                     remote_profile: None,
                     session: "sized".into(),
-                    source_socket: Some(socket.trim().into()),
+                    source_socket: Some(socket.to_string_lossy().into_owned()),
                 }),
             },
             directory: None,
@@ -2060,12 +2034,7 @@ mod tests {
                 "printf 'second-pane\\n'; exec cat",
             ])
             .unwrap();
-        let socket = PathBuf::from(
-            server
-                .run(&["display-message", "-p", "#{socket_path}"])
-                .unwrap()
-                .trim(),
-        );
+        let socket = server.socket().unwrap();
         let before = server
             .run(&[
                 "list-panes",

@@ -153,6 +153,12 @@ impl TmuxServer {
         (self.tmpdir.path(), &self.socket_name)
     }
 
+    /// Returns the path of this server's Unix socket as tmux reports it.
+    pub fn socket(&self) -> io::Result<PathBuf> {
+        let path = self.run(&["display-message", "-p", "#{socket_path}"])?;
+        Ok(PathBuf::from(path.trim_end()))
+    }
+
     /// Returns a shell command line that runs one tmux command on this
     /// server, with the same isolation as [`Self::run`], for a program the
     /// harness starts that runs the command itself: a terminal attaching an
@@ -604,6 +610,12 @@ impl ServerRef {
         run(&self.tmpdir, &self.socket_name, args)
     }
 
+    /// Returns the path of this server's Unix socket, as [`TmuxServer::socket`] does.
+    pub fn socket(&self) -> io::Result<PathBuf> {
+        let path = self.run(&["display-message", "-p", "#{socket_path}"])?;
+        Ok(PathBuf::from(path.trim_end()))
+    }
+
     /// Starts a control-mode client on the server, as
     /// [`TmuxServer::control`] does.
     pub fn control(&self, args: &[&str]) -> io::Result<Child> {
@@ -794,11 +806,9 @@ mod tests {
     #[test]
     fn the_server_listens_in_its_private_directory() {
         let server = TmuxServer::start().unwrap();
-        let socket_path = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
+        let socket_path = server.socket().unwrap();
         let private_dir = server.tmpdir.path().canonicalize().unwrap();
-        assert!(socket_path.starts_with(private_dir.to_str().unwrap()));
+        assert!(socket_path.starts_with(&private_dir));
         let sessions = server
             .run(&["list-sessions", "-F", "#{session_name}"])
             .unwrap();
@@ -817,11 +827,9 @@ mod tests {
             }
         })
         .unwrap();
-        let socket_path = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
+        let socket_path = server.socket().unwrap();
         let private_dir = server.tmpdir.path().canonicalize().unwrap();
-        assert!(socket_path.starts_with(private_dir.to_str().unwrap()));
+        assert!(socket_path.starts_with(&private_dir));
         let sessions = server
             .run(&["list-sessions", "-F", "#{session_name}"])
             .unwrap();
@@ -1079,16 +1087,8 @@ mod tests {
     fn a_server_ref_refuses_a_link_to_another_server() {
         let server = TmuxServer::start().unwrap();
         let other = TmuxServer::start().unwrap();
-        let socket = |server: &TmuxServer| {
-            PathBuf::from(
-                server
-                    .run(&["display-message", "-p", "#{socket_path}"])
-                    .unwrap()
-                    .trim(),
-            )
-        };
-        let link = socket(&server).with_file_name("ai-9-9");
-        std::os::unix::fs::symlink(socket(&other), &link).unwrap();
+        let link = server.socket().unwrap().with_file_name("ai-9-9");
+        std::os::unix::fs::symlink(other.socket().unwrap(), &link).unwrap();
         let (tmpdir, _) = server.address();
         assert!(ServerRef::new(tmpdir, "ai-9-9").is_err());
     }

@@ -47,10 +47,8 @@ fn ordinary_shell_creation_is_isolated_and_reuses_sessions() {
     server
         .run(&["set-option", "-g", "default-shell", "/bin/sh"])
         .unwrap();
-    let socket = server
-        .run(&["display-message", "-p", "#{socket_path}"])
-        .unwrap();
-    let socket = Path::new(socket.trim_end());
+    let socket = server.socket().unwrap();
+    let socket = socket.as_path();
     let root = server.address().0;
     let cwd = root.join("ordinary #{session_name} ## path;");
     let home = root.join("home");
@@ -306,13 +304,8 @@ while :; do sleep 60; done
             .trim(),
         "AGENT_INTERFACE_PREPARED=1"
     );
-    let socket = server
-        .run(&["display-message", "-p", "#{socket_path}"])
-        .unwrap();
-    let namespace = Path::new(socket.trim())
-        .parent()
-        .unwrap()
-        .join("namespace-shell.json");
+    let socket = server.socket().unwrap();
+    let namespace = socket.parent().unwrap().join("namespace-shell.json");
     assert!(wait_file(&namespace)["TMUX_TMPDIR"].is_null());
     assert_eq!(
         server
@@ -340,10 +333,8 @@ while :; do sleep 60; done
 #[test]
 fn fifo_lock_is_rejected_without_waiting_for_a_reader() {
     let server = TmuxServer::start().unwrap();
-    let socket = server
-        .run(&["display-message", "-p", "#{socket_path}"])
-        .unwrap();
-    let socket = Path::new(socket.trim());
+    let socket = server.socket().unwrap();
+    let socket = socket.as_path();
     let lock = format!("{}.viewer-lock", socket.display());
     assert!(
         Command::new("mkfifo")
@@ -370,10 +361,7 @@ fn fifo_lock_is_rejected_without_waiting_for_a_reader() {
 #[test]
 fn a_second_creator_waits_for_the_first_creators_lock() {
     let server = TmuxServer::start().unwrap();
-    let socket = server
-        .run(&["display-message", "-p", "#{socket_path}"])
-        .unwrap();
-    let socket = PathBuf::from(socket.trim());
+    let socket = server.socket().unwrap();
     let root = server.address().0;
     let shell = root.join("idle-shell");
     std::fs::write(&shell, "#!/bin/sh\nwhile :; do sleep 60; done\n").unwrap();
@@ -441,10 +429,7 @@ fn a_second_creator_waits_for_the_first_creators_lock() {
 #[test]
 fn a_shell_created_with_an_invalid_shell_variable_runs_bin_sh() {
     let server = TmuxServer::start().unwrap();
-    let socket = server
-        .run(&["display-message", "-p", "#{socket_path}"])
-        .unwrap();
-    let socket = PathBuf::from(socket.trim());
+    let socket = server.socket().unwrap();
     let root = server.address().0;
     // Keep the login shell away from the runner's profile and ENV files.
     server
@@ -486,10 +471,7 @@ fn a_shell_created_with_an_invalid_shell_variable_runs_bin_sh() {
 #[test]
 fn an_exited_ordinary_shell_is_kept_rather_than_restarted() {
     let server = TmuxServer::start().unwrap();
-    let socket = server
-        .run(&["display-message", "-p", "#{socket_path}"])
-        .unwrap();
-    let socket = PathBuf::from(socket.trim());
+    let socket = server.socket().unwrap();
     let root = server.address().0;
     // It runs until the test creates its sentinel file, then exits.
     let shell = root.join("exiting-shell");
@@ -556,10 +538,7 @@ fn an_exited_ordinary_shell_is_kept_rather_than_restarted() {
 /// an agent's session and redirected input run them at once.
 fn guard_asks_before_an_agent_starts_outside_backbone(shell: &Path) {
     let server = TmuxServer::start().unwrap();
-    let socket = server
-        .run(&["display-message", "-p", "#{socket_path}"])
-        .unwrap();
-    let socket = PathBuf::from(socket.trim());
+    let socket = server.socket().unwrap();
     let root = server.address().0.canonicalize().unwrap();
     let home = root.join("home");
     let bin = root.join("bin");

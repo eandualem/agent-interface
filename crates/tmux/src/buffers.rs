@@ -161,14 +161,6 @@ mod tests {
     use super::*;
     use agent_interface_test_support::TmuxServer;
 
-    fn socket(server: &TmuxServer) -> std::path::PathBuf {
-        server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap()
-            .trim()
-            .into()
-    }
-
     fn buffers(server: &TmuxServer) -> Vec<String> {
         let mut names: Vec<String> = server
             .run(&["list-buffers", "-F", "#{buffer_name}"])
@@ -214,7 +206,7 @@ mod tests {
     #[test]
     fn takes_exact_bytes_in_order_and_deletes_only_those_buffers() {
         let server = TmuxServer::start().unwrap();
-        let socket = socket(&server);
+        let socket = server.socket().unwrap();
         let prefix = prefix();
         let names: Vec<String> = (0..3).map(|k| format!("{prefix}{k}")).collect();
         // Bytes a line end, a space or a reply marker could split.
@@ -243,7 +235,7 @@ mod tests {
     #[test]
     fn capture_read_does_not_run_the_users_save_buffer_hook() {
         let server = TmuxServer::start().unwrap();
-        let socket = socket(&server);
+        let socket = server.socket().unwrap();
         let name = format!("{}0", prefix());
         let text = "%end 1 2 1\n\u{1b}[31mred\n";
         server.run(&["set-buffer", "-b", &name, text]).unwrap();
@@ -280,7 +272,7 @@ mod tests {
     #[test]
     fn without_buffers_nothing_is_read_and_delete_leaves_others() {
         let server = TmuxServer::start().unwrap();
-        let socket = socket(&server);
+        let socket = server.socket().unwrap();
         let prefix = prefix();
         let names: Vec<String> = (0..2).map(|k| format!("{prefix}{k}")).collect();
         let listed = list(&server, &prefix, &names);

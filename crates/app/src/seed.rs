@@ -369,18 +369,16 @@ mod tests {
             assert!(std::time::Instant::now() < deadline);
             thread::sleep(Duration::from_millis(10));
         }
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
+        let socket = server.socket().unwrap();
         for scrollback in [0, 10] {
             let mut connection = agent_interface_tmux::connection::connect(
-                std::path::Path::new(socket.trim()),
+                &socket,
                 agent_interface_test_support::TmuxServer::SESSION,
             )
             .unwrap();
             let seed = attach(
                 &mut connection.client,
-                Path::new(socket.trim()),
+                &socket,
                 connection.layout.window,
                 Some(connection.session),
                 scrollback,
@@ -434,14 +432,9 @@ mod tests {
         server
             .run(&["new-window", "-d", "-t", "=capture-source:", "cat"])
             .unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
-        let mut connection = agent_interface_tmux::connection::connect(
-            std::path::Path::new(socket.trim()),
-            "capture-source",
-        )
-        .unwrap();
+        let socket = server.socket().unwrap();
+        let mut connection =
+            agent_interface_tmux::connection::connect(&socket, "capture-source").unwrap();
         let stdin = MoveOnCapture {
             stdin: connection.client.stdin.take().unwrap(),
             server: &server,
@@ -450,7 +443,7 @@ mod tests {
         let result = capture(
             stdin,
             connection.client.stdout.take().unwrap(),
-            Path::new(socket.trim()),
+            &socket,
             connection.layout.window,
             Some(connection.session),
             100,
@@ -503,10 +496,8 @@ mod tests {
                 thread::sleep(Duration::from_millis(10));
             }
         }
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
-        let socket = Path::new(socket.trim());
+        let socket = server.socket().unwrap();
+        let socket = socket.as_path();
         let mut connection =
             agent_interface_tmux::connection::connect(socket, TmuxServer::SESSION).unwrap();
         let seed = attach(
@@ -563,13 +554,11 @@ mod tests {
 
         // The deletion still happens, after the drop.
         let server = agent_interface_test_support::TmuxServer::start().unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
+        let socket = server.socket().unwrap();
         let name = format!("{}0", buffers::prefix());
         server.run(&["set-buffer", "-b", &name, "left"]).unwrap();
         server.run(&["set-buffer", "-b", "mine", "keep"]).unwrap();
-        drop(Leftover::new(Path::new(socket.trim()), vec![name]));
+        drop(Leftover::new(&socket, vec![name]));
         let deadline = Instant::now() + TIMEOUT;
         while server
             .run(&["list-buffers", "-F", "#{buffer_name}"])
@@ -611,10 +600,8 @@ mod tests {
         // Empty capture buffers plus synthetic control replies let this test
         // exercise coalesced notifications without timing a live output stream.
         let server = agent_interface_test_support::TmuxServer::start().unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
-        let socket = Path::new(socket.trim());
+        let socket = server.socket().unwrap();
+        let socket = socket.as_path();
         // Attach, two hook checks, version, layout, then an 80x24 snapshot.
         let mut replies = vec![
             "",

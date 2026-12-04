@@ -231,12 +231,10 @@ mod tests {
     #[test]
     fn failure_replaces_pending_online_names_and_polling_recovers() {
         let server = TmuxServer::start().unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
+        let socket = server.socket().unwrap();
         let directory = tempfile::tempdir_in("/tmp").unwrap();
         let source = directory.path().join("source");
-        symlink(socket.trim_end(), &source).unwrap();
+        symlink(&socket, &source).unwrap();
         let (wake, woken) = mpsc::channel();
         let sessions = SessionSource::start(source.clone(), move || {
             let _ = wake.send(());
@@ -271,7 +269,7 @@ mod tests {
         assert!(empty.sessions.is_empty());
         assert!(empty.error.is_none());
         assert!(empty.observed_at.is_some());
-        symlink(socket.trim_end(), &source).unwrap();
+        symlink(&socket, &source).unwrap();
         woken.recv_timeout(Duration::from_secs(10)).unwrap();
         let recovered = sessions.take_update().unwrap();
         assert_eq!(recovered.sessions, [TmuxServer::SESSION]);
@@ -285,11 +283,9 @@ mod tests {
     #[test]
     fn hidden_discovery_discards_pending_names_and_refreshes_on_reveal() {
         let server = TmuxServer::start().unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
+        let socket = server.socket().unwrap();
         let (wake, woken) = mpsc::channel();
-        let source = SessionSource::start(socket.trim_end().into(), move || {
+        let source = SessionSource::start(socket, move || {
             let _ = wake.send(());
         })
         .unwrap();

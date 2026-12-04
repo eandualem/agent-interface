@@ -386,10 +386,8 @@ mod tests {
                 "1",
             ])
             .unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
-        let mut found = read_sessions(Path::new(socket.trim_end())).unwrap();
+        let socket = server.socket().unwrap();
+        let mut found = read_sessions(&socket).unwrap();
         found.sort();
         let mut expected = vec![
             " a ",
@@ -442,10 +440,8 @@ mod tests {
                 "sleep 60",
             ])
             .unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
-        let socket = Path::new(socket.trim_end());
+        let socket = server.socket().unwrap();
+        let socket = socket.as_path();
         let mut query = command(socket).unwrap();
         query.env("LC_ALL", "C").args([
             "display-message",
@@ -469,10 +465,8 @@ mod tests {
     #[test]
     fn attachment_policy_reads_inherited_values_without_changing_the_source() {
         let server = TmuxServer::start().unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
-        let socket = Path::new(socket.trim_end());
+        let socket = server.socket().unwrap();
+        let socket = socket.as_path();
         let original = read_attachment_policy(socket, TmuxServer::SESSION).unwrap();
         let mut owner = server
             .control(&[
