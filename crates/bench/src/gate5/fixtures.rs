@@ -265,7 +265,9 @@ pub const FIXTURES: &[Fixture] = &[
             After::More,
             ALL,
             &[allows(&[Text, Width], Some(((1, 39), (1, 40))), false)],
-            Why::Limit("the engine marks the unused cell it wraps from as a spacer, drawn blank like tmux's"),
+            Why::Limit(
+                "the engine marks the unused cell it wraps from as a spacer, drawn blank like tmux's",
+            ),
         )],
     },
     Fixture {
@@ -277,7 +279,9 @@ pub const FIXTURES: &[Fixture] = &[
             After::More,
             ALL,
             &[allows(&[Text, Width], Some(((1, 39), (1, 40))), false)],
-            Why::Limit("the engine marks the unused cell it wraps from as a spacer, drawn blank like tmux's"),
+            Why::Limit(
+                "the engine marks the unused cell it wraps from as a spacer, drawn blank like tmux's",
+            ),
         )],
     },
     Fixture {
@@ -289,7 +293,9 @@ pub const FIXTURES: &[Fixture] = &[
             After::More,
             ALL,
             &[allows(&[Text], Some(((1, 39), (1, 40))), false)],
-            Why::Limit("tmux keeps the widened cluster in the last column but draws only its first code point there"),
+            Why::Limit(
+                "tmux keeps the widened cluster in the last column but draws only its first code point there",
+            ),
         )],
     },
     Fixture {
@@ -301,7 +307,9 @@ pub const FIXTURES: &[Fixture] = &[
             After::More,
             ALL,
             &[allows(&[Text], Some(((1, 39), (1, 40))), false)],
-            Why::Limit("tmux keeps the widened cluster in the last column but draws only its first code point there"),
+            Why::Limit(
+                "tmux keeps the widened cluster in the last column but draws only its first code point there",
+            ),
         )],
     },
     Fixture {
