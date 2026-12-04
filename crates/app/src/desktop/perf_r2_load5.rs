@@ -1,12 +1,22 @@
 //! Load 5 & Load 1 headless `--release` performance benchmarks:
-//! - `perf_r2_load5_browser_reconcile`: 5 ws x 20 tabs x 6 panes (600 leaves,
-//!   100 retained view IDs) benchmarking `LeafIndex::from_layout`, full-library
-//!   walks, `workspace_for_pane` scans, 240-agent / 24-swarm / 120-run
-//!   `agent_groups::tree`, `LiveAgents::update` normalization + delta, 4-card
-//!   `Runs::of` scan, and `Access` untagged/tagged grouping.
+//! - `perf_r2_load5_browser_reconcile`:
+//!   - Primitive microbenchmarks (`leaf_index_from_layout`,
+//!     `full_library_walk_and_pane_origin`) on a 5 ws x 20 tabs x 6 panes
+//!     (600-leaf) layout with distinct workspace profiles and mixed view kinds.
+//!   - Headless reconciliation state machine across cold, repeated-unchanged,
+//!     tab-switch, and layout-mutation transitions counting actual index builds
+//!     and full walks.
+//!   - 240-agent / 24-swarm / 4-machine / 120-run bound roster updates
+//!     (unchanged, one-agent, one-run, stage-only) with owned inputs
+//!     preallocated outside timing, plus `agent_groups::tree` with populated
+//!     review children.
+//!   - 4-card `Runs::of` scan across 120 active + 32 finished runs.
+//!   - `Access` untagged/tagged grouping hashing full ordered group and member
+//!     memberships.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
+    fmt::Write as _,
     hint::black_box,
     time::Instant,
 };
@@ -17,20 +27,44 @@ use agent_interface_core::{
 use agent_interface_roster::{
     Snapshot, Swarm,
     profiles::{
+        Identity,
         access::{Agent as AccessAgent, Mode as AccessMode, Overview, Role},
         runs::{Review as RunReview, Run, Runs},
     },
     swarm_integration::{Integration, MergeStep, Stage, Stall, StallCode},
 };
+use chrono::{TimeZone, Utc};
 use serde_json::json;
 
 use super::{
     LeafIndex,
-    agent_groups::{self, MachineHeader, MachineIndex, Started},
+    agent_groups::{self, MachineHeader, MachineIndex, Row, Started},
     agent_status::{AgentState, LiveAgents},
-    views::bench_access_grouping,
+    swarm_stage,
+    views::{bench_access_grouping, bench_access_grouping_timed},
 };
-use crate::perf_r2_common::{emit_report, sha256_hex};
+use crate::{
+    perf_r2_common::{emit_report, sha256_hex},
+    roster::BoundRosterUpdate,
+};
+
+const VIEW_KINDS: [ViewKind; 7] = [
+    ViewKind::Reports,
+    ViewKind::Team,
+    ViewKind::Usage,
+    ViewKind::Activity,
+    ViewKind::Artifacts,
+    ViewKind::Connections,
+    ViewKind::Access,
+];
+
+const WORKSPACE_PROFILES: [Option<&str>; 5] = [
+    Some("5e7e55000438"),
+    Some("5e7e55000439"),
+    Some("5e7e5500043a"),
+    Some("5e7e5500043b"),
+    None,
+];
 
 fn balanced_tree(mut leaves: Vec<Leaf>, next_id: &mut u64, depth: usize) -> Node {
     if leaves.len() == 1 {
@@ -51,24 +85,27 @@ fn balanced_tree(mut leaves: Vec<Leaf>, next_id: &mut u64, depth: usize) -> Node
     }
 }
 
-fn build_large_layout() -> (Layout, Vec<String>) {
+fn build_large_layout() -> (Layout, Vec<String>, Vec<String>) {
     let mut next_id = 0u64;
     let mut workspaces = Vec::with_capacity(5);
     let mut retained_views = Vec::with_capacity(100);
-    for ws in 0..5 {
+    let mut terminal_ids = Vec::with_capacity(500);
+    for (ws, profile_id) in WORKSPACE_PROFILES.into_iter().enumerate() {
         let mut tabs = Vec::with_capacity(20);
         for tab in 0..20 {
             let mut leaves = Vec::with_capacity(6);
             for pane in 0..5 {
                 next_id += 1;
+                let id = format!("{next_id:012x}");
+                terminal_ids.push(id.clone());
                 leaves.push(Leaf {
-                    id: format!("{next_id:012x}"),
+                    id,
                     attachment: Some(Attachment {
-                        remote_profile: None,
+                        remote_profile: profile_id.map(str::to_owned),
                         session: format!("w{ws}-t{tab:02}-p{pane}"),
-                        source_socket: Some("/tmp/perf-r2-tmux.sock".into()),
+                        source_socket: Some(format!("/tmp/perf-r2-tmux-w{ws}.sock")),
                     }),
-                    cwd: Some("/work/repo".into()),
+                    cwd: Some(format!("/work/repo-w{ws}-t{tab:02}")),
                     empty: false,
                     view: None,
                 });
@@ -76,12 +113,13 @@ fn build_large_layout() -> (Layout, Vec<String>) {
             next_id += 1;
             let view_id = format!("{next_id:012x}");
             retained_views.push(view_id.clone());
+            let kind = VIEW_KINDS[(ws * 20 + tab) % VIEW_KINDS.len()];
             leaves.push(Leaf {
                 id: view_id,
                 attachment: None,
                 cwd: None,
                 empty: false,
-                view: Some(View::of(ViewKind::Reports)),
+                view: Some(View::of(kind)),
             });
             let focus = leaves[0].id.clone();
             next_id += 1;
@@ -99,7 +137,7 @@ fn build_large_layout() -> (Layout, Vec<String>) {
             name: format!("Workspace {}", ws + 1),
             icon: None,
             symbol: None,
-            profile_id: Some("5e7e55000438".into()),
+            profile_id: profile_id.map(str::to_owned),
             selected: tabs[0].id.clone(),
             tabs,
         });
@@ -109,17 +147,198 @@ fn build_large_layout() -> (Layout, Vec<String>) {
         workspaces,
         show_agents: true,
     };
-    (layout, retained_views)
+    (layout, retained_views, terminal_ids)
 }
 
-fn build_agents_and_swarms_json(tick: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>, Runs) {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RetainedTerminal {
+    profile_id: Option<String>,
+    session: String,
+    cwd: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RetainedView {
+    view: View,
+    profile_id: Option<String>,
+}
+
+/// Headless mirror of `Browser::render()` reconciliation (`desktop.rs:3496-3538`,
+/// `desktop.rs:3726-3749`): retains live terminals, window choices, and non-Access
+/// views against the layout, tracks hidden-pane cwd updates, and counts actual
+/// `LeafIndex::from_layout` builds and full library walks.
+#[derive(Default)]
+struct HeadlessReconciler {
+    terminals: HashMap<String, RetainedTerminal>,
+    window_choices: HashMap<String, (Option<String>, String, usize)>,
+    views: HashMap<String, RetainedView>,
+    index_builds: usize,
+    full_walks: usize,
+}
+
+impl HeadlessReconciler {
+    fn reconcile(&mut self, layout: &Layout) {
+        let active_space = layout
+            .workspaces
+            .iter()
+            .find(|s| s.id == layout.selected)
+            .or_else(|| layout.workspaces.first())
+            .expect("layout must have a workspace");
+        let active_tab = active_space
+            .tabs
+            .iter()
+            .find(|t| t.id == active_space.selected)
+            .or_else(|| active_space.tabs.first())
+            .expect("workspace must have a tab");
+
+        let mut drawn = Vec::new();
+        active_tab.tree.for_each_leaf(&mut |leaf| {
+            drawn.push(leaf.clone());
+        });
+        let drawn_terminal_ids: HashSet<&str> = drawn
+            .iter()
+            .filter(|l| l.view.is_none())
+            .map(|l| l.id.as_str())
+            .collect();
+
+        // 1. Terminal + window_choice retention via LeafIndex (desktop.rs:3497).
+        self.index_builds += 1;
+        let index = LeafIndex::from_layout(layout);
+        self.window_choices.retain(|id, (profile, session, _)| {
+            index.by_id.get(id.as_str()).is_some_and(|(space, leaf)| {
+                &space.profile_id == profile
+                    && leaf
+                        .attachment
+                        .as_ref()
+                        .is_some_and(|att| &att.session == session)
+            })
+        });
+        self.terminals.retain(|id, term| {
+            index.by_id.get(id.as_str()).is_some_and(|(space, leaf)| {
+                space.profile_id == term.profile_id
+                    && leaf
+                        .attachment
+                        .as_ref()
+                        .is_some_and(|att| att.session == term.session)
+            })
+        });
+        drop(index);
+
+        // 2. Full-library walk updating hidden terminal cwds (desktop.rs:3509).
+        self.full_walks += 1;
+        for space in &layout.workspaces {
+            for tab in &space.tabs {
+                tab.tree.for_each_leaf(&mut |leaf| {
+                    if let Some(term) = self.terminals.get_mut(&leaf.id) {
+                        let _hidden = !drawn_terminal_ids.contains(leaf.id.as_str());
+                        term.cwd = leaf.cwd.clone();
+                    }
+                });
+            }
+        }
+
+        // Ensure drawn terminals are present and routed via workspace_for_pane.
+        for leaf in drawn.iter().filter(|l| l.view.is_none()) {
+            let profile_id = layout
+                .workspace_for_pane(&leaf.id)
+                .and_then(|s| s.profile_id.clone());
+            let session = leaf
+                .attachment
+                .as_ref()
+                .map(|a| a.session.clone())
+                .unwrap_or_default();
+            self.terminals
+                .entry(leaf.id.clone())
+                .or_insert_with(|| RetainedTerminal {
+                    profile_id: profile_id.clone(),
+                    session: session.clone(),
+                    cwd: leaf.cwd.clone(),
+                });
+            self.window_choices
+                .entry(leaf.id.clone())
+                .or_insert_with(|| (profile_id, session, 0));
+        }
+
+        // 3. View retention via second LeafIndex (desktop.rs:3735).
+        let shown: Vec<(String, View)> = drawn
+            .iter()
+            .filter_map(|leaf| Some((leaf.id.clone(), leaf.view.clone()?)))
+            .collect();
+        self.index_builds += 1;
+        let view_index = LeafIndex::from_layout(layout);
+        self.views.retain(|id, held| {
+            shown
+                .iter()
+                .any(|(leaf, view)| leaf == id && &held.view == view)
+                || (held.view.kind != ViewKind::Access && view_index.has_view(id, &held.view))
+        });
+        drop(view_index);
+        for (id, view) in shown {
+            let pane_id = id.clone();
+            self.views.entry(id).or_insert_with(|| {
+                let profile_id = layout
+                    .workspace_for_pane(&pane_id)
+                    .and_then(|s| s.profile_id.clone());
+                RetainedView { view, profile_id }
+            });
+        }
+    }
+
+    fn state_digest(&self, layout: &Layout) -> String {
+        let mut out = String::new();
+        let active_ws = layout
+            .workspaces
+            .iter()
+            .find(|s| s.id == layout.selected)
+            .expect("selected workspace");
+        let _ = writeln!(out, "sel:{}:{}", active_ws.id, active_ws.selected);
+        let terms: BTreeMap<&str, &RetainedTerminal> = self
+            .terminals
+            .iter()
+            .map(|(k, v)| (k.as_str(), v))
+            .collect();
+        for (id, t) in terms {
+            let _ = writeln!(
+                out,
+                "T:{id}:{}:{}:{}",
+                t.profile_id.as_deref().unwrap_or("-"),
+                t.session,
+                t.cwd.as_deref().unwrap_or("-")
+            );
+        }
+        let views: BTreeMap<&str, &RetainedView> =
+            self.views.iter().map(|(k, v)| (k.as_str(), v)).collect();
+        for (id, v) in views {
+            let _ = writeln!(
+                out,
+                "V:{id}:{:?}:{}",
+                v.view.kind,
+                v.profile_id.as_deref().unwrap_or("-")
+            );
+        }
+        sha256_hex(out.as_bytes())
+    }
+}
+
+fn test_origin() -> Identity {
+    Identity {
+        profile_id: "5e7e55000438".into(),
+        installation_id: "5e7e5500043800000000000000000001".into(),
+        lifecycle_id: "life-perf-r2".into(),
+    }
+}
+
+fn build_bound_update(
+    agent_delta: Option<(usize, &str)>,
+    run_delta: Option<(usize, &str)>,
+    stage_delta: Option<(usize, &str)>,
+) -> BoundRosterUpdate {
     let states = ["busy", "idle", "waiting_for_human", "blocked", "offline"];
     let mut agent_items = Vec::with_capacity(240);
     for i in 0..240 {
-        let state = if (i + tick).is_multiple_of(12) {
-            states[(i + tick) % states.len()]
-        } else {
-            states[i % states.len()]
+        let state = match agent_delta {
+            Some((idx, st)) if idx == i => st,
+            _ => states[i % states.len()],
         };
         let machine_id = format!("5e7e55000438000{}", (i % 4) + 1);
         agent_items.push(json!({
@@ -128,13 +347,13 @@ fn build_agents_and_swarms_json(tick: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>, Runs
             "state": state,
             "online": state != "offline",
             "state_source": "push",
-            "state_since": 1_760_000_000.0 + (i as f64) + (tick as f64),
+            "state_since": 1_760_000_000.0 + (i as f64),
             "current_issue": if state == "busy" { json!(500 + (i % 40)) } else { serde_json::Value::Null },
             "reason": if state == "waiting_for_human" { json!("review") } else { serde_json::Value::Null },
-            "background": {"running": (i + tick) % 3, "queued": (i + tick / 2) % 2},
+            "background": {"running": i % 3, "queued": (i / 2) % 2},
             "dir": format!("/work/repo-{}", i % 12),
             "machine": {"id": machine_id, "name": format!("node-{}", i % 4)},
-            "queued": (i + tick) % 2,
+            "queued": i % 2,
         }));
     }
     let stages = [
@@ -151,6 +370,10 @@ fn build_agents_and_swarms_json(tick: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>, Runs
         let members: Vec<String> = (1..=4)
             .map(|o| format!("agent-{:03}", (init + o) % 240))
             .collect();
+        let stage = match stage_delta {
+            Some((idx, st)) if idx == s => st,
+            _ => stages[s % stages.len()],
+        };
         swarm_items.push(json!({
             "name": format!("swarm-{s:02}"),
             "status": "active",
@@ -158,12 +381,12 @@ fn build_agents_and_swarms_json(tick: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>, Runs
             "coordinator": members[0],
             "members": members,
             "integration": {
-                "stage": stages[s % stages.len()],
-                "since": "2026-12-04T09:00:00Z",
+                "stage": stage,
+                "since": "2026-12-01T00:00:00Z",
                 "limit_seconds": 1800,
-                "queue_position": if s % 6 == 1 { json!(2) } else { serde_json::Value::Null },
-                "step": if s % 6 == 2 { json!("final_tests") } else { serde_json::Value::Null },
-                "stall": if s % 6 == 5 { json!({"code": "tests_failed", "detail": "flaky"}) } else { serde_json::Value::Null },
+                "queue_position": if stage == "queued" { json!(2) } else { serde_json::Value::Null },
+                "step": if stage == "merging" { json!("final_tests") } else { serde_json::Value::Null },
+                "stall": if stage == "stalled" { json!({"code": "tests_failed", "detail": "flaky"}) } else { serde_json::Value::Null },
             }
         }));
     }
@@ -172,13 +395,18 @@ fn build_agents_and_swarms_json(tick: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>, Runs
             {"id": "5e7e550004380001", "name": "node-0", "home": true, "state": "online"},
             {"id": "5e7e550004380002", "name": "node-1", "home": false, "state": "online"},
             {"id": "5e7e550004380003", "name": "node-2", "home": false, "state": "online"},
-            {"id": "5e7e550004380004", "name": "node-3", "home": false, "state": "offline", "last_seen": "2026-12-04T08:00:00Z"},
+            {"id": "5e7e550004380004", "name": "node-3", "home": false, "state": "offline", "last_seen": "2026-12-01T00:00:00Z"},
         ]
     });
     let active_runs: Vec<Run> = (0usize..120)
         .map(|r| {
             let run_id = format!("b0{:030x}", r + 1);
             let a = r % 240;
+            let state = match run_delta {
+                Some((idx, st)) if idx == r => st,
+                _ if r.is_multiple_of(3) => "queued",
+                _ => "running",
+            };
             Run {
                 run_id: run_id.clone(),
                 agent_id: Some(format!("a0{:030x}", a + 1)),
@@ -190,18 +418,13 @@ fn build_agents_and_swarms_json(tick: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>, Runs
                 }
                 .into(),
                 label: format!("run-{r}"),
-                state: if r.is_multiple_of(3) {
-                    "queued"
-                } else {
-                    "running"
-                }
-                .into(),
+                state: state.into(),
                 waiting_on: None,
-                queued_at: Some("2026-12-04T09:00:00Z".into()),
-                started_at: Some("2026-12-04T09:01:00Z".into()),
+                queued_at: Some("2026-12-01T00:00:00Z".into()),
+                started_at: Some("2026-12-01T00:01:00Z".into()),
                 finished_at: None,
                 exit_code: None,
-                progress: Some("running".into()),
+                progress: Some(state.into()),
                 session: Some(format!("run-{run_id}")),
                 review: r.is_multiple_of(2).then(|| RunReview {
                     runtime: Some("codex".into()),
@@ -223,9 +446,9 @@ fn build_agents_and_swarms_json(tick: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>, Runs
                 label: format!("finished-{r}"),
                 state: "finished".into(),
                 waiting_on: None,
-                queued_at: Some("2026-12-04T08:00:00Z".into()),
-                started_at: Some("2026-12-04T08:01:00Z".into()),
-                finished_at: Some("2026-12-04T08:05:00Z".into()),
+                queued_at: Some("2026-12-01T00:00:00Z".into()),
+                started_at: Some("2026-12-01T00:01:00Z".into()),
+                finished_at: Some("2026-12-01T00:05:00Z".into()),
                 exit_code: Some(0),
                 progress: None,
                 session: None,
@@ -233,16 +456,78 @@ fn build_agents_and_swarms_json(tick: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>, Runs
             }
         })
         .collect();
-    (
-        serde_json::to_vec(&json!({"items": agent_items})).unwrap(),
-        serde_json::to_vec(&json!({"items": swarm_items})).unwrap(),
-        serde_json::to_vec(&services_json).unwrap(),
-        Runs {
+
+    let agents_bytes = serde_json::to_vec(&json!({"items": agent_items})).unwrap();
+    let swarms_bytes = serde_json::to_vec(&json!({"items": swarm_items})).unwrap();
+    let services_bytes = serde_json::to_vec(&services_json).unwrap();
+    let mut snapshot = Snapshot::default();
+    snapshot.update(&agents_bytes);
+    snapshot.update_swarms(Some(&swarms_bytes));
+    snapshot.update_machines(Some(&services_bytes));
+    BoundRosterUpdate {
+        identity: test_origin(),
+        snapshot,
+        runs: Runs {
             active: active_runs,
             finished: finished_runs,
             stale: false,
         },
-    )
+        error: None,
+    }
+}
+
+fn drawn_roster_digest(live: &LiveAgents) -> String {
+    let fixed_now = Utc.with_ymd_and_hms(2026, 12, 4, 12, 0, 0).unwrap();
+    let fixed_epoch = fixed_now.timestamp() as f64;
+    let mut out = String::new();
+    for i in 0..240 {
+        let name = format!("agent-{i:03}");
+        let st = live.get(&name);
+        let reviews = live.activity(&name).map_or(0, |a| a.reviews.len());
+        let _ = writeln!(
+            out,
+            "A:{name}:{:?}:{}:{}:{:?}:{:?}:{:?}:{}:{reviews}",
+            st.state, st.online, st.label, st.line, st.reason, st.since, st.stale
+        );
+    }
+    let swarms = live.swarms();
+    assert_eq!(swarms.len(), 24);
+    for swarm in &swarms {
+        let stage_label = swarm
+            .integration
+            .as_ref()
+            .map(|stage| swarm_stage::label(stage, fixed_now))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "S:{}:{}:{}:{}",
+            swarm.name,
+            swarm.initiator,
+            swarm.members.join(","),
+            stage_label
+        );
+    }
+    let (machines, machines_read) = live.machines();
+    assert_eq!(machines.len(), 4);
+    assert!(machines_read);
+    let m_idx = MachineIndex::new(&machines);
+    for i in 0..4 {
+        let name = format!("agent-{i:03}");
+        let m = live.machine(&name);
+        let tag = m_idx.tag(Some("5e7e550004380001"), machines_read, m.as_ref());
+        let tag_desc = tag
+            .map(|h| {
+                format!(
+                    "{}:{}:{}",
+                    h.name,
+                    h.presence.label_at(fixed_epoch),
+                    h.presence.attention()
+                )
+            })
+            .unwrap_or_else(|| "local".into());
+        let _ = writeln!(out, "M:{name}:{tag_desc}");
+    }
+    sha256_hex(out.as_bytes())
 }
 
 fn build_access_overview(tagged: bool) -> Overview {
@@ -271,7 +556,7 @@ fn build_access_overview(tagged: bool) -> Overview {
                     4 => Stage::Merged,
                     _ => Stage::Stalled,
                 },
-                since: Some("2026-12-04T09:00:00Z".into()),
+                since: Some("2026-12-01T00:00:00Z".into()),
                 limit_seconds: Some(1800),
                 queue_position: (s % 6 == 1).then_some(2),
                 step: (s % 6 == 2).then_some(MergeStep::FinalTests),
@@ -321,11 +606,13 @@ fn build_access_overview(tagged: bool) -> Overview {
 #[test]
 #[ignore = "headless --release perf benchmark"]
 fn perf_r2_load5_browser_reconcile() {
-    let (layout, retained_views) = build_large_layout();
+    let (layout, retained_views, terminal_ids) = build_large_layout();
+    assert_eq!(retained_views.len(), 100);
+    assert_eq!(terminal_ids.len(), 500);
     let warmups = 2;
     let runs = 10;
 
-    // 1. LeafIndex::from_layout (called twice per Browser::render() on baseline).
+    // 1. Primitive: LeafIndex::from_layout with full association oracle.
     let mut leaf_index_ms = Vec::with_capacity(runs);
     let mut total_leaves = 0usize;
     let mut leaf_index_sha = String::new();
@@ -335,9 +622,29 @@ fn perf_r2_load5_browser_reconcile() {
             let idx = LeafIndex::from_layout(&layout);
             total_leaves = black_box(idx.by_id.len());
             if iter == 0 && leaf_index_sha.is_empty() {
-                let mut ids: Vec<&str> = idx.by_id.keys().copied().collect();
-                ids.sort_unstable();
-                leaf_index_sha = sha256_hex(ids.join(",").as_bytes());
+                let mut assoc: Vec<String> = idx
+                    .by_id
+                    .iter()
+                    .map(|(&id, &(space, leaf))| {
+                        let kind = leaf
+                            .view
+                            .as_ref()
+                            .map(|v| format!("V:{:?}", v.kind))
+                            .unwrap_or_else(|| {
+                                format!(
+                                    "T:{}",
+                                    leaf.attachment.as_ref().map_or("", |a| a.session.as_str())
+                                )
+                            });
+                        format!(
+                            "{id}:{}:{}:{kind}",
+                            space.id,
+                            space.profile_id.as_deref().unwrap_or("-")
+                        )
+                    })
+                    .collect();
+                assoc.sort_unstable();
+                leaf_index_sha = sha256_hex(assoc.join("\n").as_bytes());
             }
         }
         let ms = t0.elapsed().as_secs_f64() * 1000.0 / 200.0;
@@ -345,6 +652,7 @@ fn perf_r2_load5_browser_reconcile() {
             leaf_index_ms.push(ms);
         }
     }
+    assert_eq!(total_leaves, 600);
     emit_report(
         "perf_r2_load5_browser_reconcile/leaf_index_from_layout",
         warmups,
@@ -352,7 +660,7 @@ fn perf_r2_load5_browser_reconcile() {
         json!({"workspaces": 5, "tabs": 100, "leaves": 600, "indexed_views": total_leaves, "sha256": leaf_index_sha}),
     );
 
-    // 2. Full-library walk + workspace_for_pane scan over 100 retained views.
+    // 2. Primitive: Full-library walk + workspace_for_pane scan over 100 retained views.
     let mut walk_ms = Vec::with_capacity(runs);
     let mut found_views = 0usize;
     let mut walk_sha = String::new();
@@ -380,8 +688,12 @@ fn perf_r2_load5_browser_reconcile() {
             let resolved: Vec<String> = retained_views
                 .iter()
                 .map(|id| {
-                    let ws = layout.workspace_for_pane(id).map_or("", |s| s.id.as_str());
-                    format!("{id}:{ws}")
+                    let ws = layout.workspace_for_pane(id);
+                    format!(
+                        "{id}:{}:{}",
+                        ws.map_or("", |s| s.id.as_str()),
+                        ws.and_then(|s| s.profile_id.as_deref()).unwrap_or("-")
+                    )
                 })
                 .collect();
             walk_sha = sha256_hex(resolved.join(",").as_bytes());
@@ -397,55 +709,282 @@ fn perf_r2_load5_browser_reconcile() {
         json!({"leaves": 600, "retained_views": retained_views.len(), "checksum": found_views, "sha256": walk_sha}),
     );
 
-    // 3. 240-agent / 24-swarm / 120-run agent_groups::tree + LiveAgents::update + 4-card Runs::of.
-    let (agents_0, swarms_0, services_0, runs_data) = build_agents_and_swarms_json(0);
-    let (agents_1, swarms_1, services_1, _) = build_agents_and_swarms_json(1);
-    let mut snap0 = Snapshot::default();
-    snap0.update(&agents_0);
-    snap0.update_swarms(Some(&swarms_0));
-    snap0.update_machines(Some(&services_0));
-    let mut snap1 = Snapshot::default();
-    snap1.update(&agents_1);
-    snap1.update_swarms(Some(&swarms_1));
-    snap1.update_machines(Some(&services_1));
-
-    let live = LiveAgents::default();
-    assert!(live.update(snap0.clone()));
-
-    let mut update_ms = Vec::with_capacity(runs);
-    let mut updates_changed = 0usize;
-    for iter in 0..(warmups + runs) {
-        let t0 = Instant::now();
-        for step in 0usize..20 {
-            let s = if step.is_multiple_of(2) {
-                snap1.clone()
-            } else {
-                snap0.clone()
-            };
-            if live.update(s) {
-                updates_changed += 1;
+    // 3. Headless reconciliation workflow across cold, repeated_unchanged, tab_switch, layout_mutation.
+    {
+        // Pre-seed a realistic session where all 100 tabs were visited once so
+        // retained terminals and non-Access views are resident.
+        let mut seeded_layout = layout.clone();
+        let mut seeded_reconciler = HeadlessReconciler::default();
+        for ws_idx in 0..seeded_layout.workspaces.len() {
+            let ws_id = seeded_layout.workspaces[ws_idx].id.clone();
+            seeded_layout.selected = ws_id;
+            let tab_ids: Vec<String> = seeded_layout.workspaces[ws_idx]
+                .tabs
+                .iter()
+                .map(|t| t.id.clone())
+                .collect();
+            for tab_id in tab_ids {
+                seeded_layout.workspaces[ws_idx].selected = tab_id;
+                seeded_reconciler.reconcile(&seeded_layout);
             }
         }
-        let ms = t0.elapsed().as_secs_f64() * 1000.0 / 20.0;
-        if iter >= warmups {
-            update_ms.push(ms);
-        }
-    }
-    let status_summary: Vec<String> = (0..240)
-        .map(|i| {
-            let name = format!("agent-{i:03}");
-            let st = live.get(&name);
-            format!("{name}:{:?}:{}:{:?}", st.state, st.label, st.line)
-        })
-        .collect();
-    let status_sha = sha256_hex(status_summary.join("\n").as_bytes());
-    emit_report(
-        "perf_r2_load5_browser_reconcile/agent_status_update_240",
-        warmups,
-        &update_ms,
-        json!({"agents": 240, "swarms": 24, "changed_count": updates_changed, "sha256": status_sha}),
-    );
+        seeded_layout.selected = seeded_layout.workspaces[0].id.clone();
+        seeded_layout.workspaces[0].selected = seeded_layout.workspaces[0].tabs[0].id.clone();
+        seeded_reconciler.reconcile(&seeded_layout);
+        // 500 terminals retained; hidden Access views dropped, non-Access views retained.
+        let expected_non_access = (0..100)
+            .filter(|&i| VIEW_KINDS[i % VIEW_KINDS.len()] != ViewKind::Access)
+            .count();
+        assert_eq!(seeded_reconciler.terminals.len(), 500);
+        assert_eq!(seeded_reconciler.views.len(), expected_non_access);
 
+        // 3a. Cold single reconcile on fresh reconciler.
+        let mut cold_samples = Vec::with_capacity(runs);
+        let mut cold_sha = String::new();
+        let mut cold_builds = 0usize;
+        let mut cold_walks = 0usize;
+        for iter in 0..(warmups + runs) {
+            let mut rec = HeadlessReconciler::default();
+            let t0 = Instant::now();
+            rec.reconcile(&layout);
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(rec.terminals.len(), 5);
+            assert_eq!(rec.views.len(), 1);
+            cold_builds = rec.index_builds;
+            cold_walks = rec.full_walks;
+            if iter == 0 {
+                cold_sha = rec.state_digest(&layout);
+            }
+            if iter >= warmups {
+                cold_samples.push(ms);
+            }
+        }
+        emit_report(
+            "perf_r2_load5_browser_reconcile/reconcile_cold",
+            warmups,
+            &cold_samples,
+            json!({
+                "index_builds": cold_builds,
+                "full_walks": cold_walks,
+                "retained_terminals": 5,
+                "retained_views": 1,
+                "sha256": cold_sha,
+            }),
+        );
+
+        // 3b. Repeated unchanged frames (100 frames on seeded 500-terminal reconciler).
+        let mut unchanged_samples = Vec::with_capacity(runs);
+        let mut unchanged_builds = 0usize;
+        let mut unchanged_walks = 0usize;
+        let unchanged_sha = seeded_reconciler.state_digest(&seeded_layout);
+        for iter in 0..(warmups + runs) {
+            seeded_reconciler.index_builds = 0;
+            seeded_reconciler.full_walks = 0;
+            let t0 = Instant::now();
+            for _ in 0..100 {
+                seeded_reconciler.reconcile(&seeded_layout);
+            }
+            let ms = t0.elapsed().as_secs_f64() * 1000.0 / 100.0;
+            unchanged_builds = seeded_reconciler.index_builds;
+            unchanged_walks = seeded_reconciler.full_walks;
+            assert_eq!(
+                seeded_reconciler.state_digest(&seeded_layout),
+                unchanged_sha
+            );
+            if iter >= warmups {
+                unchanged_samples.push(ms);
+            }
+        }
+        emit_report(
+            "perf_r2_load5_browser_reconcile/reconcile_repeated_unchanged",
+            warmups,
+            &unchanged_samples,
+            json!({
+                "frames": 100,
+                "index_builds": unchanged_builds,
+                "full_walks": unchanged_walks,
+                "retained_terminals": seeded_reconciler.terminals.len(),
+                "retained_views": seeded_reconciler.views.len(),
+                "sha256": unchanged_sha,
+            }),
+        );
+
+        // 3c. Tab switch across workspaces (20 switches).
+        let mut switch_samples = Vec::with_capacity(runs);
+        let mut switch_builds = 0usize;
+        let mut switch_walks = 0usize;
+        let mut switch_sha = String::new();
+        for iter in 0..(warmups + runs) {
+            let mut l = seeded_layout.clone();
+            seeded_reconciler.index_builds = 0;
+            seeded_reconciler.full_walks = 0;
+            let mut transcript = String::new();
+            let t0 = Instant::now();
+            for step in 0..20usize {
+                let ws_idx = step % l.workspaces.len();
+                let tab_idx = (step * 3) % l.workspaces[ws_idx].tabs.len();
+                l.selected = l.workspaces[ws_idx].id.clone();
+                l.workspaces[ws_idx].selected = l.workspaces[ws_idx].tabs[tab_idx].id.clone();
+                seeded_reconciler.reconcile(&l);
+            }
+            let ms = t0.elapsed().as_secs_f64() * 1000.0 / 20.0;
+            switch_builds = seeded_reconciler.index_builds;
+            switch_walks = seeded_reconciler.full_walks;
+            if iter == 0 {
+                let _ = writeln!(transcript, "{}", seeded_reconciler.state_digest(&l));
+                switch_sha = sha256_hex(transcript.as_bytes());
+            }
+            if iter >= warmups {
+                switch_samples.push(ms);
+            }
+        }
+        emit_report(
+            "perf_r2_load5_browser_reconcile/reconcile_tab_switch",
+            warmups,
+            &switch_samples,
+            json!({
+                "switches": 20,
+                "index_builds": switch_builds,
+                "full_walks": switch_walks,
+                "retained_terminals": seeded_reconciler.terminals.len(),
+                "sha256": switch_sha,
+            }),
+        );
+
+        // 3d. Layout mutation (toggle cwd + remove/re-add a tab leaf across 20 mutations).
+        let mut mut_samples = Vec::with_capacity(runs);
+        let mut mut_builds = 0usize;
+        let mut mut_walks = 0usize;
+        let mut mut_sha = String::new();
+        for iter in 0..(warmups + runs) {
+            let mut l = seeded_layout.clone();
+            let mut rec = HeadlessReconciler::default();
+            rec.reconcile(&l);
+            rec.index_builds = 0;
+            rec.full_walks = 0;
+            let t0 = Instant::now();
+            for step in 0..20usize {
+                // Mutate cwd on active tab's first leaf and flip selected workspace.
+                let ws_idx = step % l.workspaces.len();
+                l.selected = l.workspaces[ws_idx].id.clone();
+                let new_cwd = format!("/work/mutated-step-{step}");
+                let first_leaf = &mut l.workspaces[ws_idx].tabs[0].tree;
+                if let Node::Split { first, .. } = first_leaf {
+                    mutate_first_leaf_cwd(first, new_cwd);
+                }
+                rec.reconcile(&l);
+            }
+            let ms = t0.elapsed().as_secs_f64() * 1000.0 / 20.0;
+            mut_builds = rec.index_builds;
+            mut_walks = rec.full_walks;
+            if iter == 0 {
+                mut_sha = rec.state_digest(&l);
+            }
+            if iter >= warmups {
+                mut_samples.push(ms);
+            }
+        }
+        emit_report(
+            "perf_r2_load5_browser_reconcile/reconcile_layout_mutation",
+            warmups,
+            &mut_samples,
+            json!({
+                "mutations": 20,
+                "index_builds": mut_builds,
+                "full_walks": mut_walks,
+                "sha256": mut_sha,
+            }),
+        );
+    }
+
+    // 4. 240-agent / 24-swarm / 4-machine / 120-run bound updates (owned inputs preallocated).
+    let base_update = build_bound_update(None, None, None);
+    let runs_data = base_update.runs.clone();
+
+    let update_scenarios: [(&str, BoundRosterUpdate, bool); 4] = [
+        ("unchanged", build_bound_update(None, None, None), false),
+        (
+            "one_agent",
+            build_bound_update(Some((7, "blocked")), None, None),
+            true,
+        ),
+        (
+            "one_run",
+            build_bound_update(None, Some((4, "queued")), None),
+            true,
+        ),
+        (
+            "stage_only",
+            build_bound_update(None, None, Some((3, "merging"))),
+            true,
+        ),
+    ];
+
+    for (label, alt_update, expect_change) in update_scenarios {
+        let live = LiveAgents::with_origin(test_origin());
+        assert!(live.apply_bound(base_update.clone()));
+        let state_a_sha = drawn_roster_digest(&live);
+        assert!(live.apply_bound(alt_update.clone()) == expect_change);
+        let state_b_sha = drawn_roster_digest(&live);
+        assert!(live.apply_bound(base_update.clone()) == expect_change);
+
+        let steps = 20usize;
+        let mut samples = Vec::with_capacity(runs);
+        let mut total_changed = 0usize;
+        let mut change_flags = String::new();
+        for iter in 0..(warmups + runs) {
+            // Preallocate owned inputs outside timing so update cost excludes fixture cloning.
+            let mut batch: Vec<BoundRosterUpdate> = (0..steps)
+                .map(|step| {
+                    if step.is_multiple_of(2) {
+                        alt_update.clone()
+                    } else {
+                        base_update.clone()
+                    }
+                })
+                .collect();
+            let t0 = Instant::now();
+            let mut changed_in_iter = 0usize;
+            for upd in batch.drain(..) {
+                let changed = live.apply_bound(upd);
+                if iter == 0 {
+                    change_flags.push(if changed { '1' } else { '0' });
+                }
+                if changed {
+                    changed_in_iter += 1;
+                }
+            }
+            let ms = t0.elapsed().as_secs_f64() * 1000.0 / (steps as f64);
+            let expected_in_iter = if expect_change { steps } else { 0 };
+            assert_eq!(
+                changed_in_iter, expected_in_iter,
+                "unexpected change notification count on {label}"
+            );
+            total_changed = changed_in_iter;
+            if iter >= warmups {
+                samples.push(ms);
+            }
+        }
+        let combined_sha =
+            sha256_hex(format!("{state_a_sha}:{state_b_sha}:{change_flags}").as_bytes());
+        emit_report(
+            &format!("perf_r2_load5_browser_reconcile/agent_status_update_{label}"),
+            warmups,
+            &samples,
+            json!({
+                "agents": 240,
+                "swarms": 24,
+                "machines": 4,
+                "active_runs": 120,
+                "changed_per_batch": total_changed,
+                "sha256": combined_sha,
+            }),
+        );
+    }
+
+    // 5. agent_groups::tree with populated bound runs/review children.
+    let live = LiveAgents::with_origin(test_origin());
+    assert!(live.apply_bound(base_update));
     let entries: Vec<(String, AgentState)> = (0..240)
         .map(|i| {
             let name = format!("agent-{i:03}");
@@ -455,11 +994,21 @@ fn perf_r2_load5_browser_reconcile() {
         .collect();
     let swarms = live.swarms();
     let (machines, machines_read) = live.machines();
+    assert_eq!(entries.len(), 240);
+    assert_eq!(swarms.len(), 24);
+    assert_eq!(machines.len(), 4);
+    assert!(machines_read);
     let local_machine = Some("5e7e550004380001");
-    let expanded: HashSet<String> = (0..12).map(|i| format!("agent-{:03}", i * 6)).collect();
+    // Expand both swarm initiators and agents that have active review children.
+    let expanded: HashSet<String> = (0..24)
+        .map(|i| format!("agent-{:03}", i * 6))
+        .chain((0..24).map(|i| format!("agent-{:03}", i * 2)))
+        .collect();
     let collapsed_swarms: HashSet<String> = HashSet::new();
     let mut tree_ms = Vec::with_capacity(runs);
     let mut row_count = 0usize;
+    let mut review_rows = 0usize;
+    let mut swarm_rows = 0usize;
     let mut tree_digest = String::new();
     for iter in 0..(warmups + runs) {
         let t0 = Instant::now();
@@ -484,6 +1033,14 @@ fn perf_r2_load5_browser_reconcile() {
             );
             row_count = black_box(rows.len());
             if iter == 0 && tree_digest.is_empty() {
+                review_rows = rows
+                    .iter()
+                    .filter(|r| matches!(r, Row::Review { .. }))
+                    .count();
+                swarm_rows = rows
+                    .iter()
+                    .filter(|r| matches!(r, Row::Swarm { .. }))
+                    .count();
                 tree_digest = sha256_hex(format!("{rows:?}").as_bytes());
             }
         }
@@ -492,14 +1049,27 @@ fn perf_r2_load5_browser_reconcile() {
             tree_ms.push(ms);
         }
     }
+    assert!(
+        review_rows > 0,
+        "agent_groups::tree must include populated active review children"
+    );
+    assert_eq!(swarm_rows, 24);
     emit_report(
         "perf_r2_load5_browser_reconcile/agent_groups_tree_240",
         warmups,
         &tree_ms,
-        json!({"agents": 240, "swarms": 24, "rows": row_count, "sha256": tree_digest}),
+        json!({
+            "agents": 240,
+            "swarms": 24,
+            "machines": 4,
+            "rows": row_count,
+            "review_rows": review_rows,
+            "swarm_rows": swarm_rows,
+            "sha256": tree_digest,
+        }),
     );
 
-    // 4. 4-card Runs::of scan across 120 active + 32 finished runs.
+    // 6. 4-card Runs::of scan across 120 active + 32 finished runs.
     let card_regs: [String; 4] = [
         format!("a0{:030x}", 1),
         format!("a0{:030x}", 2),
@@ -513,7 +1083,7 @@ fn perf_r2_load5_browser_reconcile() {
         for _ in 0..500 {
             let mut c = 0usize;
             for reg in &card_regs {
-                let subset = runs_data.of(reg);
+                let subset = black_box(runs_data.of(reg));
                 c += subset.active.len() + subset.finished.len();
             }
             matched_runs = black_box(c);
@@ -530,9 +1100,11 @@ fn perf_r2_load5_browser_reconcile() {
             s.active
                 .into_iter()
                 .chain(s.finished)
-                .map(move |r| format!("{reg}:{}", r.run_id))
+                .map(move |r| format!("{reg}:{}:{}", r.run_id, r.state))
         })
         .collect();
+    assert_eq!(runs_ids.len(), matched_runs);
+    assert!(matched_runs > 0);
     let runs_sha = sha256_hex(runs_ids.join(",").as_bytes());
     emit_report(
         "perf_r2_load5_browser_reconcile/four_card_runs_of_120",
@@ -541,27 +1113,62 @@ fn perf_r2_load5_browser_reconcile() {
         json!({"cards": 4, "active_runs": 120, "finished_runs": 32, "matched": matched_runs, "sha256": runs_sha}),
     );
 
-    // 5. Access grouping (untagged vs swarm:-tagged) over 240 agents + 24 swarms.
+    // 7. Access grouping (untagged vs swarm:-tagged) over 240 agents + 24 swarms.
     for (label, tagged) in [("untagged", false), ("tagged", true)] {
         let overview = build_access_overview(tagged);
         let mut samples = Vec::with_capacity(runs);
-        let mut summary = (0usize, 0usize);
+        let mut counts = (0usize, 0usize, 0usize, 0usize, 0usize);
         for iter in 0..(warmups + runs) {
             let t0 = Instant::now();
             for _ in 0..200 {
-                summary = black_box(bench_access_grouping(&overview));
+                counts = black_box(bench_access_grouping_timed(&overview));
             }
             let ms = t0.elapsed().as_secs_f64() * 1000.0 / 200.0;
             if iter >= warmups {
                 samples.push(ms);
             }
         }
-        let access_sha = sha256_hex(format!("{}:{}:{}", label, summary.0, summary.1).as_bytes());
+        let grouped = bench_access_grouping(&overview);
+        assert_eq!(grouped.orchestrators.len(), counts.0);
+        assert_eq!(grouped.coordinators.len(), counts.1);
+        assert_eq!(grouped.main.len(), counts.2);
+        assert_eq!(grouped.swarms.len(), counts.3);
+        let swarm_agents: usize = grouped.swarms.iter().map(|(_, _, m)| m.len()).sum();
+        assert_eq!(swarm_agents, counts.4);
+        let mut desc = String::new();
+        let _ = writeln!(desc, "O:{}", grouped.orchestrators.join(","));
+        let _ = writeln!(desc, "C:{}", grouped.coordinators.join(","));
+        let _ = writeln!(desc, "M:{}", grouped.main.join(","));
+        for (name, init, members) in &grouped.swarms {
+            let _ = writeln!(
+                desc,
+                "S:{name}:{}:{}",
+                init.as_deref().unwrap_or("-"),
+                members.join(",")
+            );
+        }
+        let access_sha = sha256_hex(desc.as_bytes());
         emit_report(
             &format!("perf_r2_load5_browser_reconcile/access_grouping_{label}"),
             warmups,
             &samples,
-            json!({"agents": 240, "swarms": 24, "swarm_groups": summary.0, "swarm_agents": summary.1, "sha256": access_sha}),
+            json!({
+                "agents": 240,
+                "swarms": 24,
+                "orchestrators": grouped.orchestrators.len(),
+                "coordinators": grouped.coordinators.len(),
+                "standalone_main": grouped.main.len(),
+                "swarm_groups": grouped.swarms.len(),
+                "swarm_agents": swarm_agents,
+                "sha256": access_sha,
+            }),
         );
+    }
+}
+
+fn mutate_first_leaf_cwd(node: &mut Node, cwd: String) {
+    match node {
+        Node::Leaf(leaf) => leaf.cwd = Some(cwd),
+        Node::Split { first, .. } => mutate_first_leaf_cwd(first, cwd),
     }
 }

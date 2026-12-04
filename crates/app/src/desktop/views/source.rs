@@ -114,6 +114,11 @@ impl Source {
             .map_err(message);
         Some((wanted, result))
     }
+
+    #[cfg(test)]
+    pub(super) fn generation(&self) -> u64 {
+        self.generation.get()
+    }
 }
 
 /// What a pane says for a read that failed with `error`.

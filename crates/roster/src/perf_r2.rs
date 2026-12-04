@@ -33,8 +33,15 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
     }
-    let idx = ((sorted.len() - 1) as f64 * p).round() as usize;
-    sorted[idx.min(sorted.len() - 1)]
+    let pos = (sorted.len() - 1) as f64 * p;
+    let lo = pos.floor() as usize;
+    let hi = pos.ceil() as usize;
+    if lo == hi {
+        sorted[lo]
+    } else {
+        let frac = pos - lo as f64;
+        sorted[lo] * (1.0 - frac) + sorted[hi] * frac
+    }
 }
 
 fn emit_report(case: &str, warmups: usize, samples_ms: &[f64], mut extra: serde_json::Value) {
@@ -93,31 +100,24 @@ fn perf_r2_load1_uds_transport() {
     full_reply.extend_from_slice(reply_body);
 
     let srv = thread::spawn(move || {
-        let _ = listener.set_nonblocking(true);
-        while !stop_srv.load(Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let _ = stream.set_nonblocking(false);
-                    let Ok(clone) = stream.try_clone() else {
-                        continue;
-                    };
-                    let mut reader = BufReader::new(clone);
-                    let mut line = String::new();
-                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                        if line == "\r\n" || line == "\n" {
-                            break;
-                        }
-                        line.clear();
-                    }
-                    let _ = stream.write_all(&full_reply);
-                    let _ = stream.flush();
-                    handled_srv.fetch_add(1, Ordering::Relaxed);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_micros(200));
-                }
-                Err(_) => break,
+        while let Ok((mut stream, _)) = listener.accept() {
+            if stop_srv.load(Ordering::SeqCst) {
+                break;
             }
+            let Ok(clone) = stream.try_clone() else {
+                continue;
+            };
+            let mut reader = BufReader::new(clone);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+                line.clear();
+            }
+            let _ = stream.write_all(&full_reply);
+            let _ = stream.flush();
+            handled_srv.fetch_add(1, Ordering::Relaxed);
         }
     });
 
@@ -134,6 +134,7 @@ fn perf_r2_load1_uds_transport() {
         )
         .unwrap();
         assert_eq!(r.status, 200);
+        assert_eq!(r.body, reply_body);
     }
 
     let rounds = 5;
@@ -153,15 +154,18 @@ fn perf_r2_load1_uds_transport() {
             )
             .unwrap();
             assert_eq!(r.status, 200);
+            assert_eq!(r.body, reply_body);
             if last_sha.is_empty() {
                 last_sha = sha256_hex(&r.body);
             }
         }
         round_samples.push(t0.elapsed().as_secs_f64() * 1000.0);
     }
-    stop.store(true, Ordering::Relaxed);
+    stop.store(true, Ordering::SeqCst);
     let _ = UnixStream::connect(&sock);
-    let _ = srv.join();
+    srv.join().unwrap();
+    let served_total = handled.load(Ordering::Relaxed);
+    assert_eq!(served_total, 50 + rounds * per_round);
     emit_report(
         "perf_r2_load1_uds_transport/sequential_gets_1000",
         50,
@@ -169,7 +173,7 @@ fn perf_r2_load1_uds_transport() {
         json!({
             "requests_per_round": per_round,
             "total_timed_requests": rounds * per_round,
-            "server_handled": handled.load(Ordering::Relaxed),
+            "server_handled": served_total,
             "sha256": last_sha,
         }),
     );
@@ -180,34 +184,33 @@ fn perf_r2_load1_uds_transport() {
     let sse_stop = Arc::new(AtomicBool::new(false));
     let sse_stop_srv = Arc::clone(&sse_stop);
     let sse_srv = thread::spawn(move || {
-        let _ = sse_listener.set_nonblocking(true);
         let mut held = Vec::new();
-        while !sse_stop_srv.load(Ordering::Relaxed) {
-            match sse_listener.accept() {
-                Ok((mut stream, _)) => {
-                    let _ = stream.set_nonblocking(false);
-                    let Ok(clone) = stream.try_clone() else {
-                        continue;
-                    };
-                    let mut reader = BufReader::new(clone);
-                    let mut line = String::new();
-                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                        if line == "\r\n" || line == "\n" {
-                            break;
-                        }
-                        line.clear();
-                    }
-                    let _ = stream.write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: hello\ndata: {}\n\n",
-                    );
-                    let _ = stream.flush();
-                    held.push(stream);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(2));
-                }
-                Err(_) => break,
+        while let Ok((mut stream, _)) = sse_listener.accept() {
+            if sse_stop_srv.load(Ordering::SeqCst) {
+                break;
             }
+            let Ok(clone) = stream.try_clone() else {
+                continue;
+            };
+            let mut reader = BufReader::new(clone);
+            let mut request_line = String::new();
+            if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                continue;
+            }
+            let target = request_line.split_whitespace().nth(1).unwrap_or("");
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+                line.clear();
+            }
+            let body = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: hello\ndata: {{\"target\":\"{target}\"}}\n\n"
+            );
+            let _ = stream.write_all(body.as_bytes());
+            let _ = stream.flush();
+            held.push(stream);
         }
         drop(held);
     });
@@ -216,16 +219,19 @@ fn perf_r2_load1_uds_transport() {
     let live_checks = Arc::new(AtomicUsize::new(0));
     let hello_seen = Arc::new(AtomicUsize::new(0));
     let mut clients = Vec::with_capacity(20);
-    for _ in 0..20 {
+    for id in 0..20usize {
         let path = sse_sock.to_str().unwrap().to_owned();
+        let target = format!("/api/stream?id={id:02}");
+        let expected_needle = format!(r#"data: {{"target":"{target}"}}"#);
         let l = Arc::clone(&live);
         let checks = Arc::clone(&live_checks);
         let hellos = Arc::clone(&hello_seen);
-        clients.push(thread::spawn(move || {
+        clients.push(thread::spawn(move || -> String {
             let mut got_hello = false;
-            let _ = local::stream(
+            let mut buf = String::new();
+            let res = local::stream(
                 &path,
-                "/api/stream",
+                &target,
                 Some("5e7e55000438"),
                 None,
                 Duration::from_secs(30),
@@ -234,32 +240,51 @@ fn perf_r2_load1_uds_transport() {
                     l.load(Ordering::Relaxed)
                 },
                 &mut |chunk| {
-                    if !got_hello && !chunk.is_empty() {
-                        got_hello = true;
-                        hellos.fetch_add(1, Ordering::Relaxed);
+                    if !got_hello {
+                        buf.push_str(&String::from_utf8_lossy(chunk));
+                        if buf.contains("event: hello") && buf.contains(&expected_needle) {
+                            got_hello = true;
+                            hellos.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                     true
                 },
             );
+            assert!(
+                got_hello,
+                "stream {id} did not receive expected hello payload: {buf:?}"
+            );
+            assert!(
+                res.is_ok(),
+                "stream {id} exited with unexpected error on cancellation: {res:?}"
+            );
+            expected_needle
         }));
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     while hello_seen.load(Ordering::Relaxed) < 20 && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(5));
     }
+    assert_eq!(
+        hello_seen.load(Ordering::Relaxed),
+        20,
+        "all 20 quiet SSE streams must reach ready hello state"
+    );
     let checks_before = live_checks.load(Ordering::Relaxed);
     thread::sleep(Duration::from_secs(1));
     let idle_wakeups = live_checks.load(Ordering::Relaxed) - checks_before;
     let cancel_t0 = Instant::now();
     live.store(false, Ordering::Relaxed);
+    let mut payloads = Vec::with_capacity(20);
     for c in clients {
-        let _ = c.join();
+        payloads.push(c.join().expect("SSE client thread panicked"));
     }
     let cancel_ms = cancel_t0.elapsed().as_secs_f64() * 1000.0;
-    sse_stop.store(true, Ordering::Relaxed);
+    sse_stop.store(true, Ordering::SeqCst);
     let _ = UnixStream::connect(&sse_sock);
-    let _ = sse_srv.join();
-    let sse_sha = sha256_hex(format!("hello:{}", hello_seen.load(Ordering::Relaxed)).as_bytes());
+    sse_srv.join().unwrap();
+    payloads.sort();
+    let sse_sha = sha256_hex(payloads.join("\n").as_bytes());
     emit_report(
         "perf_r2_load1_uds_transport/quiet_sse_20_streams",
         0,
@@ -279,18 +304,19 @@ fn perf_r2_load1_uds_transport() {
 fn perf_r2_load2_doc_decode() {
     for size_mib in [4usize, 16, 32] {
         let size = size_mib * 1024 * 1024;
+        let doc_id = "d0000000000000000000000000000007";
         let html = "x".repeat(size);
-        let sha = sha256_hex(html.as_bytes());
+        let expected_sha = sha256_hex(html.as_bytes());
         let meta = serde_json::to_vec(&json!({
             "id": 7,
-            "document_id": "d0000000000000000000000000000007",
+            "document_id": doc_id,
             "author_id": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
             "author_name": "perf",
             "agent_name": null,
             "title": "Decode bench",
             "created_at": "2026-12-04T09:00:00Z",
             "content_bytes": size,
-            "content_sha256": sha,
+            "content_sha256": expected_sha,
             "supersedes_id": null,
             "superseded_by": null,
         }))
@@ -305,11 +331,21 @@ fn perf_r2_load2_doc_decode() {
         let warmups = 1;
         let runs = 5;
         let mut samples = Vec::with_capacity(runs);
+        let mut returned_sha = String::new();
         for iter in 0..(warmups + runs) {
             let t0 = Instant::now();
             let rev = crate::views::decode_for_bench(&wire, 7).unwrap();
             let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(rev.metadata.id, 7);
+            assert_eq!(rev.metadata.document_id, doc_id);
+            assert_eq!(rev.metadata.title, "Decode bench");
+            assert_eq!(rev.metadata.content_bytes, size);
+            assert_eq!(rev.metadata.content_sha256, expected_sha);
             assert_eq!(rev.html.len(), size);
+            if iter == 0 {
+                returned_sha = sha256_hex(rev.html.as_bytes());
+                assert_eq!(returned_sha, expected_sha);
+            }
             if iter >= warmups {
                 samples.push(elapsed);
             }
@@ -318,7 +354,7 @@ fn perf_r2_load2_doc_decode() {
             &format!("perf_r2_load2_doc_decode/{size_mib}mib"),
             warmups,
             &samples,
-            json!({"doc_bytes": size, "wire_bytes": wire.len(), "sha256": sha}),
+            json!({"doc_bytes": size, "wire_bytes": wire.len(), "sha256": returned_sha}),
         );
     }
 }

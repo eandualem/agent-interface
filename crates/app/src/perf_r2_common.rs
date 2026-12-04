@@ -32,13 +32,20 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Compute percentile (`p` in `0.0..=1.0`) from a sorted slice using nearest-rank.
+/// Compute percentile (`p` in `0.0..=1.0`) from a sorted slice using linear interpolation.
 fn percentile(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
     }
-    let idx = ((sorted.len() - 1) as f64 * p).round() as usize;
-    sorted[idx.min(sorted.len() - 1)]
+    let pos = (sorted.len() - 1) as f64 * p;
+    let lo = pos.floor() as usize;
+    let hi = pos.ceil() as usize;
+    if lo == hi {
+        sorted[lo]
+    } else {
+        let frac = pos - lo as f64;
+        sorted[lo] * (1.0 - frac) + sorted[hi] * frac
+    }
 }
 
 /// Emit a single standalone `PERF_R2_JSON {...}` summary line to stdout.
@@ -231,8 +238,51 @@ pub fn synth_document_html(
     html
 }
 
-/// Generate one deterministic valid `<pre data-backbone-json="1">` block.
+/// Generate one deterministic valid `<pre data-backbone-json="1">` block whose
+/// entries carry ~2 KiB scalar payloads alongside duplicate keys, escapes,
+/// nested containers and large numbers so four 512 KiB blocks fit comfortably
+/// within the shared 8 MiB `code_figures::json::VIEW_LIMIT` budget.
 pub fn synth_json_block(rng: &mut Rng, index: usize, target_bytes: usize) -> String {
+    let head = format!(
+        "<pre data-backbone-json=\"1\">{{\"block\":{index},\"dup\":1,\"dup\":2,\
+         \"esc\":\"a\\nb\\\"c\\\"\\u003c&amp;\\u003e\\\\d\",\
+         \"big\":90071992547409931234567890,\"items\":["
+    );
+    let foot = "]}</pre>\n";
+    if head.len() + foot.len() > target_bytes {
+        return String::new();
+    }
+    let filler = "payload_segment_0123456789abcdef_".repeat(60);
+    let mut out = String::with_capacity(target_bytes);
+    out.push_str(&head);
+    let mut i = 0usize;
+    loop {
+        let n = rng.next();
+        let entry = format!(
+            "{}{{\"id\":{i},\"dup\":\"x\",\"dup\":\"y\",\"ok\":{},\"val\":{},\
+             \"nested\":{{\"k\":\"v_{}\",\"arr\":[{},{},null,\"t\\t{}\"]}},\
+             \"text\":\"item_{i}_{filler}\"}}",
+            if i > 0 { "," } else { "" },
+            if n.is_multiple_of(2) { "true" } else { "false" },
+            n % 1_000_000,
+            n % 9999,
+            i,
+            n % 500,
+            i % 97
+        );
+        if out.len() + entry.len() + foot.len() > target_bytes {
+            break;
+        }
+        out.push_str(&entry);
+        i += 1;
+    }
+    out.push_str(foot);
+    out
+}
+
+/// Generate a dense small-object `<pre data-backbone-json="1">` block where
+/// many small entries expand heavily and exercise the shared 8 MiB HTML budget.
+pub fn synth_dense_json_block(rng: &mut Rng, index: usize, target_bytes: usize) -> String {
     let head = format!(
         "<pre data-backbone-json=\"1\">{{\"block\":{index},\"dup\":1,\"dup\":2,\
          \"esc\":\"a\\nb\\\"c\\\"\\u003c&amp;\\u003e\\\\d\",\
@@ -268,15 +318,26 @@ pub fn synth_json_block(rng: &mut Rng, index: usize, target_bytes: usize) -> Str
     out
 }
 
-/// Generate a depth-`depth` nested `<pre data-backbone-json="1">` block.
+/// Generate a `<pre data-backbone-json="1">` block whose deepest scalar sits at
+/// exact nesting depth `depth` (root at depth 0, leaf object at `depth - 1`,
+/// leaf scalars at `depth`).
 pub fn synth_deep_json_doc(depth: usize) -> String {
+    let wrappers = depth.saturating_sub(1);
     let mut html = String::from("<!doctype html><html><body><pre data-backbone-json=\"1\">");
-    for d in 0..depth {
-        let _ = write!(html, "{{\"d{d}\":[{{\"n\":{d},\"next\":");
+    for d in 0..wrappers {
+        if d.is_multiple_of(2) {
+            let _ = write!(html, "{{\"d{d}\":");
+        } else {
+            html.push('[');
+        }
     }
     html.push_str("{\"leaf\":90071992547409931234567890,\"dup\":1,\"dup\":2}");
-    for _ in 0..depth {
-        html.push_str("}]}");
+    for d in (0..wrappers).rev() {
+        if d.is_multiple_of(2) {
+            html.push('}');
+        } else {
+            html.push(']');
+        }
     }
     html.push_str("</pre></body></html>");
     html
@@ -309,21 +370,14 @@ impl PrivateProfileServer {
         let handle = thread::Builder::new()
             .name("perf-r2-uds".into())
             .spawn(move || {
-                let _ = listener.set_nonblocking(true);
-                while !stop_flag.load(Ordering::Relaxed) {
-                    match listener.accept() {
-                        Ok((stream, _)) => {
-                            let h = Arc::clone(&handler);
-                            let _ = stream.set_nonblocking(false);
-                            let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-                            let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
-                            serve_one(stream, profile_id, instance_id, machine_id, &*h);
-                        }
-                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(1));
-                        }
-                        Err(_) => break,
+                while let Ok((stream, _)) = listener.accept() {
+                    if stop_flag.load(Ordering::SeqCst) {
+                        break;
                     }
+                    let h = Arc::clone(&handler);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+                    serve_one(stream, profile_id, instance_id, machine_id, &*h);
                 }
             })
             .unwrap();
@@ -353,7 +407,7 @@ impl PrivateProfileServer {
 
 impl Drop for PrivateProfileServer {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::SeqCst);
         let _ = UnixStream::connect(&self.socket_path);
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();

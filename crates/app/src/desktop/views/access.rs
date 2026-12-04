@@ -1237,11 +1237,56 @@ fn should_start_initial_read(visible: bool, reading: bool, has_result: bool) -> 
 }
 
 #[cfg(test)]
+pub(crate) fn bench_access_grouping_timed(
+    overview: &agent_interface_roster::profiles::access::Overview,
+) -> (usize, usize, usize, usize, usize) {
+    let grouped = std::hint::black_box(model::groups(overview, model::Filter::All));
+    (
+        grouped.orchestrators.len(),
+        grouped.coordinators.len(),
+        grouped.main.len(),
+        grouped.swarms.len(),
+        grouped.swarm_agents(),
+    )
+}
+
+#[cfg(test)]
+pub(crate) struct BenchAccessGroups {
+    pub orchestrators: Vec<String>,
+    pub coordinators: Vec<String>,
+    pub main: Vec<String>,
+    pub swarms: Vec<(String, Option<String>, Vec<String>)>,
+}
+
+#[cfg(test)]
 pub(crate) fn bench_access_grouping(
     overview: &agent_interface_roster::profiles::access::Overview,
-) -> (usize, usize) {
+) -> BenchAccessGroups {
     let grouped = model::groups(overview, model::Filter::All);
-    (grouped.swarms.len(), grouped.swarm_agents())
+    BenchAccessGroups {
+        orchestrators: grouped
+            .orchestrators
+            .iter()
+            .map(|a| a.name.clone())
+            .collect(),
+        coordinators: grouped
+            .coordinators
+            .iter()
+            .map(|a| a.name.clone())
+            .collect(),
+        main: grouped.main.iter().map(|a| a.name.clone()).collect(),
+        swarms: grouped
+            .swarms
+            .iter()
+            .map(|s| {
+                (
+                    s.name.clone(),
+                    s.initiator.clone(),
+                    s.members.iter().map(|m| m.name.clone()).collect(),
+                )
+            })
+            .collect(),
+    }
 }
 
 #[cfg(test)]

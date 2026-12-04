@@ -1,9 +1,11 @@
 //! Load 4 headless `--release` performance benchmarks in `agent-interface-app`:
 //! - `perf_r2_load4_write_until_wrap`: 20 MiB SGR-heavy color + 20 MiB plain ASCII
-//!   through `stream::write_until_wrap` with Screen/mode parity digest.
-//! - `perf_r2_load4_hidden_panes`: real `Panes` on a private `TmuxServer`
-//!   streaming output while hidden (`set_visible(false)`) vs visible, counting
-//!   wake callbacks and delivered `take_update()` snapshots.
+//!   through `stream::write_until_wrap` asserting zero capture breaks and full
+//!   visible cell/style/cursor SHA-256 parity.
+//! - `perf_r2_load4_hidden_panes`: real `Panes` on an unswept private `TmuxServer`
+//!   streaming 500 colored lines while hidden (`set_visible(false)`), counting
+//!   wake callbacks and delivered `take_update()` snapshots until a standalone
+//!   non-echoable marker line, then revealing and verifying the complete screen.
 
 use std::{
     sync::{
@@ -14,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use agent_interface_term::{Screen, Terminal};
+use agent_interface_term::{Attributes, Color, Screen, Terminal};
 use agent_interface_test_support::TmuxServer;
 use agent_interface_tmux::connection;
 use serde_json::json;
@@ -45,16 +47,58 @@ fn build_ascii_payload(bytes: usize) -> Vec<u8> {
     out
 }
 
-fn screen_digest(screen: &Screen) -> String {
-    let mut bytes = Vec::with_capacity(usize::from(screen.cols()) * usize::from(screen.rows()) * 4);
+fn push_color(bytes: &mut Vec<u8>, color: Color) {
+    match color {
+        Color::Default => bytes.push(0),
+        Color::Palette(p) => {
+            bytes.push(1);
+            bytes.push(p);
+        }
+        Color::Rgb(r, g, b) => {
+            bytes.push(2);
+            bytes.extend_from_slice(&[r, g, b]);
+        }
+    }
+}
+
+fn attrs_bits(attrs: Attributes) -> u8 {
+    let flags = [
+        Attributes::BOLD,
+        Attributes::FAINT,
+        Attributes::ITALIC,
+        Attributes::BLINK,
+        Attributes::INVERSE,
+        Attributes::INVISIBLE,
+        Attributes::STRIKETHROUGH,
+        Attributes::OVERLINE,
+    ];
+    let mut mask = 0u8;
+    for (bit, flag) in flags.into_iter().enumerate() {
+        if attrs.contains(flag) {
+            mask |= 1u8 << bit;
+        }
+    }
+    mask
+}
+
+/// Canonical digest over every visible cell (text, width, fg/bg colors,
+/// underline, attributes), row-wrap flag, and cursor/mode state.
+fn screen_digest(screen: &Screen, include_history_meta: bool) -> String {
+    let mut bytes =
+        Vec::with_capacity(usize::from(screen.cols()) * usize::from(screen.rows()) * 12);
     bytes.extend_from_slice(&screen.cols().to_le_bytes());
     bytes.extend_from_slice(&screen.rows().to_le_bytes());
     for row in 0..screen.rows() {
         bytes.push(u8::from(screen.row_wrapped(row)));
         for col in 0..screen.cols() {
             if let Some((text, cell)) = screen.cell(row, col) {
+                bytes.extend_from_slice(&(text.len() as u32).to_le_bytes());
                 bytes.extend_from_slice(text.as_bytes());
                 bytes.push(cell.width as u8);
+                push_color(&mut bytes, cell.style.foreground);
+                push_color(&mut bytes, cell.style.background);
+                bytes.push(cell.style.underline as u8);
+                bytes.push(attrs_bits(cell.style.attributes));
             }
         }
     }
@@ -62,7 +106,28 @@ fn screen_digest(screen: &Screen) -> String {
     bytes.extend_from_slice(&c.col.to_le_bytes());
     bytes.extend_from_slice(&c.row.to_le_bytes());
     bytes.push(u8::from(c.visible));
+    bytes.push(u8::from(screen.cursor_in_viewport()));
+    bytes.push(u8::from(screen.mouse_input()));
+    if include_history_meta {
+        bytes.extend_from_slice(&(screen.top() as u64).to_le_bytes());
+        bytes.extend_from_slice(&(screen.first() as u64).to_le_bytes());
+        bytes.extend_from_slice(&screen.history_epoch().to_le_bytes());
+    }
     sha256_hex(&bytes)
+}
+
+fn screen_rows_text(screen: &Screen) -> Vec<String> {
+    let mut rows = Vec::with_capacity(usize::from(screen.rows()));
+    for row in 0..screen.rows() {
+        let mut line = String::with_capacity(usize::from(screen.cols()));
+        for col in 0..screen.cols() {
+            if let Some((text, _)) = screen.cell(row, col) {
+                line.push_str(text);
+            }
+        }
+        rows.push(line.trim_end().to_owned());
+    }
+    rows
 }
 
 #[test]
@@ -78,31 +143,21 @@ fn perf_r2_load4_write_until_wrap() {
     for (label, payload) in [("sgr_color_20mib", &sgr), ("plain_ascii_20mib", &ascii)] {
         let mut samples = Vec::with_capacity(runs);
         let mut digest = String::new();
-        let mut captures = 0usize;
         for iter in 0..(warmups + runs) {
             let mut term = Terminal::new(120, 40, 1000).unwrap();
-            let mut cap_count = 0usize;
             let t0 = Instant::now();
             for part in payload.chunks(chunk) {
-                let mut offset = 0;
-                while offset < part.len() {
-                    let (fed, needs_capture) =
-                        write_until_wrap(&mut term, &part[offset..]).unwrap();
-                    offset += fed;
-                    if needs_capture {
-                        cap_count += 1;
-                        if fed == 0 {
-                            term.write(&part[offset..offset + 1]);
-                            offset += 1;
-                        }
-                    }
-                }
+                let (fed, needs_capture) = write_until_wrap(&mut term, part).unwrap();
+                assert!(
+                    !needs_capture,
+                    "pure streaming control {label} unexpectedly required capture recovery"
+                );
+                assert_eq!(fed, part.len());
             }
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
-            captures = cap_count;
             let mut screen = Screen::default();
             term.read_screen(&mut screen).unwrap();
-            let sha = screen_digest(&screen);
+            let sha = screen_digest(&screen, true);
             if digest.is_empty() {
                 digest = sha;
             } else {
@@ -119,7 +174,7 @@ fn perf_r2_load4_write_until_wrap() {
             json!({
                 "payload_bytes": payload.len(),
                 "chunk_bytes": chunk,
-                "capture_breaks": captures,
+                "capture_breaks": 0,
                 "screen_sha256": digest,
             }),
         );
@@ -129,7 +184,7 @@ fn perf_r2_load4_write_until_wrap() {
 #[test]
 #[ignore = "headless --release perf benchmark"]
 fn perf_r2_load4_hidden_panes() {
-    let server = TmuxServer::start().unwrap();
+    let server = TmuxServer::start_unswept().unwrap();
     let socket = server.socket().unwrap();
     let conn = connection::connect(&socket, TmuxServer::SESSION).unwrap();
     let wakes = Arc::new(AtomicUsize::new(0));
@@ -138,13 +193,26 @@ fn perf_r2_load4_hidden_panes() {
         wakes_cb.fetch_add(1, Ordering::Relaxed);
     })
     .unwrap();
-    // Wait for initial frame, then drain it.
+    // Require initial frame readiness before hiding.
+    let mut initial_ready = false;
     let deadline = Instant::now() + Duration::from_secs(5);
-    while panes.take_update().is_none() && Instant::now() < deadline {
+    while Instant::now() < deadline {
+        if let Some(upd) = panes.take_update()
+            && !upd.screens.is_empty()
+        {
+            initial_ready = true;
+            break;
+        }
         thread::sleep(Duration::from_millis(10));
     }
+    assert!(initial_ready, "initial pane frame did not arrive within 5s");
 
-    // Hide the pane, stream 1,000 lines into its private tmux session, measure wakes & screen snapshots.
+    // Hide the pane, stream 500 colored lines into its private tmux session,
+    // and stop on a standalone marker assembled so the command echo cannot match.
+    // Trailing `sleep 60` holds the terminal cleanly at the marker boundary without
+    // racing an asynchronous shell prompt redraw.
+    const GENERATED_LINES: usize = 500;
+    const MARKER: &str = "HIDDEN_MARKER_END";
     panes.set_visible(false);
     wakes.store(0, Ordering::Relaxed);
     let t0 = Instant::now();
@@ -153,22 +221,30 @@ fn perf_r2_load4_hidden_panes() {
             "send-keys",
             "-t",
             TmuxServer::SESSION,
-            "i=0; while [ $i -lt 500 ]; do printf '\\033[32mline-%04d\\033[0m\\n' $i; i=$((i+1)); done; echo HIDDEN_DONE",
+            "i=0; while [ $i -lt 500 ]; do printf '\\033[32mline-%04d\\033[0m\\n' $i; i=$((i+1)); done; printf 'HIDDEN_%s_END\\n' 'MARKER'; sleep 60",
             "Enter",
         ])
         .unwrap();
-    // Poll tmux capture-pane on the private server until the generator finishes.
-    let done_deadline = Instant::now() + Duration::from_secs(10);
+    // Poll tmux capture-pane on the private server until the standalone marker appears.
+    let mut generator_done = false;
+    let done_deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < done_deadline {
-        if let Ok(cap) = server.run(&["capture-pane", "-p", "-t", TmuxServer::SESSION])
-            && cap.contains("HIDDEN_DONE")
-        {
-            break;
+        if let Ok(cap) = server.run(&["capture-pane", "-p", "-t", TmuxServer::SESSION]) {
+            let has_marker = cap.lines().any(|line| line.trim() == MARKER);
+            let has_last_line = cap.lines().any(|line| line.trim() == "line-0499");
+            if has_marker && has_last_line {
+                generator_done = true;
+                break;
+            }
         }
         thread::sleep(Duration::from_millis(10));
     }
+    assert!(
+        generator_done,
+        "hidden pane generator did not reach standalone marker within 15s"
+    );
     thread::sleep(Duration::from_millis(100));
-    let hidden_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let hidden_wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let hidden_wakes = wakes.load(Ordering::Relaxed);
     let mut hidden_screen_updates = 0usize;
     while let Some(upd) = panes.take_update() {
@@ -177,33 +253,39 @@ fn perf_r2_load4_hidden_panes() {
         }
     }
 
-    // Reveal the pane and confirm we can observe the latest screen containing HIDDEN_DONE.
+    // Reveal the pane and require a bounded frame containing both the final
+    // numbered line and the standalone marker line.
     panes.set_visible(true);
-    let mut final_sha = String::new();
-    let reveal_deadline = Instant::now() + Duration::from_secs(2);
+    let mut revealed_screen: Option<Screen> = None;
+    let reveal_deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < reveal_deadline {
-        if let Some(upd) = panes.take_update()
-            && let Some((_, screen)) = upd.screens.last()
-        {
-            final_sha = screen_digest(screen);
-            break;
+        if let Some(upd) = panes.take_update() {
+            for (_, screen) in upd.screens {
+                let rows = screen_rows_text(&screen);
+                if rows.iter().any(|r| r == MARKER) && rows.iter().any(|r| r == "line-0499") {
+                    revealed_screen = Some(screen);
+                }
+            }
+            if revealed_screen.is_some() {
+                break;
+            }
         }
         thread::sleep(Duration::from_millis(10));
     }
+    let final_screen = revealed_screen
+        .expect("revealed pane did not render standalone marker and line-0499 within 5s");
+    let final_sha = screen_digest(&final_screen, false);
     let reveal_wakes = wakes.load(Ordering::Relaxed) - hidden_wakes;
     emit_report(
         "perf_r2_load4_hidden_panes",
         0,
-        &[hidden_ms],
+        &[hidden_wall_ms],
         json!({
+            "generated_lines": GENERATED_LINES,
             "hidden_wakes": hidden_wakes,
             "hidden_screen_updates": hidden_screen_updates,
             "reveal_wakes": reveal_wakes,
-            "sha256": if final_sha.is_empty() {
-                sha256_hex(b"hidden_done_verified")
-            } else {
-                final_sha
-            },
+            "sha256": final_sha,
         }),
     );
 }

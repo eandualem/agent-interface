@@ -20,7 +20,7 @@ use std::{
 
 mod bound_agent;
 #[cfg(test)]
-pub(crate) use access::bench_access_grouping;
+pub(crate) use access::{bench_access_grouping, bench_access_grouping_timed};
 
 use agent_interface_core::{AgentSection, View, ViewKind};
 use agent_interface_roster::views::{self, Data, Range, Request};

@@ -1,8 +1,8 @@
 //! Load 4 headless `--release` performance benchmark for `capture_limited`:
 //! 200 `discovery::read_sessions` calls + cold `connection::connect` to 1, 8,
-//! and 32 sessions on a disposable private `TmuxServer`.
+//! and 32 sessions on a disposable unswept private `TmuxServer`.
 
-use std::time::Instant;
+use std::{fmt::Write as _, time::Instant};
 
 use agent_interface_test_support::TmuxServer;
 use serde_json::json;
@@ -22,8 +22,15 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
     }
-    let idx = ((sorted.len() - 1) as f64 * p).round() as usize;
-    sorted[idx.min(sorted.len() - 1)]
+    let pos = (sorted.len() - 1) as f64 * p;
+    let lo = pos.floor() as usize;
+    let hi = pos.ceil() as usize;
+    if lo == hi {
+        sorted[lo]
+    } else {
+        let frac = pos - lo as f64;
+        sorted[lo] * (1.0 - frac) + sorted[hi] * frac
+    }
 }
 
 fn emit(case: &str, warmups: usize, samples_ms: &[f64], mut extra: serde_json::Value) {
@@ -60,7 +67,7 @@ fn emit(case: &str, warmups: usize, samples_ms: &[f64], mut extra: serde_json::V
 #[test]
 #[ignore = "headless --release perf benchmark"]
 fn perf_r2_load4_capture_limited() {
-    let server = TmuxServer::start().unwrap();
+    let server = TmuxServer::start_unswept().unwrap();
     for i in 1..32 {
         server
             .run(&[
@@ -127,11 +134,19 @@ fn perf_r2_load4_capture_limited() {
             }
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             if iter == 0 {
-                let desc: Vec<String> = connected
-                    .iter()
-                    .map(|c| format!("{}:{}", c.layout.window, c.layout.panes.len()))
-                    .collect();
-                layout_hash = fnv1a_bytes(desc.join(",").as_bytes());
+                let mut desc = String::new();
+                for c in &connected {
+                    let _ = write!(desc, "w{}(", c.layout.window);
+                    for p in &c.layout.panes {
+                        let _ = write!(
+                            desc,
+                            "%{}:{},{}@{}x{};",
+                            p.id.0, p.left, p.top, p.cols, p.rows
+                        );
+                    }
+                    desc.push(')');
+                }
+                layout_hash = fnv1a_bytes(desc.as_bytes());
             }
             for mut conn in connected {
                 let _ = conn.client.kill();

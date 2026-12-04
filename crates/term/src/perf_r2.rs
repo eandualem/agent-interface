@@ -1,11 +1,39 @@
 //! Load 4 headless `--release` performance benchmark for `Terminal::read_screen`:
-//! 80x24 & 240x80 partial (single-char echo, cursor-only move, single-row edit)
+//! 80x24 & 240x80 partial (single-char echo, cursor-only move, full-row edit)
 //! and full-screen floods with recycled 2-slot spare buffers, asserting exact
-//! byte/cell parity against a fresh `Terminal` full export.
+//! byte/cell/style/cursor parity against a fresh `Terminal` full export.
 
 use std::time::Instant;
 
-use crate::{Screen, Terminal};
+use crate::{Attributes, Color, Screen, Terminal};
+
+fn fnv1a_mix_color(mix: &mut impl FnMut(&[u8]), color: Color) {
+    match color {
+        Color::Default => mix(&[0]),
+        Color::Palette(p) => mix(&[1, p]),
+        Color::Rgb(r, g, b) => mix(&[2, r, g, b]),
+    }
+}
+
+fn attrs_bits(attrs: Attributes) -> u8 {
+    let flags = [
+        Attributes::BOLD,
+        Attributes::FAINT,
+        Attributes::ITALIC,
+        Attributes::BLINK,
+        Attributes::INVERSE,
+        Attributes::INVISIBLE,
+        Attributes::STRIKETHROUGH,
+        Attributes::OVERLINE,
+    ];
+    let mut mask = 0u8;
+    for (bit, flag) in flags.into_iter().enumerate() {
+        if attrs.contains(flag) {
+            mask |= 1u8 << bit;
+        }
+    }
+    mask
+}
 
 fn fnv1a_screen(screen: &Screen) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
@@ -21,15 +49,38 @@ fn fnv1a_screen(screen: &Screen) -> u64 {
         mix(&[u8::from(screen.row_wrapped(row))]);
         for col in 0..screen.cols() {
             if let Some((text, cell)) = screen.cell(row, col) {
+                mix(&(text.len() as u32).to_le_bytes());
                 mix(text.as_bytes());
                 mix(&[cell.width as u8]);
+                fnv1a_mix_color(&mut mix, cell.style.foreground);
+                fnv1a_mix_color(&mut mix, cell.style.background);
+                mix(&[
+                    cell.style.underline as u8,
+                    attrs_bits(cell.style.attributes),
+                ]);
             }
         }
     }
     let c = screen.cursor();
     mix(&c.col.to_le_bytes());
     mix(&c.row.to_le_bytes());
-    mix(&[u8::from(c.visible)]);
+    mix(&[
+        u8::from(c.visible),
+        u8::from(screen.cursor_in_viewport()),
+        u8::from(screen.mouse_input()),
+    ]);
+    mix(&(screen.top() as u64).to_le_bytes());
+    mix(&(screen.first() as u64).to_le_bytes());
+    mix(&screen.history_epoch().to_le_bytes());
+    h
+}
+
+fn fnv1a_pair(a: u64, b: u64) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for &byte in a.to_le_bytes().iter().chain(b.to_le_bytes().iter()) {
+        h ^= u64::from(byte);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
     h
 }
 
@@ -37,8 +88,15 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
     }
-    let idx = ((sorted.len() - 1) as f64 * p).round() as usize;
-    sorted[idx.min(sorted.len() - 1)]
+    let pos = (sorted.len() - 1) as f64 * p;
+    let lo = pos.floor() as usize;
+    let hi = pos.ceil() as usize;
+    if lo == hi {
+        sorted[lo]
+    } else {
+        let frac = pos - lo as f64;
+        sorted[lo] * (1.0 - frac) + sorted[hi] * frac
+    }
 }
 
 fn emit(case: &str, warmups: usize, samples_ms: &[f64], extra: &str) {
@@ -62,6 +120,74 @@ fn emit(case: &str, warmups: usize, samples_ms: &[f64], extra: &str) {
     );
 }
 
+fn run_batch(
+    case: &str,
+    cols: u16,
+    rows: u16,
+    initial: Option<&[u8]>,
+    steps: &[Vec<u8>],
+    warmups: usize,
+    runs: usize,
+) {
+    assert!(
+        steps.len() >= 2 && steps.len().is_multiple_of(2),
+        "recycled 2-slot verification requires an even number of steps >= 2"
+    );
+    let mut term = Terminal::new(cols, rows, 1000).unwrap();
+    let mut oracle = Terminal::new(cols, rows, 1000).unwrap();
+    let mut spare = [Screen::default(), Screen::default()];
+    let mut oracle_screen = Screen::default();
+    if let Some(fill) = initial {
+        term.write(fill);
+        oracle.write(fill);
+        term.read_screen(&mut spare[0]).unwrap();
+        term.read_screen(&mut spare[1]).unwrap();
+        oracle.read_screen(&mut oracle_screen).unwrap();
+        assert_eq!(spare[1], oracle_screen);
+    }
+
+    let mut samples = Vec::with_capacity(runs);
+    let mut combined_hash = 0u64;
+    for iter in 0..(warmups + runs) {
+        // Timed section runs only prebuilt `term.write` + `term.read_screen`
+        // (no command-string formatting and no oracle writes).
+        let t0 = Instant::now();
+        for (step, seq) in steps.iter().enumerate() {
+            term.write(seq);
+            term.read_screen(&mut spare[step % 2]).unwrap();
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        // Verify both recycled slots (penultimate step in slot 0, final step in slot 1)
+        // against the independent oracle outside timing.
+        let last = steps.len() - 1;
+        for seq in &steps[..last] {
+            oracle.write(seq);
+        }
+        oracle.read_screen(&mut oracle_screen).unwrap();
+        assert_eq!(spare[0], oracle_screen, "{case}: slot 0 parity mismatch");
+        let hash_0 = fnv1a_screen(&spare[0]);
+        oracle.write(&steps[last]);
+        oracle.read_screen(&mut oracle_screen).unwrap();
+        assert_eq!(spare[1], oracle_screen, "{case}: slot 1 parity mismatch");
+        let hash_1 = fnv1a_screen(&spare[1]);
+        combined_hash = fnv1a_pair(hash_0, hash_1);
+
+        if iter >= warmups {
+            samples.push(ms);
+        }
+    }
+    emit(
+        case,
+        warmups,
+        &samples,
+        &format!(
+            "\"cols\":{cols},\"rows\":{rows},\"reads_per_run\":{},\"timed_op\":\"write_and_read_screen\",\"screen_fnv1a\":\"{combined_hash:016x}\"",
+            steps.len()
+        ),
+    );
+}
+
 #[test]
 #[ignore = "headless --release perf benchmark"]
 fn perf_r2_load4_read_screen() {
@@ -73,7 +199,7 @@ fn perf_r2_load4_read_screen() {
         for r in 0..rows {
             fill.extend_from_slice(
                 format!(
-                    "\x1b[{};1H\x1b[32mRow {r:02}\x1b[0m: deterministic grid content ",
+                    "\x1b[{};1H\x1b[1;32mRow {r:02}\x1b[0m: \x1b[4;38;5;208mdeterministic\x1b[0m grid content ",
                     r + 1
                 )
                 .as_bytes(),
@@ -83,88 +209,96 @@ fn perf_r2_load4_read_screen() {
             }
         }
 
-        // Case A: Single-character echo (1 dirty row) with alternating 2-slot recycled spare buffers.
-        {
-            let mut term = Terminal::new(cols, rows, 1000).unwrap();
-            let mut oracle = Terminal::new(cols, rows, 1000).unwrap();
-            term.write(&fill);
-            oracle.write(&fill);
-            let mut spare = [Screen::default(), Screen::default()];
-            let mut oracle_screen = Screen::default();
-            term.read_screen(&mut spare[0]).unwrap();
-            term.read_screen(&mut spare[1]).unwrap();
-            oracle.read_screen(&mut oracle_screen).unwrap();
-            assert_eq!(spare[1], oracle_screen);
+        // Case A: Single-character echo (1 dirty row, 200 steps).
+        let partial_char_steps: Vec<Vec<u8>> = (0..200usize)
+            .map(|step| {
+                format!(
+                    "\x1b[{};{}H\x1b[38;5;{}m{}\x1b[0m",
+                    rows,
+                    (step % usize::from(cols)) + 1,
+                    16 + (step % 216),
+                    (b'A' + (step % 26) as u8) as char
+                )
+                .into_bytes()
+            })
+            .collect();
+        run_batch(
+            &format!("perf_r2_load4_read_screen/partial_char_{cols}x{rows}"),
+            cols,
+            rows,
+            Some(&fill),
+            &partial_char_steps,
+            warmups,
+            runs,
+        );
 
-            let mut samples = Vec::with_capacity(runs);
-            let mut last_hash = 0u64;
-            for iter in 0..(warmups + runs) {
-                let t0 = Instant::now();
-                for step in 0..200usize {
-                    let seq = format!(
-                        "\x1b[{};{}H{}",
-                        rows,
-                        (step % usize::from(cols)) + 1,
-                        (b'A' + (step % 26) as u8) as char
-                    );
-                    term.write(seq.as_bytes());
-                    oracle.write(seq.as_bytes());
-                    let slot = step % 2;
-                    term.read_screen(&mut spare[slot]).unwrap();
-                }
-                let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                // Parity check after recycled swaps.
-                oracle.read_screen(&mut oracle_screen).unwrap();
-                assert_eq!(spare[1], oracle_screen);
-                last_hash = fnv1a_screen(&spare[1]);
-                if iter >= warmups {
-                    samples.push(ms);
-                }
-            }
-            emit(
-                &format!("perf_r2_load4_read_screen/partial_char_{cols}x{rows}"),
-                warmups,
-                &samples,
-                &format!(
-                    "\"cols\":{cols},\"rows\":{rows},\"reads_per_run\":200,\"screen_fnv1a\":\"{last_hash:016x}\""
-                ),
-            );
-        }
+        // Case B: Cursor-only moves (0 cell edits, 200 steps).
+        let cursor_only_steps: Vec<Vec<u8>> = (0..200usize)
+            .map(|step| {
+                format!(
+                    "\x1b[{};{}H",
+                    (step % usize::from(rows)) + 1,
+                    ((step * 7) % usize::from(cols)) + 1
+                )
+                .into_bytes()
+            })
+            .collect();
+        run_batch(
+            &format!("perf_r2_load4_read_screen/cursor_only_{cols}x{rows}"),
+            cols,
+            rows,
+            Some(&fill),
+            &cursor_only_steps,
+            warmups,
+            runs,
+        );
 
-        // Case B: Full-screen redraw (all rows dirty) with alternating 2-slot spare buffers.
-        {
-            let mut term = Terminal::new(cols, rows, 1000).unwrap();
-            let mut oracle = Terminal::new(cols, rows, 1000).unwrap();
-            let mut spare = [Screen::default(), Screen::default()];
-            let mut oracle_screen = Screen::default();
-            let mut samples = Vec::with_capacity(runs);
-            let mut last_hash = 0u64;
-            for iter in 0..(warmups + runs) {
-                let t0 = Instant::now();
-                for step in 0..40usize {
-                    term.write(&fill);
-                    oracle.write(&fill);
-                    let tail = format!("\x1b[1;1H{:04}", step);
-                    term.write(tail.as_bytes());
-                    oracle.write(tail.as_bytes());
-                    term.read_screen(&mut spare[step % 2]).unwrap();
+        // Case C: Full single-row rewrite (1 full SGR row dirty, 200 steps).
+        let full_row_steps: Vec<Vec<u8>> = (0..200usize)
+            .map(|step| {
+                let row_1 = (step % usize::from(rows)) + 1;
+                let mut line = format!(
+                    "\x1b[{row_1};1H\x1b[1;38;2;{};{};{}mStep {step:03} ",
+                    (step * 5) % 256,
+                    (step * 11) % 256,
+                    (step * 17) % 256
+                )
+                .into_bytes();
+                let prefix_cols = 9usize;
+                for c in 0..(usize::from(cols).saturating_sub(prefix_cols)) {
+                    line.push(b'a' + ((c + step) % 26) as u8);
                 }
-                let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                oracle.read_screen(&mut oracle_screen).unwrap();
-                assert_eq!(spare[1], oracle_screen);
-                last_hash = fnv1a_screen(&spare[1]);
-                if iter >= warmups {
-                    samples.push(ms);
-                }
-            }
-            emit(
-                &format!("perf_r2_load4_read_screen/full_redraw_{cols}x{rows}"),
-                warmups,
-                &samples,
-                &format!(
-                    "\"cols\":{cols},\"rows\":{rows},\"reads_per_run\":40,\"screen_fnv1a\":\"{last_hash:016x}\""
-                ),
-            );
-        }
+                line.extend_from_slice(b"\x1b[0m");
+                line
+            })
+            .collect();
+        run_batch(
+            &format!("perf_r2_load4_read_screen/full_row_edit_{cols}x{rows}"),
+            cols,
+            rows,
+            Some(&fill),
+            &full_row_steps,
+            warmups,
+            runs,
+        );
+
+        // Case D: Full-screen redraw (all rows dirty, 40 steps).
+        let full_redraw_steps: Vec<Vec<u8>> = (0..40usize)
+            .map(|step| {
+                let mut buf = Vec::with_capacity(fill.len() + 24);
+                buf.extend_from_slice(&fill);
+                buf.extend_from_slice(format!("\x1b[1;1H{:04}", step).as_bytes());
+                buf
+            })
+            .collect();
+        run_batch(
+            &format!("perf_r2_load4_read_screen/full_redraw_{cols}x{rows}"),
+            cols,
+            rows,
+            None,
+            &full_redraw_steps,
+            warmups,
+            runs,
+        );
     }
 }

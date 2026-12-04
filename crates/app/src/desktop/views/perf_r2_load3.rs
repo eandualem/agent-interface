@@ -1,10 +1,12 @@
 //! Load 3 headless `--release` performance benchmarks:
 //! - `perf_r2_load3_conversation_poll_and_render`: 50/200/500 1 KiB Markdown
-//!   entries + 12/50/125 attachments benchmarking unchanged poll `drawn()`
-//!   clones, `markdown::authored` parsing, and 49x `kept_images` scans.
-//! - `perf_r2_load3_images`: 48 thumbnail fetches+decodes (1024x768 PNG &
-//!   4096x3072 JPEG over private UDS), clipboard non-PNG -> PNG -> thumbnail
-//!   `load()`, and 12 full-window `FULL=3840` decodes.
+//!   entries + 12/50/125 attachments driving real `Stored` unchanged/changed
+//!   poll state + drawn-state comparison, `markdown::authored` parsing with
+//!   full block/span/link digest, and 49x thumbnail selection via `kept_images`.
+//! - `perf_r2_load3_images`: 48 thumbnail fetches+decodes (red/blue 1024x768
+//!   PNGs, 4096x3072 JPEG, and EXIF-rotated 600x400 JPEG over private UDS),
+//!   clipboard TIFF -> PNG -> thumbnail `load()`, and 12 full-window
+//!   `FULL=3840` decodes, hashing actual BGRA frame pixels and dimensions.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -20,8 +22,9 @@ use agent_interface_roster::conversations::{
     Entry, Kind, Participant,
 };
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
-use super::{Redelivery, images, kept_images};
+use super::{Redelivery, Stored, images, kept_images};
 use crate::{
     desktop::views::markdown,
     perf_r2_common::{PrivateProfileServer, emit_report, sha256_hex},
@@ -92,9 +95,192 @@ fn build_entries(count: usize, attachments: usize) -> Vec<Entry> {
     entries
 }
 
+type DrawnSnapshot = (
+    Option<bool>,
+    Option<StoredConversation>,
+    Vec<Entry>,
+    Option<u64>,
+    HashMap<u64, Redelivery>,
+);
+
+fn stored_drawn(stored: &Stored) -> DrawnSnapshot {
+    (
+        stored.supported,
+        stored.page.clone(),
+        stored.earlier.clone(),
+        stored.divider,
+        stored.redelivery.clone(),
+    )
+}
+
+fn stored_wanted_images(stored: &Stored, requested: &VecDeque<String>) -> Vec<String> {
+    if !stored.live() {
+        return Vec::new();
+    }
+    let held: Vec<&str> = stored
+        .earlier
+        .iter()
+        .chain(stored.page.iter().flat_map(|page| &page.entries))
+        .filter_map(|entry| match &entry.body {
+            Body::Message { attachments, .. } => Some(attachments),
+            _ => None,
+        })
+        .flatten()
+        .rev()
+        .map(|attachment| attachment.attachment_id.as_str())
+        .collect();
+    kept_images(&held, requested)
+}
+
+fn hash_stored_state(stored: &Stored, wanted: &[String], change_flags: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(format!(
+        "sup:{:?}|div:{:?}|flags:{change_flags}|",
+        stored.supported, stored.divider
+    ));
+    if let Some(page) = &stored.page {
+        h.update(format!(
+            "tot:{}|unr:{}|rt:{:?}|",
+            page.total, page.unread, page.read_through
+        ));
+    }
+    for entry in stored
+        .earlier
+        .iter()
+        .chain(stored.page.iter().flat_map(|p| &p.entries))
+    {
+        h.update(format!("E:{}:{}|", entry.id, entry.created_at));
+        match &entry.author {
+            Author::Owner => h.update("O|"),
+            Author::Agent { agent_id, name } => h.update(format!("A:{agent_id}:{name}|")),
+            Author::System => h.update("S|"),
+        }
+        match &entry.body {
+            Body::Message {
+                text,
+                delivery,
+                attachments,
+                ..
+            } => {
+                h.update(format!("M:{delivery:?}:{}|", text.len()));
+                h.update(text.as_bytes());
+                for att in attachments {
+                    h.update(format!("|att:{}:{}", att.attachment_id, att.media_type));
+                }
+                h.update("\n");
+            }
+            other => {
+                h.update(format!("X:{other:?}\n"));
+            }
+        }
+    }
+    h.update("W:");
+    for id in wanted {
+        h.update(id.as_bytes());
+        h.update(",");
+    }
+    let digest = h.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn encode_inline(inline: &markdown::Inline, h: &mut Sha256) {
+    h.update(format!("I:{}:", inline.text.len()));
+    h.update(inline.text.as_bytes());
+    h.update(format!("|m:{}", inline.marks.len()));
+    for (range, mark) in &inline.marks {
+        h.update(format!("({}..{}:{mark:?})", range.start, range.end));
+    }
+    h.update(format!("|l:{}", inline.links.len()));
+    for link in &inline.links {
+        h.update(format!(
+            "({}..{}:{}:{})",
+            link.range.start, link.range.end, link.url, link.copy_url
+        ));
+    }
+    h.update(";");
+}
+
+fn encode_blocks(blocks: &[markdown::Block], h: &mut Sha256) {
+    h.update(format!("B[{}]", blocks.len()));
+    for block in blocks {
+        match block {
+            markdown::Block::Heading(level, inline) => {
+                h.update(format!("H{level}:"));
+                encode_inline(inline, h);
+            }
+            markdown::Block::Paragraph(inline) => {
+                h.update("P:");
+                encode_inline(inline, h);
+            }
+            markdown::Block::List { start, items } => {
+                h.update(format!("L({start:?},{}):", items.len()));
+                for item in items {
+                    encode_blocks(item, h);
+                }
+            }
+            markdown::Block::Quote(inner) => {
+                h.update("Q:");
+                encode_blocks(inner, h);
+            }
+            markdown::Block::Code(code) => {
+                h.update(format!("C:{}:", code.len()));
+                h.update(code.as_bytes());
+                h.update(";");
+            }
+            markdown::Block::Rule => h.update("R;"),
+            markdown::Block::Table { head, rows, widths } => {
+                h.update(format!("T({},{},", head.len(), rows.len()));
+                for w in widths {
+                    h.update(format!("{:.2},", w));
+                }
+                h.update("):");
+                for cell in head {
+                    encode_inline(cell, h);
+                }
+                for row in rows {
+                    h.update("|");
+                    for cell in row {
+                        encode_inline(cell, h);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn make_stored(
+    client: Client,
+    earlier: Vec<Entry>,
+    page: StoredConversation,
+    read_through: u64,
+) -> Stored {
+    let mut stored = Stored::new(client, Kind::Document);
+    stored.supported = Some(true);
+    stored.divider = Some(read_through);
+    stored.earlier = earlier;
+    stored.receive(page);
+    stored
+}
+
 #[test]
 #[ignore = "headless --release perf benchmark"]
 fn perf_r2_load3_conversation_poll_and_render() {
+    let dir = tempfile::tempdir().unwrap();
+    let server =
+        PrivateProfileServer::start(dir.path(), |_, _| (404, "application/json", b"{}".to_vec()));
+    let identity = server.connection.identity().clone();
+    let client = Client::new(
+        server.connection.clone(),
+        &identity,
+        Kind::Document,
+        "d0000000000000000000000000000001".into(),
+    )
+    .unwrap();
+
     let warmups = 2;
     let runs = 10;
     for (n_entries, n_attachments) in [(50usize, 12usize), (200, 50), (500, 125)] {
@@ -117,72 +303,148 @@ fn perf_r2_load3_conversation_poll_and_render() {
             entries: all[split..].to_vec(),
             older: None,
         };
-        let redelivery: HashMap<u64, Redelivery> = HashMap::new();
+        let mut requested = VecDeque::new();
+        requested.push_back(format!("c0{:030x}", 1));
 
-        // 1. Unchanged poll `drawn()` snapshot clone (before + after comparison).
-        let mut drawn_samples = Vec::with_capacity(runs);
-        for iter in 0..(warmups + runs) {
-            let t0 = Instant::now();
-            for _ in 0..20 {
-                let before = (
-                    Some(true),
-                    Some(page.clone()),
-                    earlier.clone(),
-                    Some(n_entries as u64),
-                    redelivery.clone(),
-                );
-                let after = (
-                    Some(true),
-                    Some(page.clone()),
-                    earlier.clone(),
-                    Some(n_entries as u64),
-                    redelivery.clone(),
-                );
-                assert!(black_box(before == after));
+        // 1a. Unchanged poll through real Stored::receive + Stored::settle + drawn() comparison.
+        {
+            let mut stored = make_stored(
+                client.clone(),
+                earlier.clone(),
+                page.clone(),
+                n_entries as u64,
+            );
+            let mut samples = Vec::with_capacity(runs);
+            let mut change_flags = String::new();
+            for iter in 0..(warmups + runs) {
+                let mut incoming: Vec<StoredConversation> = (0..20).map(|_| page.clone()).collect();
+                let started = Instant::now();
+                let t0 = Instant::now();
+                for next_page in incoming.drain(..) {
+                    let before = stored_drawn(&stored);
+                    let returned: Vec<u64> = next_page.entries.iter().map(|e| e.id).collect();
+                    stored.receive(next_page);
+                    stored.settle(started, &returned);
+                    let changed = black_box(stored_drawn(&stored) != before);
+                    assert!(!changed, "unchanged poll must not signal redraw");
+                    if iter == 0 {
+                        change_flags.push(if changed { '1' } else { '0' });
+                    }
+                }
+                let ms = t0.elapsed().as_secs_f64() * 1000.0 / 20.0;
+                if iter >= warmups {
+                    samples.push(ms);
+                }
             }
-            let ms = t0.elapsed().as_secs_f64() * 1000.0 / 20.0;
-            if iter >= warmups {
-                drawn_samples.push(ms);
-            }
+            let wanted = stored_wanted_images(&stored, &requested);
+            let state_sha = hash_stored_state(&stored, &wanted, &change_flags);
+            emit_report(
+                &format!("perf_r2_load3_conversation_poll_and_render/poll_unchanged_{n_entries}"),
+                warmups,
+                &samples,
+                json!({
+                    "entries": n_entries,
+                    "attachments": n_attachments,
+                    "changed_polls": 0,
+                    "sha256": state_sha,
+                }),
+            );
         }
-        let drawn_sha = sha256_hex(
-            earlier
-                .iter()
-                .chain(&page.entries)
-                .map(|e| e.id.to_string())
-                .collect::<Vec<_>>()
-                .join(",")
-                .as_bytes(),
-        );
-        emit_report(
-            &format!("perf_r2_load3_conversation_poll_and_render/drawn_clone_{n_entries}"),
-            warmups,
-            &drawn_samples,
-            json!({"entries": n_entries, "attachments": n_attachments, "clones_per_poll": 2, "sha256": drawn_sha}),
-        );
 
-        // 2. Markdown parsing across all loaded entries (`markdown::authored`).
+        // 1b. Changed poll through real Stored::receive + Stored::settle + drawn() comparison.
+        {
+            let mut alt_page = page.clone();
+            alt_page.unread = 1;
+            if let Some(last) = alt_page.entries.last_mut()
+                && let Body::Message { text, .. } = &mut last.body
+            {
+                text.push_str(" [updated]");
+            }
+            let mut stored = make_stored(
+                client.clone(),
+                earlier.clone(),
+                page.clone(),
+                n_entries as u64,
+            );
+            let mut samples = Vec::with_capacity(runs);
+            let mut change_flags = String::new();
+            let mut changed_count = 0usize;
+            for iter in 0..(warmups + runs) {
+                let mut incoming: Vec<StoredConversation> = (0..20usize)
+                    .map(|s| {
+                        if s.is_multiple_of(2) {
+                            alt_page.clone()
+                        } else {
+                            page.clone()
+                        }
+                    })
+                    .collect();
+                let started = Instant::now();
+                let t0 = Instant::now();
+                let mut iter_changed = 0usize;
+                for next_page in incoming.drain(..) {
+                    let before = stored_drawn(&stored);
+                    let returned: Vec<u64> = next_page.entries.iter().map(|e| e.id).collect();
+                    stored.receive(next_page);
+                    stored.settle(started, &returned);
+                    let changed = black_box(stored_drawn(&stored) != before);
+                    assert!(changed, "changed poll must signal redraw");
+                    iter_changed += 1;
+                    if iter == 0 {
+                        change_flags.push(if changed { '1' } else { '0' });
+                    }
+                }
+                let ms = t0.elapsed().as_secs_f64() * 1000.0 / 20.0;
+                changed_count = iter_changed;
+                if iter >= warmups {
+                    samples.push(ms);
+                }
+            }
+            let wanted = stored_wanted_images(&stored, &requested);
+            let state_sha = hash_stored_state(&stored, &wanted, &change_flags);
+            emit_report(
+                &format!("perf_r2_load3_conversation_poll_and_render/poll_changed_{n_entries}"),
+                warmups,
+                &samples,
+                json!({
+                    "entries": n_entries,
+                    "attachments": n_attachments,
+                    "changed_polls": changed_count,
+                    "sha256": state_sha,
+                }),
+            );
+        }
+
+        // 2. Markdown parsing across all loaded entries (`markdown::authored`) with full AST/link digest.
         let mut md_samples = Vec::with_capacity(runs);
         let mut blocks_total = 0usize;
         let mut md_sha = String::new();
         for iter in 0..(warmups + runs) {
             let t0 = Instant::now();
             let mut blocks = 0usize;
-            let mut counts = Vec::new();
             for entry in earlier.iter().chain(&page.entries) {
                 if let Body::Message { text, .. } = &entry.body {
                     let doc = markdown::authored(text);
-                    blocks += doc.len();
-                    if iter == 0 {
-                        counts.push(doc.len().to_string());
-                    }
+                    blocks += black_box(doc.len());
                 }
             }
-            blocks_total = black_box(blocks);
-            if iter == 0 {
-                md_sha = sha256_hex(counts.join(",").as_bytes());
-            }
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            blocks_total = blocks;
+            if iter == 0 {
+                let mut h = Sha256::new();
+                for entry in earlier.iter().chain(&page.entries) {
+                    if let Body::Message { text, .. } = &entry.body {
+                        let doc = markdown::authored(text);
+                        encode_blocks(&doc, &mut h);
+                    }
+                }
+                let digest = h.finalize();
+                let mut hex = String::with_capacity(64);
+                for b in digest {
+                    let _ = write!(hex, "{b:02x}");
+                }
+                md_sha = hex;
+            }
             if iter >= warmups {
                 md_samples.push(ms);
             }
@@ -194,33 +456,22 @@ fn perf_r2_load3_conversation_poll_and_render() {
             json!({"entries": n_entries, "parsed_blocks": blocks_total, "sha256": md_sha}),
         );
 
-        // 3. 49x `wanted_images()` / `kept_images()` scan across all loaded entries.
-        let mut requested = VecDeque::new();
-        requested.push_back(format!("c0{:030x}", 1));
+        // 3. 49x thumbnail selection over actual `Stored` state via `stored_wanted_images` / `kept_images`.
+        let stored = make_stored(client.clone(), earlier, page, n_entries as u64);
         let mut wanted_samples = Vec::with_capacity(runs);
         let mut kept_len = 0usize;
         let mut kept_digest = String::new();
         for iter in 0..(warmups + runs) {
             let t0 = Instant::now();
+            let mut last_kept = Vec::new();
             for _ in 0..49 {
-                let held: Vec<&str> = earlier
-                    .iter()
-                    .chain(&page.entries)
-                    .filter_map(|entry| match &entry.body {
-                        Body::Message { attachments, .. } => Some(attachments),
-                        _ => None,
-                    })
-                    .flatten()
-                    .rev()
-                    .map(|att| att.attachment_id.as_str())
-                    .collect();
-                let kept = kept_images(&held, &requested);
-                kept_len = black_box(kept.len());
-                if iter == 0 && kept_digest.is_empty() {
-                    kept_digest = sha256_hex(kept.join(",").as_bytes());
-                }
+                last_kept = black_box(stored_wanted_images(&stored, &requested));
+                kept_len = last_kept.len();
             }
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            if iter == 0 {
+                kept_digest = sha256_hex(last_kept.join(",").as_bytes());
+            }
             if iter >= warmups {
                 wanted_samples.push(ms);
             }
@@ -234,13 +485,33 @@ fn perf_r2_load3_conversation_poll_and_render() {
     }
 }
 
-fn make_gradient_rgb(width: u32, height: u32) -> image::DynamicImage {
+fn make_tinted_gradient_rgb(width: u32, height: u32, red_dominant: bool) -> image::DynamicImage {
     let buf = image::RgbImage::from_fn(width, height, |x, y| {
-        image::Rgb([
-            ((x * 255 / width.max(1)) ^ (y & 0x3f)) as u8,
-            ((y * 255 / height.max(1)) ^ (x & 0x3f)) as u8,
-            (((x + y) * 127 / (width + height).max(1)) + 32) as u8,
-        ])
+        let a = ((x * 255 / width.max(1)) ^ (y & 0x3f)) as u8;
+        let b = ((y * 255 / height.max(1)) ^ (x & 0x3f)) as u8;
+        let c = (((x + y) * 127 / (width + height).max(1)) + 32) as u8;
+        if red_dominant {
+            image::Rgb([a.saturating_add(64), b / 2, c / 3])
+        } else {
+            image::Rgb([c / 3, b / 2, a.saturating_add(64)])
+        }
+    });
+    image::DynamicImage::ImageRgb8(buf)
+}
+
+fn make_asymmetric_rgb(width: u32, height: u32) -> image::DynamicImage {
+    // Distinct top-left marker quadrant + directional gradient so any rotation
+    // or flip error alters the decoded pixel bytes unambiguously.
+    let buf = image::RgbImage::from_fn(width, height, |x, y| {
+        if x < width / 4 && y < height / 4 {
+            image::Rgb([240, 20, 40])
+        } else {
+            image::Rgb([
+                (x * 255 / width.max(1)) as u8,
+                (y * 255 / height.max(1)) as u8,
+                ((x ^ y) & 0xff) as u8,
+            ])
+        }
     });
     image::DynamicImage::ImageRgb8(buf)
 }
@@ -251,27 +522,112 @@ fn encode_image(img: &image::DynamicImage, format: image::ImageFormat) -> Vec<u8
     out
 }
 
+/// Insert a minimal valid EXIF APP1 segment with Orientation = 6 (Rotate90 CW)
+/// immediately after the JPEG SOI marker (`0xFF 0xD8`).
+fn inject_exif_rotate90(jpeg: &[u8]) -> Vec<u8> {
+    assert!(jpeg.len() >= 2 && jpeg[0] == 0xFF && jpeg[1] == 0xD8);
+    #[rustfmt::skip]
+    let app1: [u8; 36] = [
+        0xFF, 0xE1, // APP1 marker
+        0x00, 0x22, // length = 34 bytes (including these 2 bytes)
+        b'E', b'x', b'i', b'f', 0x00, 0x00,
+        b'M', b'M', // big-endian TIFF
+        0x00, 0x2A, // TIFF magic 42
+        0x00, 0x00, 0x00, 0x08, // IFD0 offset = 8
+        0x00, 0x01, // 1 directory entry
+        0x01, 0x12, // Tag: Orientation (0x0112)
+        0x00, 0x03, // Type: SHORT (3)
+        0x00, 0x00, 0x00, 0x01, // Count: 1
+        0x00, 0x06, 0x00, 0x00, // Value: 6 (Rotate90 CW)
+        0x00, 0x00, 0x00, 0x00, // Next IFD offset: 0
+    ];
+    let mut out = Vec::with_capacity(jpeg.len() + app1.len());
+    out.extend_from_slice(&jpeg[..2]);
+    out.extend_from_slice(&app1);
+    out.extend_from_slice(&jpeg[2..]);
+    out
+}
+
+fn hash_render_image(h: &mut Sha256, label: &str, img: &gpui::RenderImage) {
+    let sz = img.size(0);
+    let bytes = img.as_bytes(0).expect("decoded BGRA frame bytes");
+    assert_eq!(
+        bytes.len(),
+        (sz.width.0 as usize) * (sz.height.0 as usize) * 4,
+        "BGRA frame byte length must match dimensions for {label}"
+    );
+    h.update(format!(
+        "{label}:{}x{}:{}:",
+        sz.width.0,
+        sz.height.0,
+        bytes.len()
+    ));
+    h.update(bytes);
+}
+
 #[test]
 #[ignore = "headless --release perf benchmark"]
 fn perf_r2_load3_images() {
-    let png_1024 = Arc::new(encode_image(
-        &make_gradient_rgb(1024, 768),
+    let png_red = Arc::new(encode_image(
+        &make_tinted_gradient_rgb(1024, 768, true),
+        image::ImageFormat::Png,
+    ));
+    let png_blue = Arc::new(encode_image(
+        &make_tinted_gradient_rgb(1024, 768, false),
         image::ImageFormat::Png,
     ));
     let jpeg_4096 = Arc::new(encode_image(
-        &make_gradient_rgb(4096, 3072),
+        &make_tinted_gradient_rgb(4096, 3072, true),
         image::ImageFormat::Jpeg,
     ));
-    let tiff_1024 = encode_image(&make_gradient_rgb(1024, 768), image::ImageFormat::Tiff);
+    let jpeg_orient = Arc::new(inject_exif_rotate90(&encode_image(
+        &make_asymmetric_rgb(600, 400),
+        image::ImageFormat::Jpeg,
+    )));
+    let tiff_1024 = encode_image(
+        &make_tinted_gradient_rgb(1024, 768, true),
+        image::ImageFormat::Tiff,
+    );
+
+    // Sanity-check orientation and distinct same-dimension color fixtures outside timing.
+    {
+        let r = images::still(&png_red, images::THUMBNAIL).expect("red thumb");
+        let b = images::still(&png_blue, images::THUMBNAIL).expect("blue thumb");
+        assert_eq!(r.size(0), b.size(0));
+        assert_ne!(
+            r.as_bytes(0).unwrap(),
+            b.as_bytes(0).unwrap(),
+            "distinct-color same-size fixtures must produce distinct BGRA pixels"
+        );
+        let o_full = images::still(&jpeg_orient, images::FULL).expect("oriented full");
+        assert_eq!(
+            (o_full.size(0).width.0, o_full.size(0).height.0),
+            (400, 600),
+            "EXIF Orientation=6 must rotate 600x400 to 400x600"
+        );
+        let o_thumb = images::still(&jpeg_orient, images::THUMBNAIL).expect("oriented thumb");
+        assert!(
+            o_thumb.size(0).height.0 == images::THUMBNAIL as i32
+                && o_thumb.size(0).width.0 < o_thumb.size(0).height.0,
+            "oriented thumbnail must preserve portrait aspect after Rotate90, got {:?}",
+            o_thumb.size(0)
+        );
+    }
 
     let dir = tempfile::tempdir().unwrap();
-    let png_ref = Arc::clone(&png_1024);
+    let red_ref = Arc::clone(&png_red);
+    let blue_ref = Arc::clone(&png_blue);
     let jpg_ref = Arc::clone(&jpeg_4096);
+    let orient_ref = Arc::clone(&jpeg_orient);
     let server = PrivateProfileServer::start(dir.path(), move |method, target| {
-        if method == "GET" && target.contains("/attachments/png-") {
-            (200, "image/png", (*png_ref).clone())
-        } else if method == "GET" && target.contains("/attachments/jpg-") {
+        if method == "GET" && target.contains("/attachments/png-red-") {
+            (200, "image/png", (*red_ref).clone())
+        } else if method == "GET" && target.contains("/attachments/png-blue-") {
+            (200, "image/png", (*blue_ref).clone())
+        } else if method == "GET" && target.contains("/attachments/jpg-4096-") {
             (200, "image/jpeg", (*jpg_ref).clone())
+        } else if method == "GET" && target.contains("/attachments/jpg-orient-") {
+            (200, "image/jpeg", (*orient_ref).clone())
         } else {
             (404, "application/json", b"{}".to_vec())
         }
@@ -285,38 +641,46 @@ fn perf_r2_load3_images() {
     )
     .unwrap();
 
-    // 1. 48 thumbnail fetches + decodes (24x 1024x768 PNG + 24x 4096x3072 JPEG over private UDS).
+    // 1. 48 thumbnail fetches + decodes cycling across red PNG, blue PNG, 4096 JPEG, and EXIF-rotated JPEG.
     let warmups = 1;
     let runs = 3;
     let mut thumb_samples = Vec::with_capacity(runs);
     let mut decoded_ok = 0usize;
-    let mut thumb_dims_sha = String::new();
+    let mut thumb_pixels_sha = String::new();
     for iter in 0..(warmups + runs) {
+        let mut h = Sha256::new();
         let t0 = Instant::now();
         let mut count = 0usize;
-        let mut dims = Vec::new();
         for i in 0usize..48 {
-            let id = if i.is_multiple_of(2) {
-                format!("png-{i:02}")
-            } else {
-                format!("jpg-{i:02}")
+            let (id, want_dims) = match i % 4 {
+                0 => (format!("png-red-{i:02}"), (256, 192)),
+                1 => (format!("png-blue-{i:02}"), (256, 192)),
+                2 => (format!("jpg-4096-{i:02}"), (256, 192)),
+                _ => (format!("jpg-orient-{i:02}"), (171, 256)),
             };
             let bytes = client.image(&id).unwrap();
             let thumb = images::still(&bytes, images::THUMBNAIL).expect("thumbnail decode");
             let sz = thumb.size(0);
-            assert!(
-                sz.width.0 <= images::THUMBNAIL as i32 && sz.height.0 <= images::THUMBNAIL as i32
+            assert_eq!(
+                (sz.width.0, sz.height.0),
+                want_dims,
+                "unexpected thumbnail dimensions for {id}"
             );
             if iter == 0 {
-                dims.push(format!("{}:{}x{}", id, sz.width.0, sz.height.0));
+                hash_render_image(&mut h, &id, &thumb);
             }
             count += 1;
         }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
         if iter == 0 {
-            thumb_dims_sha = sha256_hex(dims.join(",").as_bytes());
+            let digest = h.finalize();
+            let mut hex = String::with_capacity(64);
+            for b in digest {
+                let _ = write!(hex, "{b:02x}");
+            }
+            thumb_pixels_sha = hex;
         }
         decoded_ok = count;
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
         if iter >= warmups {
             thumb_samples.push(ms);
         }
@@ -327,24 +691,37 @@ fn perf_r2_load3_images() {
         &thumb_samples,
         json!({
             "thumbnails": decoded_ok,
-            "png_1024_bytes": png_1024.len(),
+            "png_red_bytes": png_red.len(),
+            "png_blue_bytes": png_blue.len(),
             "jpeg_4096_bytes": jpeg_4096.len(),
-            "sha256": thumb_dims_sha,
+            "jpeg_orient_bytes": jpeg_orient.len(),
+            "sha256": thumb_pixels_sha,
         }),
     );
 
-    // 2. Clipboard non-PNG (TIFF) -> PNG -> thumbnail load().
+    // 2. Clipboard non-PNG (TIFF) -> PNG -> thumbnail load(), verifying both PNG bytes and decoded BGRA pixels.
     let mut clip_samples = Vec::with_capacity(5);
     let mut png_out_bytes = 0usize;
     let mut clip_sha = String::new();
     for iter in 0..6 {
+        let input = tiff_1024.clone();
         let t0 = Instant::now();
-        let picked = images::load(images::Source::Bytes(tiff_1024.clone())).unwrap();
+        let picked = images::load(images::Source::Bytes(input)).unwrap();
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(picked.media_type, "image/png");
+        let sz = picked.thumbnail.size(0);
+        assert_eq!((sz.width.0, sz.height.0), (256, 192));
         png_out_bytes = picked.bytes.len();
         if iter == 0 {
-            clip_sha = sha256_hex(&picked.bytes);
+            let mut h = Sha256::new();
+            h.update(&*picked.bytes);
+            hash_render_image(&mut h, "tiff-thumb", &picked.thumbnail);
+            let digest = h.finalize();
+            let mut hex = String::with_capacity(64);
+            for b in digest {
+                let _ = write!(hex, "{b:02x}");
+            }
+            clip_sha = hex;
         }
         if iter >= 1 {
             clip_samples.push(ms);
@@ -357,29 +734,39 @@ fn perf_r2_load3_images() {
         json!({"tiff_bytes": tiff_1024.len(), "png_bytes": png_out_bytes, "sha256": clip_sha}),
     );
 
-    // 3. 12 full-window FULL=3840 decodes (alternating 1024x768 PNG and 4096x3072 JPEG).
+    // 3. 12 full-window FULL=3840 decodes across all 4 fixtures, hashing actual BGRA pixels.
     let mut full_samples = Vec::with_capacity(3);
     let mut full_sha = String::new();
     for iter in 0..4 {
+        let mut h = Sha256::new();
         let t0 = Instant::now();
-        let mut dims = Vec::new();
         for i in 0usize..12 {
-            let bytes = if i.is_multiple_of(2) {
-                &png_1024
-            } else {
-                &jpeg_4096
+            let (label, bytes, want_dims): (&str, &[u8], (i32, i32)) = match i % 4 {
+                0 => ("png-red", &png_red, (1024, 768)),
+                1 => ("png-blue", &png_blue, (1024, 768)),
+                2 => ("jpg-4096", &jpeg_4096, (3840, 2880)),
+                _ => ("jpg-orient", &jpeg_orient, (400, 600)),
             };
             let full = images::still(bytes, images::FULL).expect("full decode");
             let sz = full.size(0);
-            assert!(sz.width.0 <= images::FULL as i32 && sz.height.0 <= images::FULL as i32);
+            assert_eq!(
+                (sz.width.0, sz.height.0),
+                want_dims,
+                "unexpected full-window dimensions for {label}"
+            );
             if iter == 0 {
-                dims.push(format!("{}x{}", sz.width.0, sz.height.0));
+                hash_render_image(&mut h, &format!("{i}:{label}"), &full);
             }
         }
-        if iter == 0 {
-            full_sha = sha256_hex(dims.join(",").as_bytes());
-        }
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if iter == 0 {
+            let digest = h.finalize();
+            let mut hex = String::with_capacity(64);
+            for b in digest {
+                let _ = write!(hex, "{b:02x}");
+            }
+            full_sha = hex;
+        }
         if iter >= 1 {
             full_samples.push(ms);
         }

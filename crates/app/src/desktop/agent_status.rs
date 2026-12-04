@@ -1057,6 +1057,19 @@ impl LiveAgents {
         let source = self.0.roster.0.as_ref()?;
         source.take_update().map(|update| self.update_bound(update))
     }
+
+    #[cfg(test)]
+    pub(super) fn with_origin(origin: Identity) -> Self {
+        Self(Rc::new(Source {
+            origin: Some(origin),
+            ..Source::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(super) fn apply_bound(&self, update: crate::roster::BoundRosterUpdate) -> bool {
+        self.update_bound(update)
+    }
 }
 
 /// Only an already-verified connection can start a bound source. Selection and
