@@ -25,6 +25,19 @@ fn describe(server: &TmuxServer, target: &str, format: &str) -> String {
         .to_owned()
 }
 
+fn tmux_version() -> (u32, u32) {
+    static VERSION: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+    *VERSION.get_or_init(|| {
+        let server = TmuxServer::start().unwrap();
+        super::fixtures::version(
+            &server
+                .run(&["display-message", "-p", "#{version}"])
+                .unwrap(),
+        )
+        .unwrap()
+    })
+}
+
 /// Decode the PTY stream with the native terminal core, retaining parser state.
 fn screen_with(client: &Reference, terminal: &mut Terminal, offset: &mut usize, text: &str) {
     let deadline = Instant::now() + TIMEOUT;
@@ -388,15 +401,7 @@ fn ordinary_late_attach_preserves_unexported_pane_state() {
     use super::session::{Layout, SESSION, Session, quiet};
     use super::{compare, fixtures};
 
-    let version = {
-        let server = TmuxServer::start().unwrap();
-        fixtures::version(
-            &server
-                .run(&["display-message", "-p", "#{version}"])
-                .unwrap(),
-        )
-        .unwrap()
-    };
+    let version = tmux_version();
     for name in [
         "background-erase",
         "tabs",
@@ -517,7 +522,7 @@ fn ordinary_host_uses_tmux_extended_key_policy() {
     use libghostty_vt::terminal::{Options, Terminal as Host};
 
     let server = TmuxServer::start().unwrap();
-    let version = super::fixtures::version(&describe(&server, "fixture", "#{version}")).unwrap();
+    let version = tmux_version();
     let files = tempfile::tempdir().unwrap();
     let input = files.path().join("input");
     server.run(&["set-option", "-g", "status", "off"]).unwrap();
@@ -769,10 +774,7 @@ fn ordinary_host_retains_state_through_resizing() {
             host.is_cursor_visible().unwrap(),
         )
     };
-    let version = {
-        let server = TmuxServer::start().unwrap();
-        fixtures::version(&describe(&server, "fixture", "#{version}")).unwrap()
-    };
+    let version = tmux_version();
     for name in ["reflow", "background-erase", "alternate-resize"] {
         let fixture = fixtures::FIXTURES.iter().find(|f| f.name == name).unwrap();
         let session = Session::start(version).unwrap();

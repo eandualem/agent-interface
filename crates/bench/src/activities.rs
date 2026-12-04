@@ -537,8 +537,9 @@ mod tests {
     #[test]
     fn every_activity_follows_its_seed() {
         for name in NAMES {
-            assert_eq!(frames(name, 2, 300), frames(name, 2, 300), "{name}");
-            assert_ne!(frames(name, 2, 300), frames(name, 3, 300), "{name}");
+            let first = frames(name, 2, 300);
+            assert_eq!(first, frames(name, 2, 300), "{name}");
+            assert_ne!(first, frames(name, 3, 300), "{name}");
         }
         assert!(new("nothing", 1, false, 30.0, 80, 24).is_err());
     }

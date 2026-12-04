@@ -876,8 +876,9 @@ mod tests {
 
     #[test]
     fn the_same_seed_writes_the_same_frames() {
-        assert_eq!(frames(3, 2_000), frames(3, 2_000));
-        assert_ne!(frames(3, 2_000), frames(4, 2_000));
+        let first = frames(3, 2_000);
+        assert_eq!(first, frames(3, 2_000));
+        assert_ne!(first, frames(4, 2_000));
     }
 
     #[test]
@@ -886,8 +887,9 @@ mod tests {
         let mut on_alternate = true;
         let mut drawn = 0;
         for frame in &all {
-            assert_eq!(count(frame, SYNC_BEGIN), count(frame, SYNC_END));
-            assert!(count(frame, SYNC_BEGIN) <= 1);
+            let begins = count(frame, SYNC_BEGIN);
+            assert_eq!(begins, count(frame, SYNC_END));
+            assert!(begins <= 1);
             if frame.starts_with(ALT_ENTER) {
                 assert!(!on_alternate);
                 on_alternate = true;
@@ -896,7 +898,7 @@ mod tests {
                 assert!(on_alternate);
                 on_alternate = false;
             }
-            if count(frame, SYNC_BEGIN) == 1 {
+            if begins == 1 {
                 assert!(on_alternate);
                 assert!(frame.ends_with(SYNC_END));
                 drawn += 1;
