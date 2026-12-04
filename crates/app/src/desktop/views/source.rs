@@ -208,6 +208,7 @@ mod tests {
             vec![
                 Reply {
                     delay: Some((arrived, delayed)),
+                    abandoned: true,
                     ..Reply::ok("/api/responses/7", record("a-old"))
                 },
                 Reply::ok("/api/responses/8", next),
@@ -280,6 +281,7 @@ mod tests {
             vec![
                 Reply {
                     delay: Some((arrived, delayed)),
+                    abandoned: true,
                     ..usage_reply(17)
                 },
                 usage_reply(37),

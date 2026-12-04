@@ -44,6 +44,26 @@ pub(crate) fn profile_response(
     exchange(socket, method(&body), path, auth, body, limit, timeout)
 }
 
+/// As [`profile_response`] for a GET, which is not sent, or stops waiting
+/// unanswered, once `live` is false: a read nobody wants any more does not
+/// hold its caller.
+pub(crate) fn profile_read(
+    socket: &str,
+    path: &str,
+    profile_id: &str,
+    limit: usize,
+    timeout: Duration,
+    live: &dyn Fn() -> bool,
+) -> Result<Response, Option<u16>> {
+    let auth = Authentication {
+        profile_id: Some(profile_id),
+        request_id: None,
+    };
+    exchange_if(
+        socket, "GET", path, auth, None, JSON, live, live, limit, timeout,
+    )
+}
+
 /// Read a route of the service itself, such as `/health`, which names no profile.
 pub(crate) fn service_response(
     socket: &str,
@@ -73,7 +93,18 @@ pub(crate) fn machine_write(
         profile_id: None,
         request_id,
     };
-    exchange_if(socket, "POST", path, auth, None, JSON, go, limit, timeout)
+    exchange_if(
+        socket,
+        "POST",
+        path,
+        auth,
+        None,
+        JSON,
+        go,
+        &|| true,
+        limit,
+        timeout,
+    )
 }
 
 /// Remove a resource on a verified profile connection.
@@ -135,6 +166,7 @@ pub(crate) fn profile_upload(
         Some(body),
         content_type,
         &go,
+        &|| true,
         limit,
         timeout,
     )
@@ -190,13 +222,16 @@ fn exchange(
         body,
         JSON,
         &|| true,
+        &|| true,
         limit,
         timeout,
     )
 }
 
 /// As [`exchange`], sending the request only if `go` still holds once the
-/// connection is open and its peer checked.
+/// connection is open and its peer checked, and giving up, unanswered, once
+/// `live` is false. Only a read may give up early: a write stopped in flight
+/// would leave its outcome unknown.
 #[allow(clippy::too_many_arguments)]
 fn exchange_if(
     socket: &str,
@@ -206,6 +241,7 @@ fn exchange_if(
     body: Option<Vec<u8>>,
     content_type: &str,
     go: &dyn Fn() -> bool,
+    live: &dyn Fn() -> bool,
     limit: usize,
     timeout: Duration,
 ) -> Result<Response, Option<u16>> {
@@ -218,7 +254,7 @@ fn exchange_if(
         .build()
         .map_err(|_| None)?;
     runtime.block_on(async {
-        tokio::time::timeout(timeout, async {
+        let exchange = async {
             let stream = UnixStream::connect(socket).await.map_err(|error| {
                 tracing::debug!(event = "provider_socket_connect_failed", error_kind = ?error.kind(), os_error = error.raw_os_error(), "Provider socket connection failed");
                 None
@@ -278,11 +314,24 @@ fn exchange_if(
             .await;
             connection.abort();
             result
-        })
-        .await
-        .map_err(|_| None)?
+        };
+        // Wait in steps, as a stream does, so a read nobody wants any more
+        // stops within one step instead of at its deadline.
+        let mut exchange = std::pin::pin!(exchange);
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let step = deadline.min(tokio::time::Instant::now() + STEP);
+            match tokio::time::timeout_at(step, &mut exchange).await {
+                Ok(result) => break result,
+                Err(_) if step == deadline || !live() => break Err(None),
+                Err(_) => {}
+            }
+        }
     })
 }
+
+/// How long a stopped reader may take to notice.
+const STEP: Duration = Duration::from_millis(250);
 
 /// Read a response body that never ends, such as Server-Sent Events, until
 /// `live` is false, handing each chunk to `chunk` as it arrives. An error is a
@@ -298,8 +347,6 @@ pub(crate) fn stream(
     live: &dyn Fn() -> bool,
     chunk: &mut dyn FnMut(&[u8]) -> bool,
 ) -> Result<(), Option<u16>> {
-    // How long a stopped reader may take to notice.
-    const STEP: Duration = Duration::from_millis(250);
     let socket = Path::new(socket);
     let uid = owned(socket)?;
     // Dropping the runtime closes the connection, as for a single request.

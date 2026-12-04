@@ -22,6 +22,9 @@ struct Step {
     request: Option<Value>,
     reply: Option<(u16, Value)>,
     delay: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    /// The client stops waiting for this delayed reply, which may then find
+    /// the connection closed.
+    abandoned: bool,
     replace: bool,
     /// The `X-Backbone-Request-ID` the request must carry.
     request_id: Option<&'static str>,
@@ -37,6 +40,7 @@ impl Step {
             request: None,
             reply: Some((200, reply)),
             delay: None,
+            abandoned: false,
             replace: false,
             request_id: None,
             upload: None,
@@ -180,7 +184,23 @@ fn provider_with_probe(
             }
             if let Some((status, body)) = step.reply {
                 let body = body.to_string();
-                write!(stream,"HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+                let written = write!(
+                    stream,
+                    "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                // An abandoned reply's client may have closed.
+                if let Err(error) = written {
+                    assert!(
+                        step.abandoned
+                            && matches!(
+                                error.kind(),
+                                std::io::ErrorKind::BrokenPipe
+                                    | std::io::ErrorKind::ConnectionReset
+                            ),
+                        "{error}"
+                    );
+                }
             }
         }
     });

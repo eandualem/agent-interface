@@ -148,6 +148,7 @@ fn cancelled_general_view_stops_before_the_next_get() {
         "a",
         vec![Step {
             delay: Some((arrived, delayed)),
+            abandoned: true,
             ..Step::get("/api/agents", agents("a"))
         }],
     );

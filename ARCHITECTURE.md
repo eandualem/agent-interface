@@ -720,9 +720,13 @@ metadata enrichment. Each observation retains its full identity and request.
 Bound reads use the socket captured by their connection.
 `app::roster::BoundContentSource` owns that connection for its lifetime. Selection
 and visibility changes invalidate pending results and in-flight generations;
-a Document's HTML waits for explicit refresh. Its wake callback belongs to the original
-owner. Dropping the source waits for its bounded in-flight request, so UI owners
-must drop it off the UI thread. A view redraws when a read changes what it
+a Document's HTML waits for explicit refresh. A read the source no longer wants
+stops waiting within a quarter second, unanswered and reported as cancelled, so
+the next read starts without waiting out the old one's deadline; a Document
+still open keeps its full wait. Writes are never stopped this way, since a
+write stopped in flight would leave its outcome unknown. Its wake callback
+belongs to the original owner. Dropping the source waits for its in-flight
+request to stop, so UI owners must drop it off the UI thread. A view redraws when a read changes what it
 draws, not after every read. Hiding its source drops a read still pending and
 discards one that lands, keeping the last data shown; showing it again starts
 a fresh read. Work a view started that finishes while it is hidden, such as
@@ -1025,7 +1029,11 @@ publishing one wait up to 95 seconds, since on a joined machine Agent Backbone
 may take up to 90 seconds to carry a large one from the home; the list waits
 the usual 15. A listed document larger than the app's limit stays in the list,
 so a limit Agent Backbone raises later never hides the rest of a page; it is
-not read, and the reader says to update the app. A missing list is an error, distinct from an empty catalog. No
+not read, and the reader says to update the app. A revision learned to be too
+large only by reading it, such as a pinned document's newer revision, keeps
+its metadata, checked as strictly as an openable one's, and drops only its
+HTML: the reader shows its size and revision links, its pin keeps the size,
+and opening it again reads no HTML. A missing list is an error, distinct from an empty catalog. No
 local artifact is automatically imported under an authenticated author name.
 
 A Document carries no code of its own. To show a change or a passage of code

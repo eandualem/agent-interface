@@ -9,9 +9,6 @@ use super::{Api, ReportContent, ReportItem, ReportPage, ReportQuery, UNAVAILABLE
 
 /// Maximum decoded UTF-8 document size, including inline assets.
 pub const DOCUMENT_HTML_LIMIT: usize = 32 * 1024 * 1024;
-/// Why a Document larger than [`DOCUMENT_HTML_LIMIT`] is not shown, when
-/// its size is learned only by reading it.
-pub const TOO_LARGE: &str = "This document is larger than this version of Agent Interface opens. Update Agent Interface to read it.";
 /// How long reading or publishing a Document waits. On a joined machine,
 /// Agent Backbone may take up to 90 s to carry a large one from the home.
 pub const DOCUMENT_WAIT: std::time::Duration = std::time::Duration::from_secs(95);
@@ -93,6 +90,7 @@ pub struct DocumentRevision {
     /// Server publication metadata, including any known correction.
     pub metadata: DocumentMetadata,
     /// Exact, size- and digest-checked HTML; never passed credentials.
+    /// Empty for one too large to open, whose metadata is still checked.
     pub html: Arc<str>,
 }
 
@@ -288,25 +286,25 @@ fn decode(body: &[u8], id: u64) -> Result<DocumentRevision, &'static str> {
         return Err(UNREADABLE);
     };
     value["html"] = serde_json::Value::String(String::new());
-    if html.len() > DOCUMENT_HTML_LIMIT {
-        return Err(TOO_LARGE);
-    }
     if serde_json::to_vec(&value).map_err(|_| UNREADABLE)?.len() > METADATA_LIMIT {
         return Err(UNREADABLE);
     }
     let metadata: DocumentMetadata = serde_json::from_value(value).map_err(|_| UNREADABLE)?;
     if !metadata.valid()
-        || !metadata.openable()
         || metadata.id != id
         || metadata.content_bytes != html.len()
         || metadata.content_sha256 != format!("{:x}", Sha256::digest(html.as_bytes()))
     {
         return Err(UNREADABLE);
     }
-    Ok(DocumentRevision {
-        metadata,
-        html: html.into(),
-    })
+    // One too large to open keeps its checked size and revision links, so
+    // the reader can say so and step to the others; its HTML is dropped.
+    let html = if metadata.openable() {
+        html.into()
+    } else {
+        Arc::from("")
+    };
+    Ok(DocumentRevision { metadata, html })
 }
 
 #[cfg(test)]
@@ -338,13 +336,28 @@ mod tests {
     }
 
     #[test]
-    fn a_document_larger_than_this_app_opens_says_so() {
+    fn a_document_larger_than_this_app_opens_keeps_its_checked_metadata() {
         // Learned only by reading it.
-        let larger = record(&"x".repeat(DOCUMENT_HTML_LIMIT + 1));
+        let html = "x".repeat(DOCUMENT_HTML_LIMIT + 1);
+        let larger = record(&html);
+        let read = decode(&serde_json::to_vec(&larger).unwrap(), 7).unwrap();
+        assert!(read.html.is_empty());
+        assert!(!read.metadata.openable());
+        assert_eq!(read.metadata.content_bytes, DOCUMENT_HTML_LIMIT + 1);
         assert_eq!(
-            decode(&serde_json::to_vec(&larger).unwrap(), 7).err(),
-            Some(TOO_LARGE)
+            (read.metadata.supersedes_id, read.metadata.superseded_by),
+            (Some(3), Some(9))
         );
+        // Its metadata is checked as strictly as an openable one's.
+        assert!(decode(&serde_json::to_vec(&larger).unwrap(), 8).is_err());
+        for (field, value) in [
+            ("content_sha256", serde_json::json!("0".repeat(64))),
+            ("content_bytes", serde_json::json!(DOCUMENT_HTML_LIMIT + 2)),
+        ] {
+            let mut wrong = larger.clone();
+            wrong[field] = value;
+            assert!(decode(&serde_json::to_vec(&wrong).unwrap(), 7).is_err());
+        }
     }
 
     #[test]
