@@ -105,7 +105,7 @@ def review(number, model):
                 review=dict(runtime="claude", model=model, effort="high", base="develop", head="4f1c2b9"))
 
 
-RUNS = [review(1, "gemini-4-neon"), review(2, "claude-sonnet-5-5")]
+RUNS = [review(1, "fixture-model-a"), review(2, "fixture-model-b")]
 
 
 # A Unix socket path is short: keep the profile's socket near the root.
@@ -304,7 +304,7 @@ with tempfile.TemporaryDirectory(prefix="agents-smoke-", dir="/tmp") as director
             wait_for(lambda: find("tester"), "an agent on another machine")
             assert not find("away"), "an offline agent on another machine is still listed"
             assert not find("online"), "a machine section header is still drawn"
-            assert not find("gemini-4-neon") and not find("coordinator"), "a folded agent shows its children"
+            assert not find("fixture-model-a") and not find("coordinator"), "a folded agent shows its children"
             capture("tree-folded")
 
             # Only the chevron folds. It is the last thing on the row, so its
@@ -327,7 +327,7 @@ with tempfile.TemporaryDirectory(prefix="agents-smoke-", dir="/tmp") as director
 
             press(*chevron("lead"))
             # Reviews, the browser by its host, and members by short name.
-            wait_for(lambda: find("gemini-4-neon") or find("high"), "lead's running reviews")
+            wait_for(lambda: find("fixture-model-a"), "lead's running reviews")
             wait_for(lambda: find("github.com"), "lead's browser by its host")
             wait_for(lambda: find("coordinator"), "a swarm member by its short name")
             assert not find("detach-coordinator"), "a member shows its whole name"
@@ -337,7 +337,7 @@ with tempfile.TemporaryDirectory(prefix="agents-smoke-", dir="/tmp") as director
             press(*chevron("lead"))
             # Only lead's own fold hides all of these at once; folding the
             # detach swarm alone would hide only its members.
-            under_lead = {"coordinator", "github.com", "detach", "gemini-4-neon", "high"}
+            under_lead = {"coordinator", "github.com", "detach", "fixture-model-a"}
             wait_for(lambda: not under_lead & {word["text"].strip().rstrip(".,:;") for word in read()},
                      "lead folded again")
             capture("tree-refolded")

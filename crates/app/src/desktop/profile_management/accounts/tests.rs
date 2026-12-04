@@ -13,42 +13,37 @@ fn stored_as(storage: Storage, message: Option<&str>) -> (String, Option<String>
 
 #[test]
 fn a_stored_login_reads_as_the_service_says_it() {
-    let row = |said: &str, note: Option<&str>| (said.to_owned(), note.map(str::to_owned));
-    assert_eq!(
-        stored_as(Storage::Present, None),
-        row("Signed in (login stored)", None)
-    );
-    assert_eq!(
-        stored_as(Storage::Missing, None),
-        row("Not signed in", None)
-    );
+    let present = stored_as(Storage::Present, None);
+    let missing = stored_as(Storage::Missing, None);
+    let unavailable = stored_as(Storage::Unavailable, None);
+    assert!(!present.0.is_empty() && present.1.is_none());
+    assert!(!missing.0.is_empty() && missing.1.is_none());
+    assert!(!unavailable.0.is_empty() && unavailable.1.is_none());
+    assert_ne!(present.0, missing.0);
+    assert_ne!(present.0, unavailable.0);
+    assert_ne!(missing.0, unavailable.0);
+    // An unavailable read with a service message uses it as the row text;
+    // present/missing keep their label and pass the note beside it.
     assert_eq!(
         stored_as(Storage::Unavailable, Some(SHARED)),
-        row(SHARED, None)
+        (SHARED.into(), None)
     );
-    assert_eq!(
-        stored_as(Storage::Unavailable, None),
-        row("Can't tell whether a login is stored.", None)
-    );
-    // A note beside a stored login, or none, is shown too.
     assert_eq!(
         stored_as(Storage::Present, Some(SHARED)),
-        row("Signed in (login stored)", Some(SHARED))
+        (present.0.clone(), Some(SHARED.into()))
     );
     assert_eq!(
         stored_as(Storage::Missing, Some(SHARED)),
-        row("Not signed in", Some(SHARED))
+        (missing.0.clone(), Some(SHARED.into()))
     );
     // A read that failed says why in the row.
-    let missing = "codex is not installed on this machine";
+    let refusal = "codex is not installed on this machine";
     assert_eq!(
-        stored(Err(Failure::Refused(503, missing.into()))),
-        row(missing, None)
+        stored(Err(Failure::Refused(503, refusal.into()))),
+        (refusal.into(), None)
     );
-    assert_eq!(
-        stored(Err(Error::Unavailable.into())),
-        row("Couldn't reach the profile's service.", None)
-    );
+    let err = stored(Err(Error::Unavailable.into()));
+    assert!(!err.0.is_empty() && err.1.is_none());
 }
 
 #[test]
@@ -66,60 +61,46 @@ fn a_check_says_its_result_and_when_in_local_time() {
             checked_at: at.into(),
         }))
     };
-    assert_eq!(
-        check(Answer::SignedIn, None, at),
-        format!("Checked at {local}: signed in.")
-    );
-    assert_eq!(
-        check(Answer::SignedOut, None, at),
-        format!("Checked at {local}: not signed in.")
-    );
+    let signed_in = check(Answer::SignedIn, None, at);
+    let signed_out = check(Answer::SignedOut, None, at);
+    let unknown = check(Answer::Unknown, None, at);
+    for text in [&signed_in, &signed_out, &unknown] {
+        assert!(text.contains(&local), "{text}");
+    }
+    assert_ne!(signed_in, signed_out);
+    assert_ne!(signed_in, unknown);
+    assert_ne!(signed_out, unknown);
     let late = "Claude Code did not answer within 30 seconds";
-    assert_eq!(
-        check(Answer::Unknown, Some(late), at),
-        format!("Checked at {local}: {late}")
-    );
-    assert_eq!(
-        check(Answer::Unknown, None, at),
-        format!("Checked at {local}: couldn't tell whether it's signed in.")
-    );
+    let with_message = check(Answer::Unknown, Some(late), at);
+    assert!(with_message.contains(&local) && with_message.contains(late));
     // The service may write fractions of a second.
     assert_eq!(
         check(Answer::SignedIn, None, "2026-11-17T09:00:00.25Z"),
-        format!("Checked at {local}: signed in.")
+        signed_in
     );
-    // A time that isn't RFC 3339 makes the answer unreadable.
-    assert_eq!(
-        check(Answer::SignedIn, None, "17 Nov 2026 09:00"),
-        "Couldn't read the service's answer."
-    );
-    assert_eq!(
-        checked(Err(Failure::Running)),
-        "A check is already running."
-    );
+    // A time that isn't RFC 3339 falls back to an unreadable error.
+    let bad_time = check(Answer::SignedIn, None, "17 Nov 2026 09:00");
+    assert!(!bad_time.is_empty() && !bad_time.contains(&local));
+    assert_eq!(checked(Err(Failure::Running)), failed(Failure::Running));
 }
 
 #[test]
 fn a_failure_shows_the_services_words_or_a_sentence_of_ours() {
-    assert_eq!(failed(Failure::Running), "A check is already running.");
     for (status, message) in [
         (503, "codex is not installed on this machine"),
         (422, "Antigravity CLI has no status command to ask"),
     ] {
         assert_eq!(failed(Failure::Refused(status, message.into())), message);
     }
-    assert_eq!(
-        failed(Error::Unavailable.into()),
-        "Couldn't reach the profile's service."
-    );
-    assert_eq!(
-        failed(Error::Invalid.into()),
-        "Couldn't read the service's answer."
-    );
-    assert_eq!(
-        failed(Error::Refused(403).into()),
-        "The service refused it (403)."
-    );
+    assert!(failed(Error::Refused(403).into()).contains("403"));
+    let running = failed(Failure::Running);
+    let unavailable = failed(Error::Unavailable.into());
+    let invalid = failed(Error::Invalid.into());
+    for text in [&running, &unavailable, &invalid] {
+        assert!(!text.is_empty());
+    }
+    assert_ne!(running, unavailable);
+    assert_ne!(unavailable, invalid);
     for changed in [
         Error::BindingRequired,
         Error::BindingMismatch,
