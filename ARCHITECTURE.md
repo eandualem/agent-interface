@@ -1773,7 +1773,8 @@ bundle and never signs it. In order, `install`:
    `~/Applications/Agent Backbone.app`; when the new bundle cannot be renamed
    into place, the one set aside goes back, but only into the folder it
    locked, and on a first install it removes the program it placed, then the
-   marker;
+   marker. When the previous bundle cannot go back, the run keeps its own
+   folder, which holds it, and says where it is and to move it back;
 8. renames a new symbolic link to the program over `~/.local/bin/backbone`;
 9. removes the other folders named `.agent-backbone.*` in `~/Applications`,
    which interrupted runs left, with a previous bundle one of them set aside;
@@ -1788,7 +1789,8 @@ bundle and never signs it. In order, `install`:
 11. removes its own folder, and the previous bundle with it.
 
 On every outcome, the run removes its own `.agent-backbone.*` folder only
-while `~/Applications` is still the folder it locked. Otherwise the folder
+while `~/Applications` is still the folder it locked, and never while it holds
+the only copy of the previous bundle. Otherwise the folder
 stays where it was moved, for a later run's sweep, and nothing is removed by
 its path from the folder now there.
 
@@ -1819,7 +1821,9 @@ the launcher layout's program path is the installer's only under the launcher
 layout's marker, and once it is there it is the installed version, whatever
 the link leads to. The link's target must itself be a regular file: a second
 link is never followed, and the bundle's program is reached with no link at
-any step inside the bundle. A marker of the Linux layout owns nothing on macOS, and
+any step inside the bundle. The bundle, `Contents`, `Contents/MacOS` and the
+program must each belong to this account, with no group or other write,
+before the program runs. A marker of the Linux layout owns nothing on macOS, and
 the reverse. The
 installed version, against which an older release is refused, is the one
 the owned program reports for `--version` within 10 seconds, for its exit

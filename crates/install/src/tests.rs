@@ -1695,6 +1695,91 @@ fn an_installed_program_in_a_folder_others_can_write_is_not_run() {
 }
 
 #[test]
+fn a_bundle_others_can_change_is_not_run() {
+    for part in ["", "Contents", "Contents/MacOS", "Contents/MacOS/backbone"] {
+        for linked in [true, false] {
+            let fixture = Fixture::new();
+            let ran = fixture.root.path().join("ran");
+            fixture.install_bundle("0.2.0");
+            fs::write(fixture.places.bundle_program(), sentinel(&ran, "0.2.0")).unwrap();
+            if !linked {
+                fs::remove_file(fixture.places.program()).unwrap();
+            }
+            let path = match part {
+                "" => fixture.places.bundle(),
+                part => fixture.places.bundle().join(part),
+            };
+            let mode = fs::metadata(&path).unwrap().mode() & 0o777;
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode | 0o020)).unwrap();
+            let release = fixture.bundle_release("0.3.0");
+            for command in [
+                check(APPLE),
+                manifest_only(&release),
+                verify_only(&release),
+                release,
+            ] {
+                let failure = fixture.run(&command).unwrap_err();
+                assert_eq!(
+                    failure.status(),
+                    status::FAILED,
+                    "{part} {linked}: {failure}"
+                );
+                assert!(
+                    failure
+                        .to_string()
+                        .contains(&format!("other accounts can change {}", path.display())),
+                    "{part} {linked}: {failure}"
+                );
+            }
+            assert!(!ran.exists(), "{part} {linked}");
+        }
+    }
+}
+
+/// With an access control list, which only macOS has here.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_previous_bundle_that_cannot_go_back_is_kept() {
+    let fixture = Fixture::new();
+    fixture.install_bundle("0.2.0");
+    let applications = &fixture.places.applications;
+    // Run in its unpacking folder, the new program has ~/Applications take
+    // no new folder: the previous bundle can still be set aside, but then
+    // neither bundle can go in.
+    let deny = "everyone deny add_subdirectory";
+    let refusing = format!(
+        "#!/bin/sh\na=\"${{0%/*/*/*/*/*}}\"\nchmod +a '{deny}' \"$a\"\necho 'backbone 0.3.0'\n"
+    );
+    let release = fixture.release_for(
+        APPLE,
+        "0.3.0",
+        &raw_archive(&bundle_entries(refusing.as_bytes())),
+    );
+    let failure = fixture.run(&release).unwrap_err();
+    std::process::Command::new("chmod")
+        .args(["-a", deny])
+        .arg(applications)
+        .status()
+        .unwrap();
+    assert_eq!(failure.status(), status::FAILED, "{failure}");
+    let left = fixture.applications();
+    let [staging] = &left[..] else {
+        panic!("{left:?}");
+    };
+    let kept = applications.join(staging).join("previous");
+    assert!(
+        failure
+            .to_string()
+            .contains(&format!("it is kept in {}", kept.display())),
+        "{failure}"
+    );
+    assert_eq!(
+        fs::read(kept.join(BUNDLE_PROGRAM)).unwrap(),
+        program("0.2.0")
+    );
+}
+
+#[test]
 fn the_folders_an_install_makes_pass_its_own_check() {
     // Run under umask 002 too: what the installer makes, its next run
     // accepts, whatever the umask.

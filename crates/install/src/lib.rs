@@ -546,6 +546,11 @@ impl<'a> Staging<'a> {
     fn path(&self) -> &Path {
         self.folder.as_ref().expect("until dropped").path()
     }
+
+    /// Leaves the folder in place for good, and returns where it is.
+    fn keep(&mut self) -> PathBuf {
+        self.folder.take().expect("until dropped").keep()
+    }
 }
 
 impl Drop for Staging<'_> {
@@ -733,7 +738,7 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
                 None => None,
             };
             if let Some(target) = &target
-                && program_at(places, target)?.is_some_and(|metadata| !metadata.is_file())
+                && program_at(places, own, target)?.is_some_and(|metadata| !metadata.is_file())
             {
                 return Err(Failure::Earlier);
             }
@@ -745,7 +750,7 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
             if target == places.launcher_program() && places.programs.exists() {
                 programs_yours(places, own)?;
             }
-            let Some(metadata) = program_at(places, &target)? else {
+            let Some(metadata) = program_at(places, own, &target)? else {
                 return Ok(None);
             };
             if !metadata.is_file() {
@@ -835,8 +840,10 @@ fn create_synced(places: &Places, folder: &Path) -> Result<(), Failure> {
 /// The metadata of `program` itself, or `None` when nothing is there. The
 /// bundle's program is reached with no link at any step: a link, or a file
 /// where a folder goes, inside the bundle is not this installer's, and a
-/// missing folder there is nothing.
-fn program_at(places: &Places, program: &Path) -> Result<Option<fs::Metadata>, Failure> {
+/// missing folder there is nothing. Each folder on the way, and a program
+/// that is a file, must be this account's, `own`, alone: owned by it, with
+/// no group or other write.
+fn program_at(places: &Places, own: u32, program: &Path) -> Result<Option<fs::Metadata>, Failure> {
     if program == places.bundle_program() {
         let bundle = places.bundle();
         for folder in [
@@ -847,11 +854,29 @@ fn program_at(places: &Places, program: &Path) -> Result<Option<fs::Metadata>, F
             match exists(&folder)? {
                 None => return Ok(None),
                 Some(metadata) if !metadata.is_dir() => return Err(Failure::Earlier),
-                Some(_) => {}
+                Some(metadata) => alone(&folder, &metadata, own)?,
             }
         }
     }
-    exists(program)
+    let found = exists(program)?;
+    if let Some(metadata) = &found
+        && metadata.is_file()
+    {
+        alone(program, metadata, own)?;
+    }
+    Ok(found)
+}
+
+/// Refuses `path` unless this account, `own`, owns it and neither its group
+/// nor other accounts can write to it.
+fn alone(path: &Path, metadata: &fs::Metadata, own: u32) -> Result<(), Failure> {
+    if metadata.uid() != own || metadata.mode() & 0o022 != 0 {
+        return Err(Failure::failed(format_args!(
+            "other accounts can change {}; make it yours alone (chmod go-w), then run the installer again",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 /// The metadata of `path` itself, or `None` when nothing is there.
@@ -1151,7 +1176,7 @@ fn place_bundle(
     let own = own()?;
     yours(&places.bin, own, Layout::Bundle)?;
     yours(&places.applications, own, Layout::Bundle)?;
-    let staging = Staging::new(places, held)?;
+    let mut staging = Staging::new(places, held)?;
     let (texts, layout) = unpack_bundle(archive, staging.path())?;
     let program = match layout {
         Layout::Launcher => Some(stage_program(
@@ -1198,16 +1223,33 @@ fn place_bundle(
         unmoved(places, held)?;
         fs::rename(&bundle, &aside).map_err(Failure::failed)?;
     }
-    // The bundle set aside goes back only when `~/Applications` is still
-    // the folder held, so never into one that replaced it.
-    let renamed = unmoved(places, held).and_then(|()| {
-        fs::rename(staging.path().join(BUNDLE), &bundle).map_err(|error| {
+    let renamed = match unmoved(places, held) {
+        // Nothing goes back into a folder that replaced the one held, and
+        // the folder holding the bundle set aside is never removed.
+        Err(failure) => {
             if replaced {
-                let _ = fs::rename(&aside, &bundle);
+                staging.keep();
             }
-            Failure::failed(error)
-        })
-    });
+            Err(failure)
+        }
+        Ok(()) => fs::rename(staging.path().join(BUNDLE), &bundle).map_err(|error| {
+            let failure = Failure::failed(error);
+            if !replaced {
+                return failure;
+            }
+            let restored = unmoved(places, held)
+                .and_then(|()| fs::rename(&aside, &bundle).map_err(Failure::failed));
+            if restored.is_ok() {
+                return failure;
+            }
+            let kept = staging.keep().join("previous");
+            Failure::failed(format_args!(
+                "the new bundle could not be put in place, and the previous one could not be put back; it is kept in {}: move it to {}, then run the installer again",
+                kept.display(),
+                bundle.display()
+            ))
+        }),
+    };
     if let Err(failure) = renamed {
         // The marker goes only with the program it owns.
         if first
