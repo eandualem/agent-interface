@@ -15,7 +15,6 @@ a reader to look at.
 import csv
 import http.server
 import io
-import json
 from pathlib import Path
 import re
 import shutil
