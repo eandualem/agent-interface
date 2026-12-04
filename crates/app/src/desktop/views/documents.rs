@@ -790,6 +790,8 @@ mod tests {
 
     #[test]
     fn in_flight_pin_check_replays_immediately_on_reveal_and_skips_when_rehidden() {
+        // Drives the in-flight overlap state transitions synchronously without
+        // spawning background worker threads.
         let (mut pin_check, mut pin_checks, mut pin_check_again) = (None, 0u64, false);
 
         // 1. Start pin check #1.

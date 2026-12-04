@@ -208,6 +208,8 @@ fn polling_pauses_when_hidden_or_covered_or_removed_and_resumes_on_visibility() 
 
 #[test]
 fn in_flight_same_section_reveal_replays_immediately_on_completion() {
+    // Drives the in-flight overlap state transitions and scripted reads
+    // synchronously without spawning background worker threads.
     let inspect_path = format!("/api/agents/worker/inspect?expected_registration_id={REG}");
     let preview = |name: &str| {
         json!({

@@ -4034,6 +4034,8 @@ mod tests {
 
     #[test]
     fn in_flight_refresh_replays_immediately_on_reveal_including_closed_and_rapid_hide() {
+        // Drives the in-flight overlap state transitions synchronously without
+        // spawning background worker threads.
         let (_dir, connection) = crate::roster::content::tests::provider_joined("a");
 
         let origin = connection.identity().clone();
