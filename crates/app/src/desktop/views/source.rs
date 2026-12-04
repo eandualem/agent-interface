@@ -79,6 +79,10 @@ impl Source {
             .set(self.worker.set_request(request(&wanted)));
     }
 
+    pub fn is_explicit_satisfied(&self) -> bool {
+        self.worker.is_explicit_satisfied()
+    }
+
     pub fn take_update(&self) -> Option<ViewUpdate> {
         let update = self.worker.take_update()?;
         if !accepts(&self.identity, self.generation.get(), &update) {
@@ -114,10 +118,15 @@ impl Source {
             .map_err(message);
         Some((wanted, result))
     }
+
+    #[cfg(test)]
+    pub(super) fn generation(&self) -> u64 {
+        self.generation.get()
+    }
 }
 
 /// What a pane says for a read that failed with `error`.
-fn message(error: content::Error) -> &'static str {
+pub(super) fn message(error: content::Error) -> &'static str {
     match error {
         content::Error::Content(message) => message,
         content::Error::Connection(

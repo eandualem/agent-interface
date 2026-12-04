@@ -39,6 +39,24 @@ Run recovery measurements separately for each tmux version you want to check,
 putting that version first on `PATH` and using a different output directory.
 Partial scenario or fixture selections do not establish full recovery coverage.
 
+### Headless microbenchmarks
+
+Component-level microbenchmarks for Document decoding and reveal, tagged JSON
+and Git code figures, Browser reconciliation, live-roster diffing, run
+indexing, Access grouping, and local SSE cancellation are kept as ignored
+`perf_r2_*` unit tests so they run in release mode without opening a display
+window:
+
+```sh
+LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo test --release --locked -p agent-interface-roster --lib -- perf_r2_ --ignored --nocapture --test-threads=1
+LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo test --release --locked -p agent-interface-app --lib -- perf_r2_ --ignored --nocapture --test-threads=1
+```
+
+Run with `--test-threads=1` on a quiet machine and compare paired baseline and
+candidate runs (alternating order such as AB/BA) so background load does not
+skew medians or tails. Each microbenchmark also checks output parity against
+its reference oracle before printing timings.
+
 ## Measurements with a display
 
 The display measurements run on macOS. They need Ghostty installed at
@@ -159,9 +177,11 @@ URIs:
 
 The file is exactly `--bytes` long. The default, 4,193,280 bytes, is just under
 the 4 MiB (4,194,304-byte) limit on a local artifact's UTF-8 HTML, inline images
-included (served Documents accept up to 32 MiB). Use a different `--seed` for
-each Document that must differ. Each Document tells an observation build when it
-has loaded and drawn (see
+included; served Documents accept up to 32 MiB (33,554,432 bytes). Optional
+`--json-blocks N` and `--json-bytes B` embed deterministic `<pre data-backbone-json="1">`
+blocks, and `--plain-images` wraps images in `<div>` instead of `<figure>` as a
+tokenizer control. Use a different `--seed` for each Document that must differ.
+Each Document tells an observation build when it has loaded and drawn (see
 [Receipts from an observation build](#receipts-from-an-observation-build)).
 
 ## Run the stress test
@@ -202,8 +222,13 @@ while the guards allow. Each session has a private home, no model provider, no
 account, and proxies that refuse every connection, so it never calls a model.
 
 The fixture also serves a profile, a stand-in for Agent Backbone, on a private
-socket. It answers the app's reads with one large Document per tab, generated
-on request. A `backbone` command in the fixture lets the app find the profile.
+socket. It answers the app's reads with one large Document per tab (up to 32 MiB,
+with optional `--document-json-blocks` and `--document-json-bytes`), generated
+on request, and optional synthetic roster, swarm, run, SSE and conversation
+workloads (`--agents`, `--swarms`, `--runs`, `--show-agents`,
+`--conversation-messages`, `--conversation-images`). `--history-limit` sets the
+private tmux server's scrollback lines (default `100000`). A `backbone` command
+in the fixture lets the app find the profile.
 The profile speaks Agent Backbone protocol 2 by default; `--protocol 1` serves app
 builds from before protocol 2. Such a build is older than the shell registry's
 move under `TMUX_TMPDIR`, so the limits under [Isolation](#isolation) apply to it.

@@ -26,11 +26,11 @@ const HIDDEN: Duration = STREAMED;
 /// not keep another window's stale copy of one.
 const DROPPED: usize = 64;
 
-use agent_interface_roster::Snapshot;
 use agent_interface_roster::profiles::{
     Change, Connection, Error, Identity,
     runs::{Book, Runs},
 };
+use agent_interface_roster::{Snapshot, StreamCancel};
 
 /// One complete observation, including the origin of retained stale metadata.
 #[derive(Clone, Debug)]
@@ -57,7 +57,7 @@ pub struct BoundRosterSource {
     shown: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     /// Follows the Rust service's push stream, when the connection has one.
-    stream: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
+    stream: Option<(StreamCancel, JoinHandle<()>)>,
 }
 
 /// Scalar facts captured from a successful roster poll under the source lock
@@ -302,15 +302,14 @@ fn watch(
     state: Arc<Mutex<Shown>>,
     wake: Arc<Mutex<Box<dyn Fn() + Send>>>,
     open: Arc<AtomicBool>,
-) -> io::Result<(Arc<AtomicBool>, JoinHandle<()>)> {
-    let live = Arc::new(AtomicBool::new(true));
-    let wanted = Arc::clone(&live);
+) -> io::Result<(StreamCancel, JoinHandle<()>)> {
+    let cancel = StreamCancel::new();
+    let wanted = cancel.clone();
     let worker = thread::Builder::new()
         .name("bound roster stream".into())
         .spawn(move || {
-            let live = || wanted.load(Ordering::Relaxed);
-            while live() {
-                let ended = connection.watch(&live, &mut |change| {
+            while wanted.is_live() {
+                let ended = connection.watch_with_cancel(&wanted, &mut |change| {
                     open.store(true, Ordering::Relaxed);
                     let (should_wake, should_refresh) = {
                         let mut shown = lock(&state);
@@ -342,13 +341,13 @@ fn watch(
                 if ended == Err(Error::Unsupported) {
                     break;
                 }
-                if live() {
+                if wanted.is_live() {
                     tracing::debug!(event = "roster_stream_ended", reason = ?ended, "Agent state stream ended");
                     thread::park_timeout(Duration::from_secs(2));
                 }
             }
         })?;
-    Ok((live, worker))
+    Ok((cancel, worker))
 }
 
 /// The update both workers change, under one lock, so each publication is
@@ -387,10 +386,9 @@ impl Drop for BoundRosterSource {
     fn drop(&mut self) {
         self.polling.store(false, Ordering::Relaxed);
         let _ = self.stop.send(true);
-        if let Some((live, worker)) = self.stream.take() {
-            live.store(false, Ordering::Relaxed);
+        if let Some((cancel, worker)) = self.stream.take() {
+            cancel.stop();
             worker.thread().unpark();
-            // The stream notices within a quarter of a second.
             let _ = worker.join();
         }
         if let Some(worker) = self.worker.take() {

@@ -7,20 +7,32 @@ use std::str::FromStr;
 pub struct Options(HashMap<String, String>);
 
 impl Options {
-    /// Parses `args`, which must be `--name value` pairs.
+    /// Parses `args`, which must be `--name value` pairs or known boolean flags.
     pub fn parse(args: &[String]) -> Result<Self, String> {
         let mut options = HashMap::new();
-        let mut args = args.iter();
+        let mut args = args.iter().peekable();
         while let Some(name) = args.next() {
             let name = name
                 .strip_prefix("--")
                 .ok_or_else(|| format!("unexpected argument {name}"))?;
-            let value = args
-                .next()
-                .ok_or_else(|| format!("--{name} needs a value"))?;
-            options.insert(name.to_owned(), value.clone());
+            let value = if matches!(name, "plain-images" | "show-agents") {
+                match args.peek().map(|arg| arg.as_str()) {
+                    Some("true" | "false") => args.next().unwrap().clone(),
+                    _ => "true".to_owned(),
+                }
+            } else {
+                args.next()
+                    .ok_or_else(|| format!("--{name} needs a value"))?
+                    .clone()
+            };
+            options.insert(name.to_owned(), value);
         }
         Ok(Self(options))
+    }
+
+    /// Returns whether boolean flag `name` is enabled (defaults to `false`).
+    pub fn flag(&self, name: &str) -> Result<bool, String> {
+        self.get(name, false)
     }
 
     /// Returns option `name`, or an error naming it if it is missing.

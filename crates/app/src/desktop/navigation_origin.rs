@@ -88,7 +88,7 @@ impl Browser {
         }
         self.layout
             .as_mut()
-            .is_some_and(|layout| layout.model_mut().choose_workspace(&origin.workspace))
+            .is_some_and(|layout| layout.navigate_mut(|m| m.choose_workspace(&origin.workspace)))
     }
 
     pub(super) fn selected_navigation_origin(&self) -> Option<Origin> {
@@ -266,8 +266,8 @@ impl Browser {
         let Some(layout) = &mut self.layout else {
             return false;
         };
-        let model = layout.model_mut();
-        let valid = model
+        let valid = layout
+            .model()
             .workspaces
             .iter()
             .find(|space| space.id == origin.workspace)
@@ -278,8 +278,10 @@ impl Browser {
         if !valid {
             return false;
         }
-        model.choose_workspace(&origin.workspace)
-            && model.choose_tab(tab)
-            && pane.is_none_or(|pane| model.choose_pane(pane))
+        layout.navigate_mut(|model| {
+            model.choose_workspace(&origin.workspace)
+                && model.choose_tab(tab)
+                && pane.is_none_or(|pane| model.choose_pane(pane))
+        })
     }
 }

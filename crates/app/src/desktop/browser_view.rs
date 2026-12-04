@@ -1752,11 +1752,12 @@ impl super::Browser {
         }
         let layout = self.layout.as_mut().expect("checked above");
         if let Some((tab, leaf)) = existing {
-            let model = layout.model_mut();
-            model.choose_tab(&tab);
-            model.choose_pane(&leaf);
+            layout.navigate_mut(|model| {
+                model.choose_tab(&tab);
+                model.choose_pane(&leaf);
+            });
         } else if let Some(leaf) = empty {
-            layout.model_mut().choose_pane(&leaf);
+            layout.navigate_mut(|model| model.choose_pane(&leaf));
             self.browser_panes.insert(leaf, agent.to_owned());
         } else {
             let (base, mut proposed) = layout.save_snapshot();

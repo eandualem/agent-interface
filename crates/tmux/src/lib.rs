@@ -19,3 +19,6 @@ pub mod recovery;
 pub mod connection;
 
 pub mod shells;
+
+#[cfg(test)]
+mod perf_r2;

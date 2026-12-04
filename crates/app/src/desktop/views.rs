@@ -19,6 +19,8 @@ use std::{
 };
 
 mod bound_agent;
+#[cfg(test)]
+pub(crate) use access::{bench_access_grouping, bench_access_grouping_timed};
 
 use agent_interface_core::{AgentSection, View, ViewKind};
 use agent_interface_roster::views::{self, Data, Range, Request};
@@ -697,13 +699,22 @@ impl ViewPane {
                             return;
                         }
                         let mut served = false;
-                        if let Ok(Data::Document(document)) = &update {
+                        let mut update = update;
+                        if let Ok(Data::Document(document)) = &mut update {
                             served = pane.documents.error.take().is_some()
-                                || pane.documents.loaded.as_ref() != Some(document);
+                                || pane.documents.loaded.as_ref() != Some(&document.metadata);
                             documents::serve(pane, document, cx);
+                            // Drop the duplicate raw HTML handle once `documents::serve`
+                            // owns it so `pane.data` retains only metadata.
+                            document.html = std::sync::Arc::default();
                         }
                         // A list read, good or not, is the one Current plans wait for.
                         pane.feed_read |= matches!(request, Request::Reports(..));
+                        if matches!(request, Request::Document(_)) {
+                            pane.documents.exact_error = update.as_ref().err().copied();
+                            pane.documents.history_error = None;
+                            pane.documents.pending_reveal_validation = false;
+                        }
                         let authors = pane.reports.agents.clone();
                         let changed = apply_read(
                             &mut pane.data,
@@ -1014,6 +1025,9 @@ impl ViewPane {
             // Without a worker nothing will arrive, so keep saying why.
             if self.source.is_some() {
                 self.error = None;
+                self.documents.exact_error = None;
+                self.documents.history_error = None;
+                self.documents.pending_reveal_validation = false;
             }
         }
         if let Some(source) = &self.source {
@@ -2045,9 +2059,7 @@ mod tests {
 
     #[test]
     fn leaving_the_reader_closes_its_record_so_a_late_read_is_refused() {
-        use agent_interface_roster::views::{
-            DocumentMetadata, DocumentRevision, ReportContent, ReportItem,
-        };
+        use agent_interface_roster::views::{DocumentMetadata, ReportContent, ReportItem};
         let metadata = DocumentMetadata {
             id: 7,
             document_id: "a".repeat(32),
@@ -2072,10 +2084,7 @@ mod tests {
             content: ReportContent::Document(metadata.clone()),
         });
         let mut documents = documents::State::default();
-        documents.loaded = Some(DocumentRevision {
-            metadata,
-            html: "x".into(),
-        });
+        documents.loaded = Some(metadata);
         assert_eq!(reports_request(&reports), Request::Document(7));
         // One too large for this app to open is not read at all.
         if let Some(ReportItem {

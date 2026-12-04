@@ -785,6 +785,26 @@ impl<'a> LeafIndex<'a> {
     }
 }
 
+/// Cached revision keys and pane-to-workspace lookup for `Browser::render()`,
+/// keeping steady and tab-switch frames free of full-library walks and
+/// `LeafIndex` rebuilds.
+#[derive(Default)]
+struct ReconcileCache {
+    /// `(structure_rev, profiles_rev)` last checked by `retire_profile_panes`.
+    retire_key: Option<(Option<u64>, u64)>,
+    /// `(structure_rev, profiles_rev)` last reconciled with a `LeafIndex`.
+    structure_key: Option<(u64, u64)>,
+    /// `(selection_rev, drag_visitor)` last checked for dropping hidden `Access` views.
+    selection_key: Option<(u64, Option<String>)>,
+    /// `(structure_rev, profiles_rev, roster_sig)` last used for hidden terminals.
+    hidden_terms_key: Option<(u64, u64, u64)>,
+    /// `(structure_rev, profiles_rev, library_generation)` last used to refresh
+    /// retained view navigation-origin subscriptions.
+    view_origins_key: Option<(u64, u64, u64)>,
+    /// Maps each leaf ID in the current layout to its owning workspace ID.
+    leaf_workspace: HashMap<String, String>,
+}
+
 struct AgentMenu {
     ticket: Rc<()>,
     origin: navigation_origin::Origin,
@@ -1002,6 +1022,8 @@ struct Browser {
     /// appears, and the pane whose save is still deciding its choice.
     opening_sections: HashMap<String, views::Section>,
     section_saving: Option<String>,
+    /// Revision-gated reconciliation cache for `Browser::render()`.
+    reconcile: ReconcileCache,
 }
 
 impl Browser {
@@ -1342,6 +1364,7 @@ impl Browser {
         self.presence_notice = None;
         self.expanded_agents.clear();
         self.collapsed_swarms.clear();
+        self.reconcile = ReconcileCache::default();
         self.agent_actions_in_flight.clear();
         self.save_notice = None;
         self.stop_reader(cx);
@@ -1495,6 +1518,7 @@ impl Browser {
                 }
             } else {
                 self.layout = Some(WindowLayout::new(document));
+                self.reconcile = ReconcileCache::default();
             }
         }
     }
@@ -3332,19 +3356,9 @@ impl Browser {
             }
         }
     }
-
-    /// The Backbone agent a pane attaches and the roster it comes from: a
-    /// local agent, or one on another machine of the bound profile. None for
-    /// another profile's agent, a session on another tmux server, whatever
-    /// its name, or a pane whose profile has no roster.
-    fn pane_agent(&self, leaf: &Leaf) -> Option<(String, agent_status::LiveAgents)> {
-        let connection = self.pane_connection(&leaf.id).ok()??;
-        let space = self.layout.as_ref()?.model().workspace_for_pane(&leaf.id)?;
-        attached_agent(leaf, &connection, self.workspace_agents(space)?)
-    }
 }
 
-/// [`Browser::pane_agent`] for a pane of a workspace bound to `connection`,
+/// A pane's attached agent for a workspace bound to `connection`,
 /// whose roster is `agents`.
 fn attached_agent(
     leaf: &Leaf,
@@ -3484,60 +3498,197 @@ impl Render for Browser {
             .collect::<Vec<_>>();
         let drawn_terminal_ids: std::collections::HashSet<&str> =
             leaves.iter().map(|leaf| leaf.id.as_str()).collect();
+        let shown: Vec<(String, View)> = drawn
+            .iter()
+            .filter_map(|leaf| Some((leaf.id.clone(), leaf.view.clone()?)))
+            .collect();
+        let shown_ids: std::collections::HashSet<&str> =
+            shown.iter().map(|(id, _)| id.as_str()).collect();
         // Hidden tabs retain their clients. Record window choices for targets
         // that may need to reconnect after a saved arrangement changes.
         for (id, terminal) in &self.terminals {
             let terminal = terminal.read(cx);
-            if let Some(selected) = terminal.selection() {
+            if let Some(selected) = terminal.selection()
+                && !self.window_choices.get(id).is_some_and(|(target, choice)| {
+                    target.same_session(&terminal.target) && choice == &selected
+                })
+            {
                 self.window_choices
                     .insert(id.clone(), (terminal.target.clone(), selected));
             }
         }
-        if let Some(layout) = &self.layout {
-            let index = LeafIndex::from_layout(layout.model());
-            self.window_choices
-                .retain(|_, (target, _)| index.contains_target(target));
-            self.terminals
-                .retain(|_, terminal| index.contains_target(&terminal.read(cx).target));
-        } else {
-            self.window_choices.clear();
-            self.terminals.clear();
+        // Combined fingerprint of every workspace roster's identity, visual
+        // revision, and observation sequence so hidden terminals refresh
+        // restart state on new polls (including unchanged offline polls with
+        // a newer `observed_at`) while steady frames skip hidden-terminal work.
+        let mut roster_sig = self.workspace_rosters.len() as u64;
+        for (ws_id, (_, agents)) in &self.workspace_rosters {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(ws_id, &mut h);
+            std::hash::Hash::hash(&agents.source_id(), &mut h);
+            std::hash::Hash::hash(&agents.revision(), &mut h);
+            std::hash::Hash::hash(&agents.observed_seq(), &mut h);
+            roster_sig ^= std::hash::Hasher::finish(&h);
         }
-        // Terminals in hidden tabs also restart lost shells, so every retained
-        // terminal follows its saved directory.
+        let drag_visitor = self.drag_visitor().map(str::to_owned);
         if let Some(layout) = &self.layout {
-            for space in &layout.model().workspaces {
-                for tab in &space.tabs {
-                    tab.tree.for_each_leaf(&mut |leaf| {
-                        if let Some(terminal) = self.terminals.get(&leaf.id) {
-                            // A hidden pane follows its agent's restart too, so it
-                            // does not miss the restart leaving the list, while it
-                            // still holds the connection that roster comes from.
-                            let hidden = !drawn_terminal_ids.contains(leaf.id.as_str());
-                            let status = if hidden
-                                && let workspace_profiles::Route::Bound(connection) =
-                                    self.workspace_profiles.route(space)
-                                && terminal.read(cx).target.connection.as_ref().is_some_and(
-                                    |held| held.connection_key() == connection.connection_key(),
-                                ) {
-                                self.workspace_agents(space)
-                                    .and_then(|agents| attached_agent(leaf, connection, agents))
-                            } else {
-                                None
-                            };
-                            terminal.update(cx, |terminal, cx| {
-                                terminal.set_cwd(leaf);
-                                if let Some(status) = status {
-                                    terminal.set_restart(Some(status), cx);
-                                }
-                            });
+            let structure_rev = layout.structure_revision();
+            let selection_rev = layout.selection_revision();
+            let profiles_rev = self.workspace_profiles.revision();
+            let structure_key = (structure_rev, profiles_rev);
+            if self.reconcile.structure_key != Some(structure_key) {
+                let index = LeafIndex::from_layout(layout.model());
+                self.window_choices
+                    .retain(|_, (target, _)| index.contains_target(target));
+                self.terminals
+                    .retain(|_, terminal| index.contains_target(&terminal.read(cx).target));
+                self.views.retain(|id, (pane, _)| {
+                    let pane = pane.read(cx);
+                    shown
+                        .iter()
+                        .any(|(leaf, view)| leaf == id && &pane.view == view)
+                        // A hidden saved pane keeps where it was, such as an open
+                        // document, its scroll and its chat. Access is read afresh:
+                        // a hidden one would keep its browser stream open.
+                        || (pane.view.kind != agent_interface_core::ViewKind::Access
+                            && index.has_view(id, &pane.view))
+                });
+                self.reconcile.leaf_workspace.clear();
+                self.reconcile.leaf_workspace.reserve(index.by_id.len());
+                for (&leaf_id, &(space, _)) in &index.by_id {
+                    self.reconcile
+                        .leaf_workspace
+                        .insert(leaf_id.to_owned(), space.id.clone());
+                }
+                // Terminals in hidden tabs also restart lost shells, so every retained
+                // terminal follows its saved directory and agent restart state.
+                for (id, terminal) in &self.terminals {
+                    let Some(&(space, leaf)) = index.by_id.get(id.as_str()) else {
+                        continue;
+                    };
+                    let hidden = !drawn_terminal_ids.contains(leaf.id.as_str());
+                    let status = if hidden
+                        && let workspace_profiles::Route::Bound(connection) =
+                            self.workspace_profiles.route(space)
+                        && terminal
+                            .read(cx)
+                            .target
+                            .connection
+                            .as_ref()
+                            .is_some_and(|held| {
+                                held.connection_key() == connection.connection_key()
+                            }) {
+                        self.workspace_agents(space)
+                            .and_then(|agents| attached_agent(leaf, connection, agents))
+                    } else {
+                        None
+                    };
+                    terminal.update(cx, |terminal, cx| {
+                        terminal.set_cwd(leaf);
+                        if let Some(status) = status {
+                            terminal.set_restart(Some(status), cx);
                         }
                     });
                 }
+                self.reconcile.structure_key = Some(structure_key);
+                self.reconcile.selection_key = Some((selection_rev, drag_visitor));
+                self.reconcile.hidden_terms_key = Some((structure_rev, profiles_rev, roster_sig));
+            } else {
+                if self
+                    .reconcile
+                    .selection_key
+                    .as_ref()
+                    .map(|(rev, v)| (*rev, v.as_deref()))
+                    != Some((selection_rev, drag_visitor.as_deref()))
+                {
+                    self.views.retain(|id, (pane, _)| {
+                        let pane = pane.read(cx);
+                        pane.view.kind != agent_interface_core::ViewKind::Access
+                            || shown
+                                .iter()
+                                .any(|(leaf, view)| leaf == id && &pane.view == view)
+                    });
+                    self.reconcile.selection_key = Some((selection_rev, drag_visitor));
+                }
+                if self.reconcile.hidden_terms_key
+                    != Some((structure_rev, profiles_rev, roster_sig))
+                {
+                    for (id, terminal) in &self.terminals {
+                        if drawn_terminal_ids.contains(id.as_str()) {
+                            continue;
+                        }
+                        let Some(ws_id) = self.reconcile.leaf_workspace.get(id) else {
+                            continue;
+                        };
+                        let Some(space) = layout
+                            .model()
+                            .workspaces
+                            .iter()
+                            .find(|space| &space.id == ws_id)
+                        else {
+                            continue;
+                        };
+                        let status =
+                            if let workspace_profiles::Route::Bound(connection) =
+                                self.workspace_profiles.route(space)
+                            {
+                                let leaf = &terminal.read(cx).target.leaf;
+                                if terminal.read(cx).target.connection.as_ref().is_some_and(
+                                    |held| held.connection_key() == connection.connection_key(),
+                                ) {
+                                    self.workspace_agents(space)
+                                        .and_then(|agents| attached_agent(leaf, connection, agents))
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+                        if let Some(status) = status {
+                            terminal.update(cx, |terminal, cx| {
+                                terminal.set_restart(Some(status), cx);
+                            });
+                        }
+                    }
+                    self.reconcile.hidden_terms_key =
+                        Some((structure_rev, profiles_rev, roster_sig));
+                }
             }
+        } else {
+            self.window_choices.clear();
+            self.terminals.clear();
+            self.views.clear();
+            self.reconcile = ReconcileCache::default();
         }
+        // Every drawn leaf belongs to the active workspace, so resolve its
+        // connection, roster, profile name, and navigation origin once.
+        let active_connection = self.layout.as_ref().and_then(|layout| {
+            let space = layout.model().workspace()?;
+            Some(match self.workspace_profiles.route(space) {
+                workspace_profiles::Route::Standalone => Ok(None),
+                workspace_profiles::Route::Bound(connection) => Ok(Some(connection.clone())),
+                workspace_profiles::Route::Unavailable => Err(()),
+            })
+        });
+        let active_roster = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+            .and_then(|space| self.workspace_agents(space))
+            .cloned();
+        let active_origin = self.selected_navigation_origin();
+        let active_profile_info = self.layout.as_ref().and_then(|layout| {
+            let space = layout.model().workspace()?;
+            Some((
+                space.profile_id.clone(),
+                space.id.clone(),
+                self.workspace_profiles
+                    .profile_name(space)
+                    .map(str::to_owned),
+            ))
+        });
         for leaf in &leaves {
-            let Ok(connection) = self.pane_connection(&leaf.id) else {
+            let Ok(connection) = active_connection.clone().unwrap_or(Err(())) else {
                 continue;
             };
             let target = Target {
@@ -3553,7 +3704,7 @@ impl Render for Browser {
                             .clone()
                             .unwrap_or_else(|| Err("Source socket unavailable".into()))
                     }),
-                connection,
+                connection: connection.clone(),
                 leaf: leaf.clone(),
             };
             if !self
@@ -3672,7 +3823,7 @@ impl Render for Browser {
                                     .any(|leaf| target.matches_leaf(leaf))
                             })
                         {
-                            layout.model_mut().choose_pane(&target.leaf.id);
+                            layout.navigate_mut(|m| m.choose_pane(&target.leaf.id));
                             for (view, _) in browser.views.values() {
                                 view.read(cx).focus_native(cx);
                             }
@@ -3686,9 +3837,12 @@ impl Render for Browser {
             // A stopped Backbone agent's pane offers Resume and Start new.
             // A remote agent of the bound profile offers them too. Either
             // agent's pane also says when it restarts, whatever its state.
-            let status = self.pane_agent(leaf);
+            let status = connection
+                .as_ref()
+                .zip(active_roster.as_ref())
+                .and_then(|(connection, agents)| attached_agent(leaf, connection, agents));
             let sizing = leaf.attachment.as_ref().and_then(|attachment| {
-                let connection = self.pane_connection(&leaf.id).ok()??;
+                let connection = connection.as_ref()?;
                 let remote = attachment.remote_profile.as_deref();
                 if let Some(profile) = remote {
                     if profile != connection.identity().profile_id {
@@ -3703,8 +3857,7 @@ impl Render for Browser {
                 {
                     return None;
                 }
-                let space = self.layout.as_ref()?.model().workspace_for_pane(&leaf.id)?;
-                let roster = self.workspace_agents(space);
+                let roster = active_roster.as_ref();
                 // A remote pane's size stays its own, as before.
                 let registered = match remote {
                     Some(_) => Some(false),
@@ -3723,52 +3876,25 @@ impl Render for Browser {
                 });
             }
         }
-        let shown: Vec<(String, View)> = drawn
-            .iter()
-            .filter_map(|leaf| Some((leaf.id.clone(), leaf.view.clone()?)))
-            .collect();
-        let shown_ids: std::collections::HashSet<&str> =
-            shown.iter().map(|(id, _)| id.as_str()).collect();
-        let view_index = self
-            .layout
-            .as_ref()
-            .map(|layout| LeafIndex::from_layout(layout.model()));
-        self.views.retain(|id, (pane, _)| {
-            let pane = pane.read(cx);
-            shown
-                .iter()
-                .any(|(leaf, view)| leaf == id && &pane.view == view)
-                // A hidden saved pane keeps where it was, such as an open
-                // document, its scroll and its chat. Access is read afresh:
-                // a hidden one would keep its browser stream open.
-                || (pane.view.kind != agent_interface_core::ViewKind::Access
-                    && view_index
-                        .as_ref()
-                        .is_some_and(|index| index.has_view(id, &pane.view)))
-        });
-        drop(view_index);
+        let mut views_mutated = false;
         for (id, view) in shown.clone() {
             let connections = view.kind == agent_interface_core::ViewKind::Connections;
             // Access panes are told their profile's name too.
             let access = view.kind == agent_interface_core::ViewKind::Access;
             if connections
-                && self.views.get(&id).is_some_and(|(_, events)| {
-                    !events.belongs_to(self.pane_navigation_origin(&id).as_ref())
-                })
+                && self
+                    .views
+                    .get(&id)
+                    .is_some_and(|(_, events)| !events.belongs_to(active_origin.as_ref()))
             {
                 self.views.remove(&id);
+                views_mutated = true;
             }
             if !self.views.contains_key(&id) {
-                let Ok(connection) = self.pane_connection(&id) else {
+                let Ok(connection) = active_connection.clone().unwrap_or(Err(())) else {
                     continue;
                 };
-                let agents = self
-                    .layout
-                    .as_ref()
-                    .and_then(|layout| layout.model().workspace_for_pane(&id))
-                    .and_then(|space| self.workspace_agents(space))
-                    .cloned()
-                    .unwrap_or_default();
+                let agents = active_roster.clone().unwrap_or_default();
                 let directory = self.directory.clone();
                 let reports = view.kind == agent_interface_core::ViewKind::Reports;
                 let browser = cx.entity().downgrade();
@@ -3795,19 +3921,22 @@ impl Render for Browser {
                 }
                 self.views
                     .insert(id.clone(), (pane, navigation_origin::ViewEvents::default()));
+                views_mutated = true;
             }
             // Placed on every draw, so a profile name that loads after the
             // pane exists still reaches it.
             if (connections || access)
                 && let Some((pane, _)) = self.views.get(&id)
-                && let Some(space) = self
-                    .layout
-                    .as_ref()
-                    .and_then(|layout| layout.model().workspace_for_pane(&id))
+                && let Some((profile_id, space_id, name)) = &active_profile_info
             {
-                let name = self.workspace_profiles.profile_name(space);
                 pane.update(cx, |pane, cx| {
-                    pane.place_connections(space.profile_id.as_deref(), &space.id, name, window, cx)
+                    pane.place_connections(
+                        profile_id.as_deref(),
+                        space_id,
+                        name.as_deref(),
+                        window,
+                        cx,
+                    )
                 });
             }
         }
@@ -3839,85 +3968,127 @@ impl Render for Browser {
         // A transfer may preserve the view entity and provider, but changes the
         // workspace owning fresh events. Renew the subscription even for retained
         // hidden conversations; the old generation cannot navigate after a move.
-        let retained: Vec<_> = self
-            .views
-            .iter()
-            .map(|(id, (pane, _))| (id.clone(), pane.clone()))
-            .collect();
-        for (id, pane) in retained {
-            let origin = self.pane_navigation_origin(&id);
-            let ticket = self.views.get_mut(&id).unwrap().1.refresh(origin);
-            if let Some(ticket) = ticket {
-                let leaf = id.clone();
-                let events =
-                    cx.subscribe_in(&pane, window, move |browser, sender, event, window, cx| {
-                        if !browser
-                            .views
-                            .get(&leaf)
-                            .is_some_and(|(active, _)| active == sender)
-                            || !browser.views.get(&leaf).is_some_and(|(_, events)| {
-                                events.accepts(
-                                    &ticket,
-                                    browser.pane_navigation_origin(&leaf).as_ref(),
-                                )
-                            })
-                        {
-                            return;
-                        }
-                        match event {
-                            views::ViewEvent::OpenBeside(view) => {
-                                browser.open_beside(&leaf, Beside::View(view.clone()), window, cx)
+        let origin_key = self.layout.as_ref().map(|layout| {
+            (
+                layout.structure_revision(),
+                self.workspace_profiles.revision(),
+                self.library_generation,
+            )
+        });
+        if views_mutated || self.reconcile.view_origins_key != origin_key {
+            let workspace_origins: HashMap<String, navigation_origin::Origin> = self
+                .layout
+                .as_ref()
+                .map(|layout| {
+                    layout
+                        .model()
+                        .workspaces
+                        .iter()
+                        .filter_map(|space| {
+                            self.navigation_origin(&space.id)
+                                .map(|origin| (space.id.clone(), origin))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let retained: Vec<_> = self
+                .views
+                .iter()
+                .map(|(id, (pane, _))| (id.clone(), pane.clone()))
+                .collect();
+            for (id, pane) in retained {
+                let origin = self
+                    .reconcile
+                    .leaf_workspace
+                    .get(&id)
+                    .and_then(|ws_id| workspace_origins.get(ws_id).cloned())
+                    .or_else(|| self.pane_navigation_origin(&id));
+                let ticket = self.views.get_mut(&id).unwrap().1.refresh(origin);
+                if let Some(ticket) = ticket {
+                    let leaf = id.clone();
+                    let events = cx.subscribe_in(
+                        &pane,
+                        window,
+                        move |browser, sender, event, window, cx| {
+                            if !browser
+                                .views
+                                .get(&leaf)
+                                .is_some_and(|(active, _)| active == sender)
+                                || !browser.views.get(&leaf).is_some_and(|(_, events)| {
+                                    events.accepts(
+                                        &ticket,
+                                        browser.pane_navigation_origin(&leaf).as_ref(),
+                                    )
+                                })
+                            {
+                                return;
                             }
-                            views::ViewEvent::RunView(session) => {
-                                // Run views are kept on the profile's own server.
-                                let Ok(Some(connection)) = browser.pane_connection(&leaf) else {
-                                    return;
-                                };
-                                let attachment = Attachment {
-                                    remote_profile: None,
-                                    session: session.clone(),
-                                    source_socket: connection
-                                        .tmux_socket()
-                                        .to_str()
-                                        .map(str::to_owned),
-                                };
-                                browser.open_beside(&leaf, Beside::Session(attachment), window, cx)
-                            }
-                            views::ViewEvent::WatchBrowser(watch) => {
-                                browser.watch_browser(watch, window, cx)
-                            }
-                            views::ViewEvent::Focus => {
-                                // Page IPC is asynchronous: a click notification can
-                                // arrive after a native overlay has taken focus.
-                                // Only a pane drawn now: not one an expanded
-                                // pane hides, nor in a hidden window.
-                                if !browser.web_content_occluded()
-                                    && !views::ImageCover::covers(
-                                        window.window_handle().window_id(),
+                            match event {
+                                views::ViewEvent::OpenBeside(view) => browser.open_beside(
+                                    &leaf,
+                                    Beside::View(view.clone()),
+                                    window,
+                                    cx,
+                                ),
+                                views::ViewEvent::RunView(session) => {
+                                    // Run views are kept on the profile's own server.
+                                    let Ok(Some(connection)) = browser.pane_connection(&leaf)
+                                    else {
+                                        return;
+                                    };
+                                    let attachment = Attachment {
+                                        remote_profile: None,
+                                        session: session.clone(),
+                                        source_socket: connection
+                                            .tmux_socket()
+                                            .to_str()
+                                            .map(str::to_owned),
+                                    };
+                                    browser.open_beside(
+                                        &leaf,
+                                        Beside::Session(attachment),
+                                        window,
                                         cx,
                                     )
-                                    && !browser.window_hidden
-                                    && let Some(layout) = &mut browser.layout
-                                    && (!layout.model().focus_mode()
-                                        || layout
-                                            .model()
-                                            .tab()
-                                            .is_some_and(|tab| tab.focus == leaf))
-                                    && layout.model_mut().choose_pane(&leaf)
-                                {
-                                    // GPUI also handles key equivalents forwarded by
-                                    // child webviews. Leave any terminal's dispatch
-                                    // path without changing AppKit's first responder.
-                                    if let Some(focus) = &browser.navigation {
-                                        window.focus(focus, cx);
+                                }
+                                views::ViewEvent::WatchBrowser(watch) => {
+                                    browser.watch_browser(watch, window, cx)
+                                }
+                                views::ViewEvent::Focus => {
+                                    // Page IPC is asynchronous: a click notification can
+                                    // arrive after a native overlay has taken focus.
+                                    // Only a pane drawn now: not one an expanded
+                                    // pane hides, nor in a hidden window.
+                                    if !browser.web_content_occluded()
+                                        && !views::ImageCover::covers(
+                                            window.window_handle().window_id(),
+                                            cx,
+                                        )
+                                        && !browser.window_hidden
+                                        && let Some(layout) = &mut browser.layout
+                                        && (!layout.model().focus_mode()
+                                            || layout
+                                                .model()
+                                                .tab()
+                                                .is_some_and(|tab| tab.focus == leaf))
+                                        && layout.navigate_mut(|m| m.choose_pane(&leaf))
+                                    {
+                                        // GPUI also handles key equivalents forwarded by
+                                        // child webviews. Leave any terminal's dispatch
+                                        // path without changing AppKit's first responder.
+                                        if let Some(focus) = &browser.navigation {
+                                            window.focus(focus, cx);
+                                        }
+                                        cx.notify();
                                     }
-                                    cx.notify();
                                 }
                             }
-                        }
-                    });
-                self.views.get_mut(&id).unwrap().1.subscription = Some(events);
+                        },
+                    );
+                    self.views.get_mut(&id).unwrap().1.subscription = Some(events);
+                }
             }
+            self.reconcile.view_origins_key = origin_key;
         }
         let focused = self.layout.as_ref().and_then(|layout| {
             let model = layout.model();
@@ -4488,7 +4659,7 @@ impl Render for Browser {
                     let navigated = browser
                         .layout
                         .as_mut()
-                        .is_some_and(|layout| navigate_key(layout.model_mut(), key));
+                        .is_some_and(|layout| layout.navigate_mut(|m| navigate_key(m, key)));
                     if sidebar || navigated {
                         // Keyboard navigation needs the same native responder
                         // handoff as a click outside the HTML document.
@@ -5399,3 +5570,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "desktop/perf_r2_load5.rs"]
+mod perf_r2_load5;

@@ -4113,3 +4113,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "perf_r2_load3.rs"]
+mod perf_r2_load3;

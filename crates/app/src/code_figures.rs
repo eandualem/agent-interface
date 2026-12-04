@@ -161,67 +161,62 @@ type Answers = HashMap<(PathBuf, Question), Arc<Read>>;
 /// The session's answers and the memory they hold.
 static CACHE: LazyLock<Mutex<(Answers, usize)>> = LazyLock::new(Default::default);
 
-/// Search candidate starts in bounded chunks, with the rest of the page
-/// available to the predicate for a marker that straddles a chunk boundary.
-fn may_contain(
-    html: &str,
-    until: &Until,
-    first: impl Fn(u8) -> bool,
-    matches: impl Fn(&[u8]) -> bool,
-) -> bool {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Markers {
+    json: bool,
+    pointer: bool,
+    /// Byte offset immediately after the last `data-backbone-{json,code,diff}`
+    /// marker, so `pointer::scan` can stop once all open blocks close past it.
+    last_end: usize,
+}
+
+/// Single-pass `memchr`-accelerated ASCII case-insensitive precheck for
+/// `data-backbone-json`, `data-backbone-code`, and `data-backbone-diff`.
+/// Ordinary `<figure>` elements without a pointer attribute bypass `html5ever`.
+fn scan_markers(html: &str, until: &Until) -> Markers {
     const CHUNK: usize = 256 * 1024;
+    const PREFIX: &[u8] = b"data-backbone-"; // 'k'/'K' is at index 8.
+    const K_OFFSET: usize = 8;
+    const KIND_OFFSET: usize = PREFIX.len() - K_OFFSET; // 6
+    const TAIL_NEEDED: usize = KIND_OFFSET + 4; // 10
+
     let bytes = html.as_bytes();
+    let mut markers = Markers::default();
     for (index, chunk) in bytes.chunks(CHUNK).enumerate() {
         if until.passed() {
-            return false;
+            return Markers::default();
         }
-        for (offset, &byte) in chunk.iter().enumerate() {
-            if first(byte) && matches(&bytes[index * CHUNK + offset..]) {
-                return true;
+        let base = index * CHUNK;
+        for offset in memchr::memchr2_iter(b'k', b'K', chunk) {
+            let pos = base + offset;
+            if pos < K_OFFSET || pos + TAIL_NEEDED > bytes.len() {
+                continue;
+            }
+            if !bytes[pos - K_OFFSET..pos + KIND_OFFSET].eq_ignore_ascii_case(PREFIX) {
+                continue;
+            }
+            let kind = &bytes[pos + KIND_OFFSET..pos + TAIL_NEEDED];
+            if kind.eq_ignore_ascii_case(b"json") {
+                markers.json = true;
+                markers.last_end = pos + TAIL_NEEDED;
+            } else if kind.eq_ignore_ascii_case(b"code") || kind.eq_ignore_ascii_case(b"diff") {
+                markers.pointer = true;
+                markers.last_end = pos + TAIL_NEEDED;
             }
         }
     }
-    false
-}
-
-fn may_contain_figure(html: &str, until: &Until) -> bool {
-    may_contain(
-        html,
-        until,
-        |b| b == b'<',
-        |tail| {
-            tail.get(..7)
-                .is_some_and(|name| name.eq_ignore_ascii_case(b"<figure"))
-                && matches!(
-                    tail.get(7),
-                    Some(b'\t' | b'\n' | b'\x0c' | b'\r' | b' ' | b'/' | b'>')
-                )
-        },
-    )
-}
-
-fn may_contain_json(html: &str, until: &Until) -> bool {
-    const MARKER: &[u8] = b"data-backbone-json";
-    may_contain(
-        html,
-        until,
-        |b| matches!(b, b'd' | b'D'),
-        |tail| {
-            tail.get(..MARKER.len())
-                .is_some_and(|name| name.eq_ignore_ascii_case(MARKER))
-        },
-    )
+    markers
 }
 
 /// Replace readable Git pointers and tagged JSON blocks, returning `None`
 /// for an unchanged page. Git uses the workspace and agent `folders`. The
 /// shared deadline and cancellation bound the work. Call this off the UI thread.
 pub fn transform(html: &str, folders: &[PathBuf], until: &Until) -> Option<String> {
-    let include_json = may_contain_json(html, until);
-    if !include_json && !may_contain_figure(html, until) {
+    let markers = scan_markers(html, until);
+    if !markers.json && !markers.pointer {
         return None;
     }
-    let found = pointer::scan(html, until, include_json);
+    let found = pointer::scan(html, until, markers.json, markers.last_end);
     let mut views = Vec::new();
     let mut added = 0;
     let checkouts = if found.pointers.is_empty() {
@@ -229,13 +224,20 @@ pub fn transform(html: &str, folders: &[PathBuf], until: &Until) -> Option<Strin
     } else {
         checkout::checkouts(folders, until)
     };
-    for found in found.pointers {
-        let Some(read) = answer(&found.pointer, &checkouts, until) else {
+    let mut commit_probes: HashMap<PathBuf, HashMap<String, bool>> = HashMap::new();
+    for item in &found.pointers {
+        let Some(read) = answer(
+            &item.pointer,
+            &found.pointers,
+            &checkouts,
+            &mut commit_probes,
+            until,
+        ) else {
             continue;
         };
-        let caption = found.caption.map(|range| &html[range]);
+        let caption = item.caption.clone().map(|range| &html[range]);
         let room = VIEW_LIMIT - added;
-        let view = match (&found.pointer, &*read) {
+        let view = match (&item.pointer, &*read) {
             (Pointer::Diff { .. }, Read::Diff(files)) => render::diff(files, caption, room),
             (Pointer::Code { path, lines, .. }, Read::Code(text)) => {
                 render::code(path, text, *lines, caption, room)
@@ -244,7 +246,7 @@ pub fn transform(html: &str, folders: &[PathBuf], until: &Until) -> Option<Strin
         };
         let Some(view) = view else { continue };
         added += view.len();
-        views.push((found.content, view));
+        views.push((item.content.clone(), view));
     }
     let mut room = (VIEW_LIMIT - added).min(json::VIEW_LIMIT);
     for (range, text) in found.json {
@@ -259,10 +261,25 @@ pub fn transform(html: &str, folders: &[PathBuf], until: &Until) -> Option<Strin
 
 /// What the first checkout of the pointer's repository with its commits
 /// answers. An answer that checkout gave before is taken from the cache.
-fn answer(pointer: &Pointer, checkouts: &[Checkout], until: &Until) -> Option<Arc<Read>> {
-    let commits: Vec<&str> = match pointer {
-        Pointer::Diff { base, head, .. } => vec![base, head],
-        Pointer::Code { commit, .. } => vec![commit],
+/// Commit presence is batch-checked lazily once per eligible checkout per
+/// `transform` call, preserving checkout order and repo-replacement checks.
+fn answer(
+    pointer: &Pointer,
+    all_pointers: &[pointer::Found],
+    checkouts: &[Checkout],
+    commit_probes: &mut HashMap<PathBuf, HashMap<String, bool>>,
+    until: &Until,
+) -> Option<Arc<Read>> {
+    if until.passed() {
+        return None;
+    }
+    let commits: [&str; 2] = match pointer {
+        Pointer::Diff { base, head, .. } => [base.as_str(), head.as_str()],
+        Pointer::Code { commit, .. } => [commit.as_str(), commit.as_str()],
+    };
+    let commit_count = match pointer {
+        Pointer::Diff { .. } => 2,
+        Pointer::Code { .. } => 1,
     };
     let cache = || CACHE.lock().unwrap_or_else(|error| error.into_inner());
     for checkout in checkouts
@@ -270,13 +287,49 @@ fn answer(pointer: &Pointer, checkouts: &[Checkout], until: &Until) -> Option<Ar
         .filter(|checkout| checkout.is(pointer.repo()))
     {
         // Even a cached answer needs the commits here now: the folder may
-        // hold another clone since.
+        // hold another clone since. Batch-check all commits needed by this
+        // transform for this checkout in one `git cat-file --batch-check`.
         let top = checkout.top();
-        if !commits
+        let known = commit_probes.entry(top.to_path_buf()).or_insert_with(|| {
+            let mut unique: Vec<&str> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for candidate in all_pointers {
+                if !checkout.is(candidate.pointer.repo()) {
+                    continue;
+                }
+                match &candidate.pointer {
+                    Pointer::Diff { base, head, .. } => {
+                        if seen.insert(base.as_str()) {
+                            unique.push(base.as_str());
+                        }
+                        if seen.insert(head.as_str()) {
+                            unique.push(head.as_str());
+                        }
+                    }
+                    Pointer::Code { commit, .. } => {
+                        if seen.insert(commit.as_str()) {
+                            unique.push(commit.as_str());
+                        }
+                    }
+                }
+            }
+            let Some(results) = git::has_commits(top, &unique, until) else {
+                return HashMap::new();
+            };
+            unique
+                .into_iter()
+                .zip(results)
+                .map(|(commit, present)| (commit.to_owned(), present))
+                .collect()
+        });
+        if !commits[..commit_count]
             .iter()
-            .all(|commit| git::has_commit(top, commit, until))
+            .all(|commit| known.get(*commit).copied().unwrap_or(false))
         {
             continue;
+        }
+        if until.passed() {
+            return None;
         }
         let key = (checkout.common().to_owned(), Question::of(pointer));
         if let Some(read) = cache().0.get(&key).cloned() {
@@ -783,48 +836,52 @@ mod tests {
     }
 
     #[test]
-    fn json_precheck_skips_plain_code_and_finds_a_split_mixed_case_marker() {
+    fn marker_precheck_skips_ordinary_figures_and_finds_split_mixed_case_markers() {
         let until = later();
-        assert!(!may_contain_json(
-            "<pre><code>discuss data here</code></pre>",
-            &until
-        ));
+        assert_eq!(
+            scan_markers("<pre><code>discuss data here</code></pre>", &until),
+            Markers::default()
+        );
+        // Ordinary image/caption figures bypass html5ever completely.
+        assert_eq!(
+            scan_markers(
+                "<figure><img src=\"data:image/png;base64,AAAA\"><figcaption>Fig</figcaption></figure>",
+                &until
+            ),
+            Markers::default()
+        );
+
         let mut html = "<pre ".to_string();
         html.push_str(&" ".repeat(256 * 1024 - html.len() - 5));
         html.push_str("DaTa-BacKbOnE-JsOn=1>0</pre>");
-        assert!(may_contain_json(&html, &until));
+        let m = scan_markers(&html, &until);
+        assert!(m.json && !m.pointer && m.last_end == html.len() - 10);
         assert!(transform(&html, &[], &until).is_some());
+
+        let mut boundary_code = "a".repeat(256 * 1024 - 10);
+        boundary_code.push_str("<FiGuRe DaTa-BaCkBoNe-CoDe=\"1\">");
+        let mc = scan_markers(&boundary_code, &until);
+        assert!(!mc.json && mc.pointer);
+
+        let mut boundary_diff = "a".repeat(256 * 1024 - 6);
+        boundary_diff.push_str("<figure DATA-BACKBONE-DIFF=\"1\">");
+        let md = scan_markers(&boundary_diff, &until);
+        assert!(!md.json && md.pointer);
+
         until.cancel();
-        assert!(!may_contain_json(&html, &until));
+        assert_eq!(scan_markers(&html, &until), Markers::default());
+        assert_eq!(scan_markers(&boundary_code, &until), Markers::default());
     }
 
     #[test]
-    fn figure_precheck_matches_html5_tag_boundaries_and_deadline() {
-        let until = later();
-        assert!(!may_contain_figure(
-            "<p>plain</p><figures></figures><fig>",
-            &until
-        ));
-        assert!(may_contain_figure("<figure>", &until));
-        assert!(may_contain_figure(
-            "<FiGuRe data-backbone-code=\"1\">",
-            &until
-        ));
-        assert!(may_contain_figure("<FIGURE\tclass=x>", &until));
-        assert!(may_contain_figure("<figure\n>", &until));
-        assert!(may_contain_figure("<figure\x0c>", &until));
-        assert!(may_contain_figure("<figure\r>", &until));
-        assert!(may_contain_figure("<figure/>", &until));
-        assert!(may_contain_figure("<!-- <figure> -->", &until));
-        assert!(!may_contain_figure("<figure", &until));
-
-        let cancelled = later();
-        cancelled.cancel();
-        assert!(!may_contain_figure("<figure>", &cancelled));
-
-        // A `<figure>` straddling the 256 KiB chunk boundary must still match.
-        let mut boundary = "a".repeat(256 * 1024 - 3);
-        boundary.push_str("<figure>");
-        assert!(may_contain_figure(&boundary, &until));
+    fn pointer_scan_handles_quoted_gt_after_marker_with_stop_after() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_first, second) = repository(dir.path(), "https://github.com/owner/name.git");
+        let html = format!(
+            r#"<figure data-backbone-code="1" title="a>b" data-repo="owner/name" data-commit="{second}" data-path="a.txt"></figure><p>trailing</p>"#
+        );
+        let out = transform(&html, &[dir.path().to_path_buf()], &later())
+            .expect("quoted > after marker must still match and render");
+        assert!(out.contains(r#"<table class="ai-git-lines">"#));
     }
 }

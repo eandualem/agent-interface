@@ -171,16 +171,26 @@ pub fn agent_part(
     }
 }
 
+/// The head entry of document `document_id`'s metadata-only history, carrying
+/// its newest revision ID and current author names; `None` when Backbone has
+/// no such document.
+pub fn newest_document_head(
+    connection: &Connection,
+    document_id: &str,
+) -> Result<Option<super::DocumentHead>, Error> {
+    let api = Api::new(connection, &|| true);
+    let result = documents::newest(&api, document_id)
+        .map(|newest| newest.and_then(documents::Newest::into_head));
+    finish(&api, result)
+}
+
 /// The ID of document `document_id`'s newest revision, read from its
 /// metadata-only history; `None` when Backbone has no such document.
 pub fn newest_document_revision(
     connection: &Connection,
     document_id: &str,
 ) -> Result<Option<u64>, Error> {
-    let api = Api::new(connection, &|| true);
-    let result =
-        documents::newest(&api, document_id).map(|newest| newest.and_then(|newest| newest.id()));
-    finish(&api, result)
+    newest_document_head(connection, document_id).map(|head| head.map(|head| head.id))
 }
 
 /// `known` brought up to its document's newest revision from the

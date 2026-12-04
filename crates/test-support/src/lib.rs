@@ -55,6 +55,15 @@ impl TmuxServer {
         })
     }
 
+    /// Starts a private server as [`Self::start`] does, without first sweeping
+    /// stale fixture servers in `/tmp`, so benchmarks never touch servers they
+    /// did not create.
+    pub fn start_unswept() -> io::Result<Self> {
+        Self::start_by(false, |tmpdir, socket_name| {
+            output(command(tmpdir, socket_name), &START).map(drop)
+        })
+    }
+
     /// Starts a private server as [`Self::start`] does, but has `launch` run
     /// the command that starts it: a shell command line with the same
     /// isolation as [`Self::shell_command`]. `launch` returns once the

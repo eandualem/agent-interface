@@ -12,6 +12,12 @@ use agent_interface_store::{Document, Error, Reconciliation};
 pub struct WindowLayout {
     base: Document,
     model: Layout,
+    /// Monotonic revision bumped whenever `model`'s workspace/tab/leaf
+    /// structure or content changes, so render reconciliation skips
+    /// `LeafIndex` rebuilds and hidden-tab scans on steady and tab-switch frames.
+    structure_revision: u64,
+    /// Monotonic revision bumped on every mutation including selection changes.
+    selection_revision: u64,
 }
 
 impl WindowLayout {
@@ -20,7 +26,19 @@ impl WindowLayout {
         Self {
             model: document.model().clone(),
             base: document,
+            structure_revision: 1,
+            selection_revision: 1,
         }
+    }
+
+    /// Monotonic revision of `model`'s workspace/tab/leaf structure.
+    pub fn structure_revision(&self) -> u64 {
+        self.structure_revision
+    }
+
+    /// Monotonic revision of `model` including selection/navigation changes.
+    pub fn selection_revision(&self) -> u64 {
+        self.selection_revision
     }
 
     /// This window's current arrangement and navigation.
@@ -28,9 +46,18 @@ impl WindowLayout {
         &self.model
     }
 
+    /// Mutate navigation/selection state without changing workspace, tab, or
+    /// leaf structure or content.
+    pub fn navigate_mut<R>(&mut self, f: impl FnOnce(&mut Layout) -> R) -> R {
+        self.selection_revision = self.selection_revision.wrapping_add(1);
+        f(&mut self.model)
+    }
+
     /// Apply local model operations. Changes are in memory only and must remain
     /// schema-valid; an invalid model is rejected by the next refresh.
     pub fn model_mut(&mut self) -> &mut Layout {
+        self.structure_revision = self.structure_revision.wrapping_add(1);
+        self.selection_revision = self.selection_revision.wrapping_add(1);
         &mut self.model
     }
 
@@ -48,6 +75,8 @@ impl WindowLayout {
         let changed = model.retain_navigation(&self.model);
         self.base = base;
         self.model = model;
+        self.structure_revision = self.structure_revision.wrapping_add(1);
+        self.selection_revision = self.selection_revision.wrapping_add(1);
         changed
     }
 
@@ -57,6 +86,8 @@ impl WindowLayout {
         let mut model = self.base.model().clone();
         let changed = model.retain_navigation(&self.model);
         self.model = model;
+        self.structure_revision = self.structure_revision.wrapping_add(1);
+        self.selection_revision = self.selection_revision.wrapping_add(1);
         changed
     }
 
@@ -71,6 +102,8 @@ impl WindowLayout {
         let result = self.base.reconcile(&self.model, &latest, path)?;
         self.model = result.document.model().clone();
         self.base = latest;
+        self.structure_revision = self.structure_revision.wrapping_add(1);
+        self.selection_revision = self.selection_revision.wrapping_add(1);
         Ok(result)
     }
 }

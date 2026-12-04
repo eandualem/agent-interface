@@ -764,3 +764,50 @@ fn an_agent_shown_in_another_workspace_of_the_profile_goes_there() {
     assert!(!browser.select_agent_target(&from_other));
     assert_eq!(selected(&browser), other);
 }
+
+#[test]
+fn select_navigation_bumps_only_selection_revision_and_rejects_invalid_without_bump() {
+    let (_a_dir, a) = provider_joined("a");
+    let (_b_dir, b) = provider_joined("b");
+    let mut browser = browser(&a, &b);
+    let space_id = browser.layout.as_ref().unwrap().model().workspaces[0]
+        .id
+        .clone();
+    browser.layout.as_mut().unwrap().model_mut().add_tab(
+        Some("Second".into()),
+        "/tmp".into(),
+        true,
+    );
+    let tabs = &browser.layout.as_ref().unwrap().model().workspaces[0].tabs;
+    let first_tab = tabs[0].id.clone();
+    let origin = browser.navigation_origin(&space_id).unwrap();
+
+    let (struct_before, sel_before) = {
+        let l = browser.layout.as_ref().unwrap();
+        (l.structure_revision(), l.selection_revision())
+    };
+    // Invalid tab leaves both revisions unchanged.
+    assert!(!browser.select_navigation(&origin, "nonexistent-tab", None));
+    assert_eq!(
+        browser.layout.as_ref().unwrap().structure_revision(),
+        struct_before
+    );
+    assert_eq!(
+        browser.layout.as_ref().unwrap().selection_revision(),
+        sel_before
+    );
+    // Valid sidebar tab switch bumps selection_revision only (0 structural churn).
+    assert!(browser.select_navigation(&origin, &first_tab, None));
+    assert_eq!(
+        browser.layout.as_ref().unwrap().structure_revision(),
+        struct_before
+    );
+    assert_eq!(
+        browser.layout.as_ref().unwrap().selection_revision(),
+        sel_before + 1
+    );
+    assert_eq!(
+        browser.layout.as_ref().unwrap().model().tab().unwrap().id,
+        first_tab
+    );
+}

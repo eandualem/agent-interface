@@ -95,7 +95,7 @@ pub struct Found {
 /// module describes, closed by `</figure>`.
 /// None are found once `until` passes.
 pub fn find(html: &str, until: &Until) -> Vec<Found> {
-    scan(html, until, false).pointers
+    scan(html, until, false, html.len()).pointers
 }
 
 /// Completed, non-overlapping blocks. Each list is in source order.
@@ -105,7 +105,10 @@ pub(super) struct Blocks {
     pub json: Vec<(Range<usize>, String)>,
 }
 
-pub(super) fn scan(html: &str, until: &Until, include_json: bool) -> Blocks {
+pub(super) fn scan(html: &str, until: &Until, include_json: bool, stop_after: usize) -> Blocks {
+    if until.passed() {
+        return Blocks::default();
+    }
     let tokenizer = Tokenizer::new(
         Sink {
             scan: RefCell::new(Scan {
@@ -127,35 +130,57 @@ pub(super) fn scan(html: &str, until: &Until, include_json: bool) -> Blocks {
         },
     );
     let queue = BufferQueue::default();
+    let bytes = html.as_bytes();
+    // Amortize deadline checks across normal tags (~64 KiB) while still
+    // checking every `STEP` inside oversized tags to bound duplicate-attribute DoS.
+    const CHECK_BYTES: usize = 64 * 1024;
+    let mut checked_at = 0usize;
     // Every tag is emitted just as its closing `>` is consumed. End a feed
     // there so the sink knows the exact offset, even with quoted attributes.
     let mut start = 0;
     while start < html.len() {
-        let end = html[start..]
-            .find('>')
-            .map_or(html.len(), |at| start + at + 1);
-        let mut from = start;
-        while from < end {
+        if start - checked_at >= CHECK_BYTES {
+            checked_at = start;
             if until.passed() {
                 return Blocks::default();
             }
-            let mut to = (from + STEP).min(end);
-            while !html.is_char_boundary(to) {
-                to -= 1;
-            }
-            tokenizer.sink.end.set(to);
-            queue.push_back(StrTendril::from_slice(&html[from..to]));
+        }
+        let end = memchr::memchr(b'>', &bytes[start..]).map_or(html.len(), |at| start + at + 1);
+        if end - start <= STEP {
+            tokenizer.sink.end.set(end);
+            queue.push_back(StrTendril::from_slice(&html[start..end]));
             let _ = tokenizer.feed(&queue);
-            from = to;
+        } else {
+            let mut from = start;
+            while from < end {
+                if until.passed() {
+                    return Blocks::default();
+                }
+                let mut to = (from + STEP).min(end);
+                while !html.is_char_boundary(to) {
+                    to -= 1;
+                }
+                tokenizer.sink.end.set(to);
+                queue.push_back(StrTendril::from_slice(&html[from..to]));
+                let _ = tokenizer.feed(&queue);
+                from = to;
+            }
+            checked_at = end;
         }
-        if until.passed() {
-            return Blocks::default();
-        }
-        let scan = tokenizer.sink.scan.borrow();
-        if scan.found.pointers.len() == LIMIT && scan.json_left == 0 && scan.json.is_none() {
-            break;
+        {
+            let scan = tokenizer.sink.scan.borrow();
+            if (scan.markup_end >= stop_after && scan.open.is_none() && scan.json.is_none())
+                || (scan.found.pointers.len() == LIMIT
+                    && scan.json_left == 0
+                    && scan.json.is_none())
+            {
+                break;
+            }
         }
         start = end;
+    }
+    if until.passed() {
+        return Blocks::default();
     }
     tokenizer.sink.scan.into_inner().found
 }
