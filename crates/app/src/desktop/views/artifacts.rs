@@ -28,7 +28,7 @@ pub(super) struct ArtifactPane {
     catalog_error: Option<String>,
     error: Option<String>,
     selected: Option<Entry>,
-    html: Option<Arc<str>>,
+    html: Option<Arc<String>>,
     visible: Rc<Cell<bool>>,
     surface: Rc<RefCell<Surface>>,
     /// Redraws the list when an age it shows changes.
@@ -132,7 +132,7 @@ impl ArtifactPane {
             let _ = this.update(cx, |pane, cx| {
                 if pane.selected.as_ref().is_some_and(|entry| entry.id == id) {
                     match result {
-                        Ok(html) => pane.html = Some(Arc::from(html)),
+                        Ok(html) => pane.html = Some(Arc::new(html)),
                         Err(error) => pane.error = Some(error.to_string()),
                     }
                     // Hidden, it is kept and drawn on show.

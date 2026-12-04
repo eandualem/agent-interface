@@ -85,14 +85,23 @@ fn hex(value: &str, length: usize) -> bool {
 }
 
 /// One retained revision. Its JavaScript state is not retained by the reader.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct DocumentRevision {
     /// Server publication metadata, including any known correction.
     pub metadata: DocumentMetadata,
     /// Exact, size- and digest-checked HTML; never passed credentials.
     /// Empty for one too large to open, whose metadata is still checked.
-    pub html: Arc<str>,
+    pub html: Arc<String>,
 }
+
+impl PartialEq for DocumentRevision {
+    fn eq(&self, other: &Self) -> bool {
+        self.metadata == other.metadata
+            && (Arc::ptr_eq(&self.html, &other.html) || *self.html == *other.html)
+    }
+}
+
+impl Eq for DocumentRevision {}
 
 pub(super) fn read_list(
     api: &Api<'_>,
@@ -276,35 +285,281 @@ fn fetch(
     }
 }
 
+/// Bounded JSON visitor for unknown metadata fields: enforces the shared
+/// [`METADATA_LIMIT`] and a recursion cap without constructing a `Value` tree.
+struct BoundedSkip<'a> {
+    used: &'a mut usize,
+    depth: usize,
+}
+
+impl BoundedSkip<'_> {
+    fn charge<E: serde::de::Error>(&mut self, bytes: usize) -> Result<(), E> {
+        *self.used = self.used.saturating_add(bytes);
+        if *self.used > METADATA_LIMIT {
+            return Err(E::custom("metadata limit exceeded"));
+        }
+        Ok(())
+    }
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for BoundedSkip<'_> {
+    type Value = ();
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for BoundedSkip<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a JSON value within metadata bounds")
+    }
+
+    fn visit_bool<E: serde::de::Error>(mut self, v: bool) -> Result<(), E> {
+        self.charge(if v { 4 } else { 5 })
+    }
+
+    fn visit_i64<E: serde::de::Error>(mut self, _v: i64) -> Result<(), E> {
+        self.charge(20)
+    }
+
+    fn visit_u64<E: serde::de::Error>(mut self, _v: u64) -> Result<(), E> {
+        self.charge(20)
+    }
+
+    fn visit_f64<E: serde::de::Error>(mut self, _v: f64) -> Result<(), E> {
+        self.charge(24)
+    }
+
+    fn visit_str<E: serde::de::Error>(mut self, v: &str) -> Result<(), E> {
+        self.charge(v.len() + 2)
+    }
+
+    fn visit_unit<E: serde::de::Error>(mut self) -> Result<(), E> {
+        self.charge(4)
+    }
+
+    fn visit_none<E: serde::de::Error>(mut self) -> Result<(), E> {
+        self.charge(4)
+    }
+
+    fn visit_some<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_any(self)
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(mut self, mut seq: A) -> Result<(), A::Error> {
+        if self.depth >= 128 {
+            return Err(serde::de::Error::custom("nesting limit exceeded"));
+        }
+        self.charge(2)?;
+        while seq
+            .next_element_seed(BoundedSkip {
+                used: self.used,
+                depth: self.depth + 1,
+            })?
+            .is_some()
+        {
+            self.charge(1)?;
+        }
+        Ok(())
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(mut self, mut map: A) -> Result<(), A::Error> {
+        if self.depth >= 128 {
+            return Err(serde::de::Error::custom("nesting limit exceeded"));
+        }
+        self.charge(2)?;
+        while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+            self.charge(key.len() + 4)?;
+            map.next_value_seed(BoundedSkip {
+                used: self.used,
+                depth: self.depth + 1,
+            })?;
+        }
+        Ok(())
+    }
+}
+
+struct DecodedRevision {
+    metadata: DocumentMetadata,
+    html: String,
+}
+
+impl<'de> Deserialize<'de> for DecodedRevision {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RevisionVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for RevisionVisitor {
+            type Value = DecodedRevision;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a document revision object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<DecodedRevision, A::Error> {
+                use serde::de::Error;
+                let mut used = 2usize; // `{}`
+                let charge = |used: &mut usize, bytes: usize| -> Result<(), A::Error> {
+                    *used = used.saturating_add(bytes);
+                    if *used > METADATA_LIMIT {
+                        return Err(A::Error::custom("metadata limit exceeded"));
+                    }
+                    Ok(())
+                };
+
+                let mut id = None;
+                let mut document_id = None;
+                let mut author_id = None;
+                let mut author_name = None;
+                let mut agent_name: Option<Option<String>> = None;
+                let mut title = None;
+                let mut created_at = None;
+                let mut content_bytes = None;
+                let mut content_sha256 = None;
+                let mut supersedes_id: Option<Option<u64>> = None;
+                let mut superseded_by: Option<Option<u64>> = None;
+                let mut html: Option<String> = None;
+
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    charge(&mut used, key.len() + 4)?;
+                    match key.as_ref() {
+                        "html" => {
+                            // Charge the empty placeholder just as metadata validation expects.
+                            charge(&mut used, 2)?;
+                            html = Some(map.next_value()?);
+                        }
+                        "id" => {
+                            let v: u64 = map.next_value()?;
+                            charge(&mut used, 20)?;
+                            id = Some(v);
+                        }
+                        "document_id" => {
+                            let v: String = map.next_value()?;
+                            charge(&mut used, v.len() + 2)?;
+                            document_id = Some(v);
+                        }
+                        "author_id" => {
+                            let v: String = map.next_value()?;
+                            charge(&mut used, v.len() + 2)?;
+                            author_id = Some(v);
+                        }
+                        "author_name" => {
+                            let v: String = map.next_value()?;
+                            charge(&mut used, v.len() + 2)?;
+                            author_name = Some(v);
+                        }
+                        "agent_name" => {
+                            let v: Option<String> = map.next_value()?;
+                            charge(&mut used, v.as_ref().map_or(4, |s| s.len() + 2))?;
+                            agent_name = Some(v);
+                        }
+                        "title" => {
+                            let v: String = map.next_value()?;
+                            charge(&mut used, v.len() + 2)?;
+                            title = Some(v);
+                        }
+                        "created_at" => {
+                            let v: String = map.next_value()?;
+                            charge(&mut used, v.len() + 2)?;
+                            created_at = Some(v);
+                        }
+                        "content_bytes" => {
+                            let v: usize = map.next_value()?;
+                            charge(&mut used, 20)?;
+                            content_bytes = Some(v);
+                        }
+                        "content_sha256" => {
+                            let v: String = map.next_value()?;
+                            charge(&mut used, v.len() + 2)?;
+                            content_sha256 = Some(v);
+                        }
+                        "supersedes_id" => {
+                            let v: Option<u64> = map.next_value()?;
+                            charge(&mut used, if v.is_some() { 20 } else { 4 })?;
+                            supersedes_id = Some(v);
+                        }
+                        "superseded_by" => {
+                            let v: Option<u64> = map.next_value()?;
+                            charge(&mut used, if v.is_some() { 20 } else { 4 })?;
+                            superseded_by = Some(v);
+                        }
+                        _ => {
+                            map.next_value_seed(BoundedSkip {
+                                used: &mut used,
+                                depth: 1,
+                            })?;
+                        }
+                    }
+                }
+
+                let metadata = DocumentMetadata {
+                    id: id.ok_or_else(|| A::Error::missing_field("id"))?,
+                    document_id: document_id
+                        .ok_or_else(|| A::Error::missing_field("document_id"))?,
+                    author_id: author_id.ok_or_else(|| A::Error::missing_field("author_id"))?,
+                    author_name: author_name
+                        .ok_or_else(|| A::Error::missing_field("author_name"))?,
+                    agent_name: agent_name.unwrap_or(None),
+                    title: title.ok_or_else(|| A::Error::missing_field("title"))?,
+                    created_at: created_at.ok_or_else(|| A::Error::missing_field("created_at"))?,
+                    content_bytes: content_bytes
+                        .ok_or_else(|| A::Error::missing_field("content_bytes"))?,
+                    content_sha256: content_sha256
+                        .ok_or_else(|| A::Error::missing_field("content_sha256"))?,
+                    supersedes_id: supersedes_id.unwrap_or(None),
+                    superseded_by: superseded_by.unwrap_or(None),
+                };
+                let html = html.ok_or_else(|| A::Error::missing_field("html"))?;
+                Ok(DecodedRevision { metadata, html })
+            }
+        }
+
+        deserializer.deserialize_map(RevisionVisitor)
+    }
+}
+
+fn sha256_matches_hex(bytes: &[u8], expected_hex: &str) -> bool {
+    if expected_hex.len() != 64 {
+        return false;
+    }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = Sha256::digest(bytes);
+    let mut actual = [0u8; 64];
+    for (i, &b) in digest.iter().enumerate() {
+        actual[i * 2] = HEX[(b >> 4) as usize];
+        actual[i * 2 + 1] = HEX[(b & 0x0f) as usize];
+    }
+    actual == expected_hex.as_bytes()
+}
+
 fn decode(body: &[u8], id: u64) -> Result<DocumentRevision, &'static str> {
-    if body.len() > WIRE_LIMIT || !crate::within_depth(body) {
+    if body.len() > WIRE_LIMIT {
         return Err(UNREADABLE);
     }
-    let mut value: serde_json::Value = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
-    let html = value.get_mut("html").ok_or(UNREADABLE)?.take();
-    let serde_json::Value::String(html) = html else {
-        return Err(UNREADABLE);
-    };
-    value["html"] = serde_json::Value::String(String::new());
-    if serde_json::to_vec(&value).map_err(|_| UNREADABLE)?.len() > METADATA_LIMIT {
-        return Err(UNREADABLE);
-    }
-    let metadata: DocumentMetadata = serde_json::from_value(value).map_err(|_| UNREADABLE)?;
-    if !metadata.valid()
-        || metadata.id != id
-        || metadata.content_bytes != html.len()
-        || metadata.content_sha256 != format!("{:x}", Sha256::digest(html.as_bytes()))
+    let decoded: DecodedRevision = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
+    if !decoded.metadata.valid()
+        || decoded.metadata.id != id
+        || decoded.metadata.content_bytes != decoded.html.len()
+        || !sha256_matches_hex(decoded.html.as_bytes(), &decoded.metadata.content_sha256)
     {
         return Err(UNREADABLE);
     }
     // One too large to open keeps its checked size and revision links, so
     // the reader can say so and step to the others; its HTML is dropped.
-    let html = if metadata.openable() {
-        html.into()
+    let html = if decoded.metadata.openable() {
+        Arc::new(decoded.html)
     } else {
-        Arc::from("")
+        Arc::new(String::new())
     };
-    Ok(DocumentRevision { metadata, html })
+    Ok(DocumentRevision {
+        metadata: decoded.metadata,
+        html,
+    })
 }
 
 #[cfg(test)]
@@ -330,7 +585,7 @@ mod tests {
         let value = record(&html);
         let body = serde_json::to_vec(&value).unwrap();
         assert!(body.len() > super::super::VIEW_LIMIT);
-        assert_eq!(&*decode(&body, 7).unwrap().html, html);
+        assert_eq!(*decode(&body, 7).unwrap().html, html);
         let small = serde_json::to_vec(&record("<p>ok</p>")).unwrap();
         assert!(decode(&small, 8).is_err());
         let mut wrong = record("<p>changed</p>");

@@ -21,19 +21,18 @@ use crate::desktop::{
 /// A revision as served: its ID and the digest of its stored HTML.
 type Revision = (u64, String);
 
-fn revision(document: &DocumentRevision) -> Revision {
-    (
-        document.metadata.id,
-        document.metadata.content_sha256.clone(),
-    )
+fn revision(metadata: &DocumentMetadata) -> Revision {
+    (metadata.id, metadata.content_sha256.clone())
 }
 
 #[derive(Default)]
 pub(super) struct State {
-    pub loaded: Option<DocumentRevision>,
+    /// Metadata of the currently loaded revision; the raw HTML body is owned
+    /// only by the in-flight transform worker or `served`, never duplicated here.
+    pub loaded: Option<DocumentMetadata>,
     /// The page served for a revision: with views of Git diffs and code in
     /// place of its pointers, once Git has been read.
-    served: Option<(Revision, Arc<str>)>,
+    served: Option<(Revision, Arc<String>)>,
     /// The work making a revision's page.
     serving: Option<Serving>,
     pub surface: Rc<RefCell<Surface>>,
@@ -72,12 +71,12 @@ impl State {
         self.watching = None;
     }
 
-    /// Load `document`, and say whether its page has yet to be made. A
+    /// Load `metadata`, and say whether its page has yet to be made. A
     /// changed revision drops the last one's page and its work at once; the
     /// same revision read again keeps them.
-    fn load(&mut self, document: &DocumentRevision) -> bool {
-        let key = revision(document);
-        self.loaded = Some(document.clone());
+    fn load(&mut self, metadata: &DocumentMetadata) -> bool {
+        let key = revision(metadata);
+        self.loaded = Some(metadata.clone());
         let known = |entry: Option<&Revision>| entry == Some(&key);
         if known(self.served.as_ref().map(|(served, _)| served))
             || known(self.serving.as_ref().map(|serving| &serving.revision))
@@ -92,7 +91,7 @@ impl State {
     }
 
     /// Serve `page` for `key`, if that revision is still the one loaded.
-    fn finish(&mut self, key: Revision, page: Arc<str>) -> bool {
+    fn finish(&mut self, key: Revision, page: Arc<String>) -> bool {
         if self.loaded.as_ref().map(revision) != Some(key.clone()) {
             return false;
         }
@@ -102,7 +101,7 @@ impl State {
     }
 
     /// The page to show: the one served for the revision loaded.
-    fn page(&self) -> Option<&Arc<str>> {
+    fn page(&self) -> Option<&Arc<String>> {
         let (key, page) = self.served.as_ref()?;
         (self.loaded.as_ref().map(revision).as_ref() == Some(key)).then_some(page)
     }
@@ -173,13 +172,7 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
             };
             let updated = pane.update(cx, |pane, cx| {
                 // One too large to open is shown from its record, unread.
-                let Some(shown) = pane
-                    .documents
-                    .loaded
-                    .as_ref()
-                    .map(|doc| &doc.metadata)
-                    .or_else(|| selected(pane))
-                else {
+                let Some(shown) = pane.documents.loaded.as_ref().or_else(|| selected(pane)) else {
                     return;
                 };
                 if shown.document_id != watched {
@@ -211,7 +204,7 @@ pub(super) fn wake(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
         .documents
         .loaded
         .as_ref()
-        .map(|doc| doc.metadata.document_id.clone())
+        .map(|meta| meta.document_id.clone())
     {
         watch(pane, &document_id, true, cx);
     } else {
@@ -235,10 +228,10 @@ pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut C
         pane.refetch(false, cx);
         return;
     }
-    if !pane.documents.load(document) {
+    if !pane.documents.load(&document.metadata) {
         return;
     }
-    let key = revision(document);
+    let key = revision(&document.metadata);
     let html = document.html.clone();
     // Workspace folders first, so many agents cannot use up the folders read.
     let mut folders = (pane.folders)(cx);
@@ -257,8 +250,8 @@ pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut C
     let task = cx.spawn(async move |pane, cx| {
         let wait = std::pin::pin!(cx.background_executor().timer(GIT_WAIT));
         // A late answer is dropped; what it read stays cached for next time.
-        let served: Arc<str> = match futures::future::select(served, wait).await {
-            futures::future::Either::Left((Ok(Some(page)), _)) => page.into(),
+        let served: Arc<String> = match futures::future::select(served, wait).await {
+            futures::future::Either::Left((Ok(Some(page)), _)) => Arc::new(page),
             _ => html,
         };
         let _ = pane.update(cx, |pane, cx| {
@@ -283,7 +276,7 @@ fn keep_too_large(
     reports: &mut super::reports::State,
     document: &DocumentRevision,
 ) {
-    documents.load(document);
+    documents.load(&document.metadata);
     documents
         .too_large
         .insert(document.metadata.id, document.metadata.clone());
@@ -532,12 +525,7 @@ fn too_large(bytes: usize) -> String {
 pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement {
     let (t, c) = (tokens(), colors());
     let selected_meta = selected(pane).expect("selected document reader");
-    let metadata = pane
-        .documents
-        .loaded
-        .as_ref()
-        .map(|doc| &doc.metadata)
-        .unwrap_or(selected_meta);
+    let metadata = pane.documents.loaded.as_ref().unwrap_or(selected_meta);
     let id = metadata.id;
     let next = next_revision(metadata, pane.documents.newest);
     let author_id = metadata.author_id.clone();
@@ -753,7 +741,7 @@ mod tests {
                 supersedes_id: None,
                 superseded_by: None,
             },
-            html: html.into(),
+            html: Arc::new(html.to_owned()),
         }
     }
 
@@ -778,7 +766,7 @@ mod tests {
         large.superseded_by = Some(6);
         let read = DocumentRevision {
             metadata: large.clone(),
-            html: "".into(),
+            html: Arc::new(String::new()),
         };
         // Opened with its size unknown, as a pin brought up to it is.
         let mut reports = super::super::reports::State::default();
@@ -787,7 +775,7 @@ mod tests {
         assert_eq!(super::super::reports_request(&reports), document);
         let mut documents = State::default();
         keep_too_large(&mut documents, &mut reports, &read);
-        assert_eq!(documents.loaded.as_ref().unwrap().metadata, large);
+        assert_eq!(documents.loaded.as_ref().unwrap(), &large);
         assert!(documents.page().is_none() && documents.serving.is_none());
         assert_eq!(
             reports.open.as_ref().map(|open| &open.content),
@@ -853,19 +841,19 @@ mod tests {
     fn a_changed_document_never_shows_the_last_page() {
         let mut state = State::default();
         let (one, two) = (document(1, "<p>one</p>"), document(2, "<p>two</p>"));
-        assert!(state.load(&one));
-        assert!(state.finish(revision(&one), "first".into()));
-        assert_eq!(state.page().map(|page| &**page), Some("first"));
-        assert!(state.load(&two));
+        assert!(state.load(&one.metadata));
+        assert!(state.finish(revision(&one.metadata), Arc::new("first".into())));
+        assert_eq!(state.page().map(|page| page.as_str()), Some("first"));
+        assert!(state.load(&two.metadata));
         assert_eq!(state.page(), None);
         // A late page for the first revision is not served for the second.
-        assert!(!state.finish(revision(&one), "first".into()));
+        assert!(!state.finish(revision(&one.metadata), Arc::new("first".into())));
         assert_eq!(state.page(), None);
     }
 
     fn serving(document: &DocumentRevision) -> Serving {
         Serving {
-            revision: revision(document),
+            revision: revision(&document.metadata),
             until: crate::code_figures::Until::new(Instant::now() + GIT_WAIT),
             _waiting: Task::ready(()),
         }
@@ -875,37 +863,37 @@ mod tests {
     fn the_same_revision_read_again_keeps_its_work() {
         let mut state = State::default();
         let one = document(1, "<p>one</p>");
-        assert!(state.load(&one));
+        assert!(state.load(&one.metadata));
         state.serving = Some(serving(&one));
-        assert!(!state.load(&one));
-        assert!(state.finish(revision(&one), "first".into()));
-        assert!(!state.load(&one));
-        assert_eq!(state.page().map(|page| &**page), Some("first"));
+        assert!(!state.load(&one.metadata));
+        assert!(state.finish(revision(&one.metadata), Arc::new("first".into())));
+        assert!(!state.load(&one.metadata));
+        assert_eq!(state.page().map(|page| page.as_str()), Some("first"));
     }
 
     #[test]
     fn refresh_makes_the_same_revision_page_again() {
         let mut state = State::default();
         let one = document(1, "<p>one</p>");
-        assert!(state.load(&one));
-        assert!(state.finish(revision(&one), "first".into()));
+        assert!(state.load(&one.metadata));
+        assert!(state.finish(revision(&one.metadata), Arc::new("first".into())));
         // A poll or a pane shown again keeps the page.
-        assert!(!state.load(&one));
+        assert!(!state.load(&one.metadata));
         // Refresh clears first, so the page is made again.
         state.clear();
-        assert!(state.load(&one));
+        assert!(state.load(&one.metadata));
     }
 
     #[test]
     fn leaving_the_reader_stops_the_work_and_drops_its_page() {
         let mut state = State::default();
         let (one, two) = (document(1, "<p>one</p>"), document(2, "<p>two</p>"));
-        assert!(state.load(&one));
+        assert!(state.load(&one.metadata));
         let work = serving(&one);
         let until = work.until.clone();
         state.serving = Some(work);
         // Another revision stops the last one's work.
-        assert!(state.load(&two));
+        assert!(state.load(&two.metadata));
         assert!(until.passed());
         // Leaving stops the work, Git included (code_figures' tests cancel a
         // running transform).
@@ -914,7 +902,7 @@ mod tests {
         assert!(!until.passed());
         state.clear();
         assert!(until.passed() && state.serving.is_none());
-        assert!(!state.finish(revision(&one), "late".into()));
+        assert!(!state.finish(revision(&one.metadata), Arc::new("late".into())));
         assert_eq!(state.page(), None);
     }
 

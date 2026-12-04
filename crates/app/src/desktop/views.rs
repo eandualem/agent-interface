@@ -699,10 +699,14 @@ impl ViewPane {
                             return;
                         }
                         let mut served = false;
-                        if let Ok(Data::Document(document)) = &update {
+                        let mut update = update;
+                        if let Ok(Data::Document(document)) = &mut update {
                             served = pane.documents.error.take().is_some()
-                                || pane.documents.loaded.as_ref() != Some(document);
+                                || pane.documents.loaded.as_ref() != Some(&document.metadata);
                             documents::serve(pane, document, cx);
+                            // Drop the duplicate raw HTML handle once `documents::serve`
+                            // owns it so `pane.data` retains only metadata.
+                            document.html = std::sync::Arc::default();
                         }
                         // A list read, good or not, is the one Current plans wait for.
                         pane.feed_read |= matches!(request, Request::Reports(..));
@@ -2047,9 +2051,7 @@ mod tests {
 
     #[test]
     fn leaving_the_reader_closes_its_record_so_a_late_read_is_refused() {
-        use agent_interface_roster::views::{
-            DocumentMetadata, DocumentRevision, ReportContent, ReportItem,
-        };
+        use agent_interface_roster::views::{DocumentMetadata, ReportContent, ReportItem};
         let metadata = DocumentMetadata {
             id: 7,
             document_id: "a".repeat(32),
@@ -2074,10 +2076,7 @@ mod tests {
             content: ReportContent::Document(metadata.clone()),
         });
         let mut documents = documents::State::default();
-        documents.loaded = Some(DocumentRevision {
-            metadata,
-            html: "x".into(),
-        });
+        documents.loaded = Some(metadata);
         assert_eq!(reports_request(&reports), Request::Document(7));
         // One too large for this app to open is not read at all.
         if let Some(ReportItem {

@@ -168,7 +168,7 @@ impl ParkedDocPane {
     }
 
     fn settle_initial(&mut self) {
-        let (req, update) = wait_source_update(
+        let (req, mut update) = wait_source_update(
             &self.source,
             &self.signal,
             &mut self.seen,
@@ -176,13 +176,14 @@ impl ParkedDocPane {
         )
         .expect("initial document fetch must arrive");
         assert_eq!(req, self.request);
-        let (served, needs_page, key, page) = match &update {
+        let (served, needs_page, key, page) = match &mut update {
             Ok(views::Data::Document(doc)) => {
                 let served = self.documents.error.take().is_some()
-                    || self.documents.loaded.as_ref() != Some(doc);
-                let needs_page = self.documents.load(doc);
-                let key = revision(doc);
-                let page = Arc::<str>::from(&*doc.html);
+                    || self.documents.loaded.as_ref() != Some(&doc.metadata);
+                let needs_page = self.documents.load(&doc.metadata);
+                let key = revision(&doc.metadata);
+                let page = Arc::clone(&doc.html);
+                doc.html = Arc::default();
                 (served, needs_page, key, page)
             }
             other => panic!("expected Ok(Data::Document) on initial settle, got {other:?}"),
@@ -269,7 +270,7 @@ fn perf_r2_load2_parked_reveal() {
     detail_wire_bytes.store(0, Ordering::Relaxed);
     let mut samples = Vec::with_capacity(20);
     let mut ui_compare_execs = 0usize;
-    let mut ui_compare_bytes_est = 0u64;
+    let ui_compare_bytes_est = 0u64;
     let mut fetch_reveals = 0usize;
     let mut retained_hits = 0usize;
     let mut served_reveals = 0usize;
@@ -292,7 +293,7 @@ fn perf_r2_load2_parked_reveal() {
         let (served, changed) = if fetch_started {
             assert!(gen_after > gen_before);
             fetch_reveals += 1;
-            let (req, update) = wait_source_update(
+            let (req, mut update) = wait_source_update(
                 &active.source,
                 &active.signal,
                 &mut active.seen,
@@ -300,22 +301,16 @@ fn perf_r2_load2_parked_reveal() {
             )
             .expect("started parked-reveal fetch must deliver an update");
             assert_eq!(req, active.request, "unexpected request on reveal {step}");
-            let doc = match &update {
-                Ok(views::Data::Document(doc)) => doc,
+            let (served, needs_page) = match &mut update {
+                Ok(views::Data::Document(doc)) => {
+                    let served = active.documents.error.take().is_some()
+                        || active.documents.loaded.as_ref() != Some(&doc.metadata);
+                    let needs_page = active.documents.load(&doc.metadata);
+                    doc.html = Arc::default();
+                    (served, needs_page)
+                }
                 other => panic!("expected Ok(Data::Document) on reveal {step}, got {other:?}"),
             };
-            let prev_doc_bytes = active
-                .documents
-                .loaded
-                .as_ref()
-                .map_or(0, |prev| prev.html.len() as u64);
-            let prev_data_bytes = match active.data.as_ref() {
-                Some(views::Data::Document(prev)) => prev.html.len() as u64,
-                _ => 0,
-            };
-            let served = active.documents.error.take().is_some()
-                || active.documents.loaded.as_ref() != Some(doc);
-            let needs_page = active.documents.load(doc);
             let changed = apply_read(
                 &mut active.data,
                 &mut active.error,
@@ -328,7 +323,6 @@ fn perf_r2_load2_parked_reveal() {
                 "re-fetched immutable revision must reuse served page on reveal {step}"
             );
             ui_compare_execs += 2;
-            ui_compare_bytes_est += prev_doc_bytes + prev_data_bytes;
             (served, changed)
         } else {
             retained_hits += 1;
@@ -342,19 +336,19 @@ fn perf_r2_load2_parked_reveal() {
             Some(views::Data::Document(doc)) => doc,
             other => panic!("missing visible Data::Document on reveal {step}: {other:?}"),
         };
-        let loaded_doc = active
+        let loaded_meta = active
             .documents
             .loaded
             .as_ref()
-            .expect("documents.loaded must hold visible document");
+            .expect("documents.loaded must hold visible document metadata");
         let served_page = active
             .documents
             .page()
             .expect("documents.page() must hold served page");
         assert_eq!(visible_doc.metadata.id, expected_id);
-        assert_eq!(loaded_doc.metadata.id, expected_id);
-        assert_eq!(visible_doc.html.len(), expected_len);
-        assert_eq!(loaded_doc.html.len(), expected_len);
+        assert_eq!(loaded_meta.id, expected_id);
+        assert_eq!(visible_doc.metadata.content_bytes, expected_len);
+        assert_eq!(loaded_meta.content_bytes, expected_len);
         assert_eq!(served_page.len(), expected_len);
         samples.push(t0.elapsed().as_secs_f64() * 1000.0);
 
@@ -364,15 +358,13 @@ fn perf_r2_load2_parked_reveal() {
         if changed {
             changed_reveals += 1;
         }
-        let visible_sha = sha256_hex(visible_doc.html.as_bytes());
-        let loaded_sha = sha256_hex(loaded_doc.html.as_bytes());
         let page_sha = sha256_hex(served_page.as_bytes());
-        assert_eq!(&visible_sha, expected_sha);
-        assert_eq!(&loaded_sha, expected_sha);
+        assert_eq!(&visible_doc.metadata.content_sha256, expected_sha);
+        assert_eq!(&loaded_meta.content_sha256, expected_sha);
         assert_eq!(&page_sha, expected_sha);
         let _ = writeln!(
             transcript,
-            "{step}:{expected_id}:{expected_len}:{served}:{changed}:{visible_sha}:{page_sha}"
+            "{step}:{expected_id}:{expected_len}:{served}:{changed}:{page_sha}:{page_sha}"
         );
     }
     assert_eq!(history_gets.load(Ordering::Relaxed), 0);

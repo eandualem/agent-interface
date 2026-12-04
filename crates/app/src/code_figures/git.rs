@@ -3,7 +3,7 @@
 //! Nothing here writes to a checkout, runs a configured program or fetches.
 
 use std::{
-    io::Read,
+    io::{Read, Write},
     path::Path,
     process::{Command, Stdio},
     thread,
@@ -177,6 +177,95 @@ fn git_alone() -> Command {
 /// than, say, a tag.
 pub fn has_commit(top: &Path, commit: &str, until: &Until) -> bool {
     run(top, &["cat-file", "-t", commit], 64, until).as_deref() == Some(&b"commit\n"[..])
+}
+
+/// Batch-check whether the checkout at `top` has each object in `commits` as a
+/// commit (not missing, tag, tree, or blob) in one `git cat-file --batch-check`
+/// invocation bounded by `until` and [`TIMEOUT`].
+pub fn has_commits(top: &Path, commits: &[&str], until: &Until) -> Option<Vec<bool>> {
+    if commits.is_empty() {
+        return Some(Vec::new());
+    }
+    if commits
+        .iter()
+        .any(|c| c.is_empty() || c.bytes().any(|b| b == b'\n' || b == b'\r'))
+    {
+        return None;
+    }
+    if until.passed() || !runs_git() {
+        return None;
+    }
+    if until.passed() {
+        return None;
+    }
+    let mut cmd = command(top, &["cat-file", "--batch-check=%(objecttype)"]);
+    cmd.stdin(Stdio::piped());
+    let mut child = cmd.spawn().ok()?;
+    let stop = |child: &mut std::process::Child| {
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        stop(&mut child);
+        return None;
+    };
+    let limit = (commits.len().saturating_mul(64)).min(OUTPUT_LIMIT);
+    let reader = thread::Builder::new()
+        .name("git batch-check".into())
+        .spawn(move || {
+            let mut out = Vec::new();
+            let read = (&mut stdout).take(limit as u64 + 1).read_to_end(&mut out);
+            read.ok().filter(|_| out.len() <= limit).map(|_| out)
+        });
+    let Ok(reader) = reader else {
+        drop(stdin);
+        stop(&mut child);
+        return None;
+    };
+    let mut input = String::with_capacity(commits.len().saturating_mul(41));
+    for commit in commits {
+        input.push_str(commit);
+        input.push('\n');
+    }
+    let wrote = stdin.write_all(input.as_bytes());
+    drop(stdin);
+    if wrote.is_err() {
+        stop(&mut child);
+        return None;
+    }
+    let deadline = until.at().min(Instant::now() + TIMEOUT);
+    let over = || Instant::now() >= deadline || until.passed();
+    while !reader.is_finished() {
+        if over() {
+            stop(&mut child);
+            return None;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    let Some(out) = reader.join().ok().flatten() else {
+        stop(&mut child);
+        return None;
+    };
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                let text = std::str::from_utf8(&out).ok()?;
+                let lines: Vec<&str> = text.lines().collect();
+                if lines.len() != commits.len() {
+                    return None;
+                }
+                return Some(lines.into_iter().map(|line| line == "commit").collect());
+            }
+            Ok(None) if !over() => thread::sleep(Duration::from_millis(2)),
+            _ => {
+                stop(&mut child);
+                return None;
+            }
+        }
+    }
 }
 
 /// One changed file.
@@ -659,17 +748,20 @@ pub(super) mod tests {
         assert!(!has_commit(dir.path(), &"0".repeat(40), &later()));
         // A tag is not a commit, and a replacement never stands in for one.
         git(dir.path(), &["tag", "-a", "v1", "-m", "tag"]);
-        assert!(!has_commit(
-            dir.path(),
-            &git(dir.path(), &["rev-parse", "v1"]),
-            &later()
-        ));
+        let tag_sha = git(dir.path(), &["rev-parse", "v1"]);
+        assert!(!has_commit(dir.path(), &tag_sha, &later()));
+        let missing = "0".repeat(40);
+        assert_eq!(
+            has_commits(dir.path(), &[&first, &missing, &tag_sha, &second], &later()),
+            Some(vec![true, false, false, true])
+        );
+        assert_eq!(has_commits(dir.path(), &[], &later()), Some(Vec::new()));
+        assert_eq!(has_commits(dir.path(), &["bad\ninput"], &later()), None);
         git(dir.path(), &["replace", &first, &second]);
         assert_eq!(
             file(dir.path(), &first, "old.txt", &later()).as_deref(),
             Some("moved\n")
         );
-        let missing = "0".repeat(40);
         assert_eq!(diff(dir.path(), &missing, &second, None, &later()), None);
     }
 

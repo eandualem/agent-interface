@@ -586,3 +586,82 @@ fn a_documents_newest_revision_is_read_without_its_html() {
     );
     server.join().unwrap();
 }
+
+#[test]
+fn a_loaded_document_stays_parked_across_hide_reveal_until_explicit_refresh() {
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply::ok("/api/documents/7", document("first")),
+            Reply::ok("/api/documents/7", document("refreshed")),
+        ],
+    );
+    let (wake, woken) = mpsc::channel();
+    let source = BoundContentSource::start(
+        connection,
+        content::Request::Document(7),
+        Duration::from_secs(60),
+        true,
+        move || {
+            let _ = wake.send(());
+        },
+    )
+    .unwrap();
+    woken.recv_timeout(Duration::from_secs(5)).unwrap();
+    let first = source.take_update().unwrap();
+    assert!(format!("{:?}", first.read.result).contains("sentinel-first"));
+    let gen0 = first.generation;
+
+    // Hide and reveal an already-loaded immutable Document: no generation bump, no GET.
+    assert_eq!(source.set_active(false), gen0);
+    assert_eq!(source.set_active(true), gen0);
+    assert!(woken.recv_timeout(Duration::from_millis(150)).is_err());
+    assert!(source.take_update().is_none());
+
+    // Explicit refresh via set_request bumps generation and re-reads.
+    let gen1 = source.set_request(content::Request::Document(7));
+    assert!(gen1 > gen0);
+    woken.recv_timeout(Duration::from_secs(5)).unwrap();
+    let refreshed = source.take_update().unwrap();
+    assert_eq!(refreshed.generation, gen1);
+    assert!(format!("{:?}", refreshed.read.result).contains("sentinel-refreshed"));
+    drop(source);
+    server.join().unwrap();
+}
+
+#[test]
+fn a_failed_document_read_retries_when_hidden_and_revealed() {
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply {
+                status: 503,
+                ..Reply::ok("/api/documents/7", json!({}))
+            },
+            Reply::ok("/api/documents/7", document("recovered")),
+        ],
+    );
+    let (wake, woken) = mpsc::channel();
+    let source = BoundContentSource::start(
+        connection,
+        content::Request::Document(7),
+        Duration::from_secs(60),
+        true,
+        move || {
+            let _ = wake.send(());
+        },
+    )
+    .unwrap();
+    woken.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(source.take_update().unwrap().read.result.is_err());
+
+    let gen_hidden = source.set_active(false);
+    let gen_shown = source.set_active(true);
+    assert!(gen_shown > gen_hidden);
+    woken.recv_timeout(Duration::from_secs(5)).unwrap();
+    let recovered = source.take_update().unwrap();
+    assert_eq!(recovered.generation, gen_shown);
+    assert!(format!("{:?}", recovered.read.result).contains("sentinel-recovered"));
+    drop(source);
+    server.join().unwrap();
+}

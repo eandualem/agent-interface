@@ -206,7 +206,7 @@ impl Surface {
         bounds: Bounds<Pixels>,
         window: &Window,
         cx: &gpui::App,
-        html: &str,
+        html: &std::sync::Arc<String>,
         theme: &std::rc::Rc<str>,
         on_focus: impl Fn() + 'static,
     ) -> Result<(), String> {
@@ -314,7 +314,7 @@ impl Surface {
                 && bounds.size.width > gpui::px(0.)
                 && bounds.size.height > gpui::px(0.)
             {
-                let body = html.as_bytes().to_vec();
+                let body = std::sync::Arc::clone(html);
                 #[cfg(target_os = "linux")]
                 let on_key = {
                     let handle = window.window_handle();
@@ -346,7 +346,7 @@ impl Surface {
                         wry::http::Response::builder().status(if valid { 200 } else { 404 })
                             .header("Content-Type", "text/html; charset=utf-8")
                             .header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
-                            .body(if valid { body.clone() } else { Vec::new() }.into()).expect("static response headers")
+                            .body(if valid { body.as_bytes().to_vec() } else { Vec::new() }.into()).expect("static response headers")
                     })
                     .with_devtools(false).with_clipboard(false)
                     .with_navigation_handler(|url| url == "artifact://document/index.html" || url.starts_with("artifact://document/index.html#"))

@@ -23,6 +23,10 @@ struct State {
     generation: u64,
     active: bool,
     stopped: bool,
+    /// Whether the current explicit request (`Document`) has already completed
+    /// a successful read, so hiding and revealing the pane keeps it without
+    /// re-fetching the immutable body until an explicit `set_request`.
+    satisfied: bool,
     update: Option<BoundContentUpdate>,
 }
 
@@ -55,6 +59,7 @@ impl BoundContentSource {
                 generation: 0,
                 active,
                 stopped: false,
+                satisfied: false,
                 update: None,
             }),
             Condvar::new(),
@@ -83,13 +88,23 @@ impl BoundContentSource {
                     if !state.wants(generation) {
                         continue;
                     }
+                    let satisfied = request.explicit() && read.result.is_ok();
+                    state.satisfied = satisfied;
                     state.update = Some(BoundContentUpdate { generation, read });
                     drop(state);
                     wake();
                     let state = lock.lock().unwrap_or_else(|e| e.into_inner());
                     // Predicate waits preserve changes made during the read or
                     // wake callback, and ignore spurious condition-variable wakes.
-                    if request.explicit() {
+                    if satisfied {
+                        drop(
+                            changed
+                                .wait_while(state, |state| {
+                                    !state.stopped && state.generation == generation
+                                })
+                                .unwrap_or_else(|e| e.into_inner()),
+                        );
+                    } else if request.explicit() {
                         drop(
                             changed
                                 .wait_while(state, |state| state.wants(generation))
@@ -115,20 +130,25 @@ impl BoundContentSource {
     pub fn set_request(&self, request: content::Request) -> u64 {
         let mut state = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
         state.request = request;
+        state.satisfied = false;
         state.generation += 1;
         state.update = None;
         self.state.1.notify_one();
         state.generation
     }
 
-    /// Pause hidden panes; resume with a fresh read of their existing selection.
+    /// Pause hidden panes; resume with a fresh read of their existing selection,
+    /// except an already-satisfied immutable explicit Document which stays
+    /// parked until an explicit [`Self::set_request`] (refresh or navigation).
     pub fn set_active(&self, active: bool) -> u64 {
         let mut state = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
         if state.active != active {
             state.active = active;
-            state.generation += 1;
-            state.update = None;
-            self.state.1.notify_one();
+            if !(state.request.explicit() && state.satisfied) {
+                state.generation += 1;
+                state.update = None;
+                self.state.1.notify_one();
+            }
         }
         state.generation
     }
