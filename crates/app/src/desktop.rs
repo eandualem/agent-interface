@@ -3403,7 +3403,10 @@ impl Render for Browser {
                 cx.observe_window_visibility(window, |browser, visibility, window, cx| {
                     browser.window_shown(visibility, window, cx)
                 }),
-                cx.on_release(move |_, cx| agent_status::window_shown(id, None, cx)),
+                cx.on_release(move |_, cx| {
+                    agent_status::window_shown(id, None, cx);
+                    views::ImageCover::set(id, false, cx);
+                }),
             ));
         }
         if self.resize.as_ref().is_some_and(|drag| {
@@ -3889,6 +3892,10 @@ impl Render for Browser {
                                 // Only a pane drawn now: not one an expanded
                                 // pane hides, nor in a hidden window.
                                 if !browser.web_content_occluded()
+                                    && !views::ImageCover::covers(
+                                        window.window_handle().window_id(),
+                                        cx,
+                                    )
                                     && !browser.window_hidden
                                     && let Some(layout) = &mut browser.layout
                                     && (!layout.model().focus_mode()
@@ -3932,7 +3939,32 @@ impl Render for Browser {
                 terminal.update(cx, |terminal, cx| terminal.show(cx));
             }
         }
-        // Only a pane drawn now can show an image over the window.
+        for (id, (view, _)) in &self.views {
+            // A pane the layout hides goes with its native page; one hidden
+            // only with the window pauses.
+            let in_layout = !self.profile_content_unavailable()
+                && shown_ids.contains(id.as_str())
+                && expanded.is_none_or(|focused| focused == id);
+            let (appeared, left) =
+                view.read(cx)
+                    .set_visible(!self.window_hidden && in_layout, !in_layout, cx);
+            // After this frame: a view told of a change while the window
+            // draws would not be drawn again.
+            if appeared || left {
+                let view = view.downgrade();
+                window.on_next_frame(move |_, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        if appeared {
+                            view.wake(cx)
+                        } else {
+                            view.release_images(cx)
+                        }
+                    });
+                });
+            }
+        }
+        // Only a pane drawn now can show an image over the window, judged
+        // once each pane knows whether it shows in this frame.
         let covered = !self.window_hidden
             && !self.profile_content_unavailable()
             && self.views.iter().any(|(id, (view, _))| {
@@ -3941,29 +3973,13 @@ impl Render for Browser {
                     && view.read(cx).covers_window(cx)
             });
         // No conversation behind it counts as read while an image covers it.
-        cx.set_global(views::ImageCover(covered));
-        for (id, (view, _)) in &self.views {
-            // A pane the layout hides goes with its native page; one hidden
-            // only with the window pauses.
-            let in_layout = !self.profile_content_unavailable()
-                && shown_ids.contains(id.as_str())
-                && expanded.is_none_or(|focused| focused == id);
-            let appeared =
-                view.read(cx)
-                    .set_visible(!self.window_hidden && in_layout, !in_layout, cx);
-            // After this frame: a view told of a change while the window
-            // draws would not be drawn again.
-            if appeared {
-                let view = view.downgrade();
-                window.on_next_frame(move |_, cx| {
-                    let _ = view.update(cx, |view, cx| view.wake(cx));
-                });
-            }
-            // Native child views are above GPUI drawing. Hide them while a
-            // popover, an image shown over the window or a geometry gesture
-            // needs that space or its pointer input.
-            view.read(cx)
-                .occlude_web(self.web_content_occluded() || covered, cx);
+        views::ImageCover::set(window.window_handle().window_id(), covered, cx);
+        // Native child views are above GPUI drawing. Hide them while a
+        // popover, an image shown over the window or a geometry gesture
+        // needs that space or its pointer input.
+        let occluded = self.web_content_occluded() || covered;
+        for (view, _) in self.views.values() {
+            view.read(cx).occlude_web(occluded, cx);
         }
         let empty: Vec<String> = drawn
             .iter()
