@@ -225,11 +225,31 @@ fn every_answer_s_words_agree_with_its_status_and_buttons() {
                     // says so; the original from a cancellation that didn't
                     // cancel it.
                     assert_eq!(
+                        text.contains("same request"),
+                        !cancel && again,
+                        "{row}: {text}"
+                    );
+                    assert_eq!(
                         !cancel && again,
                         !cancel && retry == "same_request",
                         "{row}"
                     );
+                    assert_eq!(
+                        text.contains("same cancellation"),
+                        again_cancel,
+                        "{row}: {text}"
+                    );
                     assert_eq!(again_cancel, cancel && retry == "same_request", "{row}");
+                    assert_eq!(
+                        text.contains("Look at the agent first"),
+                        code == "cancellation_unsafe" || (cancel && again && !again_cancel),
+                        "{row}: {text}"
+                    );
+                    assert_eq!(
+                        text.contains("start again"),
+                        s.closed() && retry == "new_request",
+                        "{row}: {text}"
+                    );
                     // No word that the agent wasn't added, or was, or that an
                     // unconfirmed cancellation actually cancelled.
                     assert!(!text.is_empty(), "{row}");
