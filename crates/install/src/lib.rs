@@ -385,6 +385,11 @@ fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<Stri
             signature,
             archive,
         } => {
+            // Staging the archive needs `~/Applications` to itself.
+            let _held = match archive {
+                Some(_) => hold(places, Layout::of(target))?,
+                None => None,
+            };
             // An earlier Backbone may still be in place: the installer
             // verifies the release before removing it, and `install` refuses
             // while it is there.
@@ -414,6 +419,7 @@ fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<Stri
             archive,
         } => {
             let layout = Layout::of(target);
+            let _held = hold(places, layout)?;
             let manifest = verified(key, places, layout, manifest, signature, false)?;
             let archive = read_archive(archive)?;
             let release = manifest.check(target, &archive).map_err(refused)?;
@@ -425,6 +431,41 @@ fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<Stri
             }
             Ok(format!("{}\n", release.version))
         }
+    }
+}
+
+/// Holds `~/Applications` for the rest of this run with the bundle's
+/// layouts, so that no other run stages or sweeps there meanwhile: an
+/// exclusive lock on the folder itself, which ends with the process. A
+/// link there is refused, so the lock is the folder's own.
+fn hold(places: &Places, layout: Layout) -> Result<Option<File>, Failure> {
+    if layout == Layout::Program {
+        return Ok(None);
+    }
+    let folder = &places.applications;
+    fs::create_dir_all(folder).map_err(Failure::failed)?;
+    let not_a_folder = || {
+        Failure::failed(format_args!(
+            "{} is a link or not a folder; make it a folder, then run the installer again",
+            folder.display()
+        ))
+    };
+    let found = fs::symlink_metadata(folder).map_err(|error| unreadable(folder, &error))?;
+    if !found.is_dir() {
+        return Err(not_a_folder());
+    }
+    let opened = File::open(folder).map_err(Failure::failed)?;
+    let metadata = opened.metadata().map_err(Failure::failed)?;
+    // Replaced by a link between the two looks.
+    if (metadata.dev(), metadata.ino()) != (found.dev(), found.ino()) {
+        return Err(not_a_folder());
+    }
+    match opened.try_lock() {
+        Ok(()) => Ok(Some(opened)),
+        Err(fs::TryLockError::WouldBlock) => Err(Failure::failed(
+            "another installation of Agent Backbone is running; wait for it to finish, then run the installer again",
+        )),
+        Err(fs::TryLockError::Error(error)) => Err(Failure::failed(error)),
     }
 }
 
@@ -850,7 +891,6 @@ fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<()
         fs::create_dir_all(directory).map_err(Failure::failed)?;
     }
     separate(places)?;
-    sweep(&places.applications)?;
     let staging = tempfile::Builder::new()
         .prefix(STAGING)
         .tempdir_in(&places.applications)
@@ -919,6 +959,9 @@ fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<()
     for directory in directories {
         directory.sync_all().map_err(Failure::failed)?;
     }
+    // Only now that the new bundle is in place: an interrupted run can
+    // have left the previous one in its folder.
+    sweep(&places.applications, staging.path())?;
     if layout == Layout::Launcher && exists(&places.service)?.is_some() {
         reinstall_service(&places.launcher_program())?;
     }
@@ -1075,12 +1118,15 @@ fn reinstall_service(program: &Path) -> Result<(), Failure> {
     }
 }
 
-/// Removes the folders that interrupted runs left in `applications`. A
-/// link or file with the same prefix is not this installer's, and stays.
-fn sweep(applications: &Path) -> Result<(), Failure> {
+/// Removes the folders that interrupted runs left in `applications`, all but
+/// this run's `own`. A link or file with the same prefix is not this
+/// installer's, and stays. Run only under [`hold`], so no other run is
+/// using one.
+fn sweep(applications: &Path, own: &Path) -> Result<(), Failure> {
     for entry in fs::read_dir(applications).map_err(Failure::failed)? {
         let entry = entry.map_err(Failure::failed)?;
         if entry.file_name().as_bytes().starts_with(STAGING.as_bytes())
+            && entry.path() != own
             && entry.file_type().map_err(Failure::failed)?.is_dir()
         {
             // One that cannot be removed is no reason to stop.

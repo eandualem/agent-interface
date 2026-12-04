@@ -1680,7 +1680,9 @@ On Linux the archive holds exactly `backbone` and the two texts, as regular
 files. `install` unpacks `backbone` to a temporary file in `~/.local/bin`,
 runs it there with `--version` and refuses it unless it reports the release's
 version, then renames it over `~/.local/bin/backbone`, so nothing partial, and
-no program that cannot run, is ever in place.
+no program that cannot run, is ever in place. Linux has no unpacking folder
+and nothing to sweep: the temporary file is removed when the command ends,
+and one a killed run leaves stays as a hidden `.backbone.*` file.
 
 On macOS, a target ending in `-apple-darwin`, Backbone is a signed app bundle,
 so that macOS keeps one named Local Network permission for it across upgrades.
@@ -1709,11 +1711,14 @@ setuid, setgid or sticky bits, so the program stays executable and the
 bundle's signature holds; the installer never writes inside a placed
 bundle and never signs it. In order, `install`:
 
-1. removes folders named `.agent-backbone.*` in `~/Applications`, which an
-   interrupted run left; links and files with that name are not its own and
-   stay;
-2. unpacks the bundle, and the launcher layout's program, into a new such
-   folder, so a refused archive changes nothing more; when the program is
+1. takes an exclusive lock on `~/Applications` itself, refused when that is
+   a link, and holds it until it ends; `verify-manifest` holds the same lock
+   while it stages an archive. Another run then fails with a plain message
+   and leaves this one's folders alone, and the lock ends with the process,
+   so an interrupted run leaves none behind;
+2. unpacks the bundle, and the launcher layout's program, into a new folder
+   named `.agent-backbone.*` in `~/Applications`, so a refused archive
+   changes nothing more; when the program is
    inside the bundle, runs it there with `--version` and refuses it unless it
    reports the release's version;
 3. copies the launcher layout's program to a temporary file beside its
@@ -1730,13 +1735,17 @@ bundle and never signs it. In order, `install`:
    `~/Applications/Agent Backbone.app`; on a first install whose bundle cannot
    be renamed into place, it removes the program it placed, then the marker;
 8. renames a new symbolic link to the program over `~/.local/bin/backbone`;
-9. with the launcher layout, when Backbone's login service is defined
+9. removes the other folders named `.agent-backbone.*` in `~/Applications`,
+   which interrupted runs left, with a previous bundle one of them set aside;
+   only now, so a refused archive never removes it. Links and files with that
+   name are not the installer's and stay;
+10. with the launcher layout, when Backbone's login service is defined
    (`~/Library/LaunchAgents/dev.agent-backbone-rs.plist`), runs the new
    program's `backbone service install`, so the service runs through the new
    bundle: after an upgrade from a bundle that held the program, the service
    still names that program, which step 7 removed. If it fails, `install`
    fails, and a rerun runs it again;
-10. removes the folder, and the previous bundle with it.
+11. removes its own folder, and the previous bundle with it.
 
 The release key's signature of the manifest is the root of trust. The archive
 is trusted only through the digest the signed manifest names, and nothing in

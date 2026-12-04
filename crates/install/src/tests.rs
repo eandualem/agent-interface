@@ -1318,6 +1318,77 @@ fn a_launcher_bundle_replaces_a_bundle_that_held_the_program() {
 }
 
 #[test]
+fn a_previous_bundle_left_aside_stays_until_a_new_one_is_in_place() {
+    // An interrupted run moved the bundle aside and stopped.
+    let fixture = Fixture::new();
+    fixture.install_bundle("0.2.0");
+    let left = fixture.places.applications.join(".agent-backbone.left");
+    fs::create_dir(&left).unwrap();
+    fs::rename(fixture.places.bundle(), left.join("previous")).unwrap();
+    let previous = left.join("previous").join(BUNDLE_PROGRAM);
+    // A signed archive that is refused as it is unpacked sweeps nothing.
+    let refused = fixture.release_for(
+        APPLE,
+        "0.3.0",
+        &raw_archive(&bundle_entries(b"#!/bin/sh\nexit 1\n")),
+    );
+    for command in [verify_only(&refused), refused] {
+        assert_eq!(fixture.run(&command).unwrap_err().status(), status::REFUSED);
+        assert_eq!(fs::read(&previous).unwrap(), program("0.2.0"));
+    }
+    fixture.install_bundle("0.3.0");
+    fixture.assert_bundle("0.3.0");
+    assert_eq!(fixture.applications(), [BUNDLE]);
+}
+
+#[test]
+fn a_running_installation_s_folders_are_not_swept() {
+    let fixture = Fixture::new();
+    fixture.install_bundle("0.2.0");
+    let applications = &fixture.places.applications;
+    fs::create_dir_all(applications.join(".agent-backbone.busy/previous")).unwrap();
+    let release = fixture.bundle_release("0.3.0");
+    // Another run holds the folder.
+    let held = File::open(applications).unwrap();
+    held.try_lock().unwrap();
+    for command in [verify_only(&release), release] {
+        let failure = fixture.run(&command).unwrap_err();
+        assert_eq!(failure.status(), status::FAILED, "{failure}");
+        assert!(
+            failure.to_string().contains("another installation"),
+            "{failure}"
+        );
+        assert_eq!(fixture.applications(), [".agent-backbone.busy", BUNDLE]);
+        assert_eq!(
+            names(&applications.join(".agent-backbone.busy")),
+            ["previous"]
+        );
+        fixture.assert_bundle("0.2.0");
+    }
+    // Once that run is over, its folder is a leftover.
+    drop(held);
+    fixture.install_bundle("0.3.0");
+    assert_eq!(fixture.applications(), [BUNDLE]);
+}
+
+#[test]
+fn a_linked_applications_folder_is_refused() {
+    let fixture = Fixture::new();
+    let elsewhere = fixture.root.path().join("elsewhere");
+    fs::create_dir_all(elsewhere.join(".agent-backbone.kept")).unwrap();
+    fs::create_dir_all(fixture.places.applications.parent().unwrap()).unwrap();
+    symlink(&elsewhere, &fixture.places.applications).unwrap();
+    let release = fixture.bundle_release("0.2.0");
+    for command in [verify_only(&release), release] {
+        let failure = fixture.run(&command).unwrap_err();
+        assert_eq!(failure.status(), status::FAILED, "{failure}");
+        assert!(failure.to_string().contains("is a link"), "{failure}");
+    }
+    assert_eq!(names(&elsewhere), [".agent-backbone.kept"]);
+    assert_eq!(fixture.bin(), Vec::<String>::new());
+}
+
+#[test]
 fn an_interrupted_launcher_install_is_completed_by_a_rerun() {
     // Marked and the program placed; the old bundle is aside and the
     // link still leads into it.
