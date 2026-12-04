@@ -698,7 +698,7 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
             let Some(metadata) = found else {
                 return Ok(None);
             };
-            let Some(Some((Layout::Program, recorded))) = marked(places)? else {
+            let Some(Some((Layout::Program, recorded))) = marked(places, own)? else {
                 return Err(Failure::Earlier);
             };
             if !metadata.is_file() {
@@ -708,7 +708,7 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
             Ok(Some(version(&program).unwrap_or(recorded)))
         }
         Layout::Bundle | Layout::Launcher => {
-            let owned = marked(places)?;
+            let owned = marked(places, own)?;
             let bundle = exists(&places.bundle())?;
             if bundle.as_ref().is_some_and(|bundle| !bundle.is_dir()) {
                 return Err(Failure::Earlier);
@@ -768,8 +768,9 @@ type Marked = Option<Option<(Layout, Version)>>;
 /// The layout whose places the marker names, with the version it records,
 /// `Some(None)` when it names none of them, or `None` when there is no
 /// marker. A marker that is not a regular file, or does not start with
-/// [`MARKER_HEADER`] and the version placed, names none.
-fn marked(places: &Places) -> Result<Marked, Failure> {
+/// [`MARKER_HEADER`] and the version placed, names none. One that another
+/// account owns, or its group or other accounts can write, is refused.
+fn marked(places: &Places, own: u32) -> Result<Marked, Failure> {
     let path = places.marker();
     let Some(metadata) = exists(&path)? else {
         return Ok(None);
@@ -777,6 +778,8 @@ fn marked(places: &Places) -> Result<Marked, Failure> {
     if !metadata.is_file() {
         return Ok(Some(None));
     }
+    // Another account must not be able to say a program is this installer's.
+    alone(&path, &metadata, own)?;
     let marker = fs::read(&path).map_err(|error| unreadable(&path, &error))?;
     let mut lines = marker.split(|&byte| byte == b'\n');
     let recorded = (lines.next() == Some(MARKER_HEADER.as_bytes()))

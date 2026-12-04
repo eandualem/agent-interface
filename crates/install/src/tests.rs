@@ -1736,6 +1736,36 @@ fn a_program_others_can_change_is_not_run() {
 }
 
 #[test]
+fn a_marker_others_can_change_is_refused() {
+    let fixture = Fixture::new();
+    let ran = fixture.root.path().join("ran");
+    fixture.installed("0.2.0");
+    fs::write(fixture.places.program(), sentinel(&ran, "0.2.0")).unwrap();
+    let marker = fixture.places.marker();
+    let mode = fs::metadata(&marker).unwrap().mode() & 0o777;
+    for writers in [0o020, 0o002] {
+        fs::set_permissions(&marker, fs::Permissions::from_mode(mode | writers)).unwrap();
+        let release = fixture.release("0.3.0", &good(&program("0.3.0")));
+        for command in [
+            check(TARGET),
+            manifest_only(&release),
+            verify_only(&release),
+            release,
+        ] {
+            let failure = fixture.run(&command).unwrap_err();
+            assert_eq!(failure.status(), status::FAILED, "{writers:o}: {failure}");
+            assert!(
+                failure
+                    .to_string()
+                    .contains(&format!("other accounts can change {}", marker.display())),
+                "{writers:o}: {failure}"
+            );
+        }
+    }
+    assert!(!ran.exists());
+}
+
+#[test]
 fn a_bundle_others_can_change_is_not_run() {
     for part in ["", "Contents", "Contents/MacOS", "Contents/MacOS/backbone"] {
         for linked in [true, false] {
