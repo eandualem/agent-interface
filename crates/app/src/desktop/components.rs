@@ -2807,8 +2807,6 @@ pub fn reference(
     )
 }
 
-// ---------------------------------------------------------------- conversation
-//
 /// Where a first-run screen's column starts in a window `height` tall: centred
 /// on the tallest screen, but never under the title bar.
 pub fn setup_top(height: f32) -> f32 {
