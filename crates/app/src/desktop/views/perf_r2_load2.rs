@@ -1,5 +1,6 @@
 //! Load 2 headless `--release` performance benchmarks:
-//! - `perf_r2_load2_parked_reveal`: 20 parked-tab A<->B reveals on two 32 MiB Documents
+//! - `perf_r2_load2_parked_reveal`: 20 parked-tab A<->B reveals on two 32 MiB Documents,
+//!   timing the view source alone; the history check a reveal also starts is not run
 //! - `perf_r2_load2_json_tree`: tagged JSON tree rendering (4x512 KiB, depth-48, >1 MiB fallback)
 //! - `perf_r2_load2_doc_scan_and_memory`: 4/16/32 MiB decode + scan + transform + RSS delta
 //! - `perf_r2_load2_git_code_figures`: 64 warm-cache excerpts from 1 commit in a temp git repo
@@ -383,7 +384,6 @@ fn perf_r2_load2_parked_reveal() {
             "changed_reveals": changed_reveals,
             "detail_gets": detail_gets.load(Ordering::Relaxed),
             "detail_wire_bytes": detail_wire_bytes.load(Ordering::Relaxed),
-            "history_gets": history_gets.load(Ordering::Relaxed),
             "ui_compare_execs": ui_compare_execs,
             "ui_compare_bytes_est": ui_compare_bytes_est,
             "sha256": combined_sha,

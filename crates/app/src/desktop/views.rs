@@ -715,6 +715,14 @@ impl ViewPane {
                             pane.documents.history_error = None;
                             pane.documents.pending_reveal_validation = false;
                         }
+                        // A feed read under an open Document, kept apart so a
+                        // good history check clears only its own error.
+                        pane.documents.feed_error = match request {
+                            Request::Reports(..) if pane.reports.open.is_some() => {
+                                update.as_ref().err().copied()
+                            }
+                            _ => None,
+                        };
                         let authors = pane.reports.agents.clone();
                         let kept = pane
                             .documents
@@ -1034,6 +1042,7 @@ impl ViewPane {
                 self.error = None;
                 self.documents.exact_error = None;
                 self.documents.history_error = None;
+                self.documents.feed_error = None;
                 self.documents.pending_reveal_validation = false;
             }
         }

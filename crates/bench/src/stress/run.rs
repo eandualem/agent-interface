@@ -27,11 +27,12 @@ const PROFILE: &str = "5e7e55000438";
 /// The run's root, so that an interrupt can stop the app's shell servers.
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 
-/// Stops the app's shell servers in the run's private tmux directory, which
-/// goes, with their sockets, when the run's server stops.
-pub fn stop_app_shells() {
+/// Tears down a stress run: stops the app and its shell servers in the
+/// run's private tmux directory, which goes, with their sockets, when the
+/// run's server stops.
+pub fn tear_down_run(reason: &str) {
     if let Some(root) = ROOT.get() {
-        status::stop_app_shells(root);
+        status::tear_down(root, reason);
     }
 }
 
@@ -477,7 +478,21 @@ pub fn run(options: &Options) -> Result<(), String> {
     eprintln!("ready: {}", root.path("manifest.json").display());
 
     let held = hold(&root, &run_id, &server, server_pid, &load, &started, sample);
-    stop_app_shells();
+    // However the hold ended, the run's tmux directory, which holds the
+    // app's shell sockets, goes with its server: tear down first, so the
+    // app is stopped and its shells swept before then.
+    let reason = match &held {
+        Ok(()) => {
+            let stop = fs::read_to_string(root.path("stop.json")).unwrap_or_default();
+            let stop: Value = serde_json::from_str(&stop).unwrap_or_default();
+            format!(
+                "the run stopped: {}",
+                stop["reason"].as_str().unwrap_or("unknown")
+            )
+        }
+        Err(error) => format!("the run failed: {error}"),
+    };
+    status::tear_down(&root.0, &reason);
     held
 }
 

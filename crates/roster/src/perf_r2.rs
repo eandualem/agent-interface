@@ -216,7 +216,6 @@ fn perf_r2_load1_uds_transport() {
     });
 
     let cancel = local::Cancel::new();
-    let live_checks = Arc::new(AtomicUsize::new(0));
     let hello_seen = Arc::new(AtomicUsize::new(0));
     let mut clients = Vec::with_capacity(20);
     for id in 0..20usize {
@@ -266,9 +265,8 @@ fn perf_r2_load1_uds_transport() {
         20,
         "all 20 quiet SSE streams must reach ready hello state"
     );
-    let checks_before = live_checks.load(Ordering::Relaxed);
+    // Let every stream park on its next read, so cancellation wakes idle readers.
     thread::sleep(Duration::from_secs(1));
-    let idle_wakeups = live_checks.load(Ordering::Relaxed) - checks_before;
     let cancel_t0 = Instant::now();
     cancel.stop();
     let mut payloads = Vec::with_capacity(20);
@@ -288,7 +286,6 @@ fn perf_r2_load1_uds_transport() {
         json!({
             "streams": 20,
             "hello_seen": hello_seen.load(Ordering::Relaxed),
-            "idle_1s_live_checks": idle_wakeups,
             "cancel_to_join_ms": (cancel_ms * 1000.0).round() / 1000.0,
             "sha256": sse_sha,
         }),
