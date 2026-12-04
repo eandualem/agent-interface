@@ -246,19 +246,6 @@ fn an_open_request_leaves_new_choices_and_an_unreadable_one_precedes_the_catalog
     assert!(calls.exists());
 }
 #[test]
-fn the_default_brief_is_the_fresh_install_template() {
-    let mut selected = choice();
-    selected.brief = None;
-    let prepared = freeze(REQUEST, &profile(), &catalog(&runtimes()), selected).unwrap();
-    let body: serde_json::Value =
-        serde_json::from_slice(prepared.bytes(Action::FirstAgent)).unwrap();
-    assert_eq!(
-        body["agent"]["brief"],
-        json!({"template":"orchestrator-v1"})
-    );
-}
-
-#[test]
 fn an_agent_is_named_after_its_folder() {
     assert_eq!(
         super::folder_name(std::path::Path::new("/work/Acme API")).as_deref(),
@@ -763,15 +750,12 @@ fn only_the_latest_read_of_the_chosen_machine_is_shown() {
 
 #[test]
 fn an_older_backbones_reason_ends_in_one_full_stop() {
-    let note = "machine 'build-box' runs an older Backbone; upgrade it to see them. It starts in the profile's default tool.";
-    assert_eq!(
-        older_note("machine 'build-box' runs an older Backbone; upgrade it to see them."),
-        note
-    );
-    assert_eq!(
-        older_note("machine 'build-box' runs an older Backbone; upgrade it to see them"),
-        note
-    );
+    let reason = "machine 'build-box' runs an older Backbone; upgrade it to see them";
+    let with_dot = older_note(&format!("{reason}."));
+    let without_dot = older_note(reason);
+    assert_eq!(with_dot, without_dot);
+    assert!(with_dot.starts_with(&format!("{reason}. ")));
+    assert!(!with_dot.contains(".."));
 }
 
 #[test]

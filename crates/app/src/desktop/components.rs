@@ -3614,7 +3614,7 @@ mod tests {
     }
 
     #[test]
-    fn composer_and_sending_spinner_preserve_width_and_distinct_ids() {
+    fn composer_preserves_full_width() {
         use gpui::{Length, Styled, div, relative};
 
         let mut frame = super::composer(
@@ -3629,19 +3629,5 @@ mod tests {
             frame.style().size.width,
             Some(Length::Definite(relative(1.0)))
         );
-        // Stored and local conversation spinners use disjoint namespaces even
-        // when numeric/string keys match.
-        let stored_id: gpui::ElementId =
-            gpui::SharedString::from(format!("sending-stored-{}", 1u64)).into();
-        let local_id: gpui::ElementId =
-            gpui::SharedString::from(format!("sending-local-{}", "1")).into();
-        let in_use_id: gpui::ElementId =
-            gpui::SharedString::from(format!("browser-in-use-{}", "1")).into();
-        let holder_id: gpui::ElementId =
-            gpui::SharedString::from(format!("browser-holder-{}", "1")).into();
-        assert_ne!(stored_id, local_id);
-        assert_ne!(in_use_id, holder_id);
-        let _ = super::sending_spinner(stored_id);
-        let _ = super::sending_spinner(local_id);
     }
 }

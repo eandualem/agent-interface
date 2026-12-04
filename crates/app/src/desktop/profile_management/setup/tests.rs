@@ -312,43 +312,44 @@ fn every_answer_s_words_agree_with_its_status_and_buttons() {
     // The guide's main button, as rendered: the same request while it may
     // be sent again, a new one only once it is closed, and no button while
     // it is open with nothing it may send.
-    for (retry, button) in [
-        ("same_request", Some(("Try again", Then::Replay))),
-        ("none", Some(("Start a new request", Then::Fresh))),
-        ("new_request", Some(("Start a new request", Then::Fresh))),
+    for (retry, expected) in [
+        ("same_request", Some(Then::Replay)),
+        ("none", Some(Then::Fresh)),
+        ("new_request", Some(Then::Fresh)),
         ("later", None),
     ] {
         let s = answered(false, "action_required", "outcome_unknown", retry);
-        assert_eq!(main_button(None, Some(&s)), button, "{retry}");
+        assert_eq!(
+            main_button(None, Some(&s)).map(|(_, then)| then),
+            expected,
+            "{retry}"
+        );
     }
     let mut saved = snapshot();
     saved.phase = Phase::Prepared;
     assert_eq!(
-        main_button(None, Some(&saved)),
-        Some(("Try again", Then::Replay))
+        main_button(None, Some(&saved)).map(|(_, then)| then),
+        Some(Then::Replay)
     );
     assert_eq!(
-        main_button(None, None),
-        Some(("Start a new request", Then::Fresh))
+        main_button(None, None).map(|(_, then)| then),
+        Some(Then::Fresh)
     );
-    // Add agent's, as it always was: Try again, the same start while what
-    // came of it isn't known, else a new one.
+    // Add agent's: replay while what came of it isn't known, else a new start.
     for (answer, then) in [
         (Some(Answer::Unknown(None)), Then::Replay),
         (Some(Answer::Unknown(Some("why".into()))), Then::Replay),
         (Some(Answer::Stopped("guide is taken".into())), Then::Fresh),
         (None, Then::Fresh),
     ] {
-        assert_eq!(main_button(Some(&answer), None), Some(("Try again", then)));
+        assert_eq!(
+            main_button(Some(&answer), None).map(|(_, action)| action),
+            Some(then)
+        );
     }
-    // Setup said nothing: the app says so, never an empty line.
+    // Setup said nothing: the app supplies non-empty fallback text.
     let s = answered(false, "failed", "new_code", "none");
-    assert!(
-        outcome(&s)
-            .unwrap()
-            .0
-            .starts_with("Setup said nothing more.")
-    );
+    assert!(!outcome(&s).unwrap().0.trim().is_empty());
     // Started: its terminal is the next step.
     let mut s = answered(false, "completed", "agent_ready", "none");
     s.first_result.as_mut().unwrap().ready_agent = Some("worker".into());

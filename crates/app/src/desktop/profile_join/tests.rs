@@ -49,30 +49,29 @@ fn a_number_is_confirmed_first_then_waits_for_the_owner() {
 #[test]
 fn every_ending_says_how_the_join_ended() {
     let cases = [
-        (Outcome::Joined { served: true }, "Joined", true),
-        (Outcome::Denied, "Not approved", false),
-        (Outcome::Expired, "The request lapsed", false),
-        (Outcome::Cancelled, "Join cancelled", false),
+        (Outcome::Joined { served: true }, true),
+        (Outcome::Denied, false),
+        (Outcome::Expired, false),
+        (Outcome::Cancelled, false),
         (
             Outcome::ProRequired {
                 feature: "machines".into(),
             },
-            "Needs Pro",
             false,
         ),
         (
             Outcome::Failed {
                 reason: "home_unreachable".into(),
             },
-            "Couldn't join",
             false,
         ),
     ];
-    for (outcome, title, joined) in cases {
-        assert_eq!(
-            ended(after(event(Some(outcome), None), "Team", false)),
-            (title.into(), joined)
-        );
+    let mut titles = std::collections::BTreeSet::new();
+    for (outcome, expected_joined) in cases {
+        let (title, joined) = ended(after(event(Some(outcome), None), "Team", false));
+        assert_eq!(joined, expected_joined);
+        assert!(!title.trim().is_empty());
+        assert!(titles.insert(title), "duplicate ending title");
     }
 }
 

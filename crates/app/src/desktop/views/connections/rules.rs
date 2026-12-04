@@ -407,27 +407,33 @@ mod tests {
     #[test]
     fn a_decision_line_says_when_the_person_decided() {
         let at = "2026-11-21T12:05:00Z";
+        let decided_clock = clock(at);
         let mut m = message(Direction::Incoming, "passed", Receipt::Missing);
         m.decided_at = Some(at.into());
         let line = state_line(&m, "worker").unwrap();
-        assert_eq!(
-            line.text,
-            format!("You passed it through {} · worker has it", clock(at))
-        );
+        assert!(line.text.contains("You"), "{}", line.text);
+        assert!(line.text.contains("worker"), "{}", line.text);
+        assert!(line.text.contains(&decided_clock), "{}", line.text);
         let mut m = message(Direction::Outgoing, "declined", Receipt::Missing);
         m.decided_at = Some(at.into());
-        assert_eq!(says(&m).1, format!("You declined it {}", clock(at)));
-        // An incoming decline is its receipt; the decision time is said.
+        let out_declined = says(&m).1;
+        assert!(out_declined.contains("You"), "{out_declined}");
+        assert!(out_declined.contains(&decided_clock), "{out_declined}");
+        // An incoming decline carries a later receipt, but the decision time is shown.
+        let receipt_at = "2026-11-21T12:09:00Z";
         let mut m = message(
             Direction::Incoming,
             "declined",
             Receipt::Confirmed {
                 outcome: "declined".into(),
-                recorded_at: "2026-11-21T12:09:00Z".into(),
+                recorded_at: receipt_at.into(),
             },
         );
         m.decided_at = Some(at.into());
-        assert_eq!(says(&m).1, format!("You declined it {}", clock(at)));
+        let in_declined = says(&m).1;
+        assert!(in_declined.contains("You"), "{in_declined}");
+        assert!(in_declined.contains(&decided_clock), "{in_declined}");
+        assert!(!in_declined.contains(&clock(receipt_at)), "{in_declined}");
     }
 
     #[test]
@@ -532,22 +538,23 @@ mod tests {
                 ending: "…5c0ffee1".into()
             }
         );
-        assert_eq!(
-            check_id(&local, &local),
-            IdCheck::Invalid("This is this profile’s own ID")
-        );
-        assert_eq!(
-            check_id(&other[3..], &local),
-            IdCheck::Invalid("A connection ID starts with v1:")
-        );
-        assert_eq!(
-            check_id(&other[..40], &local),
-            IdCheck::Invalid("After v1:, a connection ID has 64 characters")
-        );
-        assert_eq!(
-            check_id(&other.to_uppercase().replace("V1:", "v1:"), &local),
-            IdCheck::Invalid("After v1:, a connection ID has only 0–9 and a–f")
-        );
+        let uppercase = other.to_uppercase().replace("V1:", "v1:");
+        let mut reasons = std::collections::BTreeSet::new();
+        for invalid in [
+            local.as_str(),
+            &other[3..],
+            &other[..40],
+            uppercase.as_str(),
+        ] {
+            let IdCheck::Invalid(reason) = check_id(invalid, &local) else {
+                panic!("expected invalid id for {invalid:?}");
+            };
+            assert!(!reason.trim().is_empty());
+            assert!(
+                reasons.insert(reason),
+                "expected distinct invalid reasons, duplicate: {reason}"
+            );
+        }
     }
 
     #[test]

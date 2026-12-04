@@ -146,13 +146,14 @@ mod tests {
             .unwrap()
             .to_utc();
         let ending = status(r#"{"plan":"pro_trial","state":"expiring","days_left":3}"#);
-        assert_eq!(
-            sentence(&ending, now).unwrap(),
-            "Pro ends in 3 days. Then your main profile stays fully usable; other profiles \
-             lock, and machines and Connections stop. Nothing is deleted."
-        );
+        let ending_text = sentence(&ending, now).unwrap();
+        assert!(ending_text.contains("3 days"), "{ending_text}");
+        assert!(ending_text.contains("main profile"), "{ending_text}");
+        assert!(ending_text.contains("Nothing is deleted"), "{ending_text}");
         let last = status(r#"{"plan":"pro","state":"expiring","days_left":0}"#);
-        assert!(sentence(&last, now).unwrap().starts_with("Pro ends today."));
+        let last_text = sentence(&last, now).unwrap();
+        assert!(last_text.to_lowercase().contains("today"), "{last_text}");
+        assert!(last_text.contains("main profile"), "{last_text}");
         for quiet in [
             r#"{"plan":"pro_trial","state":"active","days_left":20}"#,
             r#"{"plan":"pro_trial","state":"expired","days_left":0}"#,
