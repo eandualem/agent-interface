@@ -1,4 +1,7 @@
-//! The grid every run uses.
+//! The engine name and grid every run uses.
+
+/// The name the benchmark reports the terminal engine by.
+pub const NAME: &str = "libghostty-vt";
 
 /// The terminal size and history limit of a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

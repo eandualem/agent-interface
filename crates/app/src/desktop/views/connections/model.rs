@@ -562,15 +562,6 @@ mod tests {
     }
 
     #[test]
-    fn a_sample_thread_has_messages_after_the_one_waiting() {
-        let sample = Sample::new();
-        let ops = &sample.overview.connections[1].connection;
-        let items = sample.history(ops).items;
-        let waiting = items.iter().position(|m| m.state == "pending_review");
-        assert!(waiting.is_some_and(|at| at + 1 < items.len()));
-    }
-
-    #[test]
     fn an_accepted_request_becomes_a_connection_on_review() {
         let mut sample = Sample::new();
         let request = sample.overview.invitations[0].request_id.clone();

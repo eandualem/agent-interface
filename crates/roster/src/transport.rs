@@ -62,6 +62,16 @@ pub(super) mod tests {
         reply: String,
         pause: Duration,
     ) -> thread::JoinHandle<String> {
+        serve_until(listener, directory, reply, pause, None)
+    }
+
+    fn serve_until(
+        listener: UnixListener,
+        directory: Option<tempfile::TempDir>,
+        reply: String,
+        pause: Duration,
+        release: Option<std::sync::mpsc::Receiver<()>>,
+    ) -> thread::JoinHandle<String> {
         listener.set_nonblocking(true).unwrap();
         thread::spawn(move || {
             let _directory = directory;
@@ -96,7 +106,11 @@ pub(super) mod tests {
             if reply.len() <= RESPONSE_LIMIT {
                 sent.unwrap();
             }
-            thread::sleep(pause);
+            if let Some(held) = release {
+                let _ = held.recv_timeout(pause);
+            } else {
+                thread::sleep(pause);
+            }
             String::from_utf8(request).unwrap()
         })
     }
@@ -130,11 +144,13 @@ pub(super) mod tests {
     #[test]
     fn an_unfinished_body_fails_within_the_request_time() {
         let (directory, listener, socket) = local_listener();
-        let worker = serve_on(
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let worker = serve_until(
             listener,
             Some(directory),
             "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n".into(),
             Duration::from_secs(4),
+            Some(held),
         );
         let started = Instant::now();
         let response = super::local::profile_response(
@@ -147,6 +163,7 @@ pub(super) mod tests {
         );
         assert!(response.is_err());
         assert!(started.elapsed() < Duration::from_secs(4));
+        let _ = release.send(());
         worker.join().unwrap();
     }
 

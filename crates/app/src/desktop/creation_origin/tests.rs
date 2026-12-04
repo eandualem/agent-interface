@@ -1,22 +1,45 @@
 use super::*;
 use crate::{
     library::{Update, WindowLayout},
-    roster::content::tests::provider,
+    roster::content::tests::provider_joined,
 };
-use agent_interface_core::{Direction, Layout};
+use agent_interface_core::{Attachment, Direction, Layout};
 use agent_interface_roster::profiles::Connection;
 use agent_interface_store::Document;
 
-fn browser(a: &Connection, b: &Connection) -> Browser {
+pub(in crate::desktop) fn two_profile_browser(
+    a: &Connection,
+    b: &Connection,
+    attach_workers: bool,
+) -> Browser {
     let path = std::path::Path::new("layouts.db");
-    let base = Document::parse(r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[],"selected":""}],"selected":"000000000001","focus":false}"#.into(), path).unwrap();
+    let base = Document::parse(
+        r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[],"selected":""}],"selected":"000000000001","focus":false}"#.into(),
+        path,
+    )
+    .unwrap();
     let mut model = Layout::initial("/".into());
     model.workspaces[0].profile_id = Some(a.identity().profile_id.clone());
+    if attach_workers {
+        model.attach(Some(Attachment {
+            remote_profile: None,
+            session: "worker".into(),
+            source_socket: None,
+        }));
+    }
     model.add_workspace("Same display name".into());
     model.add_tab(None, "/".into(), true);
     model.workspaces[1].profile_id = Some(b.identity().profile_id.clone());
-    let first = model.workspaces[0].id.clone();
-    model.choose_workspace(&first);
+    if attach_workers {
+        model.attach(Some(Attachment {
+            remote_profile: None,
+            session: "worker".into(),
+            source_socket: None,
+        }));
+    } else {
+        let first = model.workspaces[0].id.clone();
+        model.choose_workspace(&first);
+    }
     let mut browser = Browser {
         layout: Some(WindowLayout::new(base.with_model(&model, path).unwrap())),
         ..Browser::default()
@@ -27,15 +50,30 @@ fn browser(a: &Connection, b: &Connection) -> Browser {
     browser
         .workspace_profiles
         .bind(&model.workspaces[1], b.clone());
+    if attach_workers {
+        // These observations populate the actual sidebar/Jump source. They never
+        // substitute for the independently authenticated connection fixtures.
+        for (space, connection) in model.workspaces.iter().zip([a, b]) {
+            let agents = super::super::agent_status::LiveAgents::default();
+            let mut snapshot = agent_interface_roster::Snapshot::default();
+            snapshot.update(br#"{"items":[{"name":"worker","state":"waiting_for_human"}]}"#);
+            agents.update(snapshot);
+            browser
+                .workspace_rosters
+                .insert(space.id.clone(), (connection.connection_key(), agents));
+        }
+    }
     browser
+}
+
+fn browser(a: &Connection, b: &Connection) -> Browser {
+    two_profile_browser(a, b, false)
 }
 
 #[test]
 fn held_creation_commands_refuse_a_later_selected_workspace_or_pane() {
-    let (_a, a, a_server) = provider("a", vec![]);
-    let (_b, b, b_server) = provider("b", vec![]);
-    a_server.join().unwrap();
-    b_server.join().unwrap();
+    let (_a, a) = provider_joined("a");
+    let (_b, b) = provider_joined("b");
     let mut browser = browser(&a, &b);
     let target = browser.creation_target().unwrap();
     let commands: Vec<_> = browser
@@ -83,10 +121,8 @@ fn held_creation_commands_refuse_a_later_selected_workspace_or_pane() {
 
 #[test]
 fn pending_library_binding_change_invalidates_a_previously_valid_creation() {
-    let (_a, a, a_server) = provider("a", vec![]);
-    let (_b, b, b_server) = provider("b", vec![]);
-    a_server.join().unwrap();
-    b_server.join().unwrap();
+    let (_a, a) = provider_joined("a");
+    let (_b, b) = provider_joined("b");
     let mut browser = browser(&a, &b);
     let target = browser.creation_target().unwrap();
     assert!(browser.creation_is_current(&target));
@@ -106,12 +142,9 @@ fn pending_library_binding_change_invalidates_a_previously_valid_creation() {
 
 #[test]
 fn reconnect_reload_and_library_replacement_expire_creation_targets() {
-    let (_a, a, a_server) = provider("a", vec![]);
-    let (_b, b, b_server) = provider("b", vec![]);
-    let (_replacement, replacement, replacement_server) = provider("a", vec![]);
-    a_server.join().unwrap();
-    b_server.join().unwrap();
-    replacement_server.join().unwrap();
+    let (_a, a) = provider_joined("a");
+    let (_b, b) = provider_joined("b");
+    let (_replacement, replacement) = provider_joined("a");
     let mut browser = browser(&a, &b);
     let target = browser.creation_target().unwrap();
     let space = browser.layout.as_ref().unwrap().model().workspaces[0].clone();
@@ -142,10 +175,8 @@ fn retired_menu_dispatch_cannot_consume_a_replacement_menus_creation_target() {
             creation: browser.creation_target(),
         }
     }
-    let (_a, a, a_server) = provider("a", vec![]);
-    let (_b, b, b_server) = provider("b", vec![]);
-    a_server.join().unwrap();
-    b_server.join().unwrap();
+    let (_a, a) = provider_joined("a");
+    let (_b, b) = provider_joined("b");
     let mut browser = browser(&a, &b);
     let old_menu = menu(&browser);
     let old_ticket = old_menu.ticket.clone();
@@ -177,10 +208,8 @@ fn retired_menu_dispatch_cannot_consume_a_replacement_menus_creation_target() {
 
 #[test]
 fn exact_connections_query_targets_the_selected_workspace_before_global_tabs() {
-    let (_a, a, a_server) = provider("a", vec![]);
-    let (_b, b, b_server) = provider("b", vec![]);
-    a_server.join().unwrap();
-    b_server.join().unwrap();
+    let (_a, a) = provider_joined("a");
+    let (_b, b) = provider_joined("b");
     let mut browser = browser(&a, &b);
     browser.layout.as_mut().unwrap().model_mut().workspaces[1].tabs[0].name = "Connections".into();
     let hits = browser.jump_hits_for("connections");
@@ -195,10 +224,8 @@ fn exact_connections_query_targets_the_selected_workspace_before_global_tabs() {
 
 #[test]
 fn browsers_in_jump_finds_access_for_the_selected_workspace() {
-    let (_a, a, a_server) = provider("a", vec![]);
-    let (_b, b, b_server) = provider("b", vec![]);
-    a_server.join().unwrap();
-    b_server.join().unwrap();
+    let (_a, a) = provider_joined("a");
+    let (_b, b) = provider_joined("b");
     let browser = browser(&a, &b);
     for query in ["browsers", "access"] {
         let hits = browser.jump_hits_for(query);

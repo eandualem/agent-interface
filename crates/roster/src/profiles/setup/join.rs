@@ -6,8 +6,8 @@
 //! as [`crate::joining`] does.
 
 use super::{
-    DataWire, EVENT_LIMIT, Error, LINE_LIMIT, OUTPUT_LIMIT, REQUEST_LIMIT, ResultWire,
-    SCHEMA_VERSION, StepWire, Wire, hex, one_line, request_id_form, token, unique_keys, valid_id,
+    DataWire, EVENT_LIMIT, Error, LineBuffer, REQUEST_LIMIT, ResultWire, SCHEMA_VERSION, StepWire,
+    Wire, hex, one_line, request_id_form, token, unique_keys, valid_id,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -140,14 +140,14 @@ impl Request {
     /// A fresh decoder of one run of `action`.
     pub fn stream(&self, action: Action) -> Stream {
         Stream {
-            request_id: self.request_id.clone(),
-            profile_id: self.profile_id.clone(),
-            action,
-            sequence: 0,
-            total: 0,
-            pending: Vec::new(),
-            result: None,
-            failed: false,
+            lines: LineBuffer::default(),
+            decoder: Decoder {
+                request_id: self.request_id.clone(),
+                profile_id: self.profile_id.clone(),
+                action,
+                sequence: 0,
+                result: None,
+            },
         }
     }
 }
@@ -279,49 +279,35 @@ struct CancelledData {
 /// A bounded JSON-lines decoder of one run of one request and action. Any
 /// malformed, foreign or contradictory line poisons the run.
 pub struct Stream {
+    lines: LineBuffer,
+    decoder: Decoder,
+}
+
+struct Decoder {
     request_id: String,
     profile_id: Option<String>,
     action: Action,
     sequence: u64,
-    total: usize,
-    pending: Vec<u8>,
     result: Option<Event>,
-    failed: bool,
 }
 
 impl Stream {
     /// Decode the complete lines in `bytes`, keeping a partial one.
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<Event>, Error> {
-        let result = self.push_inner(bytes);
-        if result.is_err() {
-            self.failed = true;
-        }
-        result
+        self.lines.push(bytes, |line| self.decoder.line(line))
     }
 
-    fn push_inner(&mut self, bytes: &[u8]) -> Result<Vec<Event>, Error> {
-        if self.failed {
-            return Err(Error::Invalid);
-        }
-        self.total = self.total.checked_add(bytes.len()).ok_or(Error::Invalid)?;
-        if self.total > OUTPUT_LIMIT {
-            return Err(Error::Invalid);
-        }
-        self.pending.extend_from_slice(bytes);
-        let mut events = Vec::new();
-        while let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
-            if end > LINE_LIMIT {
-                return Err(Error::Invalid);
-            }
-            let line: Vec<_> = self.pending.drain(..=end).collect();
-            events.push(self.line(&line)?);
-        }
-        if self.pending.len() > LINE_LIMIT {
-            return Err(Error::Invalid);
-        }
-        Ok(events)
+    /// The run's one result, once its output is whole. The process's exit
+    /// status is the caller's to check; the end of output alone is never a
+    /// result.
+    pub fn finish(self) -> Result<Event, Error> {
+        let Self { lines, mut decoder } = self;
+        lines.finish(|line| decoder.line(line))?;
+        decoder.result.ok_or(Error::Invalid)
     }
+}
 
+impl Decoder {
     fn line(&mut self, bytes: &[u8]) -> Result<Event, Error> {
         if !unique_keys(bytes) {
             return Err(Error::Invalid);
@@ -533,20 +519,6 @@ impl Stream {
             }
             _ => Outcome::Other,
         })
-    }
-
-    /// The run's one result, once its output is whole. The process's exit
-    /// status is the caller's to check; the end of output alone is never a
-    /// result.
-    pub fn finish(mut self) -> Result<Event, Error> {
-        if self.failed {
-            return Err(Error::Invalid);
-        }
-        if !self.pending.is_empty() {
-            let line = std::mem::take(&mut self.pending);
-            self.line(&line)?;
-        }
-        self.result.ok_or(Error::Invalid)
     }
 }
 

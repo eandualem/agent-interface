@@ -20,68 +20,18 @@
 
 use agent_interface_app::profiles::{Client, setup::Setup};
 use agent_interface_roster::profiles::setup::{Action, Agent, Brief, Prepared};
-use std::path::{Component, Path, PathBuf};
+use agent_interface_test_support::trial;
+use std::path::PathBuf;
 
 fn live() -> bool {
     true
-}
-
-/// Whether `path` is inside the temporary folder: never that folder itself,
-/// where tmux keeps its default server. A folder that doesn't exist yet is
-/// judged by what exists of its path, so a link on the way can't lead out.
-fn temporary(path: &Path) -> bool {
-    let inside = |path: &Path| {
-        ["/tmp", "/private/tmp"].iter().any(|root| {
-            path.strip_prefix(root)
-                .is_ok_and(|rest| rest.components().next().is_some())
-        })
-    };
-    path.components().all(|part| part != Component::ParentDir)
-        && path
-            .ancestors()
-            .find(|ancestor| ancestor.exists())
-            .and_then(|existing| existing.canonicalize().ok())
-            .is_some_and(|existing| inside(&existing))
 }
 
 /// The trial's client. Nothing of a person's own: every place the service is
 /// told to use is a folder inside the temporary one, and no tmux client is
 /// inherited. The XDG folders count when they are set.
 fn client() -> Client {
-    for (name, required) in [
-        ("HOME", true),
-        ("BACKBONE_DIR", true),
-        ("TMUX_TMPDIR", true),
-        ("XDG_CACHE_HOME", false),
-        ("XDG_CONFIG_HOME", false),
-        ("XDG_DATA_HOME", false),
-        ("XDG_STATE_HOME", false),
-        ("XDG_RUNTIME_DIR", false),
-    ] {
-        let Some(place) = std::env::var_os(name) else {
-            assert!(!required, "{name} must be set");
-            continue;
-        };
-        // The three a trial is made of exist already.
-        assert!(!required || Path::new(&place).exists(), "{name} must exist");
-        assert!(
-            temporary(Path::new(&place)),
-            "{name} must be a disposable folder inside the temporary one"
-        );
-    }
-    assert!(std::env::var_os("TMUX").is_none(), "TMUX must be unset");
-    // A shell an agent runs in carries more of its own Backbone than the
-    // directory, so nothing else of that kind may be set.
-    let own: Vec<_> = std::env::vars_os()
-        .filter_map(|(name, _)| name.into_string().ok())
-        .filter(|name| name.starts_with("BACKBONE_") && name != "BACKBONE_DIR")
-        .collect();
-    assert!(own.is_empty(), "these must be unset: {own:?}");
-    let path = std::env::var_os("PATH").unwrap();
-    let executable = std::env::split_paths(&path)
-        .map(|directory| directory.join("backbone"))
-        .find(|candidate| candidate.is_file())
-        .expect("backbone on PATH");
+    let (executable, path) = trial::backbone_from_env();
     println!("backbone: {}", executable.display());
     Client::new(executable, path).unwrap()
 }
@@ -95,7 +45,7 @@ fn first_agent_on_the_default_profile() {
     let directory = PathBuf::from(variable("TRIAL_AGENT_DIR").expect("TRIAL_AGENT_DIR"));
     // Setup makes the folder, so what exists of its path is what is checked.
     assert!(
-        temporary(&directory),
+        trial::is_temporary(&directory),
         "TRIAL_AGENT_DIR must be a folder inside the trial's own under /tmp"
     );
     let runtime = variable("TRIAL_RUNTIME").unwrap_or_else(|| "codex".into());

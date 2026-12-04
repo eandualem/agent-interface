@@ -64,8 +64,12 @@ pub(super) fn body(
         && let Target::Policy(path) = &open.target
     {
         let all = library.all();
-        if let Some(bound) = &open.bound_policy {
-            let sources = [&bound.source];
+        if let Some(source) = open
+            .bound
+            .as_ref()
+            .and_then(super::bound_snapshot::Open::policy)
+        {
+            let sources = [source];
             let mut displayed = page(&sources, 0, "Policies".into(), false);
             displayed.at = all.iter().position(|source| source.path.as_ref() == path);
             displayed.count = all.len();

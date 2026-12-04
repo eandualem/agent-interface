@@ -3,14 +3,6 @@ use crate::roster::content::tests::{Reply, provider_with_tmux};
 use agent_interface_test_support::TmuxServer;
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
-
-fn socket(server: &TmuxServer) -> PathBuf {
-    server
-        .run(&["display-message", "-p", "#{socket_path}"])
-        .unwrap()
-        .trim_end()
-        .into()
-}
 fn identity(label: &str) -> Reply {
     Reply::ok(
         "/api/profile",
@@ -29,8 +21,8 @@ fn bound_session_polling_keeps_same_names_on_original_sockets() {
     let tmux_b = TmuxServer::start().unwrap();
     tmux_a.run(&["new-session", "-d", "-s", "only-a"]).unwrap();
     tmux_b.run(&["new-session", "-d", "-s", "only-b"]).unwrap();
-    let sa = socket(&tmux_a);
-    let sb = socket(&tmux_b);
+    let sa = tmux_a.socket().unwrap();
+    let sb = tmux_b.socket().unwrap();
     let (arrived, waiting) = mpsc::channel();
     let (release, held) = mpsc::channel();
     let (_dir_a, a, server_a) = provider_with_tmux(
@@ -84,7 +76,7 @@ fn bound_session_polling_keeps_same_names_on_original_sockets() {
 #[test]
 fn post_query_binding_refusal_discards_even_successful_private_session_data() {
     let tmux = TmuxServer::start().unwrap();
-    let socket = socket(&tmux);
+    let socket = tmux.socket().unwrap();
     let (_dir, connection, server) = provider_with_tmux(
         "a",
         vec![
@@ -113,7 +105,7 @@ fn post_query_binding_refusal_discards_even_successful_private_session_data() {
 #[test]
 fn cancelled_identity_probe_never_publishes_or_runs_a_later_query_stage() {
     let tmux = TmuxServer::start().unwrap();
-    let socket = socket(&tmux);
+    let socket = tmux.socket().unwrap();
     let (arrived, waiting) = mpsc::channel();
     let (release, held) = mpsc::channel();
     let (_dir, connection, server) = provider_with_tmux(

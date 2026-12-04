@@ -28,4 +28,5 @@ semver = "=1.0.28"
 tracing.workspace = true
 
 [dev-dependencies]
+agent-interface-test-support = { path = "../test-support" }
 tempfile.workspace = true

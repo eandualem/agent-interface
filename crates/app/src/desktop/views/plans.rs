@@ -1516,8 +1516,7 @@ mod tests {
 
     #[test]
     fn held_plan_frame_observes_live_status_without_refreshing_its_page() {
-        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
-        server.join().unwrap();
+        let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
         let agents = crate::desktop::agent_status::LiveAgents::default();
         let frame = Frame {
             held: true,
@@ -1548,8 +1547,7 @@ mod tests {
                 ]}
             }}], "next_after_author_id": null
         })).unwrap();
-        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
-        server.join().unwrap();
+        let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
         let mut frame = Frame {
             page: Some(Arc::new(page)),
             card_step: Some(("author".into(), "old".into())),
@@ -1587,8 +1585,7 @@ mod tests {
             }}], "next_after_author_id": null
         }))
         .unwrap();
-        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
-        server.join().unwrap();
+        let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
         let mut frame = Frame {
             page: Some(Arc::new(page)),
             open: Some("author".into()),
@@ -1743,8 +1740,7 @@ mod tests {
             "next_after_author_id": null
         }))
         .unwrap();
-        let (_dir, connection, server) = crate::roster::content::tests::provider("a", vec![]);
-        server.join().unwrap();
+        let (_dir, connection) = crate::roster::content::tests::provider_joined("a");
         let agents = crate::desktop::agent_status::LiveAgents::default();
         let published = precompute_published(&page, 0.0);
         let frame = Frame {

@@ -3,7 +3,6 @@
 use super::{Client, journal, setup::Setup};
 use agent_interface_roster::profiles::setup::{Action, Event, Prepared};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 /// Last durably claimed action; an interrupted cancellation cannot become setup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,13 +168,7 @@ impl Controller {
 
     /// Stable key to retain even when a storage result is ambiguous.
     pub fn key(request_id: &str) -> String {
-        let mut digest = Sha256::new();
-        digest.update(b"setup\0");
-        digest.update(request_id.as_bytes());
-        digest.finalize()[..16]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        super::controller_key("setup", request_id)
     }
 
     /// Persist exact setup and cancellation intent before any invocation. A

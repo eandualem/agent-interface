@@ -1,6 +1,6 @@
 //! Board A: the agents grouped by role, and the chosen agent's place and
 //! access, one section per kind, each with its changes.
-use super::{Adding, Change, Menu, Pane, Shown, model};
+use super::{Adding, Change, Menu, Pane, Shown, line, model, section};
 use crate::desktop::{
     components::{self as ui, Button, Tone},
     design::{colors, tokens},
@@ -1308,50 +1308,6 @@ fn two_lines(name: &str, note: String, selected: bool) -> Div {
             )
             .child(note),
         )
-}
-
-/// A section of the detail: its uppercase label and note, then its card.
-fn section(label: &'static str, note: Option<String>, card: Div) -> Div {
-    let (t, c) = (tokens(), colors());
-    div()
-        .flex()
-        .flex_shrink_0()
-        .flex_col()
-        .gap(px(t.space.s6))
-        .child(
-            div()
-                .flex()
-                .items_baseline()
-                .gap(px(t.space.s8))
-                .px(px(t.space.s2))
-                .child(ui::text(div().text_color(c.muted), &t.text.label).child(label))
-                .children(
-                    note.map(|note| ui::text(div().text_color(c.muted), &t.text.meta).child(note)),
-                ),
-        )
-        .child(card)
-}
-
-/// One line on a section's card, separated from the line above by a
-/// hairline.
-fn line(first: bool) -> Div {
-    let (t, c) = (tokens(), colors());
-    ui::text(
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s10))
-            .h(px(t.size.group_row))
-            .pl(px(t.space.s12))
-            .pr(px(t.space.s8))
-            .whitespace_nowrap()
-            .text_color(c.text_2)
-            .when(!first, |el| {
-                el.border_t(px(t.size.hairline)).border_color(c.line)
-            }),
-        &t.text.row,
-    )
 }
 
 /// A labelled line, such as Role or Runs.

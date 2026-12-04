@@ -1,12 +1,8 @@
 use super::*;
 use agent_interface_roster::profiles::Profile;
+use agent_interface_test_support::unix_http;
 use serde_json::json;
-use std::{
-    fs,
-    io::{Read, Write},
-    os::unix::{fs::PermissionsExt, net::UnixListener},
-    time::Instant,
-};
+use std::{io::Write, time::Instant};
 
 /// The version check each connection makes first.
 fn health() -> String {
@@ -22,10 +18,7 @@ fn provider(
     replace: bool,
 ) -> (tempfile::TempDir, Profile, JoinHandle<()>) {
     let directory = tempfile::tempdir().unwrap();
-    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    let path = directory.path().join("api.sock");
-    let mut listener = UnixListener::bind(&path).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let (path, mut listener) = unix_http::bind_private(directory.path(), "api.sock").unwrap();
     let tmux = directory.path().join("tmux.sock");
     let profile = Profile::parse(
         &serde_json::to_vec(&json!({
@@ -43,50 +36,18 @@ fn provider(
     let server = thread::spawn(move || {
         let mut attempt = 0;
         while attempt < 3 {
-            listener.set_nonblocking(true).unwrap();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            let mut stream = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break stream,
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        assert!(Instant::now() < deadline, "fixture received no request");
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(error) => panic!("{error}"),
-                }
-            };
-            stream.set_nonblocking(false).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            stream
-                .set_write_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut bytes = Vec::new();
-            while !bytes.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                stream.read_exact(&mut byte).unwrap();
-                bytes.push(byte[0]);
-                assert!(bytes.len() < 8192);
-            }
-            let request = String::from_utf8(bytes).unwrap().to_ascii_lowercase();
+            let mut stream =
+                unix_http::accept(&listener, Duration::from_secs(10), "request").unwrap();
+            let request = unix_http::read_headers(&mut stream)
+                .unwrap()
+                .to_ascii_lowercase();
             // This provider has no push stream, and says so without counting.
             if request.starts_with("get /api/stream") {
-                write!(
-                    stream,
-                    "HTTP/1.1 404 Fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                )
-                .unwrap();
+                unix_http::write_response(&mut stream, 404, "").unwrap();
                 continue;
             }
             if request.starts_with("get /health ") {
-                let body = health();
-                write!(
-                    stream,
-                    "HTTP/1.1 200 Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .unwrap();
+                unix_http::write_response(&mut stream, 200, &health()).unwrap();
                 continue;
             }
             // The swarm, services and presence reads after each roster are
@@ -109,19 +70,15 @@ fn provider(
             assert!(request.starts_with(&format!("get {target} http/1.1\r\n")));
             assert!(request.contains(&format!("x-backbone-profile-id: profile-{label}\r\n")));
             if swarms {
-                write!(stream, "HTTP/1.1 200 Fixture\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{{\"items\":[]}}").unwrap();
+                unix_http::write_response(&mut stream, 200, r#"{"items":[]}"#).unwrap();
                 continue;
             }
             if services {
-                write!(stream, "HTTP/1.1 200 Fixture\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{{\"machines\":[]}}").unwrap();
+                unix_http::write_response(&mut stream, 200, r#"{"machines":[]}"#).unwrap();
                 continue;
             }
             if presence {
-                write!(
-                    stream,
-                    "HTTP/1.1 404 Fixture\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
-                )
-                .unwrap();
+                unix_http::write_response(&mut stream, 404, "{}").unwrap();
                 continue;
             }
             if attempt == 1
@@ -154,12 +111,9 @@ fn provider(
                 )
             };
             let body = body.to_string();
-            write!(stream, "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            unix_http::write_response(&mut stream, status, &body).unwrap();
             if attempt == 1 && replace {
-                drop(listener);
-                fs::remove_file(&path).unwrap();
-                listener = UnixListener::bind(&path).unwrap();
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                listener = unix_http::replace_socket(listener, &path).unwrap();
             }
             attempt += 1;
         }
@@ -277,10 +231,7 @@ fn a_refusal_stands_until_a_read_succeeds() {
 #[test]
 fn pushed_state_and_run_changes_read_the_roster_and_runs_at_once() {
     let directory = tempfile::tempdir().unwrap();
-    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    let path = directory.path().join("api.sock");
-    let listener = UnixListener::bind(&path).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let (path, listener) = unix_http::bind_private(directory.path(), "api.sock").unwrap();
     let identity = json!({
         "protocol_version": 2, "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
@@ -339,14 +290,8 @@ fn pushed_state_and_run_changes_read_the_roster_and_runs_at_once() {
                     continue;
                 }
             };
-            socket.set_nonblocking(false).unwrap();
-            let mut request = Vec::new();
-            while !request.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                socket.read_exact(&mut byte).unwrap();
-                request.push(byte[0]);
-            }
-            let request = String::from_utf8(request).unwrap();
+            unix_http::configure_stream(&socket).unwrap();
+            let request = unix_http::read_headers(&mut socket).unwrap();
             if request.starts_with(
                 "GET /api/stream?kinds=agent.state,agent.changed,agent.restart,run.changed,presence,resync ",
             ) {
@@ -386,12 +331,7 @@ fn pushed_state_and_run_changes_read_the_roster_and_runs_at_once() {
                     "restart": restart}]})
                 .to_string()
             };
-            write!(
-                socket,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
+            unix_http::write_response(&mut socket, 200, &body).unwrap();
             quiet = Instant::now();
         }
         (reads_after_push, runs_before_their_push)
@@ -447,10 +387,7 @@ fn pushed_state_and_run_changes_read_the_roster_and_runs_at_once() {
 #[test]
 fn a_pushed_state_shows_before_a_read_and_outlives_a_read_it_overlaps() {
     let directory = tempfile::tempdir().unwrap();
-    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    let path = directory.path().join("api.sock");
-    let listener = UnixListener::bind(&path).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let (path, listener) = unix_http::bind_private(directory.path(), "api.sock").unwrap();
     let identity = json!({
         "protocol_version": 2, "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
@@ -490,14 +427,8 @@ fn a_pushed_state_shows_before_a_read_and_outlives_a_read_it_overlaps() {
                 thread::sleep(Duration::from_millis(5));
                 continue;
             };
-            socket.set_nonblocking(false).unwrap();
-            let mut request = Vec::new();
-            while !request.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                socket.read_exact(&mut byte).unwrap();
-                request.push(byte[0]);
-            }
-            let request = String::from_utf8(request).unwrap();
+            unix_http::configure_stream(&socket).unwrap();
+            let request = unix_http::read_headers(&mut socket).unwrap();
             if request.starts_with("GET /api/stream?") {
                 socket
                     .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
@@ -534,12 +465,7 @@ fn a_pushed_state_shows_before_a_read_and_outlives_a_read_it_overlaps() {
                 }
                 json!({"items": [], "machines": []}).to_string()
             };
-            write!(
-                socket,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
+            unix_http::write_response(&mut socket, 200, &body).unwrap();
         }
     });
     let (wake, woken) = mpsc::channel();
@@ -790,10 +716,7 @@ fn machine_offline_and_recovery_updates_roster_live_without_restart() {
 #[test]
 fn an_open_stream_slows_the_poll_and_its_end_reads_at_once() {
     let directory = tempfile::tempdir().unwrap();
-    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    let path = directory.path().join("api.sock");
-    let listener = UnixListener::bind(&path).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let (path, listener) = unix_http::bind_private(directory.path(), "api.sock").unwrap();
     let identity = json!({
         "protocol_version": 2, "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
@@ -857,14 +780,8 @@ fn an_open_stream_slows_the_poll_and_its_end_reads_at_once() {
                     continue;
                 }
             };
-            socket.set_nonblocking(false).unwrap();
-            let mut request = Vec::new();
-            while !request.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                socket.read_exact(&mut byte).unwrap();
-                request.push(byte[0]);
-            }
-            let request = String::from_utf8(request).unwrap();
+            unix_http::configure_stream(&socket).unwrap();
+            let request = unix_http::read_headers(&mut socket).unwrap();
             if request.starts_with("GET /api/stream") {
                 // Opened once; asked again after its end, the service has none.
                 if closed.is_none() {
@@ -875,11 +792,7 @@ fn an_open_stream_slows_the_poll_and_its_end_reads_at_once() {
                     .unwrap();
                     stream = Some((socket, Instant::now()));
                 } else {
-                    write!(
-                        socket,
-                        "HTTP/1.1 404 Fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    )
-                    .unwrap();
+                    unix_http::write_response(&mut socket, 404, "").unwrap();
                 }
                 continue;
             }
@@ -916,12 +829,7 @@ fn an_open_stream_slows_the_poll_and_its_end_reads_at_once() {
                     "background": {"running": 1, "queued": 0}}]})
                 .to_string()
             };
-            write!(
-                socket,
-                "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
+            unix_http::write_response(&mut socket, status, &body).unwrap();
         }
         (pushed.unwrap(), closed.unwrap(), reads)
     });
@@ -956,10 +864,7 @@ fn an_open_stream_slows_the_poll_and_its_end_reads_at_once() {
 #[test]
 fn a_hidden_roster_reads_slowly_and_reads_at_once_when_shown() {
     let directory = tempfile::tempdir().unwrap();
-    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    let path = directory.path().join("api.sock");
-    let listener = UnixListener::bind(&path).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let (path, listener) = unix_http::bind_private(directory.path(), "api.sock").unwrap();
     let identity = json!({
         "protocol_version": 2, "profile_id": "profile-h", "display_name": "h",
         "instance_id": "instance-h", "machine": {"id": "machine-h"}
@@ -987,16 +892,8 @@ fn a_hidden_roster_reads_slowly_and_reads_at_once_when_shown() {
                 }
                 Err(error) => panic!("{error}"),
             };
-            socket.set_nonblocking(false).unwrap();
-            let mut request = Vec::new();
-            while !request.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                if socket.read_exact(&mut byte).is_err() {
-                    break;
-                }
-                request.push(byte[0]);
-            }
-            let request = String::from_utf8_lossy(&request);
+            unix_http::configure_stream(&socket).unwrap();
+            let request = unix_http::read_headers(&mut socket).unwrap_or_default();
             let (status, body) = if request.starts_with("GET /health ") {
                 (200, health())
             } else if request.starts_with("GET /api/profile ") {
@@ -1014,11 +911,7 @@ fn a_hidden_roster_reads_slowly_and_reads_at_once_when_shown() {
                 // No push stream, so the roster is polled every two seconds.
                 (404, String::new())
             };
-            let _ = write!(
-                socket,
-                "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
+            let _ = unix_http::write_response(&mut socket, status, &body);
         }
     });
     let source = BoundRosterSource::start(profile.connect().unwrap(), || {}).unwrap();
@@ -1044,10 +937,7 @@ fn coalesced_wakes_preserve_in_flight_sse_replay_and_mid_burst_takes() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let directory = tempfile::tempdir().unwrap();
-    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    let path = directory.path().join("api.sock");
-    let listener = UnixListener::bind(&path).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let (path, listener) = unix_http::bind_private(directory.path(), "api.sock").unwrap();
     let identity = json!({
         "protocol_version": 2, "profile_id": "0a1b2c3d4e5f", "display_name": "Work",
         "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
@@ -1081,14 +971,8 @@ fn coalesced_wakes_preserve_in_flight_sse_replay_and_mid_burst_takes() {
                 thread::sleep(Duration::from_millis(2));
                 continue;
             };
-            socket.set_nonblocking(false).unwrap();
-            let mut request = Vec::new();
-            while !request.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                socket.read_exact(&mut byte).unwrap();
-                request.push(byte[0]);
-            }
-            let request = String::from_utf8(request).unwrap();
+            unix_http::configure_stream(&socket).unwrap();
+            let request = unix_http::read_headers(&mut socket).unwrap();
             if request.starts_with("GET /api/stream?") {
                 socket
                     .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
@@ -1131,12 +1015,7 @@ fn coalesced_wakes_preserve_in_flight_sse_replay_and_mid_burst_takes() {
                 }
                 json!({"items": [], "machines": []}).to_string()
             };
-            write!(
-                socket,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
+            unix_http::write_response(&mut socket, 200, &body).unwrap();
         }
     });
 

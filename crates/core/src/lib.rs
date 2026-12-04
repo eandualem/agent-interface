@@ -10,6 +10,11 @@ mod navigation;
 pub use actions::{AttachmentTarget, NameEdit, RenameOutcome};
 pub use choices::SessionChoices;
 
+/// The version of the Terms of Service and Privacy Policy in force, as the
+/// website shows it. Changing it asks everyone to accept again at their next
+/// start.
+pub const TERMS_VERSION: &str = "2026-11-30";
+
 /// An arrangement loaded from a library. Navigation values seed a new window;
 /// each window subsequently owns its selection and focus.
 #[derive(Clone, Debug, PartialEq)]
