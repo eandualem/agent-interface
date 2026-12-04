@@ -135,7 +135,7 @@ pub(super) struct Sheets {
     notice: Option<String>,
     _input: Subscription,
     _inputs: Vec<Subscription>,
-    _poll: Option<gpui::Task<()>>,
+    _poll: gpui::Task<()>,
 }
 
 /// How often the shown shelf checks for new and changed workbooks.
@@ -175,6 +175,14 @@ impl Sheets {
                 cx.notify();
             }
         });
+        let poll = cx.spawn(async move |sheets, cx| {
+            loop {
+                cx.background_executor().timer(SHELF_EVERY).await;
+                if sheets.update(cx, |sheets, cx| sheets.poll(cx)).is_err() {
+                    return;
+                }
+            }
+        });
         let mut state = Self {
             focus: cx.focus_handle(),
             rows_scroll: UniformListScrollHandle::new(),
@@ -207,57 +215,27 @@ impl Sheets {
             notice: None,
             _input: input,
             _inputs: vec![opened, pinned],
-            _poll: None,
+            _poll: poll,
         };
         // Made in a hidden window, it reads the shelf once it shows.
         if state.visible.get() {
             state.catalog(cx);
-            state.ensure_polling(cx);
         }
         state
     }
 
-    /// Start the periodic shelf check only while this section is shown,
-    /// its pane is visible, and the shelf (not an open workbook) is displayed.
-    fn ensure_polling(&mut self, cx: &mut Context<Self>) {
-        if !self.shown || !self.visible.get() || self.open.is_some() || self._poll.is_some() {
-            return;
-        }
-        self._poll = Some(cx.spawn(async move |sheets, cx| {
-            loop {
-                cx.background_executor().timer(SHELF_EVERY).await;
-                let keep = sheets.update(cx, |sheets, cx| {
-                    if !sheets.shown || !sheets.visible.get() || sheets.open.is_some() {
-                        sheets._poll = None;
-                        return false;
-                    }
-                    sheets.poll(cx);
-                    true
-                });
-                if !matches!(keep, Ok(true)) {
-                    return;
-                }
-            }
-        }));
-    }
-
-    /// Its pane shows again: read the shelf if it never was, resume polling,
-    /// then draw.
+    /// Its pane shows again: read the shelf if it never was, then draw.
     pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
         if self.shelf_reads == 0 {
             self.catalog(cx);
         }
-        self.ensure_polling(cx);
         cx.notify();
     }
     /// Whether its section is selected; another section's drop its clock,
     /// and selecting it again draws it afresh.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.shown = shown;
-        if shown {
-            self.ensure_polling(cx);
-        } else {
-            self._poll = None;
+        if !shown {
             self.clock = super::Clock::default();
             self.conversation
                 .update(cx, |conversation, _| conversation.rest());
@@ -360,7 +338,6 @@ impl Sheets {
                         s.history = None;
                         s.history_cursors.clear();
                         s.history_cursor = None;
-                        s.ensure_polling(cx);
                     }
                     Err(e) => {
                         s.error = Some(e.message().into());
@@ -525,7 +502,6 @@ impl Sheets {
                             return;
                         }
                         s.open = Some(open);
-                        s._poll = None;
                         s.selection = None;
                         s.rows_scroll = UniformListScrollHandle::new();
                         s.columns_scroll = ScrollHandle::new();

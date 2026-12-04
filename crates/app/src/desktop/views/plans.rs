@@ -71,7 +71,7 @@ pub(super) struct Plans {
     /// Whether this section is selected and its pane visible; it reads only then.
     shown: bool,
     visible: Rc<Cell<bool>>,
-    _poll: Option<Task<()>>,
+    _poll: Task<()>,
 }
 
 /// What the section shows, copied for each frame it draws.
@@ -109,8 +109,16 @@ impl Plans {
         agents: crate::desktop::agent_status::LiveAgents,
         cx: &mut Context<Self>,
     ) -> Self {
+        let poll = cx.spawn(async move |this, cx| {
+            loop {
+                if this.update(cx, |plans, cx| plans.poll(cx)).is_err() {
+                    return;
+                }
+                cx.background_executor().timer(REFRESH).await;
+            }
+        });
         let frame = Frame::new(agents, source.0.clone());
-        let mut plans = Self {
+        Self {
             source,
             frame,
             asked: 0,
@@ -118,55 +126,16 @@ impl Plans {
             reading: false,
             shown: true,
             visible,
-            _poll: None,
-        };
-        if plans.shown && plans.visible.get() {
-            plans.refresh(cx);
-            plans.ensure_polling(cx);
+            _poll: poll,
         }
-        plans
-    }
-
-    /// Start periodic plan reads only while this section is shown and visible.
-    fn ensure_polling(&mut self, cx: &mut Context<Self>) {
-        if !self.shown || !self.visible.get() || self._poll.is_some() {
-            return;
-        }
-        self._poll = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(REFRESH).await;
-                let keep = this.update(cx, |plans, cx| {
-                    if !plans.shown || !plans.visible.get() {
-                        plans._poll = None;
-                        return false;
-                    }
-                    plans.poll(cx);
-                    true
-                });
-                if !matches!(keep, Ok(true)) {
-                    return;
-                }
-            }
-        }));
-    }
-
-    /// Its pane became visible again: refresh now and resume polling.
-    pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
-        self.refresh(cx);
-        self.ensure_polling(cx);
     }
 
     /// Whether the section is selected; leaving it pauses the reads.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         let returning = shown && !self.shown;
         self.shown = shown;
-        if shown {
-            if returning {
-                self.refresh(cx);
-            }
-            self.ensure_polling(cx);
-        } else {
-            self._poll = None;
+        if returning {
+            self.refresh(cx);
         }
     }
 

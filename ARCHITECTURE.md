@@ -607,8 +607,7 @@ owns a short-lived runtime and connection so timeouts cancel all associated
 work; long-lived SSE streams use cooperative cancellation (`StreamCancel`)
 instead of periodic idle polling.
 Selection changes coalesce and cancel obsolete request chains. Views and
-empty-pane choosers hidden by an expanded pane pause their polling (including
-Sheets, Current plans, Interactions, and local Artifacts). So do they,
+empty-pane choosers hidden by an expanded pane pause their polling. So do they,
 and the chooser for attaching a session, while their window is hidden,
 minimised or fully covered. Shown again, polling sources and choosers read at
 once; a parked immutable Document revision already loaded and served stays
@@ -1305,9 +1304,7 @@ Browser render reconciliation tracks separate structural and selection revisions
 on `WindowLayout` alongside `workspace_profiles::Registry` revisions so steady
 and tab-switch frames perform zero `LeafIndex` rebuilds and zero full-library
 walks, sharing one `LeafIndex` on structural mutations (with hidden-terminal
-restart state reconciled per roster poll). `turning_arc`
-registers its spinner timer only when its laid-out rectangle intersects the
-active content clip mask. `LiveAgents` diffs roster polls incrementally to
+restart state reconciled per roster poll). `LiveAgents` diffs roster polls incrementally to
 reuse unchanged `Rc<Status>` entries and caches swarm stage labels until the
 next elapsed or overdue minute boundary; `Runs::of` lazily indexes larger run
 lists by registration ID, and `Access` grouping uses hash lookups to stay linear

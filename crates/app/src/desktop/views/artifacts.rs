@@ -28,23 +28,25 @@ pub(super) struct ArtifactPane {
     catalog_error: Option<String>,
     error: Option<String>,
     selected: Option<Entry>,
-    html: Option<Arc<String>>,
+    html: Option<Arc<str>>,
     visible: Rc<Cell<bool>>,
     surface: Rc<RefCell<Surface>>,
     /// Redraws the list when an age it shows changes.
     clock: super::Clock,
     /// Whether a rescan is under way; another waits for it.
     scanning: bool,
-    _poll: Option<Task<()>>,
+    _poll: Task<()>,
 }
 
 impl ArtifactPane {
-    pub fn new(
-        directory: Option<PathBuf>,
-        visible: Rc<Cell<bool>>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let pane = Self {
+    pub fn new(directory: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+        let visible = Rc::new(Cell::new(true));
+        let poll = cx.spawn(async move |this, cx| {
+            while this.update(cx, |pane, cx| pane.rescan(cx)).is_ok() {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
+        });
+        Self {
             directory,
             catalog: Catalog::default(),
             catalog_error: None,
@@ -55,51 +57,8 @@ impl ArtifactPane {
             surface: Rc::new(RefCell::new(Surface::default())),
             clock: super::Clock::default(),
             scanning: false,
-            _poll: None,
-        };
-        // Defer the initial scan so a pane created inside a hidden window
-        // receives `set_visible(false, ...)` before any folder read starts.
-        cx.spawn(async move |this, cx| {
-            let _ = this.update(cx, |pane, cx| {
-                if pane.visible.get() {
-                    pane.rescan(cx);
-                    pane.ensure_polling(cx);
-                }
-            });
-        })
-        .detach();
-        pane
-    }
-
-    /// Start periodic folder rescans only while the pane is visible and
-    /// showing the catalog list.
-    fn ensure_polling(&mut self, cx: &mut Context<Self>) {
-        if !self.visible.get() || self.selected.is_some() || self._poll.is_some() {
-            return;
+            _poll: poll,
         }
-        self._poll = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(2)).await;
-                let keep = this.update(cx, |pane, cx| {
-                    if !pane.visible.get() || pane.selected.is_some() {
-                        pane._poll = None;
-                        return false;
-                    }
-                    pane.rescan(cx);
-                    true
-                });
-                if !matches!(keep, Ok(true)) {
-                    return;
-                }
-            }
-        }));
-    }
-
-    /// Its pane became visible again: rescan, resume polling if listing, and redraw.
-    pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
-        self.rescan(cx);
-        self.ensure_polling(cx);
-        cx.notify();
     }
 
     /// Read the artifacts folder again while the pane shows the list, as
@@ -160,7 +119,6 @@ impl ArtifactPane {
     fn open(&mut self, entry: Entry, cx: &mut Context<Self>) {
         self.surface.borrow_mut().clear();
         self.selected = Some(entry.clone());
-        self._poll = None;
         self.html = None;
         self.error = None;
         let directory = self.directory.clone();
@@ -174,7 +132,7 @@ impl ArtifactPane {
             let _ = this.update(cx, |pane, cx| {
                 if pane.selected.as_ref().is_some_and(|entry| entry.id == id) {
                     match result {
-                        Ok(html) => pane.html = Some(Arc::new(html)),
+                        Ok(html) => pane.html = Some(Arc::from(html)),
                         Err(error) => pane.error = Some(error.to_string()),
                     }
                     // Hidden, it is kept and drawn on show.
@@ -195,7 +153,6 @@ impl ArtifactPane {
         self.error = None;
         // Not rescanned while the artifact was open.
         self.rescan(cx);
-        self.ensure_polling(cx);
         cx.notify();
     }
 }
@@ -354,8 +311,7 @@ impl ArtifactPane {
 
 pub(super) fn create(
     directory: Option<PathBuf>,
-    visible: Rc<Cell<bool>>,
     cx: &mut Context<super::ViewPane>,
 ) -> Entity<ArtifactPane> {
-    cx.new(|cx| ArtifactPane::new(directory, visible, cx))
+    cx.new(|cx| ArtifactPane::new(directory, cx))
 }

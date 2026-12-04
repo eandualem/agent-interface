@@ -205,6 +205,17 @@ pub(super) fn read(api: &Api<'_>, id: u64) -> Result<DocumentRevision, &'static 
     decode(&fetch(api, &path, WIRE_LIMIT, true, DOCUMENT_WAIT)?, id)
 }
 
+/// The head entry of a document's metadata-only revision history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentHead {
+    /// Revision ID of the document's newest revision.
+    pub id: u64,
+    /// Display author name at the time of the history check.
+    pub author_name: String,
+    /// Current registered agent name, or `None` when forgotten.
+    pub agent_name: Option<String>,
+}
+
 /// A document's newest revision as its history lists it, without HTML.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub(super) struct Newest {
@@ -217,6 +228,14 @@ pub(super) struct Newest {
 impl Newest {
     pub fn id(&self) -> Option<u64> {
         self.revision_id.parse().ok().filter(|id| valid_id(*id))
+    }
+
+    pub fn into_head(self) -> Option<DocumentHead> {
+        Some(DocumentHead {
+            id: self.id()?,
+            author_name: self.author_name,
+            agent_name: self.agent_name,
+        })
     }
 }
 

@@ -8,7 +8,8 @@ use std::{
 };
 
 use agent_interface_roster::views::{
-    DocumentMetadata, DocumentRevision, ReportContent, ReportItem, ReportQuery, content,
+    DocumentHead, DocumentMetadata, DocumentRevision, ReportContent, ReportItem, ReportQuery,
+    content,
 };
 use gpui::{AnyElement, Context, SharedString, Task, div, prelude::*, px};
 
@@ -37,10 +38,19 @@ pub(super) struct State {
     serving: Option<Serving>,
     pub surface: Rc<RefCell<Surface>>,
     pub error: Option<String>,
-    /// Banner error placed by lightweight history validation; cleared when an
-    /// explicit document read or Refresh updates `pane.error` so periodic
-    /// history polls never wipe out exact-read 404 or Refresh errors.
+    /// Error from the last explicit Document detail read or Refresh.
+    /// Cleared only by an explicit read `Ok`, `State::clear()`, or
+    /// `refetch(clear = true)` — never by a lightweight history check.
+    pub exact_error: Option<&'static str>,
+    /// Error from the last lightweight history check; cleared on any healthy
+    /// history check so displayed `pane.error` derives from
+    /// `history_error.or(exact_error)` and automatically restores an underlying
+    /// exact-read error once a transient or binding-refusal history error clears.
     pub history_error: Option<&'static str>,
+    /// Whether a parked reveal still needs a healthy history check to confirm
+    /// the open revision (retained across transient reveal-history failures so
+    /// the next healthy poll still triggers exact validation on older revisions).
+    pub pending_reveal_validation: bool,
     /// The open document's newest revision, when newer than the one read.
     newest: Option<u64>,
     /// The check for a newer revision of the open document, by its ID.
@@ -71,7 +81,9 @@ impl State {
         self.served = None;
         self.serving = None;
         self.error = None;
+        self.exact_error = None;
         self.history_error = None;
+        self.pending_reveal_validation = false;
         self.newest = None;
         self.watching = None;
     }
@@ -128,12 +140,16 @@ fn next_revision(metadata: &DocumentMetadata, newest: Option<u64>) -> Option<u64
 
 /// Outcome of reconciling a lightweight document history check against an open
 /// Document revision.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum HistoryOutcome {
     /// Lightweight history check returned the document's newest revision.
-    /// `exact` is true when `newest == shown.id`, proving the shown revision
-    /// itself still exists.
-    Confirmed { newest: Option<u64>, exact: bool },
+    /// `exact` is true when `head.id == shown.id`, proving the shown revision
+    /// itself still exists and carrying its current mutable author names.
+    Confirmed {
+        newest: Option<u64>,
+        exact: bool,
+        author: Option<(String, Option<String>)>,
+    },
     /// On reveal of an older openable revision, `revisions?limit=1` returned a
     /// different revision ID and therefore cannot prove this pinned older
     /// revision still exists; re-validate via the exact revision endpoint.
@@ -147,19 +163,22 @@ enum HistoryOutcome {
 
 fn reconcile_history(
     shown: &DocumentMetadata,
-    read: Result<Option<u64>, content::Error>,
+    read: Result<Option<DocumentHead>, content::Error>,
     validating_reveal: bool,
 ) -> HistoryOutcome {
     use agent_interface_roster::profiles::Error as ProfileError;
     match read {
-        Ok(Some(newest)) => {
-            let newer = (newest > shown.id).then_some(newest);
-            if validating_reveal && shown.openable() && newest != shown.id {
+        Ok(Some(head)) => {
+            let newer = (head.id > shown.id).then_some(head.id);
+            if validating_reveal && shown.openable() && head.id != shown.id {
                 HistoryOutcome::NeedsExactValidation { newest: newer }
             } else {
+                let exact = head.id == shown.id;
+                let author = exact.then_some((head.author_name, head.agent_name));
                 HistoryOutcome::Confirmed {
                     newest: newer,
-                    exact: newest == shown.id,
+                    exact,
+                    author,
                 }
             }
         }
@@ -174,24 +193,53 @@ fn reconcile_history(
     }
 }
 
-/// Apply a [`HistoryOutcome`] to document state and the pane's error banner.
-/// Returns `(changed, needs_refetch)`.
+/// Apply a [`HistoryOutcome`] to document state, optional open report record,
+/// and the pane's error banner. Returns `(changed, needs_refetch)`.
 fn apply_history_outcome(
     state: &mut State,
+    open_record: &mut Option<ReportItem>,
     pane_error: &mut Option<&'static str>,
     read_at: &mut Option<Instant>,
     outcome: HistoryOutcome,
 ) -> (bool, bool) {
     match outcome {
-        HistoryOutcome::Confirmed { newest, exact } => {
+        HistoryOutcome::Confirmed {
+            newest,
+            exact,
+            author,
+        } => {
             let mut changed = false;
+            state.pending_reveal_validation = false;
+            state.history_error = None;
             if state.newest != newest {
                 state.newest = newest;
                 changed = true;
             }
-            if exact && state.history_error.is_some() && *pane_error == state.history_error {
-                *pane_error = None;
-                state.history_error = None;
+            if exact && let Some((author_name, agent_name)) = author {
+                if let Some(loaded) = &mut state.loaded
+                    && (loaded.author_name != author_name || loaded.agent_name != agent_name)
+                {
+                    loaded.author_name = author_name.clone();
+                    loaded.agent_name = agent_name.clone();
+                    changed = true;
+                }
+                if let Some(open) = open_record
+                    && let ReportContent::Document(meta) = &mut open.content
+                    && state
+                        .loaded
+                        .as_ref()
+                        .is_none_or(|loaded| loaded.id == meta.id)
+                    && (meta.author_name != author_name || meta.agent_name != agent_name)
+                {
+                    meta.author_name = author_name;
+                    meta.agent_name = agent_name;
+                    open.author = meta.author().to_owned();
+                    changed = true;
+                }
+            }
+            let next_error = state.history_error.or(state.exact_error);
+            if *pane_error != next_error {
+                *pane_error = next_error;
                 changed = true;
             }
             if exact && pane_error.is_none() {
@@ -201,20 +249,25 @@ fn apply_history_outcome(
         }
         HistoryOutcome::NeedsExactValidation { newest } => {
             let mut changed = false;
+            state.pending_reveal_validation = false;
+            state.history_error = None;
             if state.newest != newest {
                 state.newest = newest;
+                changed = true;
+            }
+            let next_error = state.history_error.or(state.exact_error);
+            if *pane_error != next_error {
+                *pane_error = next_error;
                 changed = true;
             }
             (changed, true)
         }
         HistoryOutcome::Failed(message) => {
-            if *pane_error == Some(message) {
-                (false, false)
-            } else {
-                state.history_error = Some(message);
-                *pane_error = Some(message);
-                (true, false)
-            }
+            state.history_error = Some(message);
+            let next_error = state.history_error.or(state.exact_error);
+            let changed = *pane_error != next_error;
+            *pane_error = next_error;
+            (changed, false)
         }
         HistoryOutcome::Ignored => (false, false),
     }
@@ -247,7 +300,6 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
             if !first {
                 cx.background_executor().timer(NEWER_EVERY).await;
             }
-            let validating_reveal = first;
             first = false;
             let Ok(visible) = pane.update(cx, |pane, _| {
                 if !pane.visible.get() {
@@ -264,7 +316,7 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
             let (c, id) = (connection.clone(), watched.clone());
             let read = cx
                 .background_executor()
-                .spawn(async move { content::newest_document_revision(&c, &id) })
+                .spawn(async move { content::newest_document_head(&c, &id) })
                 .await;
             let updated = pane.update(cx, |pane, cx| {
                 // One too large to open is shown from its record, unread.
@@ -280,9 +332,11 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
                 if shown.document_id != watched {
                     return;
                 }
+                let validating_reveal = pane.documents.pending_reveal_validation;
                 let outcome = reconcile_history(&shown, read, validating_reveal);
                 let (changed, needs_refetch) = apply_history_outcome(
                     &mut pane.documents,
+                    &mut pane.reports.open,
                     &mut pane.error,
                     &mut pane.read_at,
                     outcome,
@@ -314,6 +368,7 @@ pub(super) fn wake(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
         .as_ref()
         .map(|meta| meta.document_id.clone())
     {
+        pane.documents.pending_reveal_validation = true;
         watch(pane, &document_id, true, cx);
     } else {
         watch_unread(pane, cx);
@@ -1079,6 +1134,14 @@ mod tests {
         server.join().unwrap();
     }
 
+    fn head(id: u64, author_name: &str, agent_name: Option<&str>) -> DocumentHead {
+        DocumentHead {
+            id,
+            author_name: author_name.into(),
+            agent_name: agent_name.map(str::to_owned),
+        }
+    }
+
     #[test]
     fn reconcile_history_surfaces_refusal_forbidden_missing_and_validates_older_revisions() {
         use agent_interface_roster::profiles::Error as ProfileError;
@@ -1087,10 +1150,11 @@ mod tests {
         let shown = document(7, "<p>ok</p>").metadata;
         // 1. Healthy reveal of the current revision confirms without detail refetch.
         assert_eq!(
-            reconcile_history(&shown, Ok(Some(7)), true),
+            reconcile_history(&shown, Ok(Some(head(7, "worker", None))), true),
             HistoryOutcome::Confirmed {
                 newest: None,
-                exact: true
+                exact: true,
+                author: Some(("worker".into(), None)),
             }
         );
         // 2. Binding refusal surfaces the exact refusal banner wording on both
@@ -1142,113 +1206,213 @@ mod tests {
         );
         // 5. Older revision on reveal triggers exact-revision validation while recording newer sibling.
         assert_eq!(
-            reconcile_history(&shown, Ok(Some(9)), true),
+            reconcile_history(&shown, Ok(Some(head(9, "worker", None))), true),
             HistoryOutcome::NeedsExactValidation { newest: Some(9) }
         );
         // Periodic 3s poll while already visible only updates the newer-revision notice.
         assert_eq!(
-            reconcile_history(&shown, Ok(Some(9)), false),
+            reconcile_history(&shown, Ok(Some(head(9, "worker", None))), false),
             HistoryOutcome::Confirmed {
                 newest: Some(9),
-                exact: false
+                exact: false,
+                author: None,
             }
         );
         // A too-large revision never triggers an HTML refetch even on reveal.
         let mut too_large = document(7, "").metadata;
         too_large.content_bytes = agent_interface_roster::views::DOCUMENT_HTML_LIMIT + 1;
         assert_eq!(
-            reconcile_history(&too_large, Ok(Some(9)), true),
+            reconcile_history(&too_large, Ok(Some(head(9, "worker", None))), true),
             HistoryOutcome::Confirmed {
                 newest: Some(9),
-                exact: false
+                exact: false,
+                author: None,
             }
         );
     }
 
     #[test]
-    fn periodic_history_poll_preserves_exact_read_404_and_refresh_errors() {
+    fn exact_404_restored_after_binding_refusal_recovery_and_failed_reveal_retries() {
+        use agent_interface_roster::profiles::Error as ProfileError;
         use agent_interface_roster::views::{DOCUMENT_NOT_FOUND, UNAVAILABLE};
 
         let shown = document(7, "<p>older</p>").metadata;
-        let mut state = State::default();
-        let mut pane_error: Option<&'static str> = None;
+        let mut state = State {
+            loaded: Some(shown.clone()),
+            exact_error: Some(DOCUMENT_NOT_FOUND),
+            ..Default::default()
+        };
+        let mut open_record = None;
         let mut read_at: Option<Instant> = None;
 
-        // 1. Reveal of pinned older revision 7 when head is 9 requests exact validation.
-        let outcome = reconcile_history(&shown, Ok(Some(9)), true);
-        let (changed, needs_refetch) =
-            apply_history_outcome(&mut state, &mut pane_error, &mut read_at, outcome);
+        // (a) Rev 7 has an exact-read 404, then a later binding refusal occurs,
+        // then binding recovers with head 9 -> clearing history_error restores
+        // the rev 7 exact 404 banner instead of losing it or keeping the refusal.
+        let mut pane_error = Some(DOCUMENT_NOT_FOUND);
+
+        let refusal = reconcile_history(
+            &shown,
+            Err(content::Error::Connection(ProfileError::BindingMismatch)),
+            false,
+        );
+        let (changed, needs_refetch) = apply_history_outcome(
+            &mut state,
+            &mut open_record,
+            &mut pane_error,
+            &mut read_at,
+            refusal,
+        );
         assert!(changed);
-        assert!(needs_refetch);
-        assert_eq!(state.newest, Some(9));
-
-        // 2. Exact detail read for revision 7 returns 404 (not placed by history).
-        state.history_error = None;
-        pane_error = Some(DOCUMENT_NOT_FOUND);
-
-        // 3. Routine 3s periodic history poll sees head 9 again: must NOT wipe the 404 banner.
-        let outcome = reconcile_history(&shown, Ok(Some(9)), false);
-        let (changed, needs_refetch) =
-            apply_history_outcome(&mut state, &mut pane_error, &mut read_at, outcome);
-        assert!(!changed);
         assert!(!needs_refetch);
+        assert_eq!(
+            pane_error,
+            Some("The original profile binding was refused. Reconnect to that profile.")
+        );
+        assert_eq!(state.exact_error, Some(DOCUMENT_NOT_FOUND));
+
+        let recovery = reconcile_history(&shown, Ok(Some(head(9, "worker", None))), false);
+        let (changed, needs_refetch) = apply_history_outcome(
+            &mut state,
+            &mut open_record,
+            &mut pane_error,
+            &mut read_at,
+            recovery,
+        );
+        assert!(changed);
+        assert!(!needs_refetch);
+        assert_eq!(state.history_error, None);
+        assert_eq!(state.exact_error, Some(DOCUMENT_NOT_FOUND));
         assert_eq!(pane_error, Some(DOCUMENT_NOT_FOUND));
         assert!(read_at.is_none());
 
-        // 4. Failed explicit Refresh on head revision 7: periodic confirmation of 7
-        // must NOT clear an error set by the explicit read.
-        let mut head_state = State::default();
+        // (b) Rev 7 reveal hits a transient history failure -> pending_reveal_validation
+        // stays true so the next healthy poll (head 9) triggers NeedsExactValidation.
+        let mut reveal_state = State {
+            loaded: Some(shown.clone()),
+            pending_reveal_validation: true,
+            ..Default::default()
+        };
+        let mut reveal_open = None;
+        let mut reveal_error = None;
+        let mut reveal_read_at = None;
+
+        let transient = reconcile_history(
+            &shown,
+            Err(content::Error::Content(UNAVAILABLE)),
+            reveal_state.pending_reveal_validation,
+        );
+        let (changed, needs_refetch) = apply_history_outcome(
+            &mut reveal_state,
+            &mut reveal_open,
+            &mut reveal_error,
+            &mut reveal_read_at,
+            transient,
+        );
+        assert!(changed);
+        assert!(!needs_refetch);
+        assert_eq!(reveal_error, Some(UNAVAILABLE));
+        assert!(reveal_state.pending_reveal_validation);
+
+        let next_ok = reconcile_history(
+            &shown,
+            Ok(Some(head(9, "worker", None))),
+            reveal_state.pending_reveal_validation,
+        );
+        assert_eq!(
+            next_ok,
+            HistoryOutcome::NeedsExactValidation { newest: Some(9) }
+        );
+        let (changed, needs_refetch) = apply_history_outcome(
+            &mut reveal_state,
+            &mut reveal_open,
+            &mut reveal_error,
+            &mut reveal_read_at,
+            next_ok,
+        );
+        assert!(changed);
+        assert!(needs_refetch);
+        assert!(!reveal_state.pending_reveal_validation);
+        assert_eq!(reveal_state.history_error, None);
+        assert_eq!(reveal_error, None);
+        assert_eq!(reveal_state.newest, Some(9));
+
+        // Failed explicit Refresh on head rev 7 is also preserved across periodic polls.
+        let mut head_state = State {
+            loaded: Some(shown.clone()),
+            exact_error: Some(UNAVAILABLE),
+            ..Default::default()
+        };
+        let mut head_open = None;
         let mut head_error = Some(UNAVAILABLE);
         let mut head_read_at = None;
-        let outcome = reconcile_history(&shown, Ok(Some(7)), false);
-        let (changed, needs_refetch) =
-            apply_history_outcome(&mut head_state, &mut head_error, &mut head_read_at, outcome);
+        let ok = reconcile_history(&shown, Ok(Some(head(7, "worker", None))), false);
+        let (changed, needs_refetch) = apply_history_outcome(
+            &mut head_state,
+            &mut head_open,
+            &mut head_error,
+            &mut head_read_at,
+            ok,
+        );
         assert!(!changed);
         assert!(!needs_refetch);
         assert_eq!(head_error, Some(UNAVAILABLE));
         assert!(head_read_at.is_none());
+    }
 
-        // 5. A reveal history failure with the same text does not steal ownership
-        // from an explicit Refresh error, so a subsequent periodic confirmation
-        // still preserves the Refresh error.
-        let fail = reconcile_history(&shown, Err(content::Error::Content(UNAVAILABLE)), true);
-        let (changed, _) =
-            apply_history_outcome(&mut head_state, &mut head_error, &mut head_read_at, fail);
-        assert!(!changed);
-        assert_eq!(head_state.history_error, None);
-        let ok = reconcile_history(&shown, Ok(Some(7)), false);
-        let (changed, _) =
-            apply_history_outcome(&mut head_state, &mut head_error, &mut head_read_at, ok);
-        assert!(!changed);
-        assert_eq!(head_error, Some(UNAVAILABLE));
+    #[test]
+    fn parked_reveal_refreshes_mutable_author_metadata_without_body_refetch() {
+        let rev = document(7, "<p>32MB body</p>");
+        let mut state = State::default();
+        assert!(state.load(&rev.metadata));
+        let served_page = Arc::new("<p>rendered 32MB body</p>".to_owned());
+        assert!(state.finish(revision(&rev.metadata), served_page.clone()));
+        state.pending_reveal_validation = true;
 
-        // 6. An error placed by reveal history validation itself (when no
-        // explicit error was showing) DOES clear once the exact revision is
-        // confirmed alive again.
-        let mut reveal_state = State::default();
-        let mut reveal_error = None;
-        let mut reveal_read_at = None;
-        let fail = reconcile_history(&shown, Err(content::Error::Content(UNAVAILABLE)), true);
-        let (changed, _) = apply_history_outcome(
-            &mut reveal_state,
-            &mut reveal_error,
-            &mut reveal_read_at,
-            fail,
+        let mut open_record = Some(ReportItem {
+            id: 7,
+            author: rev.metadata.author().to_owned(),
+            author_id: Some(rev.metadata.author_id.clone()),
+            registered: false,
+            created_at: rev.metadata.created_at.clone(),
+            conversation_id: None,
+            content: ReportContent::Document(rev.metadata.clone()),
+        });
+        let mut pane_error = None;
+        let mut read_at = None;
+
+        // Author renamed from "worker" to "renamed-agent" and active agent_name cleared (forgotten).
+        let outcome = reconcile_history(
+            state.loaded.as_ref().unwrap(),
+            Ok(Some(head(7, "renamed-agent", None))),
+            state.pending_reveal_validation,
+        );
+        let (changed, needs_refetch) = apply_history_outcome(
+            &mut state,
+            &mut open_record,
+            &mut pane_error,
+            &mut read_at,
+            outcome,
         );
         assert!(changed);
-        assert_eq!(reveal_error, Some(UNAVAILABLE));
-        assert_eq!(reveal_state.history_error, Some(UNAVAILABLE));
-        let ok = reconcile_history(&shown, Ok(Some(7)), false);
-        let (changed, _) = apply_history_outcome(
-            &mut reveal_state,
-            &mut reveal_error,
-            &mut reveal_read_at,
-            ok,
-        );
-        assert!(changed);
-        assert_eq!(reveal_error, None);
-        assert_eq!(reveal_state.history_error, None);
-        assert!(reveal_read_at.is_some());
+        assert!(!needs_refetch);
+        assert!(!state.pending_reveal_validation);
+        let loaded = state.loaded.as_ref().unwrap();
+        assert_eq!(loaded.author_name, "renamed-agent");
+        assert_eq!(loaded.agent_name, None);
+        // Served HTML page stays parked in place without refetching or re-rendering.
+        assert!(Arc::ptr_eq(state.page().unwrap(), &served_page));
+        // Open record stays synced too.
+        let Some(ReportItem {
+            author,
+            content: ReportContent::Document(open_meta),
+            ..
+        }) = &open_record
+        else {
+            panic!("open document record");
+        };
+        assert_eq!(author, "renamed-agent");
+        assert_eq!(open_meta.author_name, "renamed-agent");
+        assert_eq!(open_meta.agent_name, None);
     }
 }
 

@@ -144,7 +144,7 @@ pub(super) struct Interactions {
     conversation: Option<Entity<Conversation>>,
     /// Redraws the view when a time or day label it shows changes.
     clock: super::Clock,
-    _poll: Option<Task<()>>,
+    _poll: Task<()>,
     subscriptions: Vec<Subscription>,
 }
 
@@ -234,7 +234,24 @@ impl Interactions {
             Some(previous) => window.focus(&previous, cx),
             None => window.blur(cx),
         }
-        let mut view = Self {
+        let poll = cx.spawn(async move |this, cx| {
+            loop {
+                if this
+                    .update(cx, |this, cx| {
+                        if this.shown && this.visible.get() {
+                            this.refresh(cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_secs(20))
+                    .await;
+            }
+        });
+        Self {
             agents,
             source,
             visible,
@@ -277,39 +294,9 @@ impl Interactions {
             conversations: HashMap::new(),
             conversation: None,
             clock: super::Clock::default(),
-            _poll: None,
+            _poll: poll,
             subscriptions: vec![],
-        };
-        if view.shown && view.visible.get() {
-            view.refresh(cx);
-            view.ensure_polling(cx);
         }
-        view
-    }
-
-    /// Start periodic interaction reads only while this section is shown and visible.
-    fn ensure_polling(&mut self, cx: &mut Context<Self>) {
-        if !self.shown || !self.visible.get() || self._poll.is_some() {
-            return;
-        }
-        self._poll = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(20))
-                    .await;
-                let keep = this.update(cx, |this, cx| {
-                    if !this.shown || !this.visible.get() {
-                        this._poll = None;
-                        return false;
-                    }
-                    this.refresh(cx);
-                    true
-                });
-                if !matches!(keep, Ok(true)) {
-                    return;
-                }
-            }
-        }));
     }
 
     /// Let go of its conversations' images, as its pane leaves the layout.
@@ -332,19 +319,15 @@ impl Interactions {
         let returning = shown && !self.shown;
         self.shown = shown;
         if !shown {
-            self._poll = None;
             // Selected again, it is drawn afresh and asks again.
             self.clock = super::Clock::default();
         }
         if let Some(conversation) = &self.conversation {
             conversation.update(cx, |c, cx| c.set_active(shown, cx));
         }
-        if shown {
-            if returning {
-                self.refresh(cx);
-                self.pay_detail(cx);
-            }
-            self.ensure_polling(cx);
+        if returning {
+            self.refresh(cx);
+            self.pay_detail(cx);
         }
     }
 
@@ -411,7 +394,6 @@ impl Interactions {
     pub(super) fn wake(&mut self, cx: &mut Context<Self>) {
         self.refresh(cx);
         self.pay_detail(cx);
-        self.ensure_polling(cx);
         if let Some(conversation) = &self.conversation {
             conversation.update(cx, |conversation, cx| conversation.read_now(cx));
         }

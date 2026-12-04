@@ -24,7 +24,8 @@ mod reports;
 #[cfg(test)]
 pub(crate) use documents::decode_for_bench;
 pub use documents::{
-    DOCUMENT_HTML_LIMIT, DOCUMENT_NOT_FOUND, DOCUMENT_WAIT, DocumentMetadata, DocumentRevision,
+    DOCUMENT_HTML_LIMIT, DOCUMENT_NOT_FOUND, DOCUMENT_WAIT, DocumentHead, DocumentMetadata,
+    DocumentRevision,
 };
 
 pub use reports::{ReportContent, ReportItem, ReportPage, ReportQuery, ReportSection};

@@ -201,12 +201,12 @@ impl Surface {
         }
     }
 
-    pub fn paint(
+    pub fn paint<H: AsRef<str> + Send + Sync + ?Sized + 'static>(
         &mut self,
         bounds: Bounds<Pixels>,
         window: &Window,
         cx: &gpui::App,
-        html: &std::sync::Arc<String>,
+        html: &std::sync::Arc<H>,
         theme: &std::rc::Rc<str>,
         on_focus: impl Fn() + 'static,
     ) -> Result<(), String> {
@@ -346,7 +346,7 @@ impl Surface {
                         wry::http::Response::builder().status(if valid { 200 } else { 404 })
                             .header("Content-Type", "text/html; charset=utf-8")
                             .header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
-                            .body(if valid { body.as_bytes().to_vec() } else { Vec::new() }.into()).expect("static response headers")
+                            .body(if valid { (*body).as_ref().as_bytes().to_vec() } else { Vec::new() }.into()).expect("static response headers")
                     })
                     .with_devtools(false).with_clipboard(false)
                     .with_navigation_handler(|url| url == "artifact://document/index.html" || url.starts_with("artifact://document/index.html#"))

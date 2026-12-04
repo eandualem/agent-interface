@@ -350,13 +350,16 @@ impl ViewPane {
                 conversation.update(cx, |conversation, cx| conversation.follow_panel(cx));
         }
         if let Some(artifacts) = &self.artifacts {
-            artifacts.update(cx, |artifacts, cx| artifacts.wake(cx));
+            artifacts.update(cx, |artifacts, cx| {
+                artifacts.rescan(cx);
+                cx.notify();
+            });
         }
         match self.shown {
             Shown::Plans => {
                 self.hold_plans(cx);
                 if let Some(plans) = &self.plans {
-                    plans.update(cx, |plans, cx| plans.wake(cx));
+                    plans.update(cx, |plans, cx| plans.refresh(cx));
                 }
             }
             Shown::Interactions => {
@@ -627,8 +630,7 @@ impl ViewPane {
             return pane;
         }
         if pane.view.kind == ViewKind::Artifacts {
-            let visible = pane.visible.clone();
-            let artifacts = artifacts::create(directory, visible, cx);
+            let artifacts = artifacts::create(directory, cx);
             pane._search
                 .push(cx.subscribe(&artifacts, |_, _, _: &artifacts::Focus, cx| {
                     cx.emit(ViewEvent::Focus)
@@ -708,7 +710,11 @@ impl ViewPane {
                         }
                         // A list read, good or not, is the one Current plans wait for.
                         pane.feed_read |= matches!(request, Request::Reports(..));
-                        pane.documents.history_error = None;
+                        if matches!(request, Request::Document(_)) {
+                            pane.documents.exact_error = update.as_ref().err().copied();
+                            pane.documents.history_error = None;
+                            pane.documents.pending_reveal_validation = false;
+                        }
                         let authors = pane.reports.agents.clone();
                         let changed = apply_read(
                             &mut pane.data,
@@ -1019,7 +1025,9 @@ impl ViewPane {
             // Without a worker nothing will arrive, so keep saying why.
             if self.source.is_some() {
                 self.error = None;
+                self.documents.exact_error = None;
                 self.documents.history_error = None;
+                self.documents.pending_reveal_validation = false;
             }
         }
         if let Some(source) = &self.source {
