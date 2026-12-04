@@ -702,13 +702,17 @@ impl Connection {
                 ),
             }
             .map_err(|_| Error::Unavailable)?;
-            if retries == 0 || !live() || !registrations_settling(&response) {
+            if retries == 0 || !registrations_settling(&response) {
                 break response;
+            }
+            // A read nobody wants any more stops, as unavailable.
+            if !live() {
+                return Err(Error::Unavailable);
             }
             retries -= 1;
             std::thread::sleep(Duration::from_millis(250));
             if !live() {
-                break response;
+                return Err(Error::Unavailable);
             }
         };
         if response.body.len() > limit {

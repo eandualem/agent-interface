@@ -54,11 +54,13 @@ pub fn read(connection: &Connection, request: &Request, live: &dyn Fn() -> bool)
     };
     let result = result.and_then(|mut data| {
         if let Data::Policies(library) = &mut data {
-            library.bind_shared(connection, live)?;
-            // Nor once it is cancelled while its catalog is read.
+            let bound = library.bind_shared(connection, live);
+            // Nor once it is cancelled while its catalog is read, whatever
+            // that read found.
             if !live() {
                 return Err(Error::Cancelled);
             }
+            bound?;
         }
         Ok(data)
     });
