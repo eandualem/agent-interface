@@ -37,6 +37,10 @@ pub(super) struct State {
     serving: Option<Serving>,
     pub surface: Rc<RefCell<Surface>>,
     pub error: Option<String>,
+    /// Banner error placed by lightweight history validation; cleared when an
+    /// explicit document read or Refresh updates `pane.error` so periodic
+    /// history polls never wipe out exact-read 404 or Refresh errors.
+    pub history_error: Option<&'static str>,
     /// The open document's newest revision, when newer than the one read.
     newest: Option<u64>,
     /// The check for a newer revision of the open document, by its ID.
@@ -67,6 +71,7 @@ impl State {
         self.served = None;
         self.serving = None;
         self.error = None;
+        self.history_error = None;
         self.newest = None;
         self.watching = None;
     }
@@ -125,17 +130,19 @@ fn next_revision(metadata: &DocumentMetadata, newest: Option<u64>) -> Option<u64
 /// Document revision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HistoryOutcome {
-    /// Current revision (or a periodic check on an older/too-large revision) is
-    /// confirmed alive: clear any stale banner and update `newest`.
-    Confirmed { newest: Option<u64> },
+    /// Lightweight history check returned the document's newest revision.
+    /// `exact` is true when `newest == shown.id`, proving the shown revision
+    /// itself still exists.
+    Confirmed { newest: Option<u64>, exact: bool },
     /// On reveal of an older openable revision, `revisions?limit=1` returned a
     /// different revision ID and therefore cannot prove this pinned older
     /// revision still exists; re-validate via the exact revision endpoint.
     NeedsExactValidation { newest: Option<u64> },
-    /// Document is gone (404 / empty history) or the connection/access check
-    /// failed (binding refusal, 403 forbidden, unavailable): surface the typed
-    /// banner error.
+    /// Surface a typed banner error: any error on reveal validation, or a
+    /// definitive missing-document / binding-refusal failure on periodic polls.
     Failed(&'static str),
+    /// Transient periodic history check failure ignored while already visible.
+    Ignored,
 }
 
 fn reconcile_history(
@@ -143,17 +150,73 @@ fn reconcile_history(
     read: Result<Option<u64>, content::Error>,
     validating_reveal: bool,
 ) -> HistoryOutcome {
+    use agent_interface_roster::profiles::Error as ProfileError;
     match read {
         Ok(Some(newest)) => {
             let newer = (newest > shown.id).then_some(newest);
             if validating_reveal && shown.openable() && newest != shown.id {
                 HistoryOutcome::NeedsExactValidation { newest: newer }
             } else {
-                HistoryOutcome::Confirmed { newest: newer }
+                HistoryOutcome::Confirmed {
+                    newest: newer,
+                    exact: newest == shown.id,
+                }
             }
         }
         Ok(None) => HistoryOutcome::Failed(agent_interface_roster::views::DOCUMENT_NOT_FOUND),
-        Err(error) => HistoryOutcome::Failed(super::source::message(error)),
+        Err(
+            error @ content::Error::Connection(
+                ProfileError::BindingRequired | ProfileError::BindingMismatch,
+            ),
+        ) => HistoryOutcome::Failed(super::source::message(error)),
+        Err(error) if validating_reveal => HistoryOutcome::Failed(super::source::message(error)),
+        Err(_) => HistoryOutcome::Ignored,
+    }
+}
+
+/// Apply a [`HistoryOutcome`] to document state and the pane's error banner.
+/// Returns `(changed, needs_refetch)`.
+fn apply_history_outcome(
+    state: &mut State,
+    pane_error: &mut Option<&'static str>,
+    read_at: &mut Option<Instant>,
+    outcome: HistoryOutcome,
+) -> (bool, bool) {
+    match outcome {
+        HistoryOutcome::Confirmed { newest, exact } => {
+            let mut changed = false;
+            if state.newest != newest {
+                state.newest = newest;
+                changed = true;
+            }
+            if exact && state.history_error.is_some() && *pane_error == state.history_error {
+                *pane_error = None;
+                state.history_error = None;
+                changed = true;
+            }
+            if exact && pane_error.is_none() {
+                *read_at = Some(Instant::now());
+            }
+            (changed, false)
+        }
+        HistoryOutcome::NeedsExactValidation { newest } => {
+            let mut changed = false;
+            if state.newest != newest {
+                state.newest = newest;
+                changed = true;
+            }
+            (changed, true)
+        }
+        HistoryOutcome::Failed(message) => {
+            if *pane_error == Some(message) {
+                (false, false)
+            } else {
+                state.history_error = Some(message);
+                *pane_error = Some(message);
+                (true, false)
+            }
+        }
+        HistoryOutcome::Ignored => (false, false),
     }
 }
 
@@ -217,37 +280,18 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
                 if shown.document_id != watched {
                     return;
                 }
-                match reconcile_history(&shown, read, validating_reveal) {
-                    HistoryOutcome::Confirmed { newest } => {
-                        let mut changed = false;
-                        if pane.documents.newest != newest {
-                            pane.documents.newest = newest;
-                            changed = true;
-                        }
-                        if pane.error.take().is_some() {
-                            changed = true;
-                        }
-                        pane.read_at = Some(Instant::now());
-                        if changed && pane.visible.get() {
-                            cx.notify();
-                        }
-                    }
-                    HistoryOutcome::NeedsExactValidation { newest } => {
-                        let mut changed = false;
-                        if pane.documents.newest != newest {
-                            pane.documents.newest = newest;
-                            changed = true;
-                        }
-                        pane.refetch(false, cx);
-                        if changed && pane.visible.get() {
-                            cx.notify();
-                        }
-                    }
-                    HistoryOutcome::Failed(message) => {
-                        if pane.error.replace(message) != Some(message) && pane.visible.get() {
-                            cx.notify();
-                        }
-                    }
+                let outcome = reconcile_history(&shown, read, validating_reveal);
+                let (changed, needs_refetch) = apply_history_outcome(
+                    &mut pane.documents,
+                    &mut pane.error,
+                    &mut pane.read_at,
+                    outcome,
+                );
+                if needs_refetch {
+                    pane.refetch(false, cx);
+                }
+                if changed && pane.visible.get() {
+                    cx.notify();
                 }
             });
             if updated.is_err() {
@@ -1044,33 +1088,52 @@ mod tests {
         // 1. Healthy reveal of the current revision confirms without detail refetch.
         assert_eq!(
             reconcile_history(&shown, Ok(Some(7)), true),
-            HistoryOutcome::Confirmed { newest: None }
+            HistoryOutcome::Confirmed {
+                newest: None,
+                exact: true
+            }
         );
-        // 2. Binding refusal surfaces the exact refusal banner wording.
-        assert_eq!(
-            reconcile_history(
-                &shown,
-                Err(content::Error::Connection(ProfileError::BindingMismatch)),
-                true,
-            ),
-            HistoryOutcome::Failed(
-                "The original profile binding was refused. Reconnect to that profile."
-            )
-        );
-        assert_eq!(
-            reconcile_history(
-                &shown,
-                Err(content::Error::Connection(ProfileError::BindingRequired)),
-                true,
-            ),
-            HistoryOutcome::Failed(
-                "The original profile binding was refused. Reconnect to that profile."
-            )
-        );
-        // 3. Forbidden / unreadable response surfaces the typed content error banner.
+        // 2. Binding refusal surfaces the exact refusal banner wording on both
+        // reveal and periodic polls.
+        for validating_reveal in [true, false] {
+            assert_eq!(
+                reconcile_history(
+                    &shown,
+                    Err(content::Error::Connection(ProfileError::BindingMismatch)),
+                    validating_reveal,
+                ),
+                HistoryOutcome::Failed(
+                    "The original profile binding was refused. Reconnect to that profile."
+                )
+            );
+            assert_eq!(
+                reconcile_history(
+                    &shown,
+                    Err(content::Error::Connection(ProfileError::BindingRequired)),
+                    validating_reveal,
+                ),
+                HistoryOutcome::Failed(
+                    "The original profile binding was refused. Reconnect to that profile."
+                )
+            );
+        }
+        // 3. Forbidden / transient unreadable response surfaces on reveal, but
+        // routine 3-second periodic polls ignore single transient failures.
         assert_eq!(
             reconcile_history(&shown, Err(content::Error::Content(UNAVAILABLE)), true),
             HistoryOutcome::Failed(UNAVAILABLE)
+        );
+        assert_eq!(
+            reconcile_history(&shown, Err(content::Error::Content(UNAVAILABLE)), false),
+            HistoryOutcome::Ignored
+        );
+        assert_eq!(
+            reconcile_history(
+                &shown,
+                Err(content::Error::Connection(ProfileError::Unavailable)),
+                false,
+            ),
+            HistoryOutcome::Ignored
         );
         // 4. Missing/deleted document (404 / empty history) surfaces DOCUMENT_NOT_FOUND.
         assert_eq!(
@@ -1085,15 +1148,107 @@ mod tests {
         // Periodic 3s poll while already visible only updates the newer-revision notice.
         assert_eq!(
             reconcile_history(&shown, Ok(Some(9)), false),
-            HistoryOutcome::Confirmed { newest: Some(9) }
+            HistoryOutcome::Confirmed {
+                newest: Some(9),
+                exact: false
+            }
         );
         // A too-large revision never triggers an HTML refetch even on reveal.
         let mut too_large = document(7, "").metadata;
         too_large.content_bytes = agent_interface_roster::views::DOCUMENT_HTML_LIMIT + 1;
         assert_eq!(
             reconcile_history(&too_large, Ok(Some(9)), true),
-            HistoryOutcome::Confirmed { newest: Some(9) }
+            HistoryOutcome::Confirmed {
+                newest: Some(9),
+                exact: false
+            }
         );
+    }
+
+    #[test]
+    fn periodic_history_poll_preserves_exact_read_404_and_refresh_errors() {
+        use agent_interface_roster::views::{DOCUMENT_NOT_FOUND, UNAVAILABLE};
+
+        let shown = document(7, "<p>older</p>").metadata;
+        let mut state = State::default();
+        let mut pane_error: Option<&'static str> = None;
+        let mut read_at: Option<Instant> = None;
+
+        // 1. Reveal of pinned older revision 7 when head is 9 requests exact validation.
+        let outcome = reconcile_history(&shown, Ok(Some(9)), true);
+        let (changed, needs_refetch) =
+            apply_history_outcome(&mut state, &mut pane_error, &mut read_at, outcome);
+        assert!(changed);
+        assert!(needs_refetch);
+        assert_eq!(state.newest, Some(9));
+
+        // 2. Exact detail read for revision 7 returns 404 (not placed by history).
+        state.history_error = None;
+        pane_error = Some(DOCUMENT_NOT_FOUND);
+
+        // 3. Routine 3s periodic history poll sees head 9 again: must NOT wipe the 404 banner.
+        let outcome = reconcile_history(&shown, Ok(Some(9)), false);
+        let (changed, needs_refetch) =
+            apply_history_outcome(&mut state, &mut pane_error, &mut read_at, outcome);
+        assert!(!changed);
+        assert!(!needs_refetch);
+        assert_eq!(pane_error, Some(DOCUMENT_NOT_FOUND));
+        assert!(read_at.is_none());
+
+        // 4. Failed explicit Refresh on head revision 7: periodic confirmation of 7
+        // must NOT clear an error set by the explicit read.
+        let mut head_state = State::default();
+        let mut head_error = Some(UNAVAILABLE);
+        let mut head_read_at = None;
+        let outcome = reconcile_history(&shown, Ok(Some(7)), false);
+        let (changed, needs_refetch) =
+            apply_history_outcome(&mut head_state, &mut head_error, &mut head_read_at, outcome);
+        assert!(!changed);
+        assert!(!needs_refetch);
+        assert_eq!(head_error, Some(UNAVAILABLE));
+        assert!(head_read_at.is_none());
+
+        // 5. A reveal history failure with the same text does not steal ownership
+        // from an explicit Refresh error, so a subsequent periodic confirmation
+        // still preserves the Refresh error.
+        let fail = reconcile_history(&shown, Err(content::Error::Content(UNAVAILABLE)), true);
+        let (changed, _) =
+            apply_history_outcome(&mut head_state, &mut head_error, &mut head_read_at, fail);
+        assert!(!changed);
+        assert_eq!(head_state.history_error, None);
+        let ok = reconcile_history(&shown, Ok(Some(7)), false);
+        let (changed, _) =
+            apply_history_outcome(&mut head_state, &mut head_error, &mut head_read_at, ok);
+        assert!(!changed);
+        assert_eq!(head_error, Some(UNAVAILABLE));
+
+        // 6. An error placed by reveal history validation itself (when no
+        // explicit error was showing) DOES clear once the exact revision is
+        // confirmed alive again.
+        let mut reveal_state = State::default();
+        let mut reveal_error = None;
+        let mut reveal_read_at = None;
+        let fail = reconcile_history(&shown, Err(content::Error::Content(UNAVAILABLE)), true);
+        let (changed, _) = apply_history_outcome(
+            &mut reveal_state,
+            &mut reveal_error,
+            &mut reveal_read_at,
+            fail,
+        );
+        assert!(changed);
+        assert_eq!(reveal_error, Some(UNAVAILABLE));
+        assert_eq!(reveal_state.history_error, Some(UNAVAILABLE));
+        let ok = reconcile_history(&shown, Ok(Some(7)), false);
+        let (changed, _) = apply_history_outcome(
+            &mut reveal_state,
+            &mut reveal_error,
+            &mut reveal_read_at,
+            ok,
+        );
+        assert!(changed);
+        assert_eq!(reveal_error, None);
+        assert_eq!(reveal_state.history_error, None);
+        assert!(reveal_read_at.is_some());
     }
 }
 

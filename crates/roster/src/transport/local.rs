@@ -28,7 +28,13 @@ pub struct Cancel(Arc<CancelState>);
 #[derive(Default)]
 struct CancelState {
     stopped: AtomicBool,
-    wakers: Mutex<Vec<Waker>>,
+    waiters: Mutex<Waiters>,
+}
+
+#[derive(Default)]
+struct Waiters {
+    next_id: u64,
+    entries: Vec<(u64, Waker)>,
 }
 
 impl Cancel {
@@ -40,11 +46,11 @@ impl Cancel {
     /// Signal cancellation and wake every awaiting stream immediately.
     pub fn stop(&self) {
         self.0.stopped.store(true, Ordering::Release);
-        let wakers = {
-            let mut guard = self.0.wakers.lock().unwrap_or_else(|e| e.into_inner());
-            std::mem::take(&mut *guard)
+        let entries = {
+            let mut guard = self.0.waiters.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut guard.entries)
         };
-        for waker in wakers {
+        for (_, waker) in entries {
             waker.wake();
         }
     }
@@ -60,31 +66,82 @@ impl Cancel {
     }
 
     fn cancelled(&self) -> Cancelled<'_> {
-        Cancelled(self)
+        Cancelled {
+            cancel: self,
+            id: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn waiter_count(&self) -> usize {
+        self.0
+            .waiters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .len()
     }
 }
 
-struct Cancelled<'a>(&'a Cancel);
+struct Cancelled<'a> {
+    cancel: &'a Cancel,
+    id: Option<u64>,
+}
 
 impl Future for Cancelled<'_> {
     type Output = ();
 
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        if self.0.is_stopped() {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.cancel.is_stopped() {
             return Poll::Ready(());
         }
+        let mut guard = self
+            .cancel
+            .0
+            .waiters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // Re-check under the lock so a concurrent `stop()` cannot slip
+        // between the fast check and waker registration.
+        if self.cancel.is_stopped() {
+            return Poll::Ready(());
+        }
+        if let Some(id) = self.id
+            && let Some((_, waker)) = guard
+                .entries
+                .iter_mut()
+                .find(|(entry_id, _)| *entry_id == id)
         {
-            let mut guard = self.0.0.wakers.lock().unwrap_or_else(|e| e.into_inner());
-            // Re-check under the lock so a concurrent `stop()` cannot slip
-            // between the fast check and waker registration.
-            if self.0.is_stopped() {
-                return Poll::Ready(());
+            if !waker.will_wake(cx.waker()) {
+                *waker = cx.waker().clone();
             }
-            if !guard.iter().any(|w| w.will_wake(cx.waker())) {
-                guard.push(cx.waker().clone());
+            return Poll::Pending;
+        }
+        let id = guard.next_id;
+        guard.next_id = guard.next_id.wrapping_add(1);
+        guard.entries.push((id, cx.waker().clone()));
+        self.id = Some(id);
+        Poll::Pending
+    }
+}
+
+impl Drop for Cancelled<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            let mut guard = self
+                .cancel
+                .0
+                .waiters
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(pos) = guard
+                .entries
+                .iter()
+                .position(|(entry_id, _)| *entry_id == id)
+            {
+                guard.entries.swap_remove(pos);
             }
         }
-        Poll::Pending
     }
 }
 
@@ -343,6 +400,8 @@ fn exchange_if(
 ) -> Result<Response, Option<u16>> {
     let socket = Path::new(socket);
     let uid = owned(socket)?;
+    // The runtime is scoped to this request. Dropping it also cancels the HTTP
+    // connection task on timeout, including a peer that never finishes its body.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -379,35 +438,41 @@ fn exchange_if(
                 hyper::client::conn::http1::handshake(TokioIo::new(stream))
                     .await
                     .map_err(|_| None)?;
-            tokio::spawn(async move {
-                let _ = connection.await;
-            });
+            let connection = tokio::spawn(connection);
             if !go() {
+                connection.abort();
                 return Err(None);
             }
-            let response = sender.send_request(request).await.map_err(|_| None)?;
-            let status = response.status().as_u16();
-            let sheet_warnings = match response.headers().get("X-Backbone-Sheet-Warnings") {
-                Some(header) if header.as_bytes().len() <= 4096 => Some(header.as_bytes().to_vec()),
-                Some(_) => return Err(None),
-                None => None,
-            };
-            let mut body = response.into_body();
-            let mut bytes = Vec::new();
-            while let Some(frame) = body.frame().await {
-                if let Ok(data) = frame.map_err(|_| None)?.into_data() {
-                    let remaining = limit.saturating_add(1).saturating_sub(bytes.len());
-                    bytes.extend_from_slice(&data[..data.len().min(remaining)]);
-                    if bytes.len() > limit {
-                        break;
+            let result = async {
+                let response = sender.send_request(request).await.map_err(|_| None)?;
+                let status = response.status().as_u16();
+                let sheet_warnings = match response.headers().get("X-Backbone-Sheet-Warnings") {
+                    Some(header) if header.as_bytes().len() <= 4096 => {
+                        Some(header.as_bytes().to_vec())
+                    }
+                    Some(_) => return Err(None),
+                    None => None,
+                };
+                let mut body = response.into_body();
+                let mut bytes = Vec::new();
+                while let Some(frame) = body.frame().await {
+                    if let Ok(data) = frame.map_err(|_| None)?.into_data() {
+                        let remaining = limit.saturating_add(1).saturating_sub(bytes.len());
+                        bytes.extend_from_slice(&data[..data.len().min(remaining)]);
+                        if bytes.len() > limit {
+                            break;
+                        }
                     }
                 }
+                Ok(Response {
+                    status,
+                    body: bytes,
+                    sheet_warnings,
+                })
             }
-            Ok(Response {
-                status,
-                body: bytes,
-                sheet_warnings,
-            })
+            .await;
+            connection.abort();
+            result
         };
         // Wait in steps, as a stream does, so a read nobody wants any more
         // stops within one step instead of at its deadline.
@@ -443,6 +508,7 @@ pub(crate) fn stream(
 ) -> Result<(), Option<u16>> {
     let socket = Path::new(socket);
     let uid = owned(socket)?;
+    // Dropping the runtime closes the connection, as for a single request.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -471,9 +537,7 @@ pub(crate) fn stream(
                 hyper::client::conn::http1::handshake(TokioIo::new(stream))
                     .await
                     .map_err(|_| None)?;
-            tokio::spawn(async move {
-                let _ = connection.await;
-            });
+            tokio::spawn(connection);
             let response = sender.send_request(request).await.map_err(|_| None)?;
             Ok((sender, response))
         };
@@ -537,6 +601,7 @@ pub(crate) fn stream_with_cancel(
     }
     let socket = Path::new(socket);
     let uid = owned(socket)?;
+    // Dropping the runtime closes the connection, as for a single request.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -565,9 +630,7 @@ pub(crate) fn stream_with_cancel(
                 hyper::client::conn::http1::handshake(TokioIo::new(stream))
                     .await
                     .map_err(|_| None)?;
-            tokio::spawn(async move {
-                let _ = connection.await;
-            });
+            tokio::spawn(connection);
             let response = sender.send_request(request).await.map_err(|_| None)?;
             Ok((sender, response))
         };
@@ -666,6 +729,63 @@ mod tests {
             "cancellation should wake immediately without 250ms polling"
         );
         assert_eq!(eof_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 0);
+        assert_eq!(cancel.waiter_count(), 0);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn stream_with_cancel_releases_waiters_across_reconnects() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let sock = dir.path().join("sse-reconnect.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        fs::set_permissions(&sock, fs::Permissions::from_mode(0o600)).unwrap();
+        let server = thread::spawn(move || {
+            for round in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    if line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                    line.clear();
+                }
+                let payload = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: tick\ndata: {round}\n\n"
+                );
+                stream.write_all(payload.as_bytes()).unwrap();
+                stream.flush().unwrap();
+                // Close after one event to trigger a client reconnect cycle.
+            }
+        });
+
+        let cancel = Cancel::new();
+        let path = sock.to_str().unwrap().to_owned();
+        let mut received = 0usize;
+        for _ in 0..3 {
+            let result = stream_with_cancel(
+                &path,
+                "/api/stream",
+                Some("5e7e55000438"),
+                None,
+                Duration::from_secs(5),
+                &cancel,
+                &mut |chunk| {
+                    if chunk.windows(4).any(|w| w == b"tick") {
+                        received += 1;
+                    }
+                    true
+                },
+            );
+            assert_eq!(result, Err(None));
+            assert_eq!(
+                cancel.waiter_count(),
+                0,
+                "finished stream_with_cancel must drop its waker so runtime handles do not leak"
+            );
+        }
+        assert_eq!(received, 3);
         server.join().unwrap();
     }
 }

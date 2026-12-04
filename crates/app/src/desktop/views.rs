@@ -708,6 +708,7 @@ impl ViewPane {
                         }
                         // A list read, good or not, is the one Current plans wait for.
                         pane.feed_read |= matches!(request, Request::Reports(..));
+                        pane.documents.history_error = None;
                         let authors = pane.reports.agents.clone();
                         let changed = apply_read(
                             &mut pane.data,
@@ -1018,6 +1019,7 @@ impl ViewPane {
             // Without a worker nothing will arrive, so keep saying why.
             if self.source.is_some() {
                 self.error = None;
+                self.documents.history_error = None;
             }
         }
         if let Some(source) = &self.source {
