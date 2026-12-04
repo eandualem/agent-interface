@@ -441,14 +441,15 @@ fn execute(
             archive,
         } => {
             let layout = Layout::of(target);
-            let _held = hold(places, layout)?;
+            let held = hold(places, layout)?;
             let manifest = verified(key, minimum, places, layout, manifest, signature, false)?;
             let archive = read_archive(archive)?;
             let release = manifest.check(target, &archive).map_err(refused)?;
             match layout {
                 Layout::Program => place(places, &archive, &release.version)?,
                 Layout::Bundle | Layout::Launcher => {
-                    place_bundle(places, &archive, &release.version)?
+                    let held = held.as_ref().expect("held with the bundle's layouts");
+                    place_bundle(places, held, &archive, &release.version)?
                 }
             }
             Ok(format!("{}\n", release.version))
@@ -465,7 +466,8 @@ fn hold(places: &Places, layout: Layout) -> Result<Option<File>, Failure> {
         return Ok(None);
     }
     let folder = &places.applications;
-    create_synced(places, folder, 0o777)?;
+    // Made, when missing, as [`yours`] needs it, whatever the umask.
+    create_synced(places, folder, 0o755)?;
     let not_a_folder = || {
         Failure::failed(format_args!(
             "{} is a link or not a folder; make it a folder, then run the installer again",
@@ -489,6 +491,23 @@ fn hold(places: &Places, layout: Layout) -> Result<Option<File>, Failure> {
         )),
         Err(fs::TryLockError::Error(error)) => Err(Failure::failed(error)),
     }
+}
+
+/// Refuses when `~/Applications` is no longer the folder `held` locks: moved,
+/// replaced or made a link since [`hold`] took it.
+fn unmoved(places: &Places, held: &File) -> Result<(), Failure> {
+    let folder = &places.applications;
+    let locked = held.metadata().map_err(Failure::failed)?;
+    let same = fs::symlink_metadata(folder).is_ok_and(|found| {
+        found.is_dir() && (found.dev(), found.ino()) == (locked.dev(), locked.ino())
+    });
+    if !same {
+        return Err(Failure::failed(format_args!(
+            "{} was moved or replaced while Agent Backbone was being installed there, so the installation stopped; run the installer again",
+            folder.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Whether `archive` passes the checks `install` makes as it unpacks it,
@@ -534,8 +553,11 @@ fn unpacks(
             fs::read_dir(&places.applications).map_err(Failure::failed)?;
             let staging = tempfile::Builder::new()
                 .prefix(STAGING)
+                .permissions(fs::Permissions::from_mode(0o700))
                 .tempdir_in(&places.applications)
                 .map_err(Failure::failed)?;
+            let own = fs::metadata(staging.path()).map_err(Failure::failed)?.uid();
+            yours(&places.applications, own, layout)?;
             if unpack_bundle(archive, staging.path())?.1 == Layout::Launcher {
                 stage_program(places, &staging.path().join("backbone"), release)?;
                 File::open(&places.programs).map_err(Failure::failed)?;
@@ -629,7 +651,7 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
                 None => None,
             };
             if let Some(target) = &target
-                && exists(target)?.is_some_and(|metadata| !metadata.is_file())
+                && program_at(places, target)?.is_some_and(|metadata| !metadata.is_file())
             {
                 return Err(Failure::Earlier);
             }
@@ -638,7 +660,7 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
                 Some(_) => places.launcher_program(),
                 None => target.unwrap_or_else(|| places.bundle_program()),
             };
-            let Some(metadata) = exists(&target)? else {
+            let Some(metadata) = program_at(places, &target)? else {
                 return Ok(None);
             };
             if !metadata.is_file() {
@@ -724,6 +746,28 @@ fn create_synced(places: &Places, folder: &Path, mode: u32) -> Result<(), Failur
     Ok(())
 }
 
+/// The metadata of `program` itself, or `None` when nothing is there. The
+/// bundle's program is reached with no link at any step: a link, or a file
+/// where a folder goes, inside the bundle is not this installer's, and a
+/// missing folder there is nothing.
+fn program_at(places: &Places, program: &Path) -> Result<Option<fs::Metadata>, Failure> {
+    if program == places.bundle_program() {
+        let bundle = places.bundle();
+        for folder in [
+            bundle.clone(),
+            bundle.join("Contents"),
+            bundle.join("Contents/MacOS"),
+        ] {
+            match exists(&folder)? {
+                None => return Ok(None),
+                Some(metadata) if !metadata.is_dir() => return Err(Failure::Earlier),
+                Some(_) => {}
+            }
+        }
+    }
+    exists(program)
+}
+
 /// The metadata of `path` itself, or `None` when nothing is there.
 fn exists(path: &Path) -> Result<Option<fs::Metadata>, Failure> {
     match fs::symlink_metadata(path) {
@@ -737,7 +781,9 @@ fn unreadable(path: &Path, error: &io::Error) -> Failure {
     Failure::failed(format_args!("{} cannot be read: {error}", path.display()))
 }
 
-/// The version `program --version` reports, as `backbone X.Y.Z`.
+/// The version `program --version` reports, as `backbone X.Y.Z`, within 10
+/// seconds for both its exit and its output: a program that leaves a helper
+/// holding its output open is refused too. Only the first 4 KiB is read.
 fn version(program: &Path) -> Result<Version, Failure> {
     let unreadable = |why: &dyn fmt::Display| {
         Failure::Refused(format!(
@@ -753,16 +799,27 @@ fn version(program: &Path) -> Result<Version, Failure> {
             .stderr(Stdio::null()),
     )
     .map_err(|error| unreadable(&error))?;
-    let status = finish(&mut child, Duration::from_secs(10))
-        .map_err(|error| unreadable(&error))?
-        .ok_or_else(|| unreadable(&"it did not answer within 10 seconds"))?;
-    let mut output = String::new();
-    child
-        .stdout
-        .take()
-        .expect("piped")
-        .read_to_string(&mut output)
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let late = || unreadable(&"it did not answer within 10 seconds");
+    // Read as it runs, on a thread the deadline can leave behind.
+    let stdout = child.stdout.take().expect("piped");
+    let (sender, output) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let mut output = Vec::new();
+        let read = stdout.take(4096).read_to_end(&mut output);
+        let _ = sender.send(read.map(|_| output));
+    });
+    let status = finish(
+        &mut child,
+        deadline.saturating_duration_since(Instant::now()),
+    )
+    .map_err(|error| unreadable(&error))?
+    .ok_or_else(late)?;
+    let output = output
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|_| late())?
         .map_err(|error| unreadable(&error))?;
+    let output = String::from_utf8_lossy(&output);
     let reported = output.trim_end();
     reported
         .strip_prefix("backbone ")
@@ -865,41 +922,75 @@ fn refused(refusal: Refusal) -> Failure {
 /// replaced, which the marker already covered, or the new one.
 fn place(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failure> {
     create_synced(places, &places.bin, 0o777)?;
-    let (program, texts) = stage(places, archive, version)?;
+    let (staged, texts) = stage(places, archive, version)?;
     write_texts(places, &texts)?;
     let first = !places.program().exists();
     write_marker(places, version, Layout::Program)?;
-    if let Err(error) = program.persist(places.program()) {
+    // The file that ran, from a folder only this account can change.
+    if let Err(error) = fs::rename(staged.path().join("backbone"), places.program()) {
         if first {
             let _ = fs::remove_file(places.marker());
         }
-        return Err(Failure::failed(error.error));
+        return Err(Failure::failed(error));
     }
     File::open(&places.bin)
         .and_then(|directory| directory.sync_all())
         .map_err(Failure::failed)
 }
 
-/// Unpacks `backbone` from `archive` to a file beside its destination, with
-/// mode 0755, and checks that it runs there and reports `release`.
+/// Unpacks `backbone` from `archive` as `backbone` in a new folder beside
+/// its destination that only this account can change, with mode 0755, and
+/// checks that it runs there and reports `release`. Its destination's
+/// folder must pass [`yours`].
 fn stage(
     places: &Places,
     archive: &[u8],
     release: &Version,
-) -> Result<(tempfile::TempPath, Texts), Failure> {
-    let mut program = tempfile::Builder::new()
+) -> Result<(tempfile::TempDir, Texts), Failure> {
+    let staged = tempfile::Builder::new()
         .prefix(".backbone.")
-        .tempfile_in(&places.bin)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(&places.bin)
         .map_err(Failure::failed)?;
-    let texts = unpack(archive, program.as_file_mut())?;
-    let file = program.as_file();
+    let own = fs::metadata(staged.path()).map_err(Failure::failed)?.uid();
+    yours(&places.bin, own, Layout::Program)?;
+    let path = staged.path().join("backbone");
+    let mut file = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(Failure::failed)?;
+    let texts = unpack(archive, &mut file)?;
     file.set_permissions(fs::Permissions::from_mode(0o755))
         .and_then(|()| file.sync_all())
         .map_err(Failure::failed)?;
     // Closed for writing, so it can run.
-    let program = program.into_temp_path();
-    reports(&program, release)?;
-    Ok((program, texts))
+    drop(file);
+    reports(&path, release)?;
+    Ok((staged, texts))
+}
+
+/// Refuses `folder`, where a new program is staged and run, unless this
+/// account, `own`, owns it and other accounts cannot write to it. With the
+/// bundle's layouts, on macOS, its group must not write to it either: the
+/// accounts there share the group `staff`.
+fn yours(folder: &Path, own: u32, layout: Layout) -> Result<(), Failure> {
+    // On Linux a group may write to it: by default each account has a group
+    // of its own and umask 002, and whoever can write to the folder could
+    // replace the installed program anyway.
+    let (writers, change) = match layout {
+        Layout::Program => (0o002, "o-w"),
+        Layout::Bundle | Layout::Launcher => (0o022, "go-w"),
+    };
+    let metadata = fs::metadata(folder).map_err(Failure::failed)?;
+    if metadata.uid() != own || metadata.mode() & writers != 0 {
+        return Err(Failure::failed(format_args!(
+            "other accounts can change {}; make it yours alone (chmod {change}), then run the installer again",
+            folder.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Copies `backbone` from `archive` to `out`, and returns the [`TEXTS`].
@@ -954,15 +1045,23 @@ fn unpack(archive: &[u8], out: &mut File) -> Result<Texts, Failure> {
 /// leaves Backbone installed, or something [`installed`] owns and counts
 /// as no version, which a rerun completes. A bundle already in place is
 /// renamed into the folder, and removed with it.
-fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failure> {
+fn place_bundle(
+    places: &Places,
+    held: &File,
+    archive: &[u8],
+    version: &Version,
+) -> Result<(), Failure> {
     for directory in [&places.bin, &places.applications] {
         create_synced(places, directory, 0o777)?;
     }
     separate(places)?;
     let staging = tempfile::Builder::new()
         .prefix(STAGING)
+        .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(&places.applications)
         .map_err(Failure::failed)?;
+    let own = fs::metadata(staging.path()).map_err(Failure::failed)?.uid();
+    yours(&places.applications, own, Layout::Bundle)?;
     let (texts, layout) = unpack_bundle(archive, staging.path())?;
     let program = match layout {
         Layout::Launcher => Some(stage_program(
@@ -986,6 +1085,9 @@ fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<()
         .map(File::open)
         .collect::<io::Result<Vec<File>>>()
         .map_err(Failure::failed)?;
+    // `~/Applications` is looked up by its path again from here on: each
+    // step that changes something first checks it is still the folder held.
+    unmoved(places, held)?;
     write_texts(places, &texts)?;
     let (link, bundle) = (places.program(), places.bundle());
     let replaced = exists(&bundle)?.is_some();
@@ -1003,9 +1105,12 @@ fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<()
     }
     let aside = staging.path().join("previous");
     if replaced {
+        unmoved(places, held)?;
         fs::rename(&bundle, &aside).map_err(Failure::failed)?;
     }
-    if let Err(error) = fs::rename(staging.path().join(BUNDLE), &bundle) {
+    let renamed = unmoved(places, held)
+        .and_then(|()| fs::rename(staging.path().join(BUNDLE), &bundle).map_err(Failure::failed));
+    if let Err(failure) = renamed {
         if replaced {
             let _ = fs::rename(&aside, &bundle);
         }
@@ -1015,7 +1120,7 @@ fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<()
         {
             let _ = fs::remove_file(places.marker());
         }
-        return Err(Failure::failed(error));
+        return Err(failure);
     }
     tempfile::Builder::new()
         .prefix(".backbone.")
@@ -1029,6 +1134,7 @@ fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<()
     }
     // Only now that the new bundle is in place: an interrupted run can
     // have left the previous one in its folder.
+    unmoved(places, held)?;
     sweep(&places.applications, staging.path())?;
     if layout == Layout::Launcher && exists(&places.service)?.is_some() {
         reinstall_service(&places.launcher_program())?;

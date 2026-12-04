@@ -1689,12 +1689,17 @@ commands run. A folder that cannot be opened to sync it fails the command
 before anything is replaced.
 
 On Linux the archive holds exactly `backbone` and the two texts, as regular
-files. `install` unpacks `backbone` to a temporary file in `~/.local/bin`,
+files. `install` unpacks `backbone` into a new folder in `~/.local/bin` that
+only this account can open (mode 0700), with mode 0600 until it is made 0755,
 runs it there with `--version` and refuses it unless it reports the release's
-version, then renames it over `~/.local/bin/backbone`, so nothing partial, and
-no program that cannot run, is ever in place. Linux has no unpacking folder
-and nothing to sweep: the temporary file is removed when the command ends,
-and one a killed run leaves stays as a hidden `.backbone.*` file.
+version, then renames that same file over `~/.local/bin/backbone`, so nothing
+partial, and no program that cannot run, is ever in place. `~/.local/bin` must
+belong to this account and not be writable by other accounts. A group may write
+to it: Linux gives each account a group of its own and umask 002 by default,
+and whoever can write to the folder could replace the installed program
+anyway. Linux has no unpacking folder to sweep: the new folder is removed when
+the command ends, and one a killed run leaves stays as a hidden `.backbone.*`
+folder.
 
 On macOS, a target ending in `-apple-darwin`, Backbone is a signed app bundle,
 so that macOS keeps one named Local Network permission for it across upgrades.
@@ -1729,8 +1734,11 @@ bundle and never signs it. In order, `install`:
    and leaves this one's folders alone, and the lock ends with the process,
    so an interrupted run leaves none behind;
 2. unpacks the bundle, and the launcher layout's program, into a new folder
-   named `.agent-backbone.*` in `~/Applications`, so a refused archive
-   changes nothing more; when the program is
+   named `.agent-backbone.*` in `~/Applications` that only this account can
+   open (mode 0700), so a refused archive changes nothing more, after
+   refusing `~/Applications` unless this account owns it and neither its
+   group nor other accounts can write to it (macOS accounts share the group
+   `staff`); when the program is
    inside the bundle, runs it there with `--version` and refuses it unless it
    reports the release's version;
 3. copies the launcher layout's program to a temporary file beside its
@@ -1740,7 +1748,10 @@ bundle and never signs it. In order, `install`:
    lists are not checked), runs it there with `--version` and refuses it
    unless it reports the release's version, then opens the folders it will
    sync, so one that cannot be synced changes nothing;
-4. puts the texts in place;
+4. checks that `~/Applications` is still the folder it locked, as it does
+   again before each rename in step 7 and before step 9, and stops with a
+   plain message, changing nothing more, if it was moved or replaced; then
+   puts the texts in place;
 5. writes the marker, and syncs its folder;
 6. renames the launcher layout's program to `<Backbone folder>/bin/backbone`;
 7. renames a bundle already in place into that folder, and the new bundle to
@@ -1785,10 +1796,12 @@ that held the program writes its marker before it moves the link. A file at
 the launcher layout's program path is the installer's only under the launcher
 layout's marker, and once it is there it is the installed version, whatever
 the link leads to. The link's target must itself be a regular file: a second
-link is never followed. A marker of the Linux layout owns nothing on macOS, and
+link is never followed, and the bundle's program is reached with no link at
+any step inside the bundle. A marker of the Linux layout owns nothing on macOS, and
 the reverse. The
 installed version, against which an older release is refused, is the one
-the owned program reports for `--version`, run directly on macOS: the launcher
+the owned program reports for `--version` within 10 seconds, for its exit
+and its output both, run directly on macOS: the launcher
 layout's program once it is placed, else the link's target, else, with the
 link missing, the program inside the bundle; a
 program the installer does not own is never run. An owned program that

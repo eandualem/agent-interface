@@ -1087,7 +1087,11 @@ fn a_folder_s_entry_is_synced_in_the_folder_that_holds_it() {
     // Each case leaves a folder that can be written and searched but not
     // opened to sync it, and that holds a folder the install needs.
     type Setup = fn(&Fixture) -> PathBuf;
-    let cases: [(&str, Setup); 3] = [
+    let cases: [(&str, Setup); 4] = [
+        ("a ~/Applications the shell installer made", |fixture| {
+            fs::create_dir_all(&fixture.places.applications).unwrap();
+            fixture.places.home.clone()
+        }),
         ("a new share folder", |fixture| {
             let data = fixture.places.share.parent().unwrap().to_path_buf();
             fs::create_dir_all(&data).unwrap();
@@ -1472,6 +1476,161 @@ fn a_linked_applications_folder_is_refused() {
         assert!(failure.to_string().contains("is a link"), "{failure}");
     }
     assert_eq!(names(&elsewhere), [".agent-backbone.kept"]);
+    assert_eq!(fixture.bin(), Vec::<String>::new());
+}
+
+/// A program that reports `version` and leaves `ran` behind if it runs.
+fn sentinel(ran: &Path, version: &str) -> Vec<u8> {
+    format!(
+        "#!/bin/sh\ntouch '{}'\necho 'backbone {version}'\n",
+        ran.display()
+    )
+    .into_bytes()
+}
+
+#[test]
+fn a_folder_others_can_write_is_refused_before_a_program_runs_there() {
+    // A group may write to ~/.local/bin on Linux, where each account has a
+    // group of its own by default, but not to ~/Applications on macOS.
+    for (target, mode, accepted) in [
+        (TARGET, 0o777, false),
+        (TARGET, 0o775, true),
+        (APPLE, 0o777, false),
+        (APPLE, 0o775, false),
+    ] {
+        let fixture = Fixture::new();
+        let folder = match target {
+            TARGET => &fixture.places.bin,
+            _ => &fixture.places.applications,
+        };
+        fs::create_dir_all(folder).unwrap();
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+        let ran = fixture.root.path().join("ran");
+        let program = sentinel(&ran, "0.2.0");
+        let release = match target {
+            TARGET => fixture.release("0.2.0", &good(&program)),
+            _ => fixture.release_for(APPLE, "0.2.0", &raw_archive(&bundle_entries(&program))),
+        };
+        if accepted {
+            assert_eq!(
+                fixture.run(&release),
+                Ok("0.2.0\n".into()),
+                "{target} {mode:o}"
+            );
+            assert_eq!(fixture.bin(), [MARKER, "backbone"]);
+            continue;
+        }
+        for command in [verify_only(&release), release] {
+            let failure = fixture.run(&command).unwrap_err();
+            assert_eq!(
+                failure.status(),
+                status::FAILED,
+                "{target} {mode:o}: {failure}"
+            );
+            assert!(
+                failure.to_string().contains("other accounts can change"),
+                "{failure}"
+            );
+        }
+        assert!(!ran.exists(), "{target} {mode:o}");
+        assert_eq!(fixture.bin(), Vec::<String>::new(), "{target} {mode:o}");
+        assert_eq!(
+            fixture.applications(),
+            Vec::<String>::new(),
+            "{target} {mode:o}"
+        );
+    }
+}
+
+#[test]
+fn a_link_inside_the_bundle_is_not_followed() {
+    for part in ["Contents", "Contents/MacOS"] {
+        for linked in [true, false] {
+            let fixture = Fixture::new();
+            fixture.install_bundle("0.3.0");
+            if !linked {
+                fs::remove_file(fixture.places.program()).unwrap();
+            }
+            // The same program path, reached through a link to elsewhere.
+            let outside = fixture.root.path().join("outside");
+            let folder = match part {
+                "Contents" => outside.join("MacOS"),
+                _ => outside.clone(),
+            };
+            fs::create_dir_all(&folder).unwrap();
+            let ran = fixture.root.path().join("ran");
+            fs::write(folder.join("backbone"), sentinel(&ran, "0.9.0")).unwrap();
+            fs::set_permissions(folder.join("backbone"), fs::Permissions::from_mode(0o755))
+                .unwrap();
+            let inside = fixture.places.bundle().join(part);
+            fs::remove_dir_all(&inside).unwrap();
+            symlink(&outside, &inside).unwrap();
+            let release = fixture.bundle_release("0.3.0");
+            // Verifying is allowed, as with any Backbone that is not the
+            // installer's; checking and installing are not.
+            assert!(fixture.run(&manifest_only(&release)).is_ok(), "{part}");
+            for command in [check(APPLE), release] {
+                assert_eq!(fixture.run(&command), Err(Failure::Earlier), "{part}");
+            }
+            assert!(!ran.exists(), "{part}, linked {linked}");
+            assert!(
+                fs::symlink_metadata(&inside).unwrap().is_symlink(),
+                "{part}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_applications_folder_replaced_during_the_install_changes_nothing() {
+    let fixture = Fixture::new();
+    fixture.install_bundle("0.2.0");
+    let applications = &fixture.places.applications;
+    fs::create_dir_all(applications.join(".agent-backbone.left/previous")).unwrap();
+    let marker = fs::read(fixture.places.marker()).unwrap();
+    // Run in its unpacking folder, the new program moves ~/Applications
+    // aside and makes another before it answers.
+    let moving = b"#!/bin/sh\na=\"${0%/*/*/*/*/*}\"\n[ -d \"$a.moved\" ] || { mv \"$a\" \"$a.moved\" && mkdir \"$a\"; }\necho 'backbone 0.3.0'\n";
+    let release = fixture.release_for(APPLE, "0.3.0", &raw_archive(&bundle_entries(moving)));
+    let failure = fixture.run(&release).unwrap_err();
+    assert_eq!(failure.status(), status::FAILED, "{failure}");
+    assert!(
+        failure.to_string().contains("moved or replaced"),
+        "{failure}"
+    );
+    let moved = applications.with_extension("moved");
+    assert!(moved.join(".agent-backbone.left/previous").is_dir());
+    assert_eq!(
+        fs::read(moved.join(BUNDLE).join(BUNDLE_PROGRAM)).unwrap(),
+        program("0.2.0")
+    );
+    assert_eq!(fixture.applications(), Vec::<String>::new());
+    assert_eq!(fs::read(fixture.places.marker()).unwrap(), marker);
+    assert_eq!(
+        fs::read_link(fixture.places.program()).unwrap(),
+        fixture.places.bundle_program()
+    );
+}
+
+#[test]
+fn a_program_that_leaves_its_output_open_is_refused_in_time() {
+    let fixture = Fixture::new();
+    let release = fixture.release(
+        "0.2.0",
+        &good(b"#!/bin/sh\nsleep 30 &\necho 'backbone 0.2.0'\n"),
+    );
+    let started = Instant::now();
+    let failure = fixture.run(&verify_only(&release)).unwrap_err();
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(failure.status(), status::REFUSED, "{failure}");
+    assert!(
+        failure.to_string().contains("within 10 seconds"),
+        "{failure}"
+    );
     assert_eq!(fixture.bin(), Vec::<String>::new());
 }
 
