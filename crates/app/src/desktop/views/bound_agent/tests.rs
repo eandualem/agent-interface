@@ -286,7 +286,7 @@ fn in_flight_same_section_reveal_replays_immediately_on_completion() {
     assert!(take_refresh_reader(&mut slot, &mut pending_refresh, true).is_none());
     assert!(pending_refresh);
 
-    // Delayed response #1 arrives while still visible: finish_refresh triggers immediate replay!
+    // Delayed response #1 arrives while still visible: finish_read triggers immediate replay!
     release1.send(()).unwrap();
     let (r1, res1) = worker1.join().unwrap();
     let Some(Ok(loadout1)) = &res1.unwrap().agent.skills else {
@@ -294,7 +294,11 @@ fn in_flight_same_section_reveal_replays_immediately_on_completion() {
     };
     assert_eq!(loadout1.skills[0].name, "old-skill");
     slot = Some(r1);
-    assert!(finish_refresh(&mut pending_refresh, false, true));
+    let current = AtomicU64::new(0);
+    assert_eq!(
+        finish_read(&mut pending_refresh, &current, 0, true),
+        (true, true)
+    );
     assert!(!pending_refresh);
 
     // 2. Replacement read #2 starts immediately on the same Skills section.
@@ -315,7 +319,10 @@ fn in_flight_same_section_reveal_replays_immediately_on_completion() {
     };
     assert_eq!(loadout2.skills[0].name, "new-skill");
     slot = Some(r2);
-    assert!(!finish_refresh(&mut pending_refresh, false, false));
+    assert_eq!(
+        finish_read(&mut pending_refresh, &current, 0, false),
+        (true, false)
+    );
     assert!(!pending_refresh);
     assert!(slot.is_some());
 
@@ -366,22 +373,67 @@ fn a_section_read_the_card_no_longer_wants_stops_and_the_current_one_starts() {
         })
     };
     reading.recv_timeout(Duration::from_secs(5)).unwrap();
-    // Skills -> Policies: the switch invalidates the read and its refresh
-    // waits for the reader.
+    // Skills -> Policies: the switch invalidates the read, and its refresh
+    // finds the reader busy and only asks for another read.
     generation.fetch_add(1, Ordering::SeqCst);
     assert!(take_refresh_reader(&mut slot, &mut pending_refresh, true).is_none());
     // The fixture would hold the preview for 30 s.
     let (skills, waited) = worker.join().unwrap();
     assert!(waited < Duration::from_secs(10));
     slot = Some(skills);
-    assert!(!wanted(&generation, started));
-    // Dropped, the Policies read starts while the card can be seen.
-    assert!(finish_refresh(&mut pending_refresh, true, true));
+    // Dropped, and the Policies read starts.
+    assert_eq!(
+        finish_read(&mut pending_refresh, &generation, started, true),
+        (false, true)
+    );
+    let policies = generation.load(Ordering::SeqCst);
     assert!(take_refresh_reader(&mut slot, &mut pending_refresh, true).is_some());
-    // Policies -> Skills leaves the stalled read unwanted, and a hidden card
-    // reads nothing.
+    // Policies -> Skills before the Policies read lands: no refresh waited
+    // for it, yet it is dropped and Skills read afresh, and once the card is
+    // hidden nothing is read.
     generation.fetch_add(1, Ordering::SeqCst);
-    assert!(!wanted(&generation, started));
-    assert!(!finish_refresh(&mut pending_refresh, true, false));
+    assert_eq!(
+        finish_read(&mut pending_refresh, &generation, policies, true),
+        (false, true)
+    );
+    assert_eq!(
+        finish_read(&mut pending_refresh, &generation, started, false),
+        (false, false)
+    );
+    server.join().unwrap();
+}
+
+// The skill catalog a Skills read lists stops waiting too once unwanted.
+#[test]
+fn a_catalog_list_the_card_no_longer_wants_stops_waiting() {
+    let inspect_path = format!("/api/agents/worker/inspect?expected_registration_id={REG}");
+    let preview = json!({"name":"worker","runtime":"codex","tags":["coder"],"directories":[],
+        "skills":[{"name":"review","tags":["all"],"description":"r","links":{}}],
+        "repository":[],"user_directories":[],"user":[],"notices":[]});
+    let (arrived, reading) = std::sync::mpsc::channel();
+    let (_a, a, server) = provider(
+        "a",
+        vec![
+            Reply::ok(&inspect_path, inspect("a")),
+            Reply::ok("/api/skills/preview/worker", preview),
+            Reply {
+                hang: Some(arrived),
+                ..Reply::ok("/api/skills", json!({}))
+            },
+        ],
+    );
+    let generation = Arc::new(AtomicU64::new(0));
+    let worker = {
+        let generation = generation.clone();
+        std::thread::spawn(move || {
+            let begun = std::time::Instant::now();
+            let _ = reader(a).read(AgentSection::Skills, &|| wanted(&generation, 0));
+            begun.elapsed()
+        })
+    };
+    reading.recv_timeout(Duration::from_secs(5)).unwrap();
+    generation.fetch_add(1, Ordering::SeqCst);
+    // The fixture would hold the catalog for 30 s.
+    assert!(worker.join().unwrap() < Duration::from_secs(10));
     server.join().unwrap();
 }

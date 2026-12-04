@@ -304,6 +304,13 @@ impl ViewPane {
     /// and keeps them, with their scroll and controls.
     pub fn set_visible(&self, visible: bool, dispose: bool, cx: &gpui::App) -> (bool, bool) {
         let left = dispose && !visible && self.visible.get();
+        // Hidden, its agent card no longer wants the read in flight.
+        if !visible
+            && self.visible.get()
+            && let Some(card) = &self.bound_agent
+        {
+            card.read(cx).invalidate();
+        }
         let appeared = show_source(&self.visible, self.source.as_ref(), visible, self.feeds());
         if !visible && dispose {
             self.documents.surface.borrow_mut().park();

@@ -222,14 +222,23 @@ fn take_refresh_reader(
     }
 }
 
-fn finish_refresh(pending_refresh: &mut bool, dropped: bool, can_poll: bool) -> bool {
-    let pending = std::mem::take(pending_refresh);
-    can_poll && (dropped || pending)
-}
-
 /// Whether the card still wants a read started under `started`.
 fn wanted(generation: &AtomicU64, started: u64) -> bool {
     generation.load(Ordering::SeqCst) == started
+}
+
+/// A finished read: whether to show its result, and whether to read again at
+/// once while the card can poll: always after dropping a read it no longer
+/// wanted, otherwise when a refresh waited for this one.
+fn finish_read(
+    pending_refresh: &mut bool,
+    generation: &AtomicU64,
+    started: u64,
+    can_poll: bool,
+) -> (bool, bool) {
+    let current = wanted(generation, started);
+    let pending = std::mem::take(pending_refresh);
+    (current, can_poll && (!current || pending))
 }
 
 impl Card {
@@ -296,7 +305,7 @@ impl Card {
     }
 
     /// Stop the read in flight, if any, and drop its result.
-    fn invalidate(&self) {
+    pub(super) fn invalidate(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -312,7 +321,6 @@ impl Card {
                 cx.background_executor().timer(Duration::from_secs(3)).await;
                 let keep = this.update(cx, |card, cx| {
                     if !card.can_poll() {
-                        card.invalidate();
                         card._poll = None;
                         return false;
                     }
@@ -453,7 +461,6 @@ impl Card {
 
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
         if !self.can_poll() {
-            self.invalidate();
             self._poll = None;
             self.pending_refresh = false;
             return;
@@ -482,11 +489,17 @@ impl Card {
                     card.pending_refresh = false;
                     return;
                 }
-                if !wanted(&card.generation, started) {
+                let can_poll = card.can_poll();
+                let (current, again) = finish_read(
+                    &mut card.pending_refresh,
+                    &card.generation,
+                    started,
+                    can_poll,
+                );
+                if !current {
                     // The card stopped wanting this read while it ran, even if
                     // it came back to the same section: read afresh instead.
-                    let can_poll = card.can_poll();
-                    if finish_refresh(&mut card.pending_refresh, true, can_poll) {
+                    if again {
                         card.refresh(cx);
                     }
                     return;
@@ -519,13 +532,19 @@ impl Card {
                         cx.notify();
                     }
                 }
-                let can_poll = card.can_poll();
-                if finish_refresh(&mut card.pending_refresh, false, can_poll) {
+                if again {
                     card.refresh(cx);
                 }
             });
         })
         .detach();
+    }
+}
+
+impl Drop for Card {
+    // A closed card's read in flight stops rather than running out its time.
+    fn drop(&mut self) {
+        self.invalidate();
     }
 }
 
