@@ -56,14 +56,27 @@ fn each_system_names_only_the_restart_commands_that_apply_there() {
     let (other, other_commands) = OTHER_RESTART;
     assert_eq!(other_commands, ["backbone down", "backbone up --detach"]);
     for (paragraph, commands) in [MACOS_RESTART, OTHER_RESTART] {
-        assert!(paragraph.starts_with("The change takes effect when the service next starts."));
+        let lower = paragraph.to_lowercase();
+        assert!(
+            lower.contains("takes effect") && lower.contains("next start"),
+            "{paragraph}"
+        );
         for command in commands {
             assert!(paragraph.contains(&format!("\"{command}\"")), "{command}");
         }
     }
-    assert!(macos.contains("installed login service, run \"backbone service restart\""));
+    let macos_login = macos
+        .split('.')
+        .find(|sentence| sentence.contains("login service"))
+        .expect("macOS login-service sentence");
+    assert!(macos_login.contains("\"backbone service restart\""));
     assert!(!other.contains("service restart"));
-    assert!(other.contains("those commands do not apply"));
+    let other_login = other
+        .split('.')
+        .find(|sentence| sentence.contains("login service"))
+        .expect("non-macOS login-service sentence");
+    assert!(other_login.contains("do not apply"));
+    assert!(other_login.contains("stop"));
     let chosen = if cfg!(target_os = "macos") {
         MACOS_RESTART
     } else {

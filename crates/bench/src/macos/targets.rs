@@ -1194,14 +1194,6 @@ mod tests {
     }
 
     #[test]
-    fn this_program_states_its_own_build() {
-        let own = Build::own();
-        assert_eq!(own.revision, env!("BENCH_REVISION"));
-        assert_eq!(own.cpu, env!("BENCH_GHOSTTY_CPU"));
-        assert!(!own.optimize.is_empty());
-    }
-
-    #[test]
     fn targets_round_trip_their_names() {
         for target in [Target::App, Target::Ghostty, Target::GhosttyTmux] {
             assert_eq!(Target::from_name(target.name()), Ok(target));

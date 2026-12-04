@@ -118,7 +118,13 @@ if [ -e "$destination" ] || [ -L "$destination" ]; then
         [ "$(cat "$destination/$marker")" = io.github.eandualem.agent-interface ] ||
         fail "Refusing to replace an installation not owned by this installer: $destination"
 fi
-mkdir -p "$parent"
+# Make folders no other account can change, as Backbone's installer requires
+# of ~/Applications and ~/.local/bin, keeping what a stricter umask withholds.
+make_folder() {
+    # A leading 0 reads the umask as octal whether or not the shell prints one.
+    mkdir -p -m "$(printf '%03o' "$(( 0755 & ~0$(umask) ))")" "$1"
+}
+make_folder "$parent"
 lock=$parent/.agent-interface-install.lock
 mkdir "$lock" 2>/dev/null || fail "Another install is active. If it was interrupted, remove $lock and retry."
 staging=
@@ -363,7 +369,8 @@ configure_linux_sandbox() {
 configure_linux_sandbox
 printf '%s\n' 'Installing the app and its launcher...'
 if [ "$platform" = unknown-linux-gnu ]; then
-    mkdir -p "$data/applications" "$HOME/.local/bin"
+    mkdir -p "$data/applications"
+    make_folder "$HOME/.local/bin"
     # Stage beside the launcher so replacement stays atomic with a separate XDG volume.
     launcher_stage=$(mktemp "$data/applications/.agent-interface-launcher.XXXXXX")
     if [ -f "$launcher" ]; then

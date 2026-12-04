@@ -19,6 +19,7 @@ pub mod host;
 mod launch;
 mod observe;
 mod run;
+pub use run::tear_down_run;
 mod seed;
 mod serve;
 mod status;

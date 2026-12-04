@@ -658,14 +658,39 @@ mod tests {
         assert_eq!(judged.len(), CASES.len());
         assert_eq!(judged[0].0, Outcome::Passes, "{judged:?}");
         assert!(
-            judged[0]
-                .1
-                .ends_with("0.95 times Ghostty with tmux's (needs 0.95): passes")
+            judged[0].1.contains("needs 0.95")
+                && judged[0].1.contains("passes")
+                && !judged[0].1.contains("fails"),
+            "{}",
+            judged[0].1
         );
-        assert_eq!(both(&[100], &[94])[0].0, Outcome::Fails);
-        assert_eq!(both(&[0], &[94])[0].0, Outcome::Undecided);
+        let above = both(&[100], &[98]);
+        assert_eq!(above[0].0, Outcome::Passes);
+        assert!(
+            above[0].1.contains("0.98")
+                && above[0].1.contains("needs 0.95")
+                && above[0].1.contains("passes")
+                && !above[0].1.contains("fails"),
+            "{}",
+            above[0].1
+        );
+        let failed = both(&[100], &[94]);
+        assert_eq!(failed[0].0, Outcome::Fails);
+        assert!(
+            failed[0].1.contains("0.94")
+                && failed[0].1.contains("needs 0.95")
+                && failed[0].1.contains("fails")
+                && !failed[0].1.contains("passes"),
+            "{}",
+            failed[0].1
+        );
+        let zero = both(&[0], &[94]);
+        assert_eq!(zero[0].0, Outcome::Undecided);
+        assert!(zero[0].1.contains("0 ms"), "{zero:?}");
         let alone = judge(&[run(Target::App, 1, &[100])], 0.95);
+        assert_eq!(alone[0].0, Outcome::Undecided);
         assert!(alone[0].1.contains("not both measured"), "{alone:?}");
+        assert_ne!(alone[0].1, zero[0].1);
     }
 
     #[test]

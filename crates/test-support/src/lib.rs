@@ -7,6 +7,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod unix_http;
+
 use std::ffi::c_int;
 use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
@@ -49,6 +51,15 @@ impl TmuxServer {
     /// [`Self::SESSION`], that runs `sh`.
     pub fn start() -> io::Result<Self> {
         Self::start_by(true, |tmpdir, socket_name| {
+            output(command(tmpdir, socket_name), &START).map(drop)
+        })
+    }
+
+    /// Starts a private server as [`Self::start`] does, without first sweeping
+    /// stale fixture servers in `/tmp`, so benchmarks never touch servers they
+    /// did not create.
+    pub fn start_unswept() -> io::Result<Self> {
+        Self::start_by(false, |tmpdir, socket_name| {
             output(command(tmpdir, socket_name), &START).map(drop)
         })
     }
@@ -151,6 +162,12 @@ impl TmuxServer {
     /// [`ServerRef::new`]: its private `TMUX_TMPDIR` and its socket name.
     pub fn address(&self) -> (&Path, &str) {
         (self.tmpdir.path(), &self.socket_name)
+    }
+
+    /// Returns the path of this server's Unix socket as tmux reports it.
+    pub fn socket(&self) -> io::Result<PathBuf> {
+        let path = self.run(&["display-message", "-p", "#{socket_path}"])?;
+        Ok(PathBuf::from(path.trim_end()))
     }
 
     /// Returns a shell command line that runs one tmux command on this
@@ -604,6 +621,12 @@ impl ServerRef {
         run(&self.tmpdir, &self.socket_name, args)
     }
 
+    /// Returns the path of this server's Unix socket, as [`TmuxServer::socket`] does.
+    pub fn socket(&self) -> io::Result<PathBuf> {
+        let path = self.run(&["display-message", "-p", "#{socket_path}"])?;
+        Ok(PathBuf::from(path.trim_end()))
+    }
+
     /// Starts a control-mode client on the server, as
     /// [`TmuxServer::control`] does.
     pub fn control(&self, args: &[&str]) -> io::Result<Child> {
@@ -749,6 +772,70 @@ fn control(tmpdir: &Path, socket_name: &str, args: &[&str]) -> io::Result<Child>
         .spawn()
 }
 
+/// Environment guards for ignored live-service trial tests.
+pub mod trial {
+    use std::ffi::OsString;
+    use std::path::{Component, Path, PathBuf};
+
+    /// Whether `path` lies inside `/tmp` (never `/tmp` itself, where tmux
+    /// keeps its default server). A path that does not exist yet is checked
+    /// via its deepest existing ancestor so a symlink on the way cannot escape.
+    pub fn is_temporary(path: &Path) -> bool {
+        let inside = |path: &Path| {
+            ["/tmp", "/private/tmp"].iter().any(|root| {
+                path.strip_prefix(root)
+                    .is_ok_and(|rest| rest.components().next().is_some())
+            })
+        };
+        path.components().all(|part| part != Component::ParentDir)
+            && path
+                .ancestors()
+                .find(|ancestor| ancestor.exists())
+                .and_then(|existing| existing.canonicalize().ok())
+                .is_some_and(|existing| inside(&existing))
+    }
+
+    /// Asserts that the current process runs inside an isolated disposable
+    /// trial environment and returns `(backbone_executable, PATH)`.
+    pub fn backbone_from_env() -> (PathBuf, OsString) {
+        for (name, required) in [
+            ("HOME", true),
+            ("BACKBONE_DIR", true),
+            ("TMUX_TMPDIR", true),
+            ("XDG_CACHE_HOME", false),
+            ("XDG_CONFIG_HOME", false),
+            ("XDG_DATA_HOME", false),
+            ("XDG_STATE_HOME", false),
+            ("XDG_RUNTIME_DIR", false),
+        ] {
+            let Some(place) = std::env::var_os(name) else {
+                assert!(!required, "{name} must be set");
+                continue;
+            };
+            // The three a trial is made of exist already.
+            assert!(!required || Path::new(&place).exists(), "{name} must exist");
+            assert!(
+                is_temporary(Path::new(&place)),
+                "{name} must be a disposable folder inside the temporary one"
+            );
+        }
+        assert!(std::env::var_os("TMUX").is_none(), "TMUX must be unset");
+        // A shell an agent runs in carries more of its own Backbone than the
+        // directory, so nothing else of that kind may be set.
+        let own: Vec<_> = std::env::vars_os()
+            .filter_map(|(name, _)| name.into_string().ok())
+            .filter(|name| name.starts_with("BACKBONE_") && name != "BACKBONE_DIR")
+            .collect();
+        assert!(own.is_empty(), "these must be unset: {own:?}");
+        let path = std::env::var_os("PATH").unwrap();
+        let executable = std::env::split_paths(&path)
+            .map(|directory| directory.join("backbone"))
+            .find(|candidate| candidate.is_file())
+            .expect("backbone on PATH");
+        (executable, path)
+    }
+}
+
 #[cfg(test)]
 mod bounded {
     use super::*;
@@ -794,11 +881,9 @@ mod tests {
     #[test]
     fn the_server_listens_in_its_private_directory() {
         let server = TmuxServer::start().unwrap();
-        let socket_path = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
+        let socket_path = server.socket().unwrap();
         let private_dir = server.tmpdir.path().canonicalize().unwrap();
-        assert!(socket_path.starts_with(private_dir.to_str().unwrap()));
+        assert!(socket_path.starts_with(&private_dir));
         let sessions = server
             .run(&["list-sessions", "-F", "#{session_name}"])
             .unwrap();
@@ -817,11 +902,9 @@ mod tests {
             }
         })
         .unwrap();
-        let socket_path = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
+        let socket_path = server.socket().unwrap();
         let private_dir = server.tmpdir.path().canonicalize().unwrap();
-        assert!(socket_path.starts_with(private_dir.to_str().unwrap()));
+        assert!(socket_path.starts_with(&private_dir));
         let sessions = server
             .run(&["list-sessions", "-F", "#{session_name}"])
             .unwrap();
@@ -1079,16 +1162,8 @@ mod tests {
     fn a_server_ref_refuses_a_link_to_another_server() {
         let server = TmuxServer::start().unwrap();
         let other = TmuxServer::start().unwrap();
-        let socket = |server: &TmuxServer| {
-            PathBuf::from(
-                server
-                    .run(&["display-message", "-p", "#{socket_path}"])
-                    .unwrap()
-                    .trim(),
-            )
-        };
-        let link = socket(&server).with_file_name("ai-9-9");
-        std::os::unix::fs::symlink(socket(&other), &link).unwrap();
+        let link = server.socket().unwrap().with_file_name("ai-9-9");
+        std::os::unix::fs::symlink(other.socket().unwrap(), &link).unwrap();
         let (tmpdir, _) = server.address();
         assert!(ServerRef::new(tmpdir, "ai-9-9").is_err());
     }

@@ -2,7 +2,8 @@
 //! holder, who may use it and give it out, what it is signed in to, its
 //! policies and recent use, and the sheet that makes a new one.
 use super::{
-    super::WatchBrowser, BrowserChange, Change, Menu, Pane, Shown, agents::this_machine, model,
+    super::WatchBrowser, BrowserChange, Change, Menu, Pane, Shown, agents::this_machine, line,
+    model, section,
 };
 use crate::desktop::{
     components::{self as ui, Button},
@@ -2310,50 +2311,6 @@ fn warning_note(note: String) -> Div {
 fn meta(text: String) -> Div {
     let (t, c) = (tokens(), colors());
     ui::text(div().text_color(c.muted), &t.text.meta).child(text)
-}
-
-/// A section of the detail: its uppercase label and note, then its card.
-fn section(label: &'static str, note: Option<String>, card: Div) -> Div {
-    let (t, c) = (tokens(), colors());
-    div()
-        .flex()
-        .flex_shrink_0()
-        .flex_col()
-        .gap(px(t.space.s6))
-        .child(
-            div()
-                .flex()
-                .items_baseline()
-                .gap(px(t.space.s8))
-                .px(px(t.space.s2))
-                .child(ui::text(div().text_color(c.muted), &t.text.label).child(label))
-                .children(
-                    note.map(|note| ui::text(div().text_color(c.muted), &t.text.meta).child(note)),
-                ),
-        )
-        .child(card)
-}
-
-/// One line on a section's card, separated from the line above by a
-/// hairline.
-fn line(first: bool) -> Div {
-    let (t, c) = (tokens(), colors());
-    ui::text(
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(t.space.s10))
-            .h(px(t.size.group_row))
-            .pl(px(t.space.s12))
-            .pr(px(t.space.s8))
-            .whitespace_nowrap()
-            .text_color(c.text_2)
-            .when(!first, |el| {
-                el.border_t(px(t.size.hairline)).border_color(c.line)
-            }),
-        &t.text.row,
-    )
 }
 
 #[cfg(test)]

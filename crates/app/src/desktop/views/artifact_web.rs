@@ -48,8 +48,9 @@ impl std::ops::Deref for NativeView {
 }
 
 /// GDK may process queued property changes after GPUI closes a foreign X11
-/// parent. Both immediate destruction and later main-loop dispatch can then
-/// encounter BadWindow; neither should terminate unrelated native windows.
+/// parent. Immediate destruction, later main-loop dispatch and a late resize,
+/// show, hide or focus can then encounter BadWindow; none should terminate
+/// unrelated native windows.
 #[cfg(target_os = "linux")]
 struct LinuxXErrorTrap {
     display: Option<gdkx11::X11Display>,
@@ -133,6 +134,8 @@ impl Surface {
             && let Some(view) = &self.view
         {
             self.focused.set(true);
+            #[cfg(target_os = "linux")]
+            let _trap = LinuxXErrorTrap::new("document_update_x_error");
             let _ = view.focus();
         }
     }
@@ -141,6 +144,8 @@ impl Surface {
         self.focused.set(false);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(view) = &self.view {
+            #[cfg(target_os = "linux")]
+            let _trap = LinuxXErrorTrap::new("document_update_x_error");
             let _ = view.focus_parent();
         }
     }
@@ -181,6 +186,8 @@ impl Surface {
             && let Some(view) = &self.view
         {
             self.release_focus();
+            #[cfg(target_os = "linux")]
+            let _trap = LinuxXErrorTrap::new("document_update_x_error");
             let _ = view.set_visible(false);
             view.park(true);
         }
@@ -196,17 +203,19 @@ impl Surface {
             if !self.parked.get()
                 && let Some(view) = &self.view
             {
+                #[cfg(target_os = "linux")]
+                let _trap = LinuxXErrorTrap::new("document_update_x_error");
                 let _ = view.set_visible(!occluded);
             }
         }
     }
 
-    pub fn paint(
+    pub fn paint<H: AsRef<str> + Send + Sync + ?Sized + 'static>(
         &mut self,
         bounds: Bounds<Pixels>,
         window: &Window,
         cx: &gpui::App,
-        html: &str,
+        html: &std::sync::Arc<H>,
         theme: &std::rc::Rc<str>,
         on_focus: impl Fn() + 'static,
     ) -> Result<(), String> {
@@ -291,6 +300,14 @@ impl Surface {
             };
             if let Some(view) = &self.view {
                 let zoom = page_zoom(window, view);
+                // Popping a trap can wait on the X server, so a frame that
+                // changes nothing here sets none.
+                #[cfg(target_os = "linux")]
+                let _trap = (self.bounds != Some(bounds)
+                    || self.zoom != zoom
+                    || self.theme.as_ref() != Some(theme)
+                    || (self.parked.get() && !self.occluded))
+                    .then(|| LinuxXErrorTrap::new("document_update_x_error"));
                 if self.bounds != Some(bounds) {
                     view.set_bounds(rect).map_err(|error| error.to_string())?;
                 }
@@ -314,7 +331,7 @@ impl Surface {
                 && bounds.size.width > gpui::px(0.)
                 && bounds.size.height > gpui::px(0.)
             {
-                let body = html.as_bytes().to_vec();
+                let body = std::sync::Arc::clone(html);
                 #[cfg(target_os = "linux")]
                 let on_key = {
                     let handle = window.window_handle();
@@ -346,7 +363,7 @@ impl Surface {
                         wry::http::Response::builder().status(if valid { 200 } else { 404 })
                             .header("Content-Type", "text/html; charset=utf-8")
                             .header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
-                            .body(if valid { body.clone() } else { Vec::new() }.into()).expect("static response headers")
+                            .body(if valid { (*body).as_ref().as_bytes().to_vec() } else { Vec::new() }.into()).expect("static response headers")
                     })
                     .with_devtools(false).with_clipboard(false)
                     .with_navigation_handler(|url| url == "artifact://document/index.html" || url.starts_with("artifact://document/index.html#"))

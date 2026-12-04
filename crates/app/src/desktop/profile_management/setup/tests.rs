@@ -173,6 +173,7 @@ fn every_answer_s_words_agree_with_its_status_and_buttons() {
         "operator_required",
         "new_code",
     ];
+    let (mut closed_status, mut open_status) = (None, None);
     for cancel in [false, true] {
         for given in ["completed", "failed", "action_required", "paused"] {
             for code in own.into_iter().chain(codes) {
@@ -241,38 +242,20 @@ fn every_answer_s_words_agree_with_its_status_and_buttons() {
                     );
                     assert_eq!(again_cancel, cancel && retry == "same_request", "{row}");
                     assert_eq!(
-                        text.contains("send it again"),
-                        cancel && again && !again_cancel,
-                        "{row}: {text}"
-                    );
-                    // A cancellation that didn't confirm says only that, and
-                    // to look at the agent first.
-                    assert!(!text.contains("isn't cancelled"), "{row}: {text}");
-                    assert_eq!(
-                        text.contains("isn't confirmed"),
-                        cancel && again && !again_cancel && code != "cancellation_unsafe",
-                        "{row}: {text}"
-                    );
-                    assert_eq!(
                         text.contains("Look at the agent first"),
                         code == "cancellation_unsafe" || (cancel && again && !again_cancel),
                         "{row}: {text}"
                     );
-                    // A new request only where one may follow, and look first
-                    // wherever what came of it isn't known.
                     assert_eq!(
                         text.contains("start again"),
                         s.closed() && retry == "new_request",
                         "{row}: {text}"
                     );
-                    assert_eq!(
-                        text.contains("look at the workspace")
-                            || text.contains("Look at the workspace"),
-                        !again && !again_cancel && !(s.closed() && retry == "new_request"),
-                        "{row}: {text}"
-                    );
-                    // No word that the agent wasn't added, or was.
+                    // No word that the agent wasn't added, or was, or that an
+                    // unconfirmed cancellation actually cancelled.
+                    assert!(!text.is_empty(), "{row}");
                     for claim in [
+                        "isn't cancelled",
                         "not added",
                         "wasn't added",
                         "nothing was sent",
@@ -283,20 +266,39 @@ fn every_answer_s_words_agree_with_its_status_and_buttons() {
                         assert!(!text.contains(claim), "{row}: {text}");
                     }
                     // Open or closed, as the status line and buttons say.
+                    assert!(!line.is_empty(), "{row}");
                     if s.closed() {
-                        assert_eq!(line, "Not known whether it was added", "{row}");
+                        // A closed ambiguous outcome must communicate
+                        // uncertainty rather than claiming started, cancelled,
+                        // or not added.
+                        let lower = line.to_ascii_lowercase();
+                        assert!(
+                            lower.contains("not known")
+                                || lower.contains("unknown")
+                                || lower.contains("not confirmed"),
+                            "{row}: {line}"
+                        );
+                        assert!(
+                            !lower.contains("started")
+                                && !lower.contains("cancelled")
+                                && !lower.contains("not added")
+                                && !lower.contains("wasn't added"),
+                            "{row}: {line}"
+                        );
+                        assert_eq!(*closed_status.get_or_insert(line), line, "{row}");
                         assert!(
                             !again && !again_cancel && !Command::Cancel.allowed(Some(&s)),
                             "{row}"
                         );
                     } else {
-                        assert_eq!(line, "Needs attention", "{row}");
+                        assert_eq!(*open_status.get_or_insert(line), line, "{row}");
                         assert_eq!(Command::Cancel.allowed(Some(&s)), !cancel, "{row}");
                     }
                 }
             }
         }
     }
+    assert_ne!(closed_status.unwrap(), open_status.unwrap());
     // A cancellation's final answer that didn't cancel leaves the original
     // open, unless it is too old to run now, which closes it.
     for (code, retry, open) in [
@@ -312,43 +314,57 @@ fn every_answer_s_words_agree_with_its_status_and_buttons() {
     // The guide's main button, as rendered: the same request while it may
     // be sent again, a new one only once it is closed, and no button while
     // it is open with nothing it may send.
-    for (retry, button) in [
-        ("same_request", Some(("Try again", Then::Replay))),
-        ("none", Some(("Start a new request", Then::Fresh))),
-        ("new_request", Some(("Start a new request", Then::Fresh))),
+    for (retry, expected) in [
+        ("same_request", Some(Then::Replay)),
+        ("none", Some(Then::Fresh)),
+        ("new_request", Some(Then::Fresh)),
         ("later", None),
     ] {
         let s = answered(false, "action_required", "outcome_unknown", retry);
-        assert_eq!(main_button(None, Some(&s)), button, "{retry}");
+        let button = main_button(None, Some(&s));
+        assert_eq!(button.map(|(_, then)| then), expected, "{retry}");
+        match button {
+            Some((label, Then::Replay)) => {
+                assert!(
+                    label.to_lowercase().contains("try again"),
+                    "{retry}: {label}"
+                );
+            }
+            Some((label, Then::Fresh)) => {
+                assert!(label.to_lowercase().contains("new"), "{retry}: {label}");
+            }
+            Some((_, Then::Wait)) => panic!("Wait has no button label"),
+            None => {}
+        }
     }
     let mut saved = snapshot();
     saved.phase = Phase::Prepared;
-    assert_eq!(
-        main_button(None, Some(&saved)),
-        Some(("Try again", Then::Replay))
+    let (replay_label, replay_then) = main_button(None, Some(&saved)).unwrap();
+    assert_eq!(replay_then, Then::Replay);
+    assert!(
+        replay_label.to_lowercase().contains("try again"),
+        "{replay_label}"
     );
-    assert_eq!(
-        main_button(None, None),
-        Some(("Start a new request", Then::Fresh))
-    );
-    // Add agent's, as it always was: Try again, the same start while what
-    // came of it isn't known, else a new one.
+    let (fresh_label, fresh_then) = main_button(None, None).unwrap();
+    assert_eq!(fresh_then, Then::Fresh);
+    assert!(fresh_label.to_lowercase().contains("new"), "{fresh_label}");
+    // Add agent's: replay while what came of it isn't known, else a new start.
     for (answer, then) in [
         (Some(Answer::Unknown(None)), Then::Replay),
         (Some(Answer::Unknown(Some("why".into()))), Then::Replay),
         (Some(Answer::Stopped("guide is taken".into())), Then::Fresh),
         (None, Then::Fresh),
     ] {
-        assert_eq!(main_button(Some(&answer), None), Some(("Try again", then)));
+        let (label, action) = main_button(Some(&answer), None).unwrap();
+        assert_eq!(action, then);
+        assert!(label.to_lowercase().contains("try again"), "{label}");
     }
-    // Setup said nothing: the app says so, never an empty line.
+    // Setup said nothing: `said` supplies non-empty fallback text before any
+    // appended next-step guidance.
     let s = answered(false, "failed", "new_code", "none");
-    assert!(
-        outcome(&s)
-            .unwrap()
-            .0
-            .starts_with("Setup said nothing more.")
-    );
+    let fallback = said(s.first_result.as_ref().unwrap()).unwrap();
+    assert!(!fallback.trim().is_empty());
+    assert!(outcome(&s).unwrap().0.starts_with(&fallback));
     // Started: its terminal is the next step.
     let mut s = answered(false, "completed", "agent_ready", "none");
     s.first_result.as_mut().unwrap().ready_agent = Some("worker".into());

@@ -110,13 +110,16 @@ fn handshake(mut entry: Value) -> Value {
 }
 
 fn serve(listener: UnixListener, replies: Vec<(u16, Value)>) -> thread::JoinHandle<Vec<String>> {
-    serve_with_hook(listener, replies, |_| {})
+    serve_with_hook(listener, replies, |_| false)
 }
 
+/// As [`serve`], calling `hook` with each reply's index before sending it.
+/// The hook says whether that reply's client may have stopped waiting, as
+/// one it cancels may: its reply may then find the connection closed.
 fn serve_with_hook(
     listener: UnixListener,
     replies: Vec<(u16, Value)>,
-    hook: impl FnMut(usize) + Send + 'static,
+    hook: impl FnMut(usize) -> bool + Send + 'static,
 ) -> thread::JoinHandle<Vec<String>> {
     serve_replies(listener, replies, true, hook)
 }
@@ -133,7 +136,7 @@ fn serve_replies(
     listener: UnixListener,
     replies: Vec<(u16, Value)>,
     healthy: bool,
-    mut hook: impl FnMut(usize) + Send + 'static,
+    mut hook: impl FnMut(usize) -> bool + Send + 'static,
 ) -> thread::JoinHandle<Vec<String>> {
     thread::spawn(move || {
         listener.set_nonblocking(true).unwrap();
@@ -153,9 +156,23 @@ fn serve_replies(
                 .unwrap();
             };
             requests.push(request);
-            hook(at);
+            let cancelled = hook(at);
             let body = body.to_string();
-            write!(stream, "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            let written = write!(
+                stream,
+                "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            if let Err(error) = written {
+                assert!(
+                    cancelled
+                        && matches!(
+                            error.kind(),
+                            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                        ),
+                    "{error}"
+                );
+            }
         }
         requests
     })
@@ -207,7 +224,7 @@ fn connect_goes_on_for_the_minimum_or_a_newer_backbone() {
             listener,
             vec![(200, health(version)), (200, identity)],
             false,
-            |_| {},
+            |_| false,
         );
         profile.connect().unwrap();
         let requests = server.join().unwrap();
@@ -237,7 +254,7 @@ fn connect_refuses_an_older_or_unreadable_backbone_before_its_handshake() {
     for (status, reply, outdated) in cases {
         let (directory, listener, socket) = crate::transport::tests::local_listener();
         let (profile, _) = profile_at(directory.path(), &socket);
-        let server = serve_replies(listener, vec![(status, reply)], false, |_| {});
+        let server = serve_replies(listener, vec![(status, reply)], false, |_| false);
         match (profile.connect().err(), outdated) {
             (Some(Error::Outdated(running)), Some(version)) => {
                 assert_eq!(running.as_str(), version)
@@ -511,6 +528,7 @@ fn removing_an_agent_stops_it_first_and_treats_a_missing_one_as_removed() {
                 // A busy stop outlasts the ordinary 15-second write timeout.
                 thread::sleep(Duration::from_secs(16));
             }
+            false
         },
     );
     let connection = profile.connect().unwrap();

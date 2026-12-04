@@ -1,51 +1,11 @@
 use super::*;
-use crate::{library::WindowLayout, roster::content::tests::provider};
+use crate::{library::WindowLayout, roster::content::tests::provider_joined};
 use agent_interface_core::{Attachment, Layout};
 use agent_interface_roster::profiles::Connection;
 use agent_interface_store::Document;
 
 fn browser(a: &Connection, b: &Connection) -> Browser {
-    let path = std::path::Path::new("layouts.db");
-    let base = Document::parse(
-        r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[],"selected":""}],"selected":"000000000001","focus":false}"#.into(), path,
-    ).unwrap();
-    let mut model = Layout::initial("/".into());
-    model.workspaces[0].profile_id = Some(a.identity().profile_id.clone());
-    model.attach(Some(Attachment {
-        remote_profile: None,
-        session: "worker".into(),
-        source_socket: None,
-    }));
-    model.add_workspace("Same display name".into());
-    model.add_tab(None, "/".into(), true);
-    model.workspaces[1].profile_id = Some(b.identity().profile_id.clone());
-    model.attach(Some(Attachment {
-        remote_profile: None,
-        session: "worker".into(),
-        source_socket: None,
-    }));
-    let mut browser = Browser {
-        layout: Some(WindowLayout::new(base.with_model(&model, path).unwrap())),
-        ..Browser::default()
-    };
-    browser
-        .workspace_profiles
-        .bind(&model.workspaces[0], a.clone());
-    browser
-        .workspace_profiles
-        .bind(&model.workspaces[1], b.clone());
-    // These observations populate the actual sidebar/Jump source. They never
-    // substitute for the independently authenticated connection fixtures.
-    for (space, connection) in model.workspaces.iter().zip([a, b]) {
-        let agents = super::super::agent_status::LiveAgents::default();
-        let mut snapshot = agent_interface_roster::Snapshot::default();
-        snapshot.update(br#"{"items":[{"name":"worker","state":"waiting_for_human"}]}"#);
-        agents.update(snapshot);
-        browser
-            .workspace_rosters
-            .insert(space.id.clone(), (connection.connection_key(), agents));
-    }
-    browser
+    super::super::creation_origin::tests::two_profile_browser(a, b, true)
 }
 
 fn selected(browser: &Browser) -> String {
@@ -54,10 +14,8 @@ fn selected(browser: &Browser) -> String {
 
 #[test]
 fn profile_retirement_preserves_hidden_focus_and_expires_unavailable_empty_panes() {
-    let (_a_dir, a, a_server) = provider("a", vec![]);
-    let (_b_dir, b, b_server) = provider("b", vec![]);
-    a_server.join().unwrap();
-    b_server.join().unwrap();
+    let (_a_dir, a) = provider_joined("a");
+    let (_b_dir, b) = provider_joined("b");
     let mut browser = browser(&a, &b);
     let spaces = browser.layout.as_ref().unwrap().model().workspaces.clone();
     let model = browser.layout.as_mut().unwrap().model_mut();
@@ -94,10 +52,8 @@ fn profile_retirement_preserves_hidden_focus_and_expires_unavailable_empty_panes
 
 #[test]
 fn delayed_sidebar_view_and_jump_targets_return_to_the_displayed_profile() {
-    let (_a_dir, a, a_server) = provider("a", vec![]);
-    let (_b_dir, b, b_server) = provider("b", vec![]);
-    a_server.join().unwrap();
-    b_server.join().unwrap();
+    let (_a_dir, a) = provider_joined("a");
+    let (_b_dir, b) = provider_joined("b");
     let mut browser = browser(&a, &b);
     let spaces = browser.layout.as_ref().unwrap().model().workspaces.clone();
     browser
@@ -169,12 +125,9 @@ fn delayed_sidebar_view_and_jump_targets_return_to_the_displayed_profile() {
 
 #[test]
 fn refused_replaced_and_restored_connections_reject_old_callbacks_without_fallback() {
-    let (_a_dir, a, a_server) = provider("a", vec![]);
-    let (_b_dir, b, b_server) = provider("b", vec![]);
-    let (_replacement_dir, replacement, replacement_server) = provider("a", vec![]);
-    a_server.join().unwrap();
-    b_server.join().unwrap();
-    replacement_server.join().unwrap();
+    let (_a_dir, a) = provider_joined("a");
+    let (_b_dir, b) = provider_joined("b");
+    let (_replacement_dir, replacement) = provider_joined("a");
     assert_eq!(a.identity(), replacement.identity());
     assert!(a.connection_key() != replacement.connection_key());
     let mut browser = browser(&a, &b);
@@ -231,10 +184,8 @@ fn refused_replaced_and_restored_connections_reject_old_callbacks_without_fallba
 
 #[test]
 fn stale_jump_panes_do_not_select_foreign_bindings_or_partially_change_selection() {
-    let (_a_dir, a, a_server) = provider("a", vec![]);
-    let (_b_dir, b, b_server) = provider("b", vec![]);
-    a_server.join().unwrap();
-    b_server.join().unwrap();
+    let (_a_dir, a) = provider_joined("a");
+    let (_b_dir, b) = provider_joined("b");
     let mut browser = browser(&a, &b);
     let spaces = browser.layout.as_ref().unwrap().model().workspaces.clone();
     let origin = browser.navigation_origin(&spaces[0].id).unwrap();
@@ -250,8 +201,7 @@ fn stale_jump_panes_do_not_select_foreign_bindings_or_partially_change_selection
 
 #[test]
 fn moved_view_refreshes_events_and_survives_source_workspace_deletion() {
-    let (_a_dir, a, a_server) = provider("a", vec![]);
-    a_server.join().unwrap();
+    let (_a_dir, a) = provider_joined("a");
     let path = std::path::Path::new("layouts.db");
     let base = Document::parse(
         r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[],"selected":""}],"selected":"000000000001","focus":false}"#.into(),
@@ -348,10 +298,8 @@ fn moved_view_refreshes_events_and_survives_source_workspace_deletion() {
 
 #[test]
 fn control_origins_allow_local_focus_changes_but_refuse_selection_and_peer_rebinding() {
-    let (_a, a, a_server) = provider("a", vec![]);
-    let (_b, b, b_server) = provider("b", vec![]);
-    a_server.join().unwrap();
-    b_server.join().unwrap();
+    let (_a, a) = provider_joined("a");
+    let (_b, b) = provider_joined("b");
     let mut browser = browser(&a, &b);
     let origin = browser.selected_navigation_origin().unwrap();
     let spaces = browser.layout.as_ref().unwrap().model().workspaces.clone();
@@ -390,10 +338,8 @@ fn control_origins_allow_local_focus_changes_but_refuse_selection_and_peer_rebin
 
 #[test]
 fn retired_icon_events_cannot_change_a_closed_or_replaced_picker() {
-    let (_a, a, a_server) = provider("a", vec![]);
-    let (_b, b, b_server) = provider("b", vec![]);
-    a_server.join().unwrap();
-    b_server.join().unwrap();
+    let (_a, a) = provider_joined("a");
+    let (_b, b) = provider_joined("b");
     let mut browser = browser(&a, &b);
     let origin = browser.selected_navigation_origin().unwrap();
     browser.icon_picker = true;
@@ -419,10 +365,8 @@ fn retired_icon_events_cannot_change_a_closed_or_replaced_picker() {
 
 #[test]
 fn pane_opening_origins_refuse_binding_removal() {
-    let (_a, a, a_server) = provider("a", vec![]);
-    let (_b, b, b_server) = provider("b", vec![]);
-    a_server.join().unwrap();
-    b_server.join().unwrap();
+    let (_a, a) = provider_joined("a");
+    let (_b, b) = provider_joined("b");
     let mut browser = browser(&a, &b);
     let pane = browser
         .layout
@@ -453,12 +397,9 @@ fn pane_opening_origins_refuse_binding_removal() {
 
 #[test]
 fn pane_opening_origins_keep_their_pane_across_selection_but_expire_on_reconnect() {
-    let (_a, a, a_server) = provider("a", vec![]);
-    let (_b, b, b_server) = provider("b", vec![]);
-    let (_replacement, replacement, replacement_server) = provider("a", vec![]);
-    a_server.join().unwrap();
-    b_server.join().unwrap();
-    replacement_server.join().unwrap();
+    let (_a, a) = provider_joined("a");
+    let (_b, b) = provider_joined("b");
+    let (_replacement, replacement) = provider_joined("a");
     let mut browser = browser(&a, &b);
     let spaces = browser.layout.as_ref().unwrap().model().workspaces.clone();
     let pane = spaces[0].tabs[0].tree.leaves()[0].id.clone();
@@ -483,10 +424,8 @@ fn pane_opening_origins_keep_their_pane_across_selection_but_expire_on_reconnect
 
 #[test]
 fn held_workspace_and_tab_choices_reject_same_id_binding_replacement() {
-    let (_a, a, a_server) = provider("a", vec![]);
-    let (_b, b, b_server) = provider("b", vec![]);
-    a_server.join().unwrap();
-    b_server.join().unwrap();
+    let (_a, a) = provider_joined("a");
+    let (_b, b) = provider_joined("b");
     let mut browser = browser(&a, &b);
     let spaces = browser.layout.as_ref().unwrap().model().workspaces.clone();
     let origin = browser.navigation_origin(&spaces[0].id).unwrap();
@@ -538,10 +477,8 @@ fn retired_workspace_menu_callbacks_do_not_act_after_close_or_replacement() {
 
 #[test]
 fn delayed_retry_never_resets_a_different_or_recovered_connection() {
-    let (_a, a, a_server) = provider("a", vec![]);
-    let (_b, b, b_server) = provider("b", vec![]);
-    a_server.join().unwrap();
-    b_server.join().unwrap();
+    let (_a, a) = provider_joined("a");
+    let (_b, b) = provider_joined("b");
     let mut browser = browser(&a, &b);
     let spaces = browser.layout.as_ref().unwrap().model().workspaces.clone();
     browser
@@ -583,10 +520,8 @@ fn delayed_retry_never_resets_a_different_or_recovered_connection() {
 
 #[test]
 fn original_unavailable_workspace_accepts_explicit_retry() {
-    let (_a, a, a_server) = provider("a", vec![]);
-    let (_b, b, b_server) = provider("b", vec![]);
-    a_server.join().unwrap();
-    b_server.join().unwrap();
+    let (_a, a) = provider_joined("a");
+    let (_b, b) = provider_joined("b");
     let mut browser = browser(&a, &b);
     let spaces = browser.layout.as_ref().unwrap().model().workspaces.clone();
     browser
@@ -619,10 +554,8 @@ fn original_unavailable_workspace_accepts_explicit_retry() {
 
 #[test]
 fn close_actions_reject_same_id_profile_changes_after_library_refresh() {
-    let (_a, a, a_server) = provider("a", vec![]);
-    let (_b, b, b_server) = provider("b", vec![]);
-    a_server.join().unwrap();
-    b_server.join().unwrap();
+    let (_a, a) = provider_joined("a");
+    let (_b, b) = provider_joined("b");
     for changed_profile in [Some(a.identity().profile_id.clone()), None] {
         let mut browser = browser(&a, &b);
         let origin = browser.selected_navigation_origin().unwrap();
@@ -674,12 +607,9 @@ fn close_actions_reject_same_id_profile_changes_after_library_refresh() {
 
 #[test]
 fn close_actions_expire_on_selection_reconnect_and_library_replacement() {
-    let (_a, a, a_server) = provider("a", vec![]);
-    let (_b, b, b_server) = provider("b", vec![]);
-    let (_replacement, replacement, replacement_server) = provider("b", vec![]);
-    a_server.join().unwrap();
-    b_server.join().unwrap();
-    replacement_server.join().unwrap();
+    let (_a, a) = provider_joined("a");
+    let (_b, b) = provider_joined("b");
+    let (_replacement, replacement) = provider_joined("b");
     assert_eq!(b.identity(), replacement.identity());
     assert!(b.connection_key() != replacement.connection_key());
     let mut browser = browser(&a, &b);
@@ -716,8 +646,7 @@ fn close_actions_expire_on_selection_reconnect_and_library_replacement() {
 
 #[test]
 fn an_agent_goes_to_the_current_tab_showing_it_else_the_first() {
-    let (_a_dir, a, a_server) = provider("a", vec![]);
-    a_server.join().unwrap();
+    let (_a_dir, a) = provider_joined("a");
     let path = std::path::Path::new("layouts.db");
     let base = Document::parse(
         r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[],"selected":""}],"selected":"000000000001","focus":false}"#.into(),
@@ -783,10 +712,8 @@ fn an_agent_goes_to_the_current_tab_showing_it_else_the_first() {
 
 #[test]
 fn an_agent_shown_in_another_workspace_of_the_profile_goes_there() {
-    let (_a_dir, a, a_server) = provider("a", vec![]);
-    let (_b_dir, b, b_server) = provider("b", vec![]);
-    a_server.join().unwrap();
-    b_server.join().unwrap();
+    let (_a_dir, a) = provider_joined("a");
+    let (_b_dir, b) = provider_joined("b");
     let path = std::path::Path::new("layouts.db");
     let base = Document::parse(
         r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[],"selected":""}],"selected":"000000000001","focus":false}"#.into(),
@@ -836,4 +763,51 @@ fn an_agent_shown_in_another_workspace_of_the_profile_goes_there() {
     let from_other = target(&browser, &other);
     assert!(!browser.select_agent_target(&from_other));
     assert_eq!(selected(&browser), other);
+}
+
+#[test]
+fn select_navigation_bumps_only_selection_revision_and_rejects_invalid_without_bump() {
+    let (_a_dir, a) = provider_joined("a");
+    let (_b_dir, b) = provider_joined("b");
+    let mut browser = browser(&a, &b);
+    let space_id = browser.layout.as_ref().unwrap().model().workspaces[0]
+        .id
+        .clone();
+    browser.layout.as_mut().unwrap().model_mut().add_tab(
+        Some("Second".into()),
+        "/tmp".into(),
+        true,
+    );
+    let tabs = &browser.layout.as_ref().unwrap().model().workspaces[0].tabs;
+    let first_tab = tabs[0].id.clone();
+    let origin = browser.navigation_origin(&space_id).unwrap();
+
+    let (struct_before, sel_before) = {
+        let l = browser.layout.as_ref().unwrap();
+        (l.structure_revision(), l.selection_revision())
+    };
+    // Invalid tab leaves both revisions unchanged.
+    assert!(!browser.select_navigation(&origin, "nonexistent-tab", None));
+    assert_eq!(
+        browser.layout.as_ref().unwrap().structure_revision(),
+        struct_before
+    );
+    assert_eq!(
+        browser.layout.as_ref().unwrap().selection_revision(),
+        sel_before
+    );
+    // Valid sidebar tab switch bumps selection_revision only (0 structural churn).
+    assert!(browser.select_navigation(&origin, &first_tab, None));
+    assert_eq!(
+        browser.layout.as_ref().unwrap().structure_revision(),
+        struct_before
+    );
+    assert_eq!(
+        browser.layout.as_ref().unwrap().selection_revision(),
+        sel_before + 1
+    );
+    assert_eq!(
+        browser.layout.as_ref().unwrap().model().tab().unwrap().id,
+        first_tab
+    );
 }

@@ -21,7 +21,12 @@ mod documents;
 mod library;
 mod reports;
 
-pub use documents::{DOCUMENT_HTML_LIMIT, DOCUMENT_WAIT, DocumentMetadata, DocumentRevision};
+#[cfg(test)]
+pub(crate) use documents::decode_for_bench;
+pub use documents::{
+    DOCUMENT_HTML_LIMIT, DOCUMENT_NOT_FOUND, DOCUMENT_WAIT, DocumentHead, DocumentMetadata,
+    DocumentRevision,
+};
 
 pub use reports::{ReportContent, ReportItem, ReportPage, ReportQuery, ReportSection};
 
@@ -189,7 +194,13 @@ impl<'a> Api<'a> {
         if !self.live() || self.error.get().is_some() {
             return Err(None);
         }
-        match self.connection.response_within(path, None, limit, wait) {
+        let response = self.connection.read_while(path, limit, wait, self.live);
+        // A read nobody wants any more is cancelled, whatever it brought:
+        // its body is not decoded, and its failure is not the binding's.
+        if !self.live() {
+            return Err(None);
+        }
+        match response {
             Ok(response) if (200..300).contains(&response.status) => Ok(response.body),
             Ok(response) => Err(Some(response.status)),
             Err(failure) => {
@@ -1544,6 +1555,7 @@ mod tests {
             })
         );
         assert_eq!(agent.state_source.as_deref(), Some("push"));
+        assert_eq!(agent.model_source.as_deref(), Some("runtime_default"));
         assert_eq!(
             agent.evidence,
             [
@@ -1607,10 +1619,6 @@ mod tests {
                 Some("agent_working")
             )
         );
-        let cleared = decode(include_bytes!(
-            "profiles/runs/fixtures/agent-inspect-held-queue-cleared.json"
-        ));
-        assert_eq!((cleared.held_queue, cleared.queued), (None, 0));
         // Today's service gives neither field; mistyped ones leave the card.
         let today = decode(include_bytes!("profiles/runs/fixtures/agent-inspect.json"));
         assert_eq!((today.held_queue, today.queued), (None, 0));

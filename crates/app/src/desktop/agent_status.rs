@@ -5,6 +5,7 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     rc::{Rc, Weak},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use agent_interface_roster::{
@@ -186,11 +187,23 @@ struct Current {
     offline_tick: Vec<String>,
     /// Stage wording as of the latest poll, including elapsed time.
     swarm_labels: HashMap<String, gpui::SharedString>,
+    /// Window `[computed_at, next_change)` over which `swarm_labels` remains valid
+    /// while `snapshot.swarms` and `snapshot.error` stay unchanged.
+    swarm_labels_window: Option<(
+        chrono::DateTime<chrono::Utc>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    )>,
     /// Whether the newest failure was a read that could not be made, not a
     /// refusal.
     not_answering: bool,
     /// What the roster last said about not answering, with the age it gave.
     said: Option<String>,
+    /// Monotonic revision bumped whenever observable state changes.
+    revision: u64,
+    /// Monotonic counter bumped on every applied roster observation, even when
+    /// visually identical, so hidden terminals still observe newer `observed_at`
+    /// timestamps for restart reconciliation.
+    observed_seq: u64,
 }
 
 impl Current {
@@ -216,8 +229,11 @@ impl Default for Current {
             background: None,
             offline_tick: Vec::new(),
             swarm_labels: HashMap::new(),
+            swarm_labels_window: None,
             not_answering: false,
             said: None,
+            revision: 1,
+            observed_seq: 0,
         }
     }
 }
@@ -314,7 +330,7 @@ fn review(run: &Run) -> super::agent_groups::Review {
 fn activity(runs: &Runs) -> HashMap<String, Rc<Activity>> {
     let mut started: HashMap<&str, Vec<&Run>> = HashMap::new();
     // A stale list is no longer what runs.
-    for run in runs.active.iter().filter(|_| !runs.stale) {
+    for run in runs.active().iter().filter(|_| !runs.stale) {
         if let Some(agent) = run.agent.as_deref() {
             started.entry(agent).or_default().push(run);
         }
@@ -349,11 +365,69 @@ pub(super) fn not_answering(read: Option<std::time::Instant>) -> String {
     }
 }
 
+/// Build one agent's drawn status from its runtime state and optional details.
+fn build_status(value: &str, details: Option<&agent_interface_roster::AgentDetails>) -> Status {
+    let mut status = Status::new(AgentState::from_runtime(value));
+    if let Some(details) = details {
+        status.since = details.state_since;
+        if status.state == AgentState::Unknown {
+            status.online = details.online.unwrap_or(false);
+        }
+        status.reason = details.reason.clone();
+        let suffix = if status.state.needs_you() {
+            details.reason.clone()
+        } else if status.state.working() {
+            details.current_issue.map(|issue| format!("#{issue}"))
+        } else {
+            None
+        };
+        if let Some(suffix) = suffix.filter(|s| !s.is_empty()) {
+            status.label = format!("{} · {suffix}", status.state.word());
+        }
+        if draws_evidence(details.state_source.as_deref(), status.state) {
+            status.stale = true;
+            status.stale_reason = stale_note(&details.evidence);
+            status.label = if status.state == AgentState::Unknown {
+                "stale".into()
+            } else {
+                format!("{} · stale", status.label)
+            };
+        }
+        status.sidebar_runs = details.background.filter(|counts| {
+            status.state != AgentState::Offline && (counts.running > 0 || counts.queued > 0)
+        });
+        status.line = match (waits_and_runs(details), status.stale_reason.as_ref()) {
+            (Some(line), Some(stale)) => Some(format!("{line} · {stale}")),
+            (Some(line), None) => Some(line),
+            (None, Some(stale)) => Some(stale.clone()),
+            (None, None) => None,
+        };
+        status.held = row_held(details.held_queue.as_ref());
+        status.restart = details.restart.clone();
+    }
+    status
+}
+
 /// Clones share the same current observation, including across native windows.
 #[derive(Clone, Default)]
 pub(super) struct LiveAgents(Rc<Source>);
 
 impl LiveAgents {
+    /// Stable per-source identifier for cache keys across workspace switches.
+    pub fn source_id(&self) -> u64 {
+        self.0.id
+    }
+
+    /// Monotonic revision bumped whenever observable roster state changes.
+    pub fn revision(&self) -> u64 {
+        self.0.current.borrow().revision
+    }
+
+    /// Monotonic observation counter bumped on every applied roster poll,
+    /// including unchanged offline polls with a newer `observed_at`.
+    pub fn observed_seq(&self) -> u64 {
+        self.0.current.borrow().observed_seq
+    }
     /// A missing observation cannot establish that a saved attachment is an ordinary session.
     pub fn registered(&self, name: &str) -> Option<bool> {
         let current = self.0.current.borrow();
@@ -551,7 +625,7 @@ impl LiveAgents {
         let current = self.0.current.borrow();
         let mut runs = current.runs.of(registration);
         if current.reported_unavailable() {
-            runs.active.clear();
+            runs.clear_active();
         }
         runs
     }
@@ -654,83 +728,116 @@ impl LiveAgents {
                 .label()
             })
             .collect();
-        let mut current = self.0.current.borrow_mut();
-        let swarm_labels = if snapshot.error.is_none() {
-            snapshot
-                .swarms
-                .iter()
-                .filter_map(|swarm| {
-                    let stage = swarm.integration.as_ref()?;
-                    Some((
+        let mut guard = self.0.current.borrow_mut();
+        let current = &mut *guard;
+        let swarms_changed = current
+            .snapshot
+            .as_ref()
+            .is_none_or(|old| old.swarms != snapshot.swarms);
+        let error_changed = current
+            .snapshot
+            .as_ref()
+            .is_none_or(|old| old.error != snapshot.error);
+        let swarm_window_valid = !swarms_changed
+            && !error_changed
+            && current.swarm_labels_window.is_some_and(|(at, next_roll)| {
+                now >= at && next_roll.is_none_or(|roll| now < roll)
+            });
+        let swarm_labels_changed = if swarm_window_valid {
+            false
+        } else {
+            let mut next_roll: Option<chrono::DateTime<chrono::Utc>> = None;
+            let swarm_labels: HashMap<String, gpui::SharedString> = if snapshot.error.is_none() {
+                let mut labels = HashMap::with_capacity(snapshot.swarms.len());
+                for swarm in &snapshot.swarms {
+                    let Some(stage) = swarm.integration.as_ref() else {
+                        continue;
+                    };
+                    if let Some(roll) = super::swarm_stage::next_change(stage, now) {
+                        next_roll = Some(match next_roll {
+                            Some(existing) => existing.min(roll),
+                            None => roll,
+                        });
+                    }
+                    labels.insert(
                         swarm.name.clone(),
                         super::swarm_stage::label(stage, now).into(),
-                    ))
-                })
-                .collect()
-        } else {
-            HashMap::new()
+                    );
+                }
+                labels
+            } else {
+                HashMap::new()
+            };
+            let diff = current.swarm_labels != swarm_labels;
+            current.swarm_labels = swarm_labels;
+            current.swarm_labels_window = Some((now, next_roll));
+            diff
         };
-        let tick_changed =
-            current.offline_tick != offline_tick || current.swarm_labels != swarm_labels;
-        current.swarm_labels = swarm_labels;
-        // The newest observation is kept, but compared as drawn.
-        let changed = current.snapshot.as_ref().is_none_or(|old| {
-            old.states != snapshot.states
-                || !drawn_alike(old, &snapshot)
-                || old.swarms != snapshot.swarms
-                || old.machines_read != snapshot.machines_read
-                || old.presence != snapshot.presence
-                || old.error != snapshot.error
-        });
+        let tick_changed = current.offline_tick != offline_tick || swarm_labels_changed;
         current.offline_tick = offline_tick;
-        if changed {
-            current.statuses = snapshot
-                .states
-                .iter()
-                .map(|(name, value)| {
-                    let mut status = Status::new(AgentState::from_runtime(value));
-                    if let Some(details) = snapshot.details.get(name) {
-                        status.since = details.state_since;
-                        if status.state == AgentState::Unknown {
-                            status.online = details.online.unwrap_or(false);
+        let agents_changed = current
+            .snapshot
+            .as_ref()
+            .is_none_or(|old| old.states != snapshot.states || !details_alike(old, &snapshot));
+        let machines_changed = current.snapshot.as_ref().is_none_or(|old| {
+            old.machines_read != snapshot.machines_read || !machines_alike(old, &snapshot)
+        });
+        let presence_changed = current
+            .snapshot
+            .as_ref()
+            .is_none_or(|old| old.presence != snapshot.presence);
+        let changed = agents_changed
+            || error_changed
+            || swarms_changed
+            || machines_changed
+            || presence_changed;
+        if agents_changed || error_changed {
+            let mut active_dirty = false;
+            if agents_changed {
+                if let Some(old) = current.snapshot.as_ref() {
+                    // Incrementally diff against the previous observation so a 1-agent
+                    // update only rebuilds that agent's Rc<Status>.
+                    current.statuses.retain(|name, status| {
+                        let keep = snapshot.states.contains_key(name);
+                        if !keep && status.state != AgentState::Offline {
+                            active_dirty = true;
                         }
-                        status.reason = details.reason.clone();
-                        let suffix = if status.state.needs_you() {
-                            details.reason.clone()
-                        } else if status.state.working() {
-                            details.current_issue.map(|issue| format!("#{issue}"))
-                        } else {
-                            None
-                        };
-                        if let Some(suffix) = suffix.filter(|s| !s.is_empty()) {
-                            status.label = format!("{} · {suffix}", status.state.word());
+                        keep
+                    });
+                    for (name, value) in &snapshot.states {
+                        let same_agent = old.states.get(name) == Some(value)
+                            && match (old.details.get(name), snapshot.details.get(name)) {
+                                (None, None) => true,
+                                (Some(a), Some(b)) => {
+                                    drawn_details_alike(a, Some(value), b, Some(value))
+                                }
+                                _ => false,
+                            }
+                            && current.statuses.contains_key(name);
+                        if same_agent {
+                            continue;
                         }
-                        if draws_evidence(details.state_source.as_deref(), status.state) {
-                            status.stale = true;
-                            status.stale_reason = stale_note(&details.evidence);
-                            status.label = if status.state == AgentState::Unknown {
-                                "stale".into()
-                            } else {
-                                format!("{} · stale", status.label)
-                            };
+                        let status = build_status(value, snapshot.details.get(name));
+                        let prev_state = current.statuses.get(name).map(|s| s.state);
+                        if prev_state != Some(status.state) {
+                            active_dirty = true;
                         }
-                        status.sidebar_runs = details.background.filter(|counts| {
-                            status.state != AgentState::Offline
-                                && (counts.running > 0 || counts.queued > 0)
-                        });
-                        status.line = match (waits_and_runs(details), status.stale_reason.as_ref())
-                        {
-                            (Some(line), Some(stale)) => Some(format!("{line} · {stale}")),
-                            (Some(line), None) => Some(line),
-                            (None, Some(stale)) => Some(stale.clone()),
-                            (None, None) => None,
-                        };
-                        status.held = row_held(details.held_queue.as_ref());
-                        status.restart = details.restart.clone();
+                        current.statuses.insert(name.clone(), Rc::new(status));
                     }
-                    (name.clone(), Rc::new(status))
-                })
-                .collect();
+                } else {
+                    current.statuses = snapshot
+                        .states
+                        .iter()
+                        .map(|(name, value)| {
+                            (
+                                name.clone(),
+                                Rc::new(build_status(value, snapshot.details.get(name))),
+                            )
+                        })
+                        .collect();
+                    active_dirty = true;
+                }
+            }
             let (running, queued) = snapshot
                 .details
                 .values()
@@ -744,19 +851,42 @@ impl LiveAgents {
             current.background = counted(running, queued, " · ")
                 .filter(|_| snapshot.error.is_none())
                 .map(Into::into);
-            current.active = snapshot.error.is_none().then(|| {
-                Rc::new(
+            if snapshot.error.is_some() {
+                current.active = None;
+            } else if current.active.is_none() {
+                current.active = Some(Rc::new(
                     current
                         .statuses
                         .iter()
                         .filter(|(_, status)| status.state != AgentState::Offline)
                         .map(|(name, status)| (name.clone(), status.state))
                         .collect(),
-                )
-            });
+                ));
+            } else if active_dirty {
+                let active_rc = current.active.as_mut().expect("checked is_some");
+                let active_map = Rc::make_mut(active_rc);
+                active_map.retain(|name, _| {
+                    current
+                        .statuses
+                        .get(name)
+                        .is_some_and(|status| status.state != AgentState::Offline)
+                });
+                for (name, status) in &current.statuses {
+                    if status.state != AgentState::Offline
+                        && active_map.get(name) != Some(&status.state)
+                    {
+                        active_map.insert(name.clone(), status.state);
+                    }
+                }
+            }
         }
+        let any_change = changed || tick_changed;
+        if any_change {
+            current.revision = current.revision.wrapping_add(1);
+        }
+        current.observed_seq = current.observed_seq.wrapping_add(1);
         current.snapshot = Some(snapshot);
-        changed || tick_changed
+        any_change
     }
 }
 
@@ -889,8 +1019,8 @@ fn drawn_machine_alike(
         && (*a_state != agent_interface_roster::MachineState::Offline || a_last_seen == b_last_seen)
 }
 
-/// Whether two roster reads draw the same agents and machines.
-fn drawn_alike(old: &Snapshot, new: &Snapshot) -> bool {
+/// Whether two roster reads draw the same agent details.
+fn details_alike(old: &Snapshot, new: &Snapshot) -> bool {
     old.details.len() == new.details.len()
         && old
             .details
@@ -900,12 +1030,21 @@ fn drawn_alike(old: &Snapshot, new: &Snapshot) -> bool {
                 a_name == b_name
                     && drawn_details_alike(a, old.states.get(a_name), b, new.states.get(b_name))
             })
-        && old.machines.len() == new.machines.len()
+}
+
+/// Whether two roster reads draw the same profile machines.
+fn machines_alike(old: &Snapshot, new: &Snapshot) -> bool {
+    old.machines.len() == new.machines.len()
         && old
             .machines
             .iter()
             .zip(&new.machines)
             .all(|(a, b)| drawn_machine_alike(a, b))
+}
+
+#[cfg(test)]
+fn drawn_alike(old: &Snapshot, new: &Snapshot) -> bool {
+    details_alike(old, new) && machines_alike(old, new)
 }
 
 /// Windows and their child views own sources. The registry only deduplicates
@@ -996,8 +1135,10 @@ impl Drop for Roster {
     }
 }
 
-#[derive(Default)]
+static NEXT_SOURCE_ID: AtomicU64 = AtomicU64::new(1);
+
 struct Source {
+    id: u64,
     origin: Option<Identity>,
     /// Like `origin`, None only for an empty `LiveAgents::default()`, which no
     /// registry holds.
@@ -1005,6 +1146,19 @@ struct Source {
     current: RefCell<Current>,
     roster: Roster,
     updates: RefCell<Option<Task<()>>>,
+}
+
+impl Default for Source {
+    fn default() -> Self {
+        Self {
+            id: NEXT_SOURCE_ID.fetch_add(1, Ordering::Relaxed),
+            origin: None,
+            connection_key: None,
+            current: RefCell::default(),
+            roster: Roster::default(),
+            updates: RefCell::default(),
+        }
+    }
 }
 
 impl LiveAgents {
@@ -1017,7 +1171,8 @@ impl LiveAgents {
             return false;
         }
         let runs = {
-            let mut current = self.0.current.borrow_mut();
+            let mut guard = self.0.current.borrow_mut();
+            let current = &mut *guard;
             let changed = current.runs != update.runs;
             if changed {
                 current.activity = activity(&update.runs);
@@ -1044,6 +1199,11 @@ impl LiveAgents {
         let said = self.not_answering_text();
         let reworded =
             std::mem::replace(&mut self.0.current.borrow_mut().said, said.clone()) != said;
+        if runs || reworded {
+            let mut guard = self.0.current.borrow_mut();
+            let current = &mut *guard;
+            current.revision = current.revision.wrapping_add(1);
+        }
         runs || roster || reworded
     }
 
@@ -1056,6 +1216,19 @@ impl LiveAgents {
     fn take_update(&self) -> Option<bool> {
         let source = self.0.roster.0.as_ref()?;
         source.take_update().map(|update| self.update_bound(update))
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_origin(origin: Identity) -> Self {
+        Self(Rc::new(Source {
+            origin: Some(origin),
+            ..Source::default()
+        }))
+    }
+
+    #[cfg(test)]
+    pub(super) fn apply_bound(&self, update: crate::roster::BoundRosterUpdate) -> bool {
+        self.update_bound(update)
     }
 }
 
@@ -1278,9 +1451,7 @@ mod tests {
     /// and connection.
     fn key() -> ConnectionKey {
         static KEY: std::sync::LazyLock<ConnectionKey> = std::sync::LazyLock::new(|| {
-            let (_directory, connection, server) =
-                crate::roster::content::tests::provider("a", vec![]);
-            server.join().unwrap();
+            let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
             connection.connection_key()
         });
         KEY.clone()
@@ -1529,18 +1700,18 @@ mod tests {
             ..Source::default()
         }));
         let mut update = observation(&profile, "offline");
-        update.runs.active = runs.clone();
+        update.runs.set_active(runs.clone());
         // A review the offline worker started, which keeps its row.
         let mut review = runs[0].clone();
         review.run_id = "0193a1b2c3d47e5f8a9b0c1d2e3f4a6f".into();
         review.agent = Some("worker".into());
-        update.runs.active.push(review);
-        update.runs.finished = vec![runs[1].clone()];
+        update.runs.push_active(review);
+        update.runs.set_finished(vec![runs[1].clone()]);
         agents.update_bound(update.clone());
         let worker = "1234567890abcdef1234567890abcdef";
         assert!(agents.activity("worker").is_some());
         assert_eq!(agents.offline_with_reviews(), ["worker"]);
-        assert_eq!(agents.runs_of(worker).active.len(), 1);
+        assert_eq!(agents.runs_of(worker).active().len(), 1);
         // A refused read reports the roster unavailable: its runs aren't
         // current any more, while those that ended stay.
         let mut refused = update.clone();
@@ -1549,8 +1720,8 @@ mod tests {
         assert!(agents.activity("worker").is_none());
         assert!(agents.offline_with_reviews().is_empty());
         let card = agents.runs_of(worker);
-        assert!(card.active.is_empty());
-        assert_eq!(card.finished.len(), 1);
+        assert!(card.active().is_empty());
+        assert_eq!(card.finished().len(), 1);
         agents.update_bound(update.clone());
         assert!(agents.activity("worker").is_some());
         // A list that has failed for a while shows no active run either.
@@ -1558,8 +1729,8 @@ mod tests {
         agents.update_bound(update);
         assert!(agents.activity("worker").is_none());
         assert!(agents.offline_with_reviews().is_empty());
-        assert!(agents.runs_of(worker).active.is_empty());
-        assert_eq!(agents.runs_of(worker).finished.len(), 1);
+        assert!(agents.runs_of(worker).active().is_empty());
+        assert_eq!(agents.runs_of(worker).finished().len(), 1);
     }
 
     #[test]
@@ -1622,10 +1793,10 @@ mod tests {
             ..Source::default()
         }));
         let mut update = observation(&profile, "busy");
-        update.runs.active = runs.clone();
+        update.runs.set_active(runs.clone());
         assert!(agents.update_bound(update.clone()));
         // An unchanged roster with changed runs still redraws.
-        update.runs.active.push(test);
+        update.runs.push_active(test);
         assert!(agents.update_bound(update.clone()));
         assert!(!agents.update_bound(update));
         let builder = agents.activity("builder").unwrap();
@@ -1654,10 +1825,10 @@ mod tests {
         assert!(agents.activity("reviewer").is_none());
         // The card finds its agent's runs by registration.
         let card = agents.runs_of("1234567890abcdef1234567890abcdef");
-        assert_eq!(card.active.len(), 2);
-        assert!(card.finished.is_empty());
+        assert_eq!(card.active().len(), 2);
+        assert!(card.finished().is_empty());
         let mut update = observation(&profile, "busy");
-        update.runs.active = vec![runs[1].clone()];
+        update.runs.set_active(vec![runs[1].clone()]);
         agents.update_bound(update);
         assert!(agents.activity("worker").unwrap().reviews.is_empty());
         assert!(agents.activity("builder").is_none());
@@ -1666,13 +1837,13 @@ mod tests {
         // show under it; one with a review is named. One the roster doesn't
         // know is not.
         let mut update = observation(&profile, "offline");
-        update.runs.active = runs.clone();
+        update.runs.set_active(runs.clone());
         agents.update_bound(update.clone());
         assert!(agents.offline_with_reviews().is_empty());
         let mut review = runs[0].clone();
         review.run_id = "0193a1b2c3d47e5f8a9b0c1d2e3f4a6f".into();
         review.agent = Some("worker".into());
-        update.runs.active.push(review);
+        update.runs.push_active(review);
         agents.update_bound(update);
         assert_eq!(agents.offline_with_reviews(), ["worker"]);
     }
@@ -1694,7 +1865,7 @@ mod tests {
             ..Source::default()
         }));
         let mut update = observation(&profile, "busy");
-        update.runs.active = vec![runs[1].clone(), research];
+        update.runs.set_active(vec![runs[1].clone(), research]);
         agents.update_bound(update);
         assert_eq!(
             agents.activity("worker").unwrap().reviews,
@@ -1769,13 +1940,11 @@ mod tests {
 
     #[test]
     fn fresh_verified_connections_do_not_reuse_retained_connection_workers() {
-        use crate::roster::content::tests::provider;
+        use crate::roster::content::tests::provider_joined;
 
         // Two independently authenticated snapshots report the same full identity.
-        let (_old_dir, old_connection, old_server) = provider("a", vec![]);
-        let (_new_dir, new_connection, new_server) = provider("a", vec![]);
-        old_server.join().unwrap();
-        new_server.join().unwrap();
+        let (_old_dir, old_connection) = provider_joined("a");
+        let (_new_dir, new_connection) = provider_joined("a");
         assert_eq!(old_connection.identity(), new_connection.identity());
         let origin = old_connection.identity().clone();
         let mut sources = Sources::default();
@@ -2136,5 +2305,74 @@ mod tests {
         check("unknown_last_seen_ignored", &s_unk1, &s_unk2);
         assert!(!drawn_alike(&s_unk1, &s_off1));
         check("unknown_to_offline", &s_unk1, &s_off1);
+    }
+
+    #[test]
+    fn incremental_update_reuses_unchanged_status_rc_and_tracks_revision() {
+        let agents = LiveAgents::default();
+        let now = "2026-12-01T00:00:00Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap();
+        let make_snap = |b_state: &str, stage: &str| {
+            let mut snap = Snapshot::default();
+            snap.update(
+                serde_json::json!({
+                    "items": [
+                        {"name": "alpha", "state": "busy", "online": true},
+                        {"name": "beta", "state": b_state, "online": b_state != "offline"}
+                    ]
+                })
+                .to_string()
+                .as_bytes(),
+            );
+            snap.update_swarms(Some(
+                serde_json::json!({
+                    "items": [{
+                        "name": "sw",
+                        "status": "active",
+                        "initiator": "alpha",
+                        "members": ["beta"],
+                        "integration": {
+                            "stage": stage,
+                            "since": "2026-12-01T00:00:00Z",
+                            "limit_seconds": 1800
+                        }
+                    }]
+                })
+                .to_string()
+                .as_bytes(),
+            ));
+            snap
+        };
+        let rev0 = agents.revision();
+        assert!(agents.replace_at(make_snap("idle", "developing"), now));
+        let rev1 = agents.revision();
+        assert!(rev1 > rev0);
+        let alpha_rc = agents.get("alpha");
+        let beta_rc = agents.get("beta");
+
+        // Unchanged poll within same minute: revision unchanged, Rc pointers reused.
+        assert!(!agents.replace_at(
+            make_snap("idle", "developing"),
+            now + chrono::Duration::seconds(30),
+        ));
+        assert_eq!(agents.revision(), rev1);
+        assert!(Rc::ptr_eq(&alpha_rc, &agents.get("alpha")));
+        assert!(Rc::ptr_eq(&beta_rc, &agents.get("beta")));
+
+        // Stage-only change: revision bumps, neither agent's Rc<Status> rebuilt.
+        assert!(agents.replace_at(make_snap("idle", "queued"), now));
+        let rev2 = agents.revision();
+        assert!(rev2 > rev1);
+        assert!(Rc::ptr_eq(&alpha_rc, &agents.get("alpha")));
+        assert!(Rc::ptr_eq(&beta_rc, &agents.get("beta")));
+
+        // Single-agent state change: unchanged agent's Rc<Status> stays reused.
+        assert!(agents.replace_at(make_snap("blocked", "queued"), now));
+        assert!(agents.revision() > rev2);
+        assert!(Rc::ptr_eq(&alpha_rc, &agents.get("alpha")));
+        assert!(!Rc::ptr_eq(&beta_rc, &agents.get("beta")));
+        assert_eq!(agents.get("beta").state, AgentState::Blocked);
+        assert_eq!(agents.active().unwrap()["beta"], AgentState::Blocked);
     }
 }

@@ -3,11 +3,11 @@
 
 use std::time::{Duration, Instant};
 
+use agent_interface_term::Terminal;
 use agent_interface_tmux::control::{self, Decoder, Message, PaneId};
 
 use crate::display::Screen;
 use crate::engine::Grid;
-use crate::engines::Ghostty;
 
 /// How a replay feeds the recording and reads display data out.
 #[derive(Clone, Copy, Debug)]
@@ -44,7 +44,8 @@ pub fn replay(
     schedule: Schedule,
     screen: &mut Screen,
 ) -> Result<Replay, control::Error> {
-    let mut engine = Ghostty::new(grid.cols, grid.rows, grid.scrollback);
+    let mut engine = Terminal::new(grid.cols, grid.rows, grid.scrollback)
+        .expect("create a libghostty-vt terminal");
     let mut decoder = Decoder::new();
     let mut since_read = 0;
     let mut reads = 0;
@@ -60,7 +61,9 @@ pub fn replay(
                 pane_bytes += data.len();
                 since_read += data.len();
                 if since_read >= schedule.read_every {
-                    engine.read_screen(screen);
+                    engine
+                        .read_screen(screen)
+                        .expect("read the libghostty-vt screen");
                     reads += 1;
                     copied += screen.size_in_bytes();
                     since_read = 0;
@@ -68,11 +71,13 @@ pub fn replay(
             }
         })?;
     }
-    engine.read_screen(screen);
+    engine
+        .read_screen(screen)
+        .expect("read the libghostty-vt screen");
     reads += 1;
     copied += screen.size_in_bytes();
     let elapsed = start.elapsed();
-    let history = engine.history();
+    let history = engine.history().expect("read the libghostty-vt history");
     // Freeing the engine is not part of the measured path.
     drop(engine);
     Ok(Replay {

@@ -402,9 +402,7 @@ mod tests {
     fn snapshots_use_only_nonempty_ordinary_sessions_in_the_previous_tab() {
         use agent_interface_test_support::TmuxServer;
         let server = TmuxServer::start().unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
+        let socket = server.socket().unwrap();
         let directory = server.address().0.join("current directory");
         std::fs::create_dir(&directory).unwrap();
         let directory = directory.canonicalize().unwrap();
@@ -432,7 +430,7 @@ mod tests {
                 .unwrap();
         }
         remember_directories(&mut model, &previous, |leaf| {
-            library::remember_shell_directory(leaf, Path::new(socket.trim_end()))
+            library::remember_shell_directory(leaf, &socket)
         });
         let leaves = model.tab().unwrap().tree.leaves();
         assert_eq!(leaves[0].cwd.as_deref(), directory.to_str());
@@ -514,9 +512,7 @@ mod tests {
     fn a_split_in_a_profile_workspace_starts_in_its_shells_folder() {
         use agent_interface_test_support::TmuxServer;
         let server = TmuxServer::start().unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
+        let socket = server.socket().unwrap();
         let directory = server.address().0.join("current directory");
         std::fs::create_dir(&directory).unwrap();
         let directory = directory.canonicalize().unwrap();
@@ -563,7 +559,7 @@ mod tests {
             &mut base,
             &mut local,
             Some(&previous),
-            Some(Path::new(socket.trim_end())),
+            Some(socket.as_path()),
             Some((Create::Split(Direction::Right), "/launch".into())),
         )
         .unwrap();

@@ -39,6 +39,24 @@ Run recovery measurements separately for each tmux version you want to check,
 putting that version first on `PATH` and using a different output directory.
 Partial scenario or fixture selections do not establish full recovery coverage.
 
+### Headless microbenchmarks
+
+Component-level microbenchmarks for Document decoding and reveal, tagged JSON
+and Git code figures, Browser reconciliation, live-roster diffing, run
+indexing, Access grouping, and local SSE cancellation are kept as ignored
+`perf_r2_*` unit tests so they run in release mode without opening a display
+window:
+
+```sh
+LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo test --release --locked -p agent-interface-roster --lib -- perf_r2_ --ignored --nocapture --test-threads=1
+LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo test --release --locked -p agent-interface-app --lib -- perf_r2_ --ignored --nocapture --test-threads=1
+```
+
+Run with `--test-threads=1` on a quiet machine and compare paired baseline and
+candidate runs (alternating order such as AB/BA) so background load does not
+skew medians or tails. Each microbenchmark also checks output parity against
+its reference oracle before printing timings.
+
 ## Measurements with a display
 
 The display measurements run on macOS. They need Ghostty installed at
@@ -158,9 +176,12 @@ URIs:
 ```
 
 The file is exactly `--bytes` long. The default, 4,193,280 bytes, is just under
-the 4 MiB (4,194,304-byte) limit on a Document's UTF-8 HTML, inline images
-included. Use a different `--seed` for each Document that must differ. Each
-Document tells an observation build when it has loaded and drawn (see
+the 4 MiB (4,194,304-byte) limit on a local artifact's UTF-8 HTML, inline images
+included; served Documents accept up to 32 MiB (33,554,432 bytes). Optional
+`--json-blocks N` and `--json-bytes B` embed deterministic `<pre data-backbone-json="1">`
+blocks, and `--plain-images` wraps images in `<div>` instead of `<figure>` as a
+tokenizer control. Use a different `--seed` for each Document that must differ.
+Each Document tells an observation build when it has loaded and drawn (see
 [Receipts from an observation build](#receipts-from-an-observation-build)).
 
 ## Run the stress test
@@ -201,10 +222,20 @@ while the guards allow. Each session has a private home, no model provider, no
 account, and proxies that refuse every connection, so it never calls a model.
 
 The fixture also serves a profile, a stand-in for Agent Backbone, on a private
-socket. It answers the app's reads with one large Document per tab, generated
-on request. A `backbone` command in the fixture lets the app find the profile.
+socket. It answers the app's reads with one large Document per tab (up to 32 MiB,
+with optional `--document-json-blocks` and `--document-json-bytes`), generated
+on request, and optional synthetic roster, swarm, run, SSE and conversation
+workloads (`--agents`, `--swarms`, `--runs`, `--show-agents`,
+`--conversation-messages`, `--conversation-images`). Each swarm takes six
+agents of its own, so `--swarms` is at most a sixth of `--agents`, and the
+agents carry the swarm roles the Access view groups by. Every other
+conversation message is the owner's, with up to four images, so
+`--conversation-images` is at most four for each owner message. `--history-limit` sets the
+private tmux server's scrollback lines (default `100000`). A `backbone` command
+in the fixture lets the app find the profile.
 The profile speaks Agent Backbone protocol 2 by default; `--protocol 1` serves app
-builds from before protocol 2.
+builds from before protocol 2. Such a build is older than the shell registry's
+move under `TMUX_TMPDIR`, so the limits under [Isolation](#isolation) apply to it.
 
 The directory's path must be short enough for the sockets inside it (about 60
 characters). `stress run` writes these files there:
@@ -295,14 +326,21 @@ same order. When the run stops, `stop.json` says why.
 
 ### Isolation
 
-The app keeps its shell registry at a fixed path, `/tmp/agent-interface-UID`,
-that no environment variable moves. An app under test can therefore be
-isolated only on an account where that path does not exist: otherwise it
-would share the installed app's registry and lock (see #442). `stress launch --app`
-refuses to start while the path exists, and the guard ends a run with the app
-if it appears. The fixture's library binds every terminal pane to the
+The app keeps its shell registry in `$TMUX_TMPDIR/agent-interface-UID`
+(`/tmp/agent-interface-UID` when `TMUX_TMPDIR` is unset or empty). The
+fixture starts the app with its own private `TMUX_TMPDIR`, so the app under
+test keeps its registry and lock there, apart from the installed app's.
+The fixture's library binds every terminal pane to the
 fixture's own tmux server, so the app never needs to start a shell of its
-own.
+own. A shell server the app starts anyway, from Open Terminal, has its socket
+in that registry; a teardown, and the end of `stress run`, stop it with the
+fixture's own servers.
+
+`stress launch --app` supports only builds that keep the registry under
+`TMUX_TMPDIR`. An earlier build, any build served with `--protocol 1`
+included, keeps its registry at `/tmp/agent-interface-UID` whatever its
+environment, and so shares the installed app's registry and lock. Do not
+launch one on an account where that path exists.
 
 `stress launch` refuses an installed app. It starts the build through Launch
 Services from a disposable bundle with its own bundle identifier, asking for

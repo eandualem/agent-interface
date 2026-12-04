@@ -19,6 +19,8 @@ use std::{
 };
 
 mod bound_agent;
+#[cfg(test)]
+pub(crate) use access::{bench_access_grouping, bench_access_grouping_timed};
 
 use agent_interface_core::{AgentSection, View, ViewKind};
 use agent_interface_roster::views::{self, Data, Range, Request};
@@ -41,8 +43,7 @@ mod additions;
 mod agent;
 pub(super) mod artifact_web;
 mod artifacts;
-mod bound_policies;
-mod bound_skills;
+mod bound_snapshot;
 mod clock;
 mod connections;
 /// The Connections pieces the panel draws its connection rows with.
@@ -193,8 +194,7 @@ pub(super) enum Target {
 /// What the reader shows in place of a list.
 pub(super) struct Open {
     pub target: Target,
-    bound_skill: Option<bound_skills::Open>,
-    bound_policy: Option<bound_policies::Open>,
+    bound: Option<bound_snapshot::Open>,
     /// The text the reader shows: a snapshot's once read, or a policy's listed
     /// text.
     pub text: Option<Result<std::sync::Arc<str>, &'static str>>,
@@ -304,6 +304,13 @@ impl ViewPane {
     /// and keeps them, with their scroll and controls.
     pub fn set_visible(&self, visible: bool, dispose: bool, cx: &gpui::App) -> (bool, bool) {
         let left = dispose && !visible && self.visible.get();
+        // Hidden, its agent card no longer wants the read in flight.
+        if !visible
+            && self.visible.get()
+            && let Some(card) = &self.bound_agent
+        {
+            card.read(cx).invalidate();
+        }
         let appeared = show_source(&self.visible, self.source.as_ref(), visible, self.feeds());
         if !visible && dispose {
             self.documents.surface.borrow_mut().park();
@@ -692,21 +699,45 @@ impl ViewPane {
                             return;
                         }
                         let mut served = false;
-                        if let Ok(Data::Document(document)) = &update {
+                        let mut update = update;
+                        if let Ok(Data::Document(document)) = &mut update {
                             served = pane.documents.error.take().is_some()
-                                || pane.documents.loaded.as_ref() != Some(document);
+                                || pane.documents.loaded.as_ref() != Some(&document.metadata);
                             documents::serve(pane, document, cx);
+                            // Drop the duplicate raw HTML handle once `documents::serve`
+                            // owns it so `pane.data` retains only metadata.
+                            document.html = std::sync::Arc::default();
                         }
                         // A list read, good or not, is the one Current plans wait for.
                         pane.feed_read |= matches!(request, Request::Reports(..));
+                        if matches!(request, Request::Document(_)) {
+                            pane.documents.exact_error = update.as_ref().err().copied();
+                            pane.documents.history_error = None;
+                            pane.documents.pending_reveal_validation = false;
+                        }
+                        // A feed read under an open Document, kept apart so a
+                        // good history check clears only its own error.
+                        pane.documents.feed_error = match request {
+                            Request::Reports(..) if pane.reports.open.is_some() => {
+                                update.as_ref().err().copied()
+                            }
+                            _ => None,
+                        };
                         let authors = pane.reports.agents.clone();
-                        let changed = apply_read(
-                            &mut pane.data,
-                            &mut pane.error,
-                            &mut pane.read_at,
-                            &mut pane.reports,
-                            update,
-                        );
+                        let kept = pane
+                            .documents
+                            .history_error
+                            .filter(|_| pane.reports.open.is_some());
+                        let changed =
+                            read_keeping(&mut pane.error, kept, update, |error, update| {
+                                apply_read(
+                                    &mut pane.data,
+                                    error,
+                                    &mut pane.read_at,
+                                    &mut pane.reports,
+                                    update,
+                                )
+                            });
                         // Plans, interactions and sheets draw over a Reports
                         // pane's feed, which is kept and drawn on return; only
                         // its agent filter, in the section bar, shows over plans.
@@ -1009,6 +1040,10 @@ impl ViewPane {
             // Without a worker nothing will arrive, so keep saying why.
             if self.source.is_some() {
                 self.error = None;
+                self.documents.exact_error = None;
+                self.documents.history_error = None;
+                self.documents.feed_error = None;
+                self.documents.pending_reveal_validation = false;
             }
         }
         if let Some(source) = &self.source {
@@ -1076,54 +1111,23 @@ impl ViewPane {
         let Some(connection) = &self.connection else {
             return;
         };
-        let bound = bound_policies::Open::capture(connection, source, candidates);
-        let initial = bound.source.text.as_ref().map(|text| Ok(text.clone()));
-        let artifact = bound.artifact.clone();
-        let ticket = bound.ticket();
+        let bound = bound_snapshot::Open::capture_policy(connection, source, candidates);
+        let initial = bound
+            .policy()
+            .and_then(|source| source.text.clone())
+            .map(Ok);
+        let target = Target::Policy(
+            bound
+                .policy()
+                .map(|source| source.path.to_string())
+                .unwrap_or_default(),
+        );
         self.open = Some(Open {
-            target: Target::Policy(bound.source.path.to_string()),
-            bound_skill: None,
-            bound_policy: Some(bound),
+            target,
+            bound: Some(bound),
             text: initial,
         });
-        if artifact.is_none() {
-            if let Some(open) = &mut self.open {
-                open.text
-                    .get_or_insert(Err("This policy has no provider snapshot available."));
-            }
-            cx.notify();
-            return;
-        }
-        let read_ticket = ticket.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { bound_policies::read(artifact, &read_ticket) });
-        cx.spawn(async move |this, cx| {
-            let result = read.await;
-            let _ = this.update(cx, |pane, cx| {
-                if let Some(open) = &mut pane.open
-                    && let Some(bound) = &mut open.bound_policy
-                    && bound.accepts(&ticket)
-                {
-                    open.text = Some(match result {
-                        Ok(snapshot) => {
-                            let text = snapshot
-                                .content
-                                .clone()
-                                .ok_or("This policy's source is unavailable.");
-                            bound.snapshot = Some(snapshot);
-                            text.map(Into::into)
-                        }
-                        Err(error) => Err(error),
-                    });
-                    if pane.visible.get() {
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
-        cx.notify();
+        self.load_bound_snapshot(cx);
     }
 
     fn open_with_skill(
@@ -1132,7 +1136,7 @@ impl ViewPane {
         captured: Option<(Option<views::Skill>, std::sync::Arc<[String]>)>,
         cx: &mut Context<Self>,
     ) {
-        let bound_skill = self.connection.as_ref().and_then(|connection| {
+        let bound = self.connection.as_ref().and_then(|connection| {
             let Target::Skill(path) = &target else {
                 return None;
             };
@@ -1162,34 +1166,45 @@ impl ViewPane {
                     _ => (None, std::sync::Arc::from([])),
                 },
             };
-            Some(bound_skills::Open::capture(connection, record, &team))
+            Some(bound_snapshot::Open::capture_skill(
+                connection, record, &team,
+            ))
         });
         self.open = Some(Open {
             target,
-            bound_skill,
-            bound_policy: None,
+            bound,
             text: None,
         });
-        // Only a profile's skill has a source to read.
-        let Some(bound) = self
-            .open
-            .as_ref()
-            .and_then(|open| open.bound_skill.as_ref())
-        else {
+        self.load_bound_snapshot(cx);
+    }
+
+    fn load_bound_snapshot(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
             cx.notify();
             return;
         };
-        let ticket = bound.ticket();
+        let Some(bound) = &open.bound else {
+            cx.notify();
+            return;
+        };
+        let kind = bound.kind();
         let artifact = bound.artifact.clone();
+        if kind == agent_interface_roster::library_snapshots::Kind::Policy && artifact.is_none() {
+            open.text
+                .get_or_insert(Err(bound_snapshot::missing_snapshot(kind)));
+            cx.notify();
+            return;
+        }
+        let ticket = bound.ticket();
         let read_ticket = ticket.clone();
         let read = cx
             .background_executor()
-            .spawn(async move { bound_skills::read(artifact, &read_ticket) });
+            .spawn(async move { bound_snapshot::read(kind, artifact, &read_ticket) });
         cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |pane, cx| {
                 if let Some(open) = &mut pane.open
-                    && let Some(bound) = &mut open.bound_skill
+                    && let Some(bound) = &mut open.bound
                     && bound.accepts(&ticket)
                 {
                     open.text = Some(match result {
@@ -1197,7 +1212,7 @@ impl ViewPane {
                             let text = snapshot
                                 .content
                                 .clone()
-                                .ok_or("This skill's source is unavailable.");
+                                .ok_or_else(|| bound_snapshot::missing_source(bound.kind()));
                             bound.snapshot = Some(snapshot);
                             text.map(Into::into)
                         }
@@ -1529,49 +1544,21 @@ impl ViewPane {
                     })
                     .clone()
             });
-        // Bound skill discussions retain the exact displayed artifact revision.
+        // Bound skill/policy discussions retain the exact displayed artifact revision.
         if self.conversation.is_none()
-            && let Some(bound) = self
-                .open
-                .as_ref()
-                .and_then(|open| open.bound_skill.as_ref())
+            && let Some(bound) = self.open.as_ref().and_then(|open| open.bound.as_ref())
             && let Some(snapshot) = &bound.snapshot
         {
-            let key = bound_skills::key(snapshot);
-            let candidates = bound.candidates.clone();
+            let key = bound_snapshot::key(snapshot);
             self.conversation = Some(
                 self.conversations
                     .entry(key)
                     .or_insert_with(|| {
+                        let candidates = bound.candidates.to_vec();
                         cx.new(|cx| {
                             conversation::Conversation::about_snapshot(
                                 snapshot,
                                 candidates,
-                                self.visible.clone(),
-                                window,
-                                cx,
-                            )
-                        })
-                    })
-                    .clone(),
-            );
-        }
-        if self.conversation.is_none()
-            && let Some(bound) = self
-                .open
-                .as_ref()
-                .and_then(|open| open.bound_policy.as_ref())
-            && let Some(snapshot) = &bound.snapshot
-        {
-            let key = bound_policies::key(snapshot);
-            self.conversation = Some(
-                self.conversations
-                    .entry(key)
-                    .or_insert_with(|| {
-                        cx.new(|cx| {
-                            conversation::Conversation::about_snapshot(
-                                snapshot,
-                                bound.candidates.to_vec(),
                                 self.visible.clone(),
                                 window,
                                 cx,
@@ -1762,6 +1749,28 @@ fn apply_read(
             changed
         }
         Err(failed) => error.replace(failed) != Some(failed),
+    }
+}
+
+/// Applies a feed `update` with `read` while keeping `kept`, what an open
+/// Document's own history check found, such as the Document being gone: a
+/// Document too large to open keeps the feed read under it, and a good feed
+/// read must not hide that. A failed feed read shows its own error. Whether
+/// the data or the error shown changed.
+fn read_keeping(
+    error: &mut Option<&'static str>,
+    kept: Option<&'static str>,
+    update: Result<Data, &'static str>,
+    read: impl FnOnce(&mut Option<&'static str>, Result<Data, &'static str>) -> bool,
+) -> bool {
+    match (kept, update) {
+        (Some(kept), Ok(data)) => {
+            // Read with no error shown, so only the data decides.
+            let changed = read(&mut None, Ok(data));
+            let shown = error.replace(kept) != Some(kept);
+            changed || shown
+        }
+        (_, update) => read(error, update),
     }
 }
 
@@ -2057,6 +2066,44 @@ mod tests {
     }
 
     #[test]
+    fn a_feed_read_under_a_large_document_keeps_its_history_error() {
+        let (mut data, mut read_at) = (None, None);
+        let mut reports = reports::State::default();
+        let missing = Some(views::DOCUMENT_NOT_FOUND);
+        // The history check found the open Document gone.
+        let mut error = missing;
+        let mut read = |error: &mut Option<&'static str>, kept, update| {
+            read_keeping(error, kept, update, |error, update| {
+                apply_read(&mut data, error, &mut read_at, &mut reports, update)
+            })
+        };
+        let page = || Ok(Data::Agent(Box::default()));
+        assert!(read(&mut error, missing, page()));
+        assert_eq!(error, missing);
+        // The same read again changes nothing shown.
+        assert!(!read(&mut error, missing, page()));
+        assert_eq!(error, missing);
+        // The feed failing the same way changes nothing shown either.
+        assert!(!read(&mut error, missing, Err(views::DOCUMENT_NOT_FOUND)));
+        // A feed failure shows its own error, and a good read brings the kept one back.
+        assert!(read(&mut error, missing, Err(views::UNAVAILABLE)));
+        assert_eq!(error, Some(views::UNAVAILABLE));
+        assert!(read(&mut error, missing, page()));
+        assert_eq!(error, missing);
+        // So does a good read with new data.
+        assert!(read(&mut error, missing, Err(views::UNAVAILABLE)));
+        let renamed = Ok(Data::Agent(Box::new(views::Agent {
+            name: "renamed".into(),
+            ..Default::default()
+        })));
+        assert!(read(&mut error, missing, renamed));
+        assert_eq!(error, missing);
+        // With nothing kept, a good read clears it.
+        assert!(read(&mut error, None, page()));
+        assert_eq!(error, None);
+    }
+
+    #[test]
     fn an_identical_read_does_not_notify() {
         let (mut data, mut error, mut read_at) = (None, None, None);
         let mut reports = reports::State::default();
@@ -2088,9 +2135,7 @@ mod tests {
 
     #[test]
     fn leaving_the_reader_closes_its_record_so_a_late_read_is_refused() {
-        use agent_interface_roster::views::{
-            DocumentMetadata, DocumentRevision, ReportContent, ReportItem,
-        };
+        use agent_interface_roster::views::{DocumentMetadata, ReportContent, ReportItem};
         let metadata = DocumentMetadata {
             id: 7,
             document_id: "a".repeat(32),
@@ -2115,10 +2160,7 @@ mod tests {
             content: ReportContent::Document(metadata.clone()),
         });
         let mut documents = documents::State::default();
-        documents.loaded = Some(DocumentRevision {
-            metadata,
-            html: "x".into(),
-        });
+        documents.loaded = Some(metadata);
         assert_eq!(reports_request(&reports), Request::Document(7));
         // One too large for this app to open is not read at all.
         if let Some(ReportItem {

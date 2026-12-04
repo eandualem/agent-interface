@@ -6,14 +6,14 @@ use agent_interface_roster::{
     profiles::{Connection, Error, Profile},
     views::{ReportContent, ReportItem},
 };
+use agent_interface_test_support::unix_http;
 use serde_json::{Value, json};
 use std::{
-    fs,
-    io::{Read, Write},
-    os::unix::{fs::PermissionsExt, net::UnixListener},
+    io::Read,
+    os::unix::net::UnixListener,
     sync::mpsc,
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 struct Step {
@@ -22,6 +22,9 @@ struct Step {
     request: Option<Value>,
     reply: Option<(u16, Value)>,
     delay: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    /// The client stops waiting for this delayed reply, which may then find
+    /// the connection closed.
+    abandoned: bool,
     replace: bool,
     /// The `X-Backbone-Request-ID` the request must carry.
     request_id: Option<&'static str>,
@@ -37,6 +40,7 @@ impl Step {
             request: None,
             reply: Some((200, reply)),
             delay: None,
+            abandoned: false,
             replace: false,
             request_id: None,
             upload: None,
@@ -62,10 +66,7 @@ fn provider_with_probe(
     steps: Vec<Step>,
 ) -> (tempfile::TempDir, Connection, JoinHandle<()>, UnixListener) {
     let directory = tempfile::tempdir().unwrap();
-    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    let path = directory.path().join("api.sock");
-    let mut listener = UnixListener::bind(&path).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let (path, mut listener) = unix_http::bind_private(directory.path(), "api.sock").unwrap();
     let probe = listener.try_clone().unwrap();
     let identity = json!({"protocol_version":2,"profile_id":format!("profile-{label}"),
         "instance_id":format!("instance-{label}"),"machine":{"id":format!("machine-{label}")}});
@@ -89,33 +90,11 @@ fn provider_with_probe(
         .chain(steps)
         .peekable();
         while let Some(step) = steps.next() {
-            listener.set_nonblocking(true).unwrap();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            let mut stream = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break stream,
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        assert!(Instant::now() < deadline, "no request for {}", step.path);
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(error) => panic!("{error}"),
-                }
-            };
-            stream.set_nonblocking(false).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            stream
-                .set_write_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut bytes = Vec::new();
-            while !bytes.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                stream.read_exact(&mut byte).unwrap();
-                bytes.push(byte[0]);
-                assert!(bytes.len() < 8192);
-            }
-            let headers = String::from_utf8(bytes).unwrap().to_ascii_lowercase();
+            let mut stream =
+                unix_http::accept(&listener, Duration::from_secs(10), step.path).unwrap();
+            let headers = unix_http::read_headers(&mut stream)
+                .unwrap()
+                .to_ascii_lowercase();
             let method = if step.request.is_some() || step.upload.is_some() {
                 "post"
             } else {
@@ -155,16 +134,8 @@ fn provider_with_probe(
                 assert_eq!(body, expected);
             }
             if let Some(expected) = step.request {
-                let length = headers
-                    .lines()
-                    .find_map(|line| line.strip_prefix("content-length:"))
-                    .unwrap()
-                    .trim()
-                    .parse::<usize>()
+                let body = unix_http::read_body(&mut stream, &headers, unix_http::MAX_HEADER_BYTES)
                     .unwrap();
-                assert!(length < 8192);
-                let mut body = vec![0; length];
-                stream.read_exact(&mut body).unwrap();
                 assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
             }
             if let Some((arrived, release)) = step.delay {
@@ -173,14 +144,22 @@ fn provider_with_probe(
             }
             // Publish the replacement before the client receives the preceding reply.
             if steps.peek().is_some_and(|next| next.replace) {
-                drop(listener);
-                fs::remove_file(&path).unwrap();
-                listener = UnixListener::bind(&path).unwrap();
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                listener = unix_http::replace_socket(listener, &path).unwrap();
             }
             if let Some((status, body)) = step.reply {
-                let body = body.to_string();
-                write!(stream,"HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+                let written = unix_http::write_response(&mut stream, status, &body.to_string());
+                // An abandoned reply's client may have closed.
+                if let Err(error) = written {
+                    assert!(
+                        step.abandoned
+                            && matches!(
+                                error.kind(),
+                                std::io::ErrorKind::BrokenPipe
+                                    | std::io::ErrorKind::ConnectionReset
+                            ),
+                        "{error}"
+                    );
+                }
             }
         }
     });

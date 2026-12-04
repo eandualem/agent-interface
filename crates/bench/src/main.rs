@@ -14,7 +14,6 @@ mod compare;
 mod document;
 mod dump;
 mod engine;
-mod engines;
 mod environment;
 mod gate1;
 mod gate5;
@@ -108,9 +107,12 @@ usage: agent-interface-bench agent-output [options]
   --seed N            content seed (1)
   --cols N --rows N   the screen size (the terminal's, following resizes)
 
-usage: agent-interface-bench document --out FILE [--bytes N] [--seed N]
-  a self-contained HTML Document of exactly N bytes (4193280, just under
-  the 4194304-byte Document limit) with tables, code and inline PNG images
+usage: agent-interface-bench document --out FILE [--bytes N] [--seed N] [options]
+  a self-contained HTML Document of exactly N bytes (default 4193280; up to
+  33554432 for served Documents) with tables, code and inline PNG images
+  --json-blocks N     embed N tagged <pre data-backbone-json=\"1\"> blocks (0)
+  --json-bytes N      target bytes per tagged JSON block (65536)
+  --plain-images      wrap inline images in <div> instead of <figure>
 
 usage: agent-interface-bench stress run --root DIR [options]
   builds the stress load in DIR and holds it until DIR/stop
@@ -122,7 +124,12 @@ usage: agent-interface-bench stress run --root DIR [options]
                       scrollback, shell (agent,agent,build,log,top,scrollback,
                       shell,shell)
   --rate NAME         the generators' rate (realistic)
-  --documents N       Documents served (one per tab); --document-bytes N
+  --documents N       Documents served (one per tab); --document-bytes N (up to 32 MiB)
+  --document-json-blocks N (0)  --document-json-bytes N (65536)
+  --history-limit N   private tmux server scrollback lines (100000)
+  --show-agents       start the seeded library with the agents panel shown
+  --agents N (0)      --swarms N (0)  --runs N (0)  synthetic roster workload
+  --conversation-messages N (0)  --conversation-images N (0)  conversation workload
   --protocol 1|2      the Agent Backbone protocol the served profile speaks (2)
   --opencode PATH     turn shell panes into offline OpenCode sessions one at a
                       time, every --opencode-every S (10), while the guards
@@ -183,8 +190,10 @@ usage: agent-interface-bench probe-display --pid PID [options]   (macOS)
   --window ID         the window of PID to capture (its first one on screen)";
 
 /// Stops the programs the display gates started that are not children of
-/// this process, before an interrupt stops the tmux servers.
+/// this process, and tears down a stress run, its app and that app's shell
+/// servers included, before an interrupt stops the tmux servers.
 fn stop_started_programs() {
+    stress::tear_down_run("interrupted");
     #[cfg(target_os = "macos")]
     macos::targets::stop_all_opened();
 }

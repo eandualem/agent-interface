@@ -4,7 +4,8 @@
 //! /api/runs/{run_id}` reads one run, ended or not. An older service has
 //! neither route. Nothing here starts, cancels or retries a run.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -113,38 +114,156 @@ pub struct Review {
     pub effort: Option<String>,
 }
 
+type RegistrationIndex = HashMap<String, (Vec<usize>, Vec<usize>)>;
+
 /// The runs a roster worker has seen on its connection.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Default)]
 pub struct Runs {
     /// Queued and running runs, as the last read listed them.
-    pub active: Vec<Run>,
+    active: Vec<Run>,
     /// Runs that ended while the worker watched them, newest first, and
     /// those an earlier start of the app kept, once read back by their IDs.
-    pub finished: Vec<Run>,
+    finished: Vec<Run>,
     /// The list has failed to read for a while, so `active` may no longer be
     /// what runs and isn't shown.
     pub stale: bool,
+    /// Lazy registration index built on demand for larger run lists so
+    /// repeated per-agent lookups stay O(matched) instead of scanning every run.
+    by_registration: OnceLock<Arc<RegistrationIndex>>,
 }
 
+impl Clone for Runs {
+    fn clone(&self) -> Self {
+        let by_registration = OnceLock::new();
+        if let Some(index) = self.by_registration.get() {
+            let _ = by_registration.set(Arc::clone(index));
+        }
+        Self {
+            active: self.active.clone(),
+            finished: self.finished.clone(),
+            stale: self.stale,
+            by_registration,
+        }
+    }
+}
+
+impl std::fmt::Debug for Runs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Runs")
+            .field("active", &self.active)
+            .field("finished", &self.finished)
+            .field("stale", &self.stale)
+            .finish()
+    }
+}
+
+impl PartialEq for Runs {
+    fn eq(&self, other: &Self) -> bool {
+        self.active == other.active && self.finished == other.finished && self.stale == other.stale
+    }
+}
+
+impl Eq for Runs {}
+
 impl Runs {
+    /// Construct a run snapshot with an empty lazy registration index.
+    pub fn new(active: Vec<Run>, finished: Vec<Run>, stale: bool) -> Self {
+        Self {
+            active,
+            finished,
+            stale,
+            by_registration: OnceLock::new(),
+        }
+    }
+
+    /// Queued and running runs, as the last read listed them.
+    pub fn active(&self) -> &[Run] {
+        &self.active
+    }
+
+    /// Ended runs kept newest-first.
+    pub fn finished(&self) -> &[Run] {
+        &self.finished
+    }
+
+    /// Clear active runs and invalidate the lazy registration index.
+    pub fn clear_active(&mut self) {
+        self.active.clear();
+        self.invalidate_index();
+    }
+
+    /// Replace active runs and invalidate the lazy registration index.
+    pub fn set_active(&mut self, active: Vec<Run>) {
+        self.active = active;
+        self.invalidate_index();
+    }
+
+    /// Append one active run and invalidate the lazy registration index.
+    pub fn push_active(&mut self, run: Run) {
+        self.active.push(run);
+        self.invalidate_index();
+    }
+
+    /// Replace finished runs and invalidate the lazy registration index.
+    pub fn set_finished(&mut self, finished: Vec<Run>) {
+        self.finished = finished;
+        self.invalidate_index();
+    }
+
+    fn invalidate_index(&mut self) {
+        self.by_registration = OnceLock::new();
+    }
+
     /// The runs of the agent with this registration; no active ones while
     /// the list is stale.
     pub fn of(&self, registration: &str) -> Self {
-        let mine = |runs: &[Run]| -> Vec<Run> {
-            runs.iter()
-                .filter(|run| run.agent_id.as_deref() == Some(registration))
-                .cloned()
+        if self.active.len() + self.finished.len() <= LINEAR_DIFF_LIMIT {
+            let mine = |runs: &[Run]| -> Vec<Run> {
+                runs.iter()
+                    .filter(|run| run.agent_id.as_deref() == Some(registration))
+                    .cloned()
+                    .collect()
+            };
+            return Self::new(
+                if self.stale {
+                    Vec::new()
+                } else {
+                    mine(&self.active)
+                },
+                mine(&self.finished),
+                self.stale,
+            );
+        }
+        let index = self.by_registration.get_or_init(|| {
+            let mut by_reg: RegistrationIndex = HashMap::new();
+            for (ix, run) in self.active.iter().enumerate() {
+                if let Some(reg) = run.agent_id.as_deref() {
+                    by_reg.entry(reg.to_owned()).or_default().0.push(ix);
+                }
+            }
+            for (ix, run) in self.finished.iter().enumerate() {
+                if let Some(reg) = run.agent_id.as_deref() {
+                    by_reg.entry(reg.to_owned()).or_default().1.push(ix);
+                }
+            }
+            Arc::new(by_reg)
+        });
+        let Some((active_ix, finished_ix)) = index.get(registration) else {
+            return Self::new(Vec::new(), Vec::new(), self.stale);
+        };
+        let active = if self.stale {
+            Vec::new()
+        } else {
+            active_ix
+                .iter()
+                .filter_map(|&ix| self.active.get(ix).cloned())
                 .collect()
         };
-        Self {
-            active: if self.stale {
-                Vec::new()
-            } else {
-                mine(&self.active)
-            },
-            finished: mine(&self.finished),
-            stale: self.stale,
-        }
+        let finished = finished_ix
+            .iter()
+            .filter_map(|&ix| self.finished.get(ix).cloned())
+            .collect();
+        Self::new(active, finished, self.stale)
     }
 }
 
@@ -281,6 +400,7 @@ impl Book {
                 self.unserved = true;
                 self.runs.active.clear();
                 self.runs.stale = false;
+                self.runs.invalidate_index();
                 return Gone::default();
             }
             Err(_) => {
@@ -296,6 +416,7 @@ impl Book {
         self.listed_at = Some(observed_at.unwrap_or(now));
         self.runs.stale = false;
         let previous = std::mem::replace(&mut self.runs.active, listed);
+        self.runs.invalidate_index();
         let runs = departed_runs(previous, &self.runs.active);
         Gone {
             runs,
@@ -316,6 +437,7 @@ impl Book {
         }
         self.viewed_at = Some(now);
         let deadline = now + LOOKING;
+        let mut changed = false;
         for kept in self
             .runs
             .finished
@@ -330,10 +452,19 @@ impl Book {
                 break;
             }
             match connection.run_within(&kept.run_id, left.min(WAIT)) {
-                Ok(run) => *kept = run,
-                Err(Error::Refused(404)) => kept.session = None,
+                Ok(run) => {
+                    *kept = run;
+                    changed = true;
+                }
+                Err(Error::Refused(404)) => {
+                    kept.session = None;
+                    changed = true;
+                }
                 Err(_) => {}
             }
+        }
+        if changed {
+            self.runs.invalidate_index();
         }
     }
 
@@ -476,6 +607,7 @@ impl Book {
         });
         ended.truncate(FINISHED);
         self.runs.finished = ended;
+        self.runs.invalidate_index();
     }
 }
 

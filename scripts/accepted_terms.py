@@ -6,10 +6,10 @@ change here.
 from pathlib import Path
 import re
 
-_SOURCE = Path(__file__).resolve().parents[1] / "crates/app/src/desktop/terms.rs"
+_SOURCE = Path(__file__).resolve().parents[1] / "crates/core/src/lib.rs"
 
 
 def accepted_terms():
     """A `[terms]` table accepting the terms in force, for settings.toml."""
-    version = re.search(r'pub const VERSION: &str = "([^"]+)";', _SOURCE.read_text()).group(1)
+    version = re.search(r'pub const TERMS_VERSION: &str = "([^"]+)";', _SOURCE.read_text()).group(1)
     return f'\n[terms]\nversion = "{version}"\naccepted_at = "2026-01-01T00:00:00Z"\n'

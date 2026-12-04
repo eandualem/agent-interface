@@ -6,7 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use agent_interface_test_support::TmuxServer;
@@ -23,6 +23,18 @@ use crate::options::Options;
 const SOCKET_PATH: usize = 103;
 
 const PROFILE: &str = "5e7e55000438";
+
+/// The run's root, so that an interrupt can stop the app's shell servers.
+static ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+/// Tears down a stress run: stops the app and its shell servers in the
+/// run's private tmux directory, which goes, with their sockets, when the
+/// run's server stops.
+pub fn tear_down_run(reason: &str) {
+    if let Some(root) = ROOT.get() {
+        status::tear_down(root, reason);
+    }
+}
 
 /// Pseudo-terminals a plan cut short by the reserve leaves free above it,
 /// so a finished seed never leaves the guard holding new load, the app
@@ -45,6 +57,15 @@ struct Load {
     seed: u64,
     documents: u64,
     document_bytes: usize,
+    document_json_blocks: usize,
+    document_json_bytes: usize,
+    history_limit: usize,
+    show_agents: bool,
+    agents: usize,
+    swarms: usize,
+    runs: usize,
+    conversation_messages: usize,
+    conversation_images: usize,
     opencode: Option<PathBuf>,
     opencode_max: usize,
     opencode_every: Duration,
@@ -96,6 +117,16 @@ impl Load {
             seed: options.get("seed", 1)?,
             documents: options.get("documents", (workspaces * tabs) as u64)?,
             document_bytes: options.get("document-bytes", document::DEFAULT_BYTES)?,
+            document_json_blocks: options.get("document-json-blocks", 0)?,
+            document_json_bytes: options
+                .get("document-json-bytes", document::DEFAULT_JSON_BYTES)?,
+            history_limit: options.get("history-limit", 100_000)?,
+            show_agents: options.flag("show-agents")?,
+            agents: options.get("agents", 0)?,
+            swarms: options.get("swarms", 0)?,
+            runs: options.get("runs", 0)?,
+            conversation_messages: options.get("conversation-messages", 0)?,
+            conversation_images: options.get("conversation-images", 0)?,
             opencode: match options.required("opencode") {
                 Err(_) => None,
                 // A mistyped path would only count failed starts.
@@ -231,11 +262,24 @@ pub fn run(options: &Options) -> Result<(), String> {
         "generating {} Documents of {} bytes",
         load.documents, load.document_bytes
     );
-    let served = Served::new(
+    let workload = serve::Workload {
+        doc_spec: document::Spec {
+            json_blocks: load.document_json_blocks,
+            json_bytes: load.document_json_bytes,
+            plain_images: false,
+        },
+        agents: load.agents,
+        swarms: load.swarms,
+        runs: load.runs,
+        conversation_messages: load.conversation_messages,
+        conversation_images: load.conversation_images,
+    };
+    let served = Served::with_workload(
         profile.clone(),
         load.documents,
         load.document_bytes,
         load.seed,
+        workload,
         // The same gate as all other load: fresh, allowing it, no stop.
         &|| match status::allows(&root.0, 0, host::monotonic_ns()) {
             Ok(true) => Ok(()),
@@ -263,7 +307,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         "config/agent-interface/settings.toml",
         &format!(
             "logging = \"off\"\n[setup]\nintro_seen = true\ndone = true\n\n[terms]\nversion = \"{}\"\naccepted_at = \"2026-01-01T00:00:00Z\"\n",
-            terms_version()?
+            agent_interface_core::TERMS_VERSION
         ),
     )?;
     for name in ["data", "state", "cache", "run", "tmp", "o", "work"] {
@@ -271,6 +315,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     }
 
     let server = start_registered(&root.0)?;
+    let _ = ROOT.set(root.0.clone());
     let (tmpdir, socket_name) = server.address();
     let uid = fs::metadata(tmpdir)
         .map_err(|error| error.to_string())?
@@ -288,7 +333,12 @@ pub fn run(options: &Options) -> Result<(), String> {
     // With its process ID, so a server that stops answering can be killed.
     status::register(&root.0, &socket, Some(server_pid))?;
     // Enough history for the scrollback activity's lines, on this server.
-    tmux(&["set-option", "-g", "history-limit", "100000"])?;
+    tmux(&[
+        "set-option",
+        "-g",
+        "history-limit",
+        &load.history_limit.to_string(),
+    ])?;
 
     // The served profile and the `backbone` command that finds it.
     let profile_dir = root.directory(&format!("b/profiles/{PROFILE}"))?;
@@ -301,7 +351,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     .map_err(|error| format!("cannot serve the profile: {error}"))?;
     let entry = profile.entry(&served_socket, &socket);
     serve::write_cli(&bin, &profile, &entry).map_err(|error| error.to_string())?;
-    let seeded = seed::plan(
+    let mut seeded = seed::plan(
         load.workspaces,
         load.tabs,
         &counts,
@@ -309,6 +359,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         PROFILE,
         &socket,
     );
+    seeded.layout.show_agents = load.show_agents;
     seed::write(&root.path("library"), &seeded.layout)?;
 
     // A named session for every terminal pane, while the reserve allows.
@@ -397,6 +448,15 @@ pub fn run(options: &Options) -> Result<(), String> {
             "rate": load.rate,
             "seed": load.seed,
             "protocol": load.protocol,
+            "history_limit": load.history_limit,
+            "show_agents": load.show_agents,
+            "agents": load.agents,
+            "swarms": load.swarms,
+            "runs": load.runs,
+            "document_json_blocks": load.document_json_blocks,
+            "document_json_bytes": load.document_json_bytes,
+            "conversation_messages": load.conversation_messages,
+            "conversation_images": load.conversation_images,
         },
         "tmux": {
             "tmpdir": tmpdir,
@@ -417,7 +477,23 @@ pub fn run(options: &Options) -> Result<(), String> {
     root.write("manifest.json", &format!("{manifest:#}\n"))?;
     eprintln!("ready: {}", root.path("manifest.json").display());
 
-    hold(&root, &run_id, &server, server_pid, &load, &started, sample)
+    let held = hold(&root, &run_id, &server, server_pid, &load, &started, sample);
+    // However the hold ended, the run's tmux directory, which holds the
+    // app's shell sockets, goes with its server: tear down first, so the
+    // app is stopped and its shells swept before then.
+    let reason = match &held {
+        Ok(()) => {
+            let stop = fs::read_to_string(root.path("stop.json")).unwrap_or_default();
+            let stop: Value = serde_json::from_str(&stop).unwrap_or_default();
+            format!(
+                "the run stopped: {}",
+                stop["reason"].as_str().unwrap_or("unknown")
+            )
+        }
+        Err(error) => format!("the run failed: {error}"),
+    };
+    status::tear_down(&root.0, &reason);
+    held
 }
 
 /// The tmux program on this process's `PATH`, which the server's own
@@ -825,16 +901,6 @@ fn start_opencode(
         .map_err(|error| format!("cannot start OpenCode in {}: {error}", pane.session))
 }
 
-/// The terms version the app asks for, read from its source, so the
-/// fixture's app opens past the terms screen.
-fn terms_version() -> Result<&'static str, String> {
-    include_str!("../../../app/src/desktop/terms.rs")
-        .lines()
-        .find_map(|line| line.strip_prefix("pub const VERSION: &str = \""))
-        .and_then(|rest| rest.strip_suffix("\";"))
-        .ok_or_else(|| "the app's terms version was not found".to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -865,6 +931,42 @@ mod tests {
         assert!(Load::from(&options(&["--protocol", "3"])).is_err());
         assert!(Load::from(&options(&["--rate", "fast; rm"])).is_err());
         assert!(Load::from(&options(&["--opencode", "/no/such/opencode"])).is_err());
+        assert_eq!(load.history_limit, 100_000);
+        assert!(!load.show_agents);
+        let extended = Load::from(&options(&[
+            "--history-limit",
+            "10000",
+            "--show-agents",
+            "--agents",
+            "240",
+            "--swarms",
+            "24",
+            "--runs",
+            "120",
+            "--document-json-blocks",
+            "4",
+            "--document-json-bytes",
+            "524288",
+            "--conversation-messages",
+            "200",
+            "--conversation-images",
+            "50",
+        ]))
+        .unwrap();
+        assert_eq!(extended.history_limit, 10_000);
+        assert!(extended.show_agents);
+        assert_eq!(
+            (
+                extended.agents,
+                extended.swarms,
+                extended.runs,
+                extended.document_json_blocks,
+                extended.document_json_bytes,
+                extended.conversation_messages,
+                extended.conversation_images,
+            ),
+            (240, 24, 120, 4, 524_288, 200, 50)
+        );
     }
 
     #[test]
@@ -1027,11 +1129,5 @@ mod tests {
     #[test]
     fn quoting_survives_single_quotes() {
         assert_eq!(quote("it's"), r"'it'\''s'");
-    }
-
-    #[test]
-    fn the_fixture_accepts_the_terms_in_force() {
-        let version = terms_version().unwrap();
-        assert!(!version.is_empty() && !version.contains('"'));
     }
 }

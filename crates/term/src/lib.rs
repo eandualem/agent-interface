@@ -656,12 +656,12 @@ mod tests {
     fn keeps_about_the_history_asked_for() {
         for cols in [80, 200, 300] {
             let mut terminal = Terminal::new(cols, 24, 1_000).unwrap();
-            for line in 0..5_000 {
+            for line in 0..4_096 {
                 terminal.write(format!("line {line}\r\n").as_bytes());
             }
             let history = terminal.history().unwrap();
             // Plain lines fit at least as many as asked for, and the limit
-            // holds: an unlimited history would keep 4,977.
+            // holds: an unlimited history would keep 4,073.
             assert!(
                 (1_000..4_000).contains(&history),
                 "{cols} columns: {history} lines"
@@ -816,7 +816,10 @@ mod tests {
 
     #[test]
     fn rows_keep_their_numbers_while_full_history_drops_its_oldest() {
-        let mut terminal = Terminal::new(8, 3, 10).unwrap();
+        // Wider columns fill each history page with fewer lines, so eviction
+        // triggers in 2k rows instead of 20k while proving the same
+        // survival-through-eviction and disappearance invariants.
+        let mut terminal = Terminal::new(200, 3, 10).unwrap();
         let mut next = 0;
         let mut write = |terminal: &mut Terminal, count: usize| {
             let mut out = String::new();
@@ -827,12 +830,12 @@ mod tests {
             terminal.write(out.as_bytes());
         };
         // Fill the history past its limit, so it is already dropping rows.
-        write(&mut terminal, 20_000);
+        write(&mut terminal, 2_000);
         let mut screen = Screen::default();
         terminal.read_screen(&mut screen).unwrap();
         let epoch = screen.history_epoch();
         let held = terminal.history().unwrap();
-        assert!(held < 15_000, "{held}");
+        assert!(held > 0 && held < 1_500, "{held}");
         let row = screen.top();
         let text = |screen: &Screen| -> String {
             (0..screen.cols())
@@ -984,3 +987,6 @@ mod tests {
         assert_eq!(screen.cell(4, 2).unwrap().1.width, Width::Spacer);
     }
 }
+
+#[cfg(test)]
+mod perf_r2;

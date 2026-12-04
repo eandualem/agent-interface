@@ -269,11 +269,7 @@ fn response_item(record: Record<Response>) -> ReportItem {
     }
 }
 
-/// Read an explicitly linked progress report without searching a rolling feed.
-pub(super) fn read_report(api: &Api<'_>, id: u64) -> Result<ReportPage, &'static str> {
-    let body = api.get(&format!("/api/reports/{id}"))?;
-    document(&body)?;
-    let record: Record<Progress> = serde_json::from_slice(&body).map_err(|_| UNREADABLE)?;
+fn progress_item(record: Record<Progress>) -> ReportItem {
     let text = record.content.report;
     let mut sections = vec![
         ("Goal", text.goal),
@@ -284,19 +280,27 @@ pub(super) fn read_report(api: &Api<'_>, id: u64) -> Result<ReportPage, &'static
     if let Some(note) = text.note {
         sections.push(("Note", note));
     }
+    ReportItem {
+        id: record.id,
+        registered: record.agent_name.is_some(),
+        author: record.agent_name.unwrap_or(record.author_name),
+        author_id: record.author_id,
+        created_at: record.created_at,
+        conversation_id: record.conversation_id,
+        content: ReportContent::Progress {
+            status: text.status,
+            sections,
+        },
+    }
+}
+
+/// Read an explicitly linked progress report without searching a rolling feed.
+pub(super) fn read_report(api: &Api<'_>, id: u64) -> Result<ReportPage, &'static str> {
+    let body = api.get(&format!("/api/reports/{id}"))?;
+    document(&body)?;
+    let record: Record<Progress> = serde_json::from_slice(&body).map_err(|_| UNREADABLE)?;
     Ok(ReportPage {
-        items: vec![ReportItem {
-            id: record.id,
-            registered: record.agent_name.is_some(),
-            author: record.agent_name.unwrap_or(record.author_name),
-            author_id: record.author_id,
-            created_at: record.created_at,
-            conversation_id: record.conversation_id,
-            content: ReportContent::Progress {
-                status: text.status,
-                sections,
-            },
-        }],
+        items: vec![progress_item(record)],
         next: None,
         agents: Vec::new(),
         runtimes: BTreeMap::new(),
@@ -330,28 +334,7 @@ fn decode(body: &[u8], query: &ReportQuery) -> Result<ReportPage, &'static str> 
             }
             for entry in super::items::<Entry>(&doc)? {
                 let Some(record) = entry.record else { continue };
-                let text = record.content.report;
-                let mut sections = vec![
-                    ("Goal", text.goal),
-                    ("Progress", text.progress),
-                    ("Blocker", text.blockers),
-                    ("Next", text.next),
-                ];
-                if let Some(note) = text.note {
-                    sections.push(("Note", note));
-                }
-                items.push(ReportItem {
-                    id: record.id,
-                    registered: record.agent_name.is_some(),
-                    author: record.agent_name.unwrap_or(record.author_name),
-                    author_id: record.author_id,
-                    created_at: record.created_at,
-                    conversation_id: record.conversation_id,
-                    content: ReportContent::Progress {
-                        status: text.status,
-                        sections,
-                    },
-                });
+                items.push(progress_item(record));
             }
             if has_more {
                 let cursor: String = doc

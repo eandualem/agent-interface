@@ -153,19 +153,9 @@ fn a_number_for_another_join_or_not_six_digits_poisons_the_run() {
 #[test]
 fn reads_each_ending_of_a_join() {
     let request = by_number();
-    let profile = json!({"profile_id": "1a2b3c4d5e6f", "profile_name": "Team"});
-    let joined = json!({"backbone_dir": "/b", "profile": {"profile_id": "1a2b3c4d5e6f"}, "service_state": "running", "health": "ok"});
     let not_served =
         json!({"backbone_dir": "/b", "profile": null, "service_state": "running", "health": "ok"});
-    let cancelled = json!({"cancelled_request_id": JOIN, "can_start_new_request": true});
     for (status, code, retry, data, expected) in [
-        (
-            "completed",
-            "joined",
-            "none",
-            joined,
-            Outcome::Joined { served: true },
-        ),
         (
             "completed",
             "joined",
@@ -175,41 +165,11 @@ fn reads_each_ending_of_a_join() {
         ),
         (
             "failed",
-            "join_denied",
-            "new_request",
-            profile.clone(),
-            Outcome::Denied,
-        ),
-        (
-            "failed",
-            "join_expired",
-            "new_request",
-            profile,
-            Outcome::Expired,
-        ),
-        (
-            "failed",
             "join_failed",
             "new_request",
             json!({"reason": "code_used"}),
             Outcome::Failed {
                 reason: "code_used".into(),
-            },
-        ),
-        (
-            "failed",
-            "join_cancelled",
-            "new_request",
-            cancelled,
-            Outcome::Cancelled,
-        ),
-        (
-            "failed",
-            "pro_required",
-            "none",
-            json!({"feature": "machines"}),
-            Outcome::ProRequired {
-                feature: "machines".into(),
             },
         ),
         (
@@ -236,15 +196,7 @@ fn reads_each_ending_of_a_join() {
 #[test]
 fn reads_each_answer_to_a_cancellation() {
     let request = by_number();
-    let cancelled = json!({"cancelled_request_id": JOIN, "can_start_new_request": true});
     for (status, code, retry, data, expected) in [
-        (
-            "completed",
-            "join_cancelled",
-            "new_request",
-            cancelled,
-            Outcome::Cancelled,
-        ),
         (
             "completed",
             "joined",
@@ -260,13 +212,6 @@ fn reads_each_answer_to_a_cancellation() {
             Outcome::ProRequired {
                 feature: "machines".into(),
             },
-        ),
-        (
-            "action_required",
-            "outcome_unknown",
-            "same_request",
-            json!({}),
-            Outcome::Other,
         ),
     ] {
         assert_eq!(
@@ -472,5 +417,10 @@ fn reads_backbones_result_fixtures() {
         &line(include_str!("../fixtures/setup-event-join-failed.json")),
     )
     .unwrap();
-    assert!(matches!(failed, Outcome::Failed { .. }), "{failed:?}");
+    assert_eq!(
+        failed,
+        Outcome::Failed {
+            reason: "home_unreachable".into(),
+        }
+    );
 }

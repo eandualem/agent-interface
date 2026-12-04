@@ -1,14 +1,9 @@
 use super::*;
 use agent_interface_roster::{profiles, views::ReportQuery};
+use agent_interface_test_support::unix_http;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    fs,
-    io::{Read, Write},
-    os::unix::{fs::PermissionsExt, net::UnixListener},
-    sync::mpsc,
-    time::Instant,
-};
+use std::{io::Read, sync::mpsc, time::Instant};
 
 pub(crate) struct Reply {
     pub(crate) path: String,
@@ -16,10 +11,15 @@ pub(crate) struct Reply {
     pub(crate) status: u16,
     pub(crate) body: Value,
     pub(crate) delay: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    /// The client stops waiting for this delayed reply, which may then find
+    /// the connection closed.
+    pub(crate) abandoned: bool,
     pub(crate) replace: bool,
     pub(crate) post: bool,
     pub(crate) capture: Option<mpsc::Sender<(String, Vec<u8>)>>,
     pub(crate) drop_reply: bool,
+    /// Answer nothing: report the request, then wait for the client to close.
+    pub(crate) hang: Option<mpsc::Sender<()>>,
 }
 
 impl Reply {
@@ -30,10 +30,12 @@ impl Reply {
             status: 200,
             body,
             delay: None,
+            abandoned: false,
             replace: false,
             post: false,
             capture: None,
             drop_reply: false,
+            hang: None,
         }
     }
 
@@ -62,16 +64,19 @@ pub(crate) fn provider(
     provider_with_tmux(label, replies, None)
 }
 
+pub(crate) fn provider_joined(label: &str) -> (tempfile::TempDir, Connection) {
+    let (directory, connection, server) = provider(label, vec![]);
+    server.join().unwrap();
+    (directory, connection)
+}
+
 pub(crate) fn provider_with_tmux(
     label: &str,
     replies: Vec<Reply>,
     tmux: Option<std::path::PathBuf>,
 ) -> (tempfile::TempDir, Connection, JoinHandle<()>) {
     let directory = tempfile::tempdir().unwrap();
-    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    let socket = directory.path().join("api.sock");
-    let mut listener = UnixListener::bind(&socket).unwrap();
-    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    let (socket, mut listener) = unix_http::bind_private(directory.path(), "api.sock").unwrap();
     let identity = json!({
         "protocol_version":2, "profile_id":format!("profile-{label}"),
         "instance_id":format!("instance-{label}"), "machine":{"id":format!("machine-{label}")}
@@ -88,67 +93,26 @@ pub(crate) fn provider_with_tmux(
             .chain(replies)
             .peekable();
         while let Some(reply) = replies.next() {
-            listener.set_nonblocking(true).unwrap();
             let deadline = Instant::now() + Duration::from_secs(10);
             // The roster's push stream, which these providers don't have, is
             // refused, and the version check answered, without taking a
             // scripted reply.
             let (mut stream, headers, request) = loop {
-                let mut stream = loop {
-                    match listener.accept() {
-                        Ok((stream, _)) => break stream,
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                            assert!(Instant::now() < deadline, "no request for {}", reply.path);
-                            thread::sleep(Duration::from_millis(5));
-                        }
-                        Err(error) => panic!("{error}"),
-                    }
-                };
-                stream.set_nonblocking(false).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                stream
-                    .set_write_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut bytes = Vec::new();
-                while !bytes.ends_with(b"\r\n\r\n") {
-                    let mut byte = [0];
-                    stream.read_exact(&mut byte).unwrap();
-                    bytes.push(byte[0]);
-                    assert!(bytes.len() < 8192);
-                }
-                let headers = String::from_utf8(bytes).unwrap();
+                let mut stream = unix_http::accept_until(&listener, deadline, &reply.path).unwrap();
+                let headers = unix_http::read_headers(&mut stream).unwrap();
                 let request = headers.to_ascii_lowercase();
                 if request.starts_with("get /api/stream") {
-                    write!(
-                        stream,
-                        "HTTP/1.1 404 Fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    )
-                    .unwrap();
+                    unix_http::write_response(&mut stream, 404, "").unwrap();
                     continue;
                 }
                 if request.starts_with("get /health ") {
                     let body = json!({"version": profiles::MINIMUM_BACKBONE.to_string()});
-                    let body = body.to_string();
-                    write!(
-                        stream,
-                        "HTTP/1.1 200 Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                    .unwrap();
+                    unix_http::write_response(&mut stream, 200, &body.to_string()).unwrap();
                     continue;
                 }
                 break (stream, headers, request);
             };
-            let mut body = Vec::new();
-            if let Some(length) = request
-                .lines()
-                .find_map(|line| line.strip_prefix("content-length: "))
-            {
-                body.resize(length.trim().parse().unwrap(), 0);
-                stream.read_exact(&mut body).unwrap();
-            }
+            let body = unix_http::read_body(&mut stream, &request, usize::MAX).unwrap();
             if reply.prefix {
                 assert!(
                     request.starts_with(&format!("get {}", reply.path)),
@@ -179,6 +143,14 @@ pub(crate) fn provider_with_tmux(
             if reply.drop_reply {
                 continue;
             }
+            if let Some(arrived) = reply.hang {
+                arrived.send(()).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(30)))
+                    .unwrap();
+                assert_eq!(stream.read(&mut [0]).unwrap(), 0, "the client closes");
+                continue;
+            }
             if let Some((arrived, release)) = reply.delay {
                 arrived.send(()).unwrap();
                 release.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -186,19 +158,21 @@ pub(crate) fn provider_with_tmux(
             // Complete replacement before releasing the preceding response,
             // so the client cannot race a socket unlink/rebind gap.
             if replies.peek().is_some_and(|next| next.replace) {
-                drop(listener);
-                fs::remove_file(&socket).unwrap();
-                listener = UnixListener::bind(&socket).unwrap();
-                fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+                listener = unix_http::replace_socket(listener, &socket).unwrap();
             }
             let body = reply.body.to_string();
-            write!(
-                stream,
-                "HTTP/1.1 {} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                reply.status,
-                body.len()
-            )
-            .unwrap();
+            let written = unix_http::write_response(&mut stream, reply.status, &body);
+            // An abandoned reply's client may have closed.
+            if let Err(error) = written {
+                assert!(
+                    reply.abandoned
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                        ),
+                    "{error}"
+                );
+            }
         }
     });
     let connection = profile.connect().unwrap();
@@ -382,6 +356,7 @@ fn delayed_workers_cancel_old_generations_and_clear_pending_results() {
         vec![
             Reply {
                 delay: Some((arrived, delayed)),
+                abandoned: true,
                 ..Reply::ok("/api/documents?limit=20", list.clone())
             },
             // The cancelled chain must not request roster enrichment.
@@ -422,8 +397,11 @@ fn delayed_workers_cancel_old_generations_and_clear_pending_results() {
     let observed_b = source_b.take_update().unwrap();
     assert_eq!(observed_b.read.identity, identity_b);
     assert!(format!("{:?}", observed_b.read.result).contains("sentinel-b"));
+    // Paused across both selections, so no read starts for the middle one.
+    source_a.set_active(false);
     source_a.set_request(content::Request::Response(7));
-    let generation = source_a.set_request(request);
+    source_a.set_request(request);
+    let generation = source_a.set_active(true);
     release.send(()).unwrap();
     woken_a.recv_timeout(Duration::from_secs(5)).unwrap();
     {
@@ -458,6 +436,42 @@ fn delayed_workers_cancel_old_generations_and_clear_pending_results() {
     }
     server_a.join().unwrap();
     server_b.join().unwrap();
+}
+
+#[test]
+fn a_document_read_nobody_wants_stops_holding_the_worker() {
+    let (arrived, reading) = mpsc::channel();
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply {
+                hang: Some(arrived),
+                ..Reply::ok("/api/documents/7", json!({}))
+            },
+            Reply::ok("/api/responses/7", record("a")),
+        ],
+    );
+    let (wake, woken) = mpsc::channel();
+    let source = BoundContentSource::start(
+        connection,
+        content::Request::Document(7),
+        Duration::from_secs(60),
+        true,
+        move || {
+            let _ = wake.send(());
+        },
+    )
+    .unwrap();
+    reading.recv_timeout(Duration::from_secs(5)).unwrap();
+    // The Document would wait 95 seconds and the fixture 30; the next
+    // selection is read well before either.
+    let generation = source.set_request(content::Request::Response(7));
+    woken.recv_timeout(Duration::from_secs(20)).unwrap();
+    let update = source.take_update().unwrap();
+    assert_eq!(update.generation, generation);
+    assert!(format!("{:?}", update.read.result).contains("sentinel-a"));
+    drop(source);
+    server.join().unwrap();
 }
 
 #[test]
@@ -570,5 +584,125 @@ fn a_documents_newest_revision_is_read_without_its_html() {
         content::newest_document_revision(&connection, &document_id),
         Ok(None)
     );
+    server.join().unwrap();
+}
+
+#[test]
+fn document_history_surfaces_binding_refusal_and_forbidden() {
+    let document_id = "a".repeat(32);
+    let history = format!("/api/documents/{document_id}/revisions?limit=1");
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply {
+                status: 403,
+                ..Reply::ok(&history, json!({"detail": {"code": "forbidden"}}))
+            },
+            Reply::refusal(&history, "binding_mismatch"),
+            Reply::refusal(&history, "binding_required"),
+        ],
+    );
+    assert_eq!(
+        content::newest_document_revision(&connection, &document_id),
+        Err(content::Error::Content(
+            agent_interface_roster::views::UNAVAILABLE
+        ))
+    );
+    assert_eq!(
+        content::newest_document_revision(&connection, &document_id),
+        Err(content::Error::Connection(
+            agent_interface_roster::profiles::Error::BindingMismatch
+        ))
+    );
+    assert_eq!(
+        content::newest_document_revision(&connection, &document_id),
+        Err(content::Error::Connection(
+            agent_interface_roster::profiles::Error::BindingRequired
+        ))
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn a_loaded_document_stays_parked_across_hide_reveal_until_explicit_refresh() {
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply::ok("/api/documents/7", document("first")),
+            Reply::ok("/api/documents/7", document("refreshed")),
+        ],
+    );
+    let (wake, woken) = mpsc::channel();
+    let source = BoundContentSource::start(
+        connection,
+        content::Request::Document(7),
+        Duration::from_secs(60),
+        true,
+        move || {
+            let _ = wake.send(());
+        },
+    )
+    .unwrap();
+    woken.recv_timeout(Duration::from_secs(5)).unwrap();
+    let first = source.take_update().unwrap();
+    assert!(format!("{:?}", first.read.result).contains("sentinel-first"));
+    assert!(source.is_explicit_satisfied());
+    let gen0 = first.generation;
+
+    // Hide and reveal an already-loaded immutable Document: no generation bump, no GET.
+    assert_eq!(source.set_active(false), gen0);
+    assert_eq!(source.set_active(true), gen0);
+    assert!(source.is_explicit_satisfied());
+    assert!(woken.recv_timeout(Duration::from_millis(150)).is_err());
+    assert!(source.take_update().is_none());
+
+    // Explicit refresh via set_request bumps generation and re-reads.
+    let gen1 = source.set_request(content::Request::Document(7));
+    assert!(gen1 > gen0);
+    woken.recv_timeout(Duration::from_secs(5)).unwrap();
+    let refreshed = source.take_update().unwrap();
+    assert_eq!(refreshed.generation, gen1);
+    assert!(source.is_explicit_satisfied());
+    assert!(format!("{:?}", refreshed.read.result).contains("sentinel-refreshed"));
+    drop(source);
+    server.join().unwrap();
+}
+
+#[test]
+fn a_failed_document_read_retries_when_hidden_and_revealed() {
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply {
+                status: 503,
+                ..Reply::ok("/api/documents/7", json!({}))
+            },
+            Reply::ok("/api/documents/7", document("recovered")),
+        ],
+    );
+    let (wake, woken) = mpsc::channel();
+    let source = BoundContentSource::start(
+        connection,
+        content::Request::Document(7),
+        Duration::from_secs(60),
+        true,
+        move || {
+            let _ = wake.send(());
+        },
+    )
+    .unwrap();
+    woken.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(source.take_update().unwrap().read.result.is_err());
+    assert!(!source.is_explicit_satisfied());
+
+    let gen_hidden = source.set_active(false);
+    let gen_shown = source.set_active(true);
+    assert!(gen_shown > gen_hidden);
+    woken.recv_timeout(Duration::from_secs(5)).unwrap();
+    let recovered = source.take_update().unwrap();
+    assert_eq!(recovered.generation, gen_shown);
+    assert!(source.is_explicit_satisfied());
+    assert!(format!("{:?}", recovered.read.result).contains("sentinel-recovered"));
+    drop(source);
     server.join().unwrap();
 }

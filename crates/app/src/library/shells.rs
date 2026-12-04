@@ -1,6 +1,7 @@
 mod binding;
 
 use sha2::{Digest, Sha256};
+use std::ffi::OsString;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
@@ -38,7 +39,7 @@ pub fn existing_shell_sessions(
 
 fn existing_library_socket(resolved_directory: &Path) -> io::Result<Option<PathBuf>> {
     let uid = uzers::get_current_uid();
-    lookup_in(&socket_directory(uid), uid, resolved_directory)
+    lookup_in(&socket_directory(uid)?, uid, resolved_directory)
 }
 
 fn lookup_in(root: &Path, uid: u32, resolved_directory: &Path) -> io::Result<Option<PathBuf>> {
@@ -56,7 +57,7 @@ fn lookup_in(root: &Path, uid: u32, resolved_directory: &Path) -> io::Result<Opt
 /// the recorded location of a server whose library has already moved.
 pub(crate) fn remember_server(library: &Path) -> io::Result<()> {
     let uid = uzers::get_current_uid();
-    let root = socket_directory(uid);
+    let root = socket_directory(uid)?;
     if private_socket_directory(&root, uid)? {
         binding::bind(&root, library, binding::Use::Open)?;
     }
@@ -86,7 +87,7 @@ pub fn reconnect_shells_from(directory: Option<&Path>, former: &Path) -> io::Res
     let library = super::library_directory(directory).map_err(io::Error::other)?;
     let former = super::location::former_library(former)?;
     let uid = uzers::get_current_uid();
-    let root = socket_directory(uid);
+    let root = socket_directory(uid)?;
     if !private_socket_directory(&root, uid)? {
         return Err(io::Error::other("No ordinary shell servers found"));
     }
@@ -94,11 +95,11 @@ pub fn reconnect_shells_from(directory: Option<&Path>, former: &Path) -> io::Res
     Ok(())
 }
 
-/// The current user's shell-server registry. Unit tests use a folder of their
-/// own, so a test never records a temporary library in the person's registry.
-/// It starts absent, as on a new account, and its short path under `/tmp`
-/// keeps socket paths inside it within macOS's Unix socket limit.
-fn socket_directory(uid: u32) -> PathBuf {
+/// The current user's shell-server registry, in the folder tmux itself keeps
+/// its sockets in: `$TMUX_TMPDIR`, or `/tmp` when that is unset or empty. Unit
+/// tests use a folder of their own, so a test never records a temporary
+/// library in the person's registry. It starts absent, as on a new account.
+fn socket_directory(uid: u32) -> io::Result<PathBuf> {
     if cfg!(test) {
         // A new private folder per test process, so no run reads another's registry.
         static TESTS: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| {
@@ -109,9 +110,52 @@ fn socket_directory(uid: u32) -> PathBuf {
                 .expect("test registry folder")
                 .keep()
         });
-        return TESTS.join(format!("agent-interface-{uid}"));
+        return Ok(TESTS.join(format!("agent-interface-{uid}")));
     }
-    PathBuf::from(format!("/tmp/agent-interface-{uid}"))
+    registry_in(std::env::var_os("TMUX_TMPDIR"), uid)
+}
+
+/// Bytes a Unix socket path may hold, its closing NUL included.
+const SOCKET_PATH_LIMIT: usize =
+    size_of::<libc::sockaddr_un>() - std::mem::offset_of!(libc::sockaddr_un, sun_path);
+
+/// The registry under the given `TMUX_TMPDIR` value. A relative folder, or one
+/// too long for the registry's socket paths, is refused here, before any shell
+/// starts.
+fn registry_in(tmux_tmpdir: Option<OsString>, uid: u32) -> io::Result<PathBuf> {
+    let base = PathBuf::from(
+        tmux_tmpdir
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "/tmp".into()),
+    );
+    if !base.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "TMUX_TMPDIR is {}, which is not an absolute folder, so shell servers \
+                 cannot start. Set it to an absolute folder, or unset it to use /tmp.",
+                base.display()
+            ),
+        ));
+    }
+    let registry = base.join(format!("agent-interface-{uid}"));
+    // The longest socket name has a 32-character key.
+    let longest = registry
+        .join(format!("{}-terminals.sock", "0".repeat(32)))
+        .as_os_str()
+        .len();
+    if longest >= SOCKET_PATH_LIMIT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "TMUX_TMPDIR is too long for shell servers: their socket paths would be \
+                 {longest} bytes, and this system allows {}. Set it to a shorter absolute \
+                 folder, or unset it to use /tmp.",
+                SOCKET_PATH_LIMIT - 1
+            ),
+        ));
+    }
+    Ok(registry)
 }
 
 fn select_socket(
@@ -131,16 +175,9 @@ fn select_socket(
     Ok((for_creation || sessions.contains(&session)).then_some(socket))
 }
 
-/// Resolve the ordinary-shell socket for an explicit creation request. Unlike
-/// lookup, this may create the private parent, but never repairs unsafe metadata.
-/// The caller must have saved an eligible ordinary leaf before using this path.
-pub fn shell_socket_for_creation(resolved_directory: &Path, leaf_id: &str) -> io::Result<PathBuf> {
-    prepare_shell(resolved_directory, leaf_id, false)
-}
-
 pub(crate) fn prepare_shell(library: &Path, leaf_id: &str, automatic: bool) -> io::Result<PathBuf> {
     let uid = uzers::get_current_uid();
-    creation_in(&socket_directory(uid), uid, library, leaf_id, automatic)
+    creation_in(&socket_directory(uid)?, uid, library, leaf_id, automatic)
 }
 
 fn creation_in(
@@ -286,8 +323,30 @@ mod tests {
     #[test]
     fn tests_keep_out_of_the_persons_registry() {
         let uid = uzers::get_current_uid();
-        let root = socket_directory(uid);
+        let root = socket_directory(uid).unwrap();
         assert_ne!(root, PathBuf::from(format!("/tmp/agent-interface-{uid}")));
+    }
+
+    #[test]
+    fn the_registry_follows_tmux_tmpdir_and_refuses_an_unusable_one() {
+        let default = PathBuf::from("/tmp/agent-interface-7");
+        assert_eq!(registry_in(None, 7).unwrap(), default);
+        assert_eq!(registry_in(Some("".into()), 7).unwrap(), default);
+        assert_eq!(
+            registry_in(Some("/private/run".into()), 7).unwrap(),
+            PathBuf::from("/private/run/agent-interface-7")
+        );
+        let relative = registry_in(Some("run".into()), 7).unwrap_err();
+        assert!(relative.to_string().contains("not an absolute folder"));
+        // The longest accepted folder fills the path to the limit, NUL aside.
+        let rest = "/agent-interface-7/".len() + 32 + "-terminals.sock".len();
+        let fits = format!("/{}", "a".repeat(SOCKET_PATH_LIMIT - 1 - rest - 1));
+        let socket = registry_in(Some(fits.clone().into()), 7)
+            .unwrap()
+            .join(format!("{}-terminals.sock", "0".repeat(32)));
+        assert_eq!(socket.as_os_str().len(), SOCKET_PATH_LIMIT - 1);
+        let long = registry_in(Some(format!("{fits}a").into()), 7).unwrap_err();
+        assert!(long.to_string().contains("too long"));
     }
 
     #[test]
@@ -295,12 +354,7 @@ mod tests {
         use agent_interface_test_support::TmuxServer;
 
         let server = TmuxServer::start().unwrap();
-        let socket = PathBuf::from(
-            server
-                .run(&["display-message", "-p", "#{socket_path}"])
-                .unwrap()
-                .trim_end(),
-        );
+        let socket = server.socket().unwrap();
         let cwd = server.address().0.canonicalize().unwrap();
         for (session, command) in [
             ("terminal-0123456789ab-extra", None),
@@ -351,11 +405,9 @@ mod tests {
                 "sh",
             ])
             .unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
+        let socket = server.socket().unwrap();
         assert_eq!(key_socket.parent(), Some(root));
-        std::fs::hard_link(socket.trim_end(), key_socket).unwrap();
+        std::fs::hard_link(&socket, key_socket).unwrap();
         server
     }
 
@@ -909,10 +961,8 @@ mod tests {
         use agent_interface_test_support::TmuxServer;
 
         let server = TmuxServer::start().unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
-        let socket = Path::new(socket.trim_end());
+        let socket = server.socket().unwrap();
+        let socket = socket.as_path();
         let directory = server.address().0.join("shell café path\n");
         std::fs::create_dir(&directory).unwrap();
         let directory = directory.canonicalize().unwrap();

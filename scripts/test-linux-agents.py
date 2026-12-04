@@ -18,25 +18,28 @@ import io
 import json
 import os
 from pathlib import Path
-import shlex
-import socketserver
-import sqlite3
 import subprocess
 import tempfile
 import threading
 import time
 import tomllib
 
-from accepted_terms import accepted_terms
+from linux_smoke import (
+    DEFAULT_MACHINE as HERE,
+    DEFAULT_PROFILE as PROFILE,
+    ROOT,
+    kill_profile_tmux,
+    prepare_output,
+    prepare_profile_env,
+    run_command,
+    send_json,
+    start_unix_server,
+    terminate_processes,
+    wait_for,
+    write_library,
+)
 
-ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "target/linux-desktop-smoke/agents"
-OUTPUT.mkdir(parents=True, exist_ok=True)
-# An earlier run's captures must not pass for this one's.
-for earlier in OUTPUT.glob("*.png"):
-    earlier.unlink()
-PROFILE = "0a1b2c3d4e5f"
-HERE = "5f2c9e0d1b7a4e38"
+OUTPUT = prepare_output(ROOT / "target/linux-desktop-smoke/agents")
 STUDIO = "9a8b7c6d5e4f3a2b"
 BUILD_BOX = "1c2d3e4f5a6b7c8d"
 PEERS = ROOT / "crates/roster/src/profiles/peers/fixtures"
@@ -48,17 +51,6 @@ TOKENS = tomllib.loads((ROOT / "crates/app/assets/design/tokens.toml").read_text
 def token(group, name):
     # A size from the design tokens, so the layout below follows them.
     return TOKENS[group][name]
-
-
-def wait_for(check, label, seconds=120):
-    # One reading may take most of a minute on a constrained runner.
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        result = check()
-        if result:
-            return result
-        time.sleep(0.3)
-    raise AssertionError(f"Timed out: {label}")
 
 
 def agent(name, state, machine=HERE):
@@ -105,26 +97,18 @@ def review(number, model):
                 review=dict(runtime="claude", model=model, effort="high", base="develop", head="4f1c2b9"))
 
 
-RUNS = [review(1, "gemini-4-neon"), review(2, "claude-sonnet-5-5")]
+RUNS = [review(1, "fixture-model-a"), review(2, "fixture-model-b")]
 
 
 # A Unix socket path is short: keep the profile's socket near the root.
 with tempfile.TemporaryDirectory(prefix="agents-smoke-", dir="/tmp") as directory:
     root = Path(directory)
-    env = {k: v for k, v in os.environ.items()
-           if k != "TMUX" and not k.startswith(("BACKBONE_", "AGENT_INTERFACE_", "AGENT_BROWSER_"))}
-    # The app's interactive login shell reads a file ENV or BASH_ENV names
-    # after .profile, which could put another `backbone` first again.
-    env.pop("ENV", None)
-    env.pop("BASH_ENV", None)
-    env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / "config"),
-               XDG_DATA_HOME=str(root / "data"), XDG_STATE_HOME=str(root / "state"),
-               XDG_CACHE_HOME=str(root / "cache"),
-               TMUX_TMPDIR=str(root / "tmux"), LIBGL_ALWAYS_SOFTWARE="1")
-    (root / "tmux").mkdir(mode=0o700)
-    settings = root / "config/agent-interface"
-    settings.mkdir(parents=True)
-    (settings / "settings.toml").write_text("[setup]\nintro_seen = true\ndone = true\n" + accepted_terms())
+    env, served, socket_path = prepare_profile_env(
+        root,
+        profile_id=PROFILE,
+        machine_id=HERE,
+        extra_strip_prefixes=("AGENT_BROWSER_",),
+    )
     # lead's browser: an agent-browser session named as it is, whose daemon
     # is this script, on a page at github.com.
     browsers = root / "agent-browser"
@@ -134,32 +118,6 @@ with tempfile.TemporaryDirectory(prefix="agents-smoke-", dir="/tmp") as director
     (browsers / "a-rather-long-agent-name.pid").write_text(str(os.getpid()))
     (browsers / "a-rather-long-agent-name.target").write_text(json.dumps(dict(targetId="WIDE", url="https://example.com/")))
     env["AGENT_BROWSER_SOCKET_DIR"] = str(browsers)
-    # A stand-in for the service: a `backbone` command that lists one served
-    # profile, whose private socket below answers the reads.
-    profile = root / "backbone/profiles" / PROFILE
-    profile.mkdir(mode=0o700, parents=True)
-    served = dict(protocol_version=2, profile_id=PROFILE,
-                  instance_id="0190c3a2c1107a3b8c9d0e1f2a3b4c5d", machine=dict(id=HERE))
-    entry = dict(served, state="serving", display_name="Work", home=True,
-                 socket=str(profile / "api.sock"), tmux_socket=str(root / "tmux/profile.sock"),
-                 credential_reference=dict(type="socket"))
-    commands = root / ".local/bin"
-    commands.mkdir(parents=True)
-    listed = shlex.quote(json.dumps(dict(profiles=[entry])))
-    shown = shlex.quote(json.dumps(entry))
-    (commands / "backbone").write_text(
-        '#!/bin/sh\n'
-        'if [ "$#" -eq 3 ] && [ "$1" = profiles ] && [ "$2" = list ] && [ "$3" = --json ]; then\n'
-        f"    printf '%s' {listed}; exit 0\n"
-        'fi\n'
-        'if [ "$#" -eq 5 ] && [ "$1" = profiles ] && [ "$2" = show ] && [ "$3" = --json ] '
-        f'&& [ "$4" = -- ] && [ "$5" = {PROFILE} ]; then\n'
-        f"    printf '%s' {shown}; exit 0\n"
-        'fi\n'
-        'exit 2\n')
-    (commands / "backbone").chmod(0o755)
-    env.update(SHELL="/bin/sh", PATH=f"{commands}:{env.get('PATH', '')}")
-    (root / ".profile").write_text(f'PATH={shlex.quote(str(commands))}:"$PATH"\nexport PATH\n')
     overview = json.loads((PEERS / "peer-overview.json").read_text())
 
     stopping = threading.Event()
@@ -206,26 +164,14 @@ with tempfile.TemporaryDirectory(prefix="agents-smoke-", dir="/tmp") as director
                 status, body = 404, {}
             else:
                 body = dict(items=[], has_more=False, next_cursor=None)
-            encoded = json.dumps(body).encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(encoded)))
-            self.end_headers()
-            self.wfile.write(encoded)
+            send_json(self, status, body)
 
         def log_message(self, *_):
             pass
 
-    class Server(socketserver.ThreadingUnixStreamServer):
-        daemon_threads = True
-
-    server = Server(str(profile / "api.sock"), Provider)
-    os.chmod(profile / "api.sock", 0o600)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server = start_unix_server(socket_path, Provider)
     # One workspace whose only pane is the Tags view: no shell starts, and
     # Connections has to open beside it.
-    library = root / "library"
-    library.mkdir()
     leaf = dict(id="000000000003", agent=None, view="tags")
     # A second tab whose only pane is empty: the new pane.
     chooser = dict(id="000000000005", agent=None, empty=True)
@@ -233,16 +179,10 @@ with tempfile.TemporaryDirectory(prefix="agents-smoke-", dir="/tmp") as director
         dict(id="000000000001", name="Fixture", profile_id=PROFILE, selected="000000000002", tabs=[
             dict(id="000000000002", name="Fixture tab", focus=leaf["id"], tree=leaf),
             dict(id="000000000004", name="Chooser", focus=chooser["id"], tree=chooser)])])
-    with sqlite3.connect(library / "layouts.db") as db:
-        db.execute("CREATE TABLE terminal_layout (id INTEGER PRIMARY KEY, value TEXT)")
-        db.execute("INSERT INTO terminal_layout VALUES (1, ?)", (json.dumps(model),))
+    library = write_library(root, model)
 
     def command(*args, check=True):
-        # Bounded OCR worker count on constrained runners.
-        reading = args[0] == "tesseract"
-        command_env = {**env, "OMP_THREAD_LIMIT": "1"} if reading else env
-        return subprocess.run(args, env=command_env, text=True, capture_output=True,
-                              timeout=60 if reading else 15, check=check).stdout.strip()
+        return run_command(env, *args, check=check)
 
     profile_tmux = ["tmux", "-f", "/dev/null", "-S", str(root / "tmux/profile.sock")]
     app = wm = window = None
@@ -304,7 +244,7 @@ with tempfile.TemporaryDirectory(prefix="agents-smoke-", dir="/tmp") as director
             wait_for(lambda: find("tester"), "an agent on another machine")
             assert not find("away"), "an offline agent on another machine is still listed"
             assert not find("online"), "a machine section header is still drawn"
-            assert not find("gemini-4-neon") and not find("coordinator"), "a folded agent shows its children"
+            assert not find("fixture-model-a") and not find("coordinator"), "a folded agent shows its children"
             capture("tree-folded")
 
             # Only the chevron folds. It is the last thing on the row, so its
@@ -327,7 +267,7 @@ with tempfile.TemporaryDirectory(prefix="agents-smoke-", dir="/tmp") as director
 
             press(*chevron("lead"))
             # Reviews, the browser by its host, and members by short name.
-            wait_for(lambda: find("gemini-4-neon") or find("high"), "lead's running reviews")
+            wait_for(lambda: find("fixture-model-a"), "lead's running reviews")
             wait_for(lambda: find("github.com"), "lead's browser by its host")
             wait_for(lambda: find("coordinator"), "a swarm member by its short name")
             assert not find("detach-coordinator"), "a member shows its whole name"
@@ -337,7 +277,7 @@ with tempfile.TemporaryDirectory(prefix="agents-smoke-", dir="/tmp") as director
             press(*chevron("lead"))
             # Only lead's own fold hides all of these at once; folding the
             # detach swarm alone would hide only its members.
-            under_lead = {"coordinator", "github.com", "detach", "gemini-4-neon", "high"}
+            under_lead = {"coordinator", "github.com", "detach", "fixture-model-a"}
             wait_for(lambda: not under_lead & {word["text"].strip().rstrip(".,:;") for word in read()},
                      "lead folded again")
             capture("tree-refolded")
@@ -408,16 +348,8 @@ with tempfile.TemporaryDirectory(prefix="agents-smoke-", dir="/tmp") as director
                 "new pane: right arrow opens an agent to its swarm members",
                 "new pane: Enter on a member attaches it"]), indent=2))
         finally:
-            for process in (app, wm):
-                if process and process.poll() is None:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
-            subprocess.run(["tmux", "-S", str(root / "tmux/profile.sock"), "kill-server"],
-                           env=env, capture_output=True, check=False)
+            terminate_processes(app, wm)
+            kill_profile_tmux(root, env)
             stopping.set()
             server.shutdown()
             server.server_close()

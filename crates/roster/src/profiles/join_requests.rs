@@ -105,25 +105,26 @@ impl Connection {
         Ok(closed)
     }
 
-    /// Follow this profile's push stream until `live` is false, calling
+    /// Follow this profile's push stream until `cancel` is stopped, calling
     /// `changed` when the stream opens and whenever a join request opens or
     /// closes or events were missed: each is a moment to read the requests
     /// again. A request that closed comes with how, when the frame says it.
     /// A service without the stream is `Unsupported`; a stream that ends
-    /// while `live` is an error. Blocks its caller, an I/O worker.
-    pub fn watch_join_requests(
+    /// while live is an error. Blocks its caller, an I/O worker, waking
+    /// directly on `cancel` without idle polling.
+    pub fn watch_join_requests_with_cancel(
         &self,
-        live: &dyn Fn() -> bool,
+        cancel: &crate::StreamCancel,
         changed: &mut dyn FnMut(Option<Closed>),
     ) -> Result<(), Error> {
         let mut frames = Frames::default();
-        local::stream(
+        local::stream_with_cancel(
             self.socket.to_str().ok_or(Error::Invalid)?,
             "/api/stream?kinds=join.request,join.request.closed,resync",
             Some(&self.identity.profile_id),
             None,
             QUIET,
-            live,
+            cancel,
             &mut |bytes| {
                 frames.push(bytes, &mut |kind, data| {
                     if let Some(closed) = frame(kind, data) {

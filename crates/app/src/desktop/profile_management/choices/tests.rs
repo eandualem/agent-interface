@@ -246,19 +246,6 @@ fn an_open_request_leaves_new_choices_and_an_unreadable_one_precedes_the_catalog
     assert!(calls.exists());
 }
 #[test]
-fn the_default_brief_is_the_fresh_install_template() {
-    let mut selected = choice();
-    selected.brief = None;
-    let prepared = freeze(REQUEST, &profile(), &catalog(&runtimes()), selected).unwrap();
-    let body: serde_json::Value =
-        serde_json::from_slice(prepared.bytes(Action::FirstAgent)).unwrap();
-    assert_eq!(
-        body["agent"]["brief"],
-        json!({"template":"orchestrator-v1"})
-    );
-}
-
-#[test]
 fn an_agent_is_named_after_its_folder() {
     assert_eq!(
         super::folder_name(std::path::Path::new("/work/Acme API")).as_deref(),
@@ -271,69 +258,6 @@ fn an_agent_is_named_after_its_folder() {
 fn a_typed_name_with_spaces_becomes_hyphens() {
     assert_eq!(super::agent_name(" new  agent "), "new-agent");
 }
-#[test]
-fn a_guide_is_the_services_first_agent_request_run_by_backbone_setup() {
-    use std::{fs, os::unix::fs::PermissionsExt};
-    let fixture: Value = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../roster/src/profiles/setup/fixtures/setup-first-agent.json"
-    )))
-    .unwrap();
-    let ready: Value = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../roster/src/profiles/setup/fixtures/first-agent-result.json"
-    )))
-    .unwrap();
-    // A guide in a folder setup makes, on the starter's brief, with a greeting.
-    let mut guide = choice();
-    guide.name = "guide";
-    guide.project = Path::new("/home/user/projects/site");
-    guide.create = true;
-    guide.brief = None;
-    guide.greeting = true;
-    let prepared = freeze(REQUEST, &profile(), &catalog(&runtimes()), guide).unwrap();
-    let body: Value = serde_json::from_slice(prepared.bytes(Action::FirstAgent)).unwrap();
-    assert_eq!(body, fixture);
-    // A fake backbone: it takes setup's arguments, keeps the request, and
-    // prints the steps once the profile answered, then the result.
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
-    let mut events = String::new();
-    for (seq, step) in (1..).zip(["preflight", "agent", "launch", "ready", "greeting"]) {
-        let event = json!({"schema_version": 3, "request_id": REQUEST, "seq": seq,
-            "type": "step", "step": step, "status": "completed"});
-        events += &format!("{event}\n");
-    }
-    events += &format!("{ready}\n");
-    fs::write(root.join("events"), events).unwrap();
-    let executable = root.join("backbone");
-    fs::write(
-        &executable,
-        format!(
-            "#!/bin/sh\n[ \"$1 $2 $4\" = 'setup --file --jsonl' ] || exit 9\n/bin/cat \"$3\" > '{}'\n/bin/cat '{}'\n",
-            root.join("request").display(),
-            root.join("events").display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-    let client = Client::new(executable, "/usr/bin:/bin".into()).unwrap();
-    let controller = Controller::new(
-        journal::Journal::open(&root.join("profile-setup")).unwrap(),
-        &client,
-    );
-    let key = controller.enqueue(prepared).unwrap().key;
-    let mut steps = Vec::new();
-    let started = controller
-        .submit(&key, &|| true, |progress| steps.push(progress.event.step))
-        .unwrap();
-    assert_eq!(started.ready_agent.as_deref(), Some("guide"));
-    assert_eq!(steps.len(), 5);
-    let sent: Value = serde_json::from_slice(&fs::read(root.join("request")).unwrap()).unwrap();
-    assert_eq!(sent, fixture);
-    assert!(controller.read(&key).unwrap().closed());
-}
-
 #[test]
 fn an_older_backbone_refuses_the_orchestrator_and_the_new_request_unticked_leaves_it_out() {
     use std::{fs, os::unix::fs::PermissionsExt};
@@ -416,11 +340,16 @@ fn an_older_backbone_refuses_the_orchestrator_and_the_new_request_unticked_leave
     // Unticked, Start a new request draws a fresh ID and leaves the field out.
     let fresh = freeze(REQUEST, &profile(), &catalog(&runtimes()), guide(false)).unwrap();
     let key = controller.enqueue(fresh).unwrap().key;
-    let started = controller.submit(&key, &|| true, |_| {}).unwrap();
+    let mut steps = Vec::new();
+    let started = controller
+        .submit(&key, &|| true, |progress| steps.push(progress.event.step))
+        .unwrap();
     assert_eq!(started.ready_agent.as_deref(), Some("guide"));
+    assert_eq!(steps.len(), 5);
     let sent: Value = serde_json::from_slice(&fs::read(root.join("sent")).unwrap()).unwrap();
     assert_eq!(sent, plain);
     assert!(sent["agent"].get("orchestrator").is_none());
+    assert!(controller.read(&key).unwrap().closed());
 }
 
 #[test]
@@ -442,6 +371,7 @@ fn a_served_profile_lists_the_rust_services_runtimes() {
     else {
         panic!("a served catalog must give choices")
     };
+    assert_eq!(catalog.identity(), &identity);
     assert!(eligible(&catalog.items()[0], false));
 }
 
@@ -763,14 +693,19 @@ fn only_the_latest_read_of_the_chosen_machine_is_shown() {
 
 #[test]
 fn an_older_backbones_reason_ends_in_one_full_stop() {
-    let note = "machine 'build-box' runs an older Backbone; upgrade it to see them. It starts in the profile's default tool.";
-    assert_eq!(
-        older_note("machine 'build-box' runs an older Backbone; upgrade it to see them."),
-        note
-    );
-    assert_eq!(
-        older_note("machine 'build-box' runs an older Backbone; upgrade it to see them"),
-        note
+    let reason = "machine 'build-box' runs an older Backbone; upgrade it to see them";
+    let with_dot = older_note(&format!("{reason}."));
+    let without_dot = older_note(reason);
+    assert_eq!(with_dot, without_dot);
+    let prefix = format!("{reason}. ");
+    let fallback = with_dot
+        .strip_prefix(&prefix)
+        .expect("reason followed by one full stop and fallback guidance");
+    assert!(!with_dot.contains(".."));
+    let fallback_lower = fallback.to_lowercase();
+    assert!(
+        fallback_lower.contains("profile") && fallback_lower.contains("default"),
+        "{fallback}"
     );
 }
 

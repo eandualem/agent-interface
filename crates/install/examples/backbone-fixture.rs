@@ -12,6 +12,11 @@ use std::{ffi::OsString, fs, path::PathBuf, process::ExitCode};
 
 use minisign::{KeyPair, SecretKeyBox};
 
+/// The lowest Agent Backbone the commands accept here. The app passes
+/// roster's `MINIMUM_BACKBONE`; the installer tests check the comparison
+/// with this minimum, so the install crate stays independent of roster.
+const MINIMUM: semver::Version = semver::Version::new(0, 2, 0);
+
 fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1);
     let command = arguments.next();
@@ -40,9 +45,11 @@ fn main() -> ExitCode {
         Some("backbone-install") => {
             // An empty key stands for a build that carries no release key.
             return match std::env::var("BACKBONE_FIXTURE_KEY") {
-                Ok(key) if key.is_empty() => agent_interface_install::run(arguments, None),
-                Ok(key) => agent_interface_install::run(arguments, Some(&key)),
-                Err(_) => agent_interface_install::main(arguments),
+                Ok(key) if key.is_empty() => {
+                    agent_interface_install::run(arguments, None, &MINIMUM)
+                }
+                Ok(key) => agent_interface_install::run(arguments, Some(&key), &MINIMUM),
+                Err(_) => agent_interface_install::main(arguments, &MINIMUM),
             };
         }
         _ => {

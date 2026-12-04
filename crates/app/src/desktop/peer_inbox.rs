@@ -177,7 +177,7 @@ pub(super) struct Inbox {
     /// refusal.
     lost: bool,
     service: Connection,
-    alive: Arc<AtomicBool>,
+    alive: agent_interface_roster::StreamCancel,
     online: Arc<AtomicBool>,
     /// Whether the update stream last ended refused.
     refused: Arc<AtomicBool>,
@@ -188,7 +188,7 @@ pub(super) struct Inbox {
 
 impl Drop for Inbox {
     fn drop(&mut self) {
-        self.alive.store(false, Ordering::Release);
+        self.alive.stop();
     }
 }
 
@@ -223,7 +223,7 @@ impl Inbox {
     }
 
     fn new(service: Connection, cx: &mut Context<Self>) -> Self {
-        let alive = Arc::new(AtomicBool::new(true));
+        let alive = agent_interface_roster::StreamCancel::new();
         let online = Arc::new(AtomicBool::new(false));
         let opened = online.clone();
         let refused = Arc::new(AtomicBool::new(false));
@@ -235,18 +235,17 @@ impl Inbox {
             .name("peer-connections".into())
             .spawn(move || {
                 let mut cursor = None;
-                let live = || running.load(Ordering::Acquire);
                 // Quarter seconds before the next attempt: 3 s, doubling up
                 // to a minute while the service keeps refusing.
                 let mut wait = RETRY;
-                while live() {
-                    let watched = c.watch_peers(&mut cursor, &live, &mut || {
+                while running.is_live() {
+                    let watched = c.watch_peers_with_cancel(&mut cursor, &running, &mut || {
                         // A refusal stands until the stream opens again.
                         ended.store(false, Ordering::Release);
                         opened.store(true, Ordering::Release);
                         let _ = tx.try_send(());
                     });
-                    if !live() {
+                    if !running.is_live() {
                         break;
                     }
                     let refused = watched.is_err_and(|e| !lost(e));
@@ -265,7 +264,7 @@ impl Inbox {
                         wait = (wait * 2).min(RETRY_REFUSED_MAX);
                     }
                     for _ in 0..quarters {
-                        if !live() {
+                        if !running.is_live() {
                             return;
                         }
                         std::thread::sleep(Duration::from_millis(250));

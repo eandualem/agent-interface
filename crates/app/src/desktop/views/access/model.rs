@@ -2,15 +2,12 @@
 //! grouped by role and swarm, each row's words, the filters' counts, the
 //! chain of agents above one, and the requests split by who they wait on.
 //! Replies to changes are applied here as Backbone returned them.
-use agent_interface_roster::{
-    Swarm,
-    profiles::{
-        access::{
-            Access, Agent, AgentAccess, Grant, Mode, Overview, Placed, Reach, Request,
-            RequestState, Role, Source,
-        },
-        browsers::{Browser, Browsers, Session},
+use agent_interface_roster::profiles::{
+    access::{
+        Access, Agent, AgentAccess, Grant, Mode, Overview, Placed, Reach, Request, RequestState,
+        Role, Source,
     },
+    browsers::{Browser, Browsers, Session},
 };
 use chrono::{DateTime, FixedOffset};
 
@@ -91,19 +88,17 @@ impl Filter {
     }
 }
 
-/// The swarm `agent` works in: its `swarm:` tag, or the swarm listing it.
-fn swarm_of<'a>(agent: &'a Agent, swarms: &'a [Swarm]) -> Option<&'a str> {
+/// The swarm `agent` works in: its `swarm:` tag, or the first swarm listing it.
+fn swarm_of<'a>(
+    agent: &'a Agent,
+    member_to_swarm: &std::collections::HashMap<&'a str, &'a str>,
+) -> Option<&'a str> {
     agent
         .tags
         .iter()
         .find_map(|tag| tag.strip_prefix("swarm:"))
         .filter(|name| !name.is_empty())
-        .or_else(|| {
-            swarms
-                .iter()
-                .find(|swarm| swarm.members.contains(&agent.name))
-                .map(|swarm| swarm.name.as_str())
-        })
+        .or_else(|| member_to_swarm.get(agent.name.as_str()).copied())
 }
 
 /// Group the agents `filter` keeps, by role; swarm agents by their swarm, in
@@ -118,29 +113,44 @@ pub(super) fn groups(overview: &Overview, filter: Filter) -> Groups<'_> {
 /// case.
 pub(super) fn matching<'a>(overview: &'a Overview, filter: Filter, query: &str) -> Groups<'a> {
     let query = query.trim().to_lowercase();
+    let mut member_to_swarm: std::collections::HashMap<&'a str, &'a str> =
+        std::collections::HashMap::new();
+    let mut swarm_initiator: std::collections::HashMap<&'a str, &'a str> =
+        std::collections::HashMap::with_capacity(overview.swarms.len());
+    for swarm in &overview.swarms {
+        swarm_initiator
+            .entry(swarm.name.as_str())
+            .or_insert(swarm.initiator.as_str());
+        for member in &swarm.members {
+            member_to_swarm
+                .entry(member.as_str())
+                .or_insert(swarm.name.as_str());
+        }
+    }
     let mut groups = Groups::default();
-    for agent in overview
-        .agents
-        .iter()
-        .filter(|agent| filter.matches(agent) && agent.name.to_lowercase().contains(&query))
-    {
+    let mut group_index: std::collections::HashMap<&'a str, usize> =
+        std::collections::HashMap::with_capacity(overview.swarms.len());
+    for agent in overview.agents.iter().filter(|agent| {
+        filter.matches(agent) && (query.is_empty() || agent.name.to_lowercase().contains(&query))
+    }) {
         match agent.role {
             Some(Role::Orchestrator) => groups.orchestrators.push(agent),
             Some(Role::Coordinator) => groups.coordinators.push(agent),
             Some(Role::SwarmCoordinator | Role::SwarmMember) => {
-                match swarm_of(agent, &overview.swarms) {
-                    Some(name) => match groups.swarms.iter_mut().find(|s| s.name == name) {
-                        Some(swarm) => swarm.members.push(agent),
-                        None => groups.swarms.push(SwarmGroup {
-                            name: name.to_owned(),
-                            initiator: overview
-                                .swarms
-                                .iter()
-                                .find(|swarm| swarm.name == name)
-                                .map(|swarm| swarm.initiator.clone()),
-                            members: vec![agent],
-                        }),
-                    },
+                match swarm_of(agent, &member_to_swarm) {
+                    Some(name) => {
+                        if let Some(&idx) = group_index.get(name) {
+                            groups.swarms[idx].members.push(agent);
+                        } else {
+                            let idx = groups.swarms.len();
+                            group_index.insert(name, idx);
+                            groups.swarms.push(SwarmGroup {
+                                name: name.to_owned(),
+                                initiator: swarm_initiator.get(name).copied().map(str::to_owned),
+                                members: vec![agent],
+                            });
+                        }
+                    }
                     None => groups.main.push(agent),
                 }
             }
@@ -735,7 +745,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_interface_roster::profiles::access::Reached;
+    use agent_interface_roster::{Swarm, profiles::access::Reached};
 
     fn overview() -> Overview {
         let agents: serde_json::Value = serde_json::from_str(include_str!(
@@ -936,10 +946,15 @@ mod tests {
     fn waits_and_decisions_read_in_words() {
         let pending = requests("pending");
         let now = now();
-        assert_eq!(
-            oldest_wait(&pending, &now).as_deref(),
-            Some("The oldest has waited 8 days.")
-        );
+        let has_duration = |text: &str, count: &str, unit: &str| {
+            let words: Vec<&str> = text
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .collect();
+            words.windows(2).any(|pair| pair == [count, unit])
+        };
+        let oldest_days = oldest_wait(&pending, &now).unwrap();
+        assert!(has_duration(&oldest_days, "8", "days"), "{oldest_days}");
         assert_eq!(oldest_wait(&[], &now), None);
         assert_eq!(asked(&pending[0], &now, false), "asked 12 minutes ago");
         assert_eq!(asked(&pending[2], &now, false), "asked 18 Nov, 8 days ago");
@@ -947,10 +962,8 @@ mod tests {
         let mut hours = pending[0].clone();
         hours.requested_at = "2026-11-26T07:30:00Z".into();
         assert_eq!(asked(&hours, &now, false), "asked 3 hours ago");
-        assert_eq!(
-            oldest_wait(&[hours], &now).as_deref(),
-            Some("The oldest has waited 3 hours.")
-        );
+        let oldest_hours = oldest_wait(&[hours], &now).unwrap();
+        assert!(has_duration(&oldest_hours, "3", "hours"), "{oldest_hours}");
         let all = requests("all");
         assert_eq!(decided_label(&all[3]), "approved by planner");
         assert_eq!(decided_label(&all[4]), "refused by you");

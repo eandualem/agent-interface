@@ -132,10 +132,11 @@ pub fn read(connection: &Connection, request: &Request, live: &dyn Fn() -> bool)
     // Enrichment is optional for ordinary HTTP refusals or unreadable metadata,
     // but a failed bound transport invalidates the whole chain, even if the
     // content decoder otherwise succeeded. Cancellation also discards results.
-    let result = if let Some(error) = error.get() {
-        Err(Error::Connection(error))
-    } else if !live() {
+    // A generation nobody wants any more is cancelled, whatever failed in it.
+    let result = if !live() {
         Err(Error::Cancelled)
+    } else if let Some(error) = error.get() {
+        Err(Error::Connection(error))
     } else {
         result.map_err(Error::Content)
     };
@@ -161,13 +162,26 @@ pub fn agent_part(
     let name = agent.name.clone();
     super::read_part(&api, &name, part, agent);
     let error = &api.error;
-    if let Some(error) = error.get() {
-        Err(Error::Connection(error))
-    } else if !live() {
+    if !live() {
         Err(Error::Cancelled)
+    } else if let Some(error) = error.get() {
+        Err(Error::Connection(error))
     } else {
         Ok(())
     }
+}
+
+/// The head entry of document `document_id`'s metadata-only history, carrying
+/// its newest revision ID and current author names; `None` when Backbone has
+/// no such document.
+pub fn newest_document_head(
+    connection: &Connection,
+    document_id: &str,
+) -> Result<Option<super::DocumentHead>, Error> {
+    let api = Api::new(connection, &|| true);
+    let result = documents::newest(&api, document_id)
+        .map(|newest| newest.and_then(documents::Newest::into_head));
+    finish(&api, result)
 }
 
 /// The ID of document `document_id`'s newest revision, read from its
@@ -176,10 +190,7 @@ pub fn newest_document_revision(
     connection: &Connection,
     document_id: &str,
 ) -> Result<Option<u64>, Error> {
-    let api = Api::new(connection, &|| true);
-    let result =
-        documents::newest(&api, document_id).map(|newest| newest.and_then(|newest| newest.id()));
-    finish(&api, result)
+    newest_document_head(connection, document_id).map(|head| head.map(|head| head.id))
 }
 
 /// `known` brought up to its document's newest revision from the

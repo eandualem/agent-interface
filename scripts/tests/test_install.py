@@ -589,6 +589,25 @@ sys.exit(0 if outcome in ('ok', 'corrupt') else int(outcome))
         self.install(self.package(), success=False)
         self.assertEqual((self.destination / "mine").read_text(), "preserve")
 
+    def test_folders_backbone_checks_are_made_under_the_umask_without_group_write(self):
+        # Backbone's installer refuses a ~/Applications or ~/.local/bin
+        # that other accounts can change; the app's installer makes them,
+        # and a stricter umask still holds.
+        for mac in (False, True):
+            for umask, mode in (("002", 0o755), ("077", 0o700)):
+                with self.subTest(mac=mac, umask=umask):
+                    if mac:
+                        self.command("uname", 'case "$1" in -s) echo Darwin;; -m) echo arm64;; esac')
+                        self.command("codesign", "exit 0")
+                    folder = self.home / ("Applications" if mac else ".local/bin")
+                    shutil.rmtree(folder, ignore_errors=True)
+                    archive = self.package(target="aarch64-apple-darwin" if mac else "x86_64-unknown-linux-gnu")
+                    result = subprocess.run(["sh", "-c", f'umask {umask} && exec sh "$@"', "sh",
+                                             str(self.installer), "--archive", str(archive)], env=self.env,
+                                            capture_output=True, text=True, timeout=60, start_new_session=True)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(folder.stat().st_mode & 0o777, mode)
+
     def test_mac_update_and_rollback(self):
         self.command("uname", 'case "$1" in -s) echo Darwin;; -m) echo arm64;; esac')
         self.command("codesign", "exit 0")
@@ -1017,7 +1036,7 @@ esac''')
         # Agreeing removes nothing until the release that replaces it is
         # downloaded and verified: a refused archive leaves it in place.
         self.command(manager, manager_script)
-        self.publish_backbone("0.1.9", targets=(target,), digest="0" * 64)
+        self.publish_backbone("0.2.9", targets=(target,), digest="0" * 64)
         result, prompt = self.install_with_terminal("yes")
         self.assertIn("earlier uv tool agent-backbone", prompt)
         self.assertIn("digest differs", result.stderr)

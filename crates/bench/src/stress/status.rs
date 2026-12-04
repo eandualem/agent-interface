@@ -123,7 +123,6 @@ fn status(
         "load_average": host.load_average,
         "memory_pressure": host.memory_pressure,
         "builds": host.builds,
-        "shell_registry": host.shell_registry,
         "disk_free_bytes": host.disk_free_bytes,
         "disk_floor_bytes": guards.disk_floor,
         "app": app,
@@ -293,6 +292,41 @@ fn registrations(root: &Path) -> Vec<Registration> {
         .unwrap_or_default();
     servers.sort_by(|a, b| a.socket.cmp(&b.socket));
     servers
+}
+
+/// The app's ordinary shell servers in the run's own private directories.
+/// The app under test keeps its shell registry in its `TMUX_TMPDIR`, which
+/// the run sets to its server's private directory. Their process IDs are
+/// unknown, so one that does not answer `kill-server` is never killed.
+fn app_shells(root: &Path) -> Vec<Registration> {
+    owned(root)
+        .iter()
+        .filter_map(|directory| {
+            fs::read_dir(directory.join(format!("agent-interface-{}", host::uid()))).ok()
+        })
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with("-terminals.sock"))
+        })
+        .map(|socket| Registration {
+            socket,
+            pid: None,
+            started: None,
+        })
+        .collect()
+}
+
+/// Stops the app's ordinary shell servers in the run's own private
+/// directories, each on its own socket, before removing a directory would
+/// leave them running without one.
+pub fn stop_app_shells(root: &Path) -> Vec<Value> {
+    app_shells(root)
+        .iter()
+        .map(|server| kill_server(server, root))
+        .collect()
 }
 
 /// The private directory holding `socket` in its `tmux-UID` directory, as
@@ -504,18 +538,31 @@ fn kill_server(server: &Registration, root: &Path) -> Value {
     json!({"socket": socket, "stopped": signalled, "timed_out": true, "killed_pid": killed})
 }
 
-/// Stops every registered server, each on its own socket, then the app, and
-/// records why and what happened: appended to `teardowns.jsonl`, and in
+/// The file whose lock a teardown holds while it runs.
+const TEARDOWN_LOCK: &str = "teardown.lock";
+
+/// Stops every registered server and the app's shell servers, each on its
+/// own socket, then the app, then any shell server the app started
+/// meanwhile, and records why and what happened: appended to `teardowns.jsonl`, and in
 /// `guard-teardown.json` if no teardown came first.
 pub fn tear_down(root: &Path, reason: &str) -> Value {
     // Published first, before any wait on tmux, so a launcher about to
     // start the app, and every load tool, stop at once.
     let _ = fs::write(root.join(super::launch::ABANDONED), "");
     let _ = fs::write(root.join(STOP), "");
-    let servers: Vec<Value> = registrations(root)
+    // One teardown at a time for a run, as the run, its launcher, the guard
+    // and stress stop may all tear it down at once: a later one finds the
+    // app already stopped and the first record kept, and adds only its own.
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join(TEARDOWN_LOCK));
+    let _held = lock.as_ref().ok().filter(|file| file.lock().is_ok());
+    let mut servers: Vec<Value> = registrations(root)
         .iter()
         .map(|server| kill_server(server, root))
         .collect();
+    servers.extend(stop_app_shells(root));
     let app = if root.join("app.json").exists() || root.join("app-pending.json").exists() {
         match super::launch::stop_app(root) {
             Ok(report) => json!({"pid": report["pid"], "stopped": report["stopped"]}),
@@ -524,6 +571,9 @@ pub fn tear_down(root: &Path, reason: &str) -> Value {
     } else {
         Value::Null
     };
+    // A shell starting or restarting while the app ran may have made its
+    // server after the first sweep; the app no longer makes any.
+    servers.extend(stop_app_shells(root));
     let record = json!({
         "monotonic_ns": host::monotonic_ns(),
         "reason": reason,
@@ -694,7 +744,6 @@ mod tests {
             memory_pressure: Some(1),
             builds: Some(0),
             disk_free_bytes: Some(100 << 30),
-            shell_registry: false,
         }
     }
 
@@ -804,8 +853,24 @@ mod tests {
         // The markers that stop a pending app and all load came first.
         assert!(root.path().join(super::super::launch::ABANDONED).exists());
         assert!(root.path().join(STOP).exists());
-        // A later teardown keeps the first record and adds its own.
-        tear_down(root.path(), "again");
+        // A later teardown waits for one under way, then keeps the first
+        // record and adds its own.
+        let under_way = fs::File::create(root.path().join(TEARDOWN_LOCK)).unwrap();
+        under_way.lock().unwrap();
+        let later = std::thread::spawn({
+            let root = root.path().to_owned();
+            move || tear_down(&root, "again")
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let lines = || {
+            fs::read_to_string(root.path().join("teardowns.jsonl"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        assert_eq!(lines(), 1);
+        drop(under_way);
+        later.join().unwrap();
         let first: Value = serde_json::from_str(
             &fs::read_to_string(root.path().join("guard-teardown.json")).unwrap(),
         )
@@ -842,6 +907,28 @@ mod tests {
             socket_of(&json!({"tmpdir": "/tmp", "socket_name": "../x"})),
             None
         );
+    }
+
+    #[test]
+    fn teardown_stops_the_app_s_shell_server_in_the_run_s_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let server = TmuxServer::start().unwrap();
+        let tmpdir = server.address().0.canonicalize().unwrap();
+        own(root.path(), &tmpdir).unwrap();
+        let registry = tmpdir.join(format!("agent-interface-{}", host::uid()));
+        fs::DirBuilder::new().mode(0o700).create(&registry).unwrap();
+        let socket = registry.join("0123456789abcdef-terminals.sock");
+        let started = tmux_on(&socket)
+            .args(["-f", "/dev/null", "new-session", "-d", "sh"])
+            .status()
+            .unwrap();
+        assert!(started.success());
+        let record = tear_down(root.path(), "test");
+        let running = tmux_on(&socket).arg("has-session").status().unwrap();
+        // Stopped here whatever the teardown did, before the directory goes.
+        let _ = tmux_on(&socket).arg("kill-server").status();
+        assert_eq!(record["servers"][0]["stopped"], true, "{record}");
+        assert!(!running.success());
     }
 
     #[test]

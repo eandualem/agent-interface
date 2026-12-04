@@ -44,16 +44,23 @@ pub fn read(connection: &Connection, request: &Request, live: &dyn Fn() -> bool)
     // Every request in this closed set is a read of the profile's own API.
     let result = super::read_using(&api, request);
     let error = &api.error;
-    let result = if let Some(error) = error.get() {
-        Err(Error::Connection(error))
-    } else if !live() {
+    // A generation nobody wants any more is cancelled, whatever failed in it.
+    let result = if !live() {
         Err(Error::Cancelled)
+    } else if let Some(error) = error.get() {
+        Err(Error::Connection(error))
     } else {
         result.map_err(Error::Content)
     };
     let result = result.and_then(|mut data| {
         if let Data::Policies(library) = &mut data {
-            library.bind_shared(connection, live)?;
+            let bound = library.bind_shared(connection, live);
+            // Nor once it is cancelled while its catalog is read, whatever
+            // that read found.
+            if !live() {
+                return Err(Error::Cancelled);
+            }
+            bound?;
         }
         Ok(data)
     });

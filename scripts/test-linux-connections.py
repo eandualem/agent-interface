@@ -15,84 +15,34 @@ a reader to look at.
 import csv
 import http.server
 import io
-import json
-import os
 from pathlib import Path
 import re
-import shlex
 import shutil
-import socketserver
-import sqlite3
 import subprocess
 import tempfile
-import threading
 import time
 
-from accepted_terms import accepted_terms
+from linux_smoke import (
+    DEFAULT_PROFILE as PROFILE,
+    ROOT,
+    kill_profile_tmux,
+    prepare_output,
+    prepare_profile_env,
+    run_command,
+    send_json,
+    start_unix_server,
+    terminate_processes,
+    wait_for,
+    write_library,
+)
 
-ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "target/linux-desktop-smoke/connections"
-OUTPUT.mkdir(parents=True, exist_ok=True)
-# An earlier run's captures must not pass for this one's.
-for earlier in OUTPUT.glob("*.png"):
-    earlier.unlink()
-PROFILE = "0a1b2c3d4e5f"
-
-
-def wait_for(check, label, seconds=120):
-    # One reading may take most of a minute on a constrained runner.
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        result = check()
-        if result:
-            return result
-        time.sleep(0.3)
-    raise AssertionError(f"Timed out: {label}")
+OUTPUT = prepare_output(ROOT / "target/linux-desktop-smoke/connections")
 
 
 # A Unix socket path is short: keep the profile's socket near the root.
 with tempfile.TemporaryDirectory(prefix="connections-smoke-", dir="/tmp") as directory:
     root = Path(directory)
-    env = {k: v for k, v in os.environ.items()
-           if k != "TMUX" and not k.startswith(("BACKBONE_", "AGENT_INTERFACE_"))}
-    # The app's interactive login shell reads a file ENV or BASH_ENV names
-    # after .profile, which could put another `backbone` first again.
-    env.pop("ENV", None)
-    env.pop("BASH_ENV", None)
-    env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / "config"),
-               XDG_DATA_HOME=str(root / "data"), XDG_STATE_HOME=str(root / "state"),
-               XDG_CACHE_HOME=str(root / "cache"),
-               TMUX_TMPDIR=str(root / "tmux"), LIBGL_ALWAYS_SOFTWARE="1")
-    (root / "tmux").mkdir(mode=0o700)
-    settings = root / "config/agent-interface"
-    settings.mkdir(parents=True)
-    (settings / "settings.toml").write_text("[setup]\nintro_seen = true\ndone = true\n" + accepted_terms())
-    # A stand-in for the service: a `backbone` command that lists one served
-    # profile, whose private socket below answers the reads.
-    profile = root / "backbone/profiles" / PROFILE
-    profile.mkdir(mode=0o700, parents=True)
-    served = dict(protocol_version=2, profile_id=PROFILE,
-                  instance_id="0190c3a2c1107a3b8c9d0e1f2a3b4c5d", machine=dict(id="5f2c9e0d1b7a4e38"))
-    entry = dict(served, state="serving", display_name="Work", home=True,
-                 socket=str(profile / "api.sock"), tmux_socket=str(root / "tmux/profile.sock"),
-                 credential_reference=dict(type="socket"))
-    commands = root / ".local/bin"
-    commands.mkdir(parents=True)
-    listed = shlex.quote(json.dumps(dict(profiles=[entry])))
-    shown = shlex.quote(json.dumps(entry))
-    (commands / "backbone").write_text(
-        '#!/bin/sh\n'
-        'if [ "$#" -eq 3 ] && [ "$1" = profiles ] && [ "$2" = list ] && [ "$3" = --json ]; then\n'
-        f"    printf '%s' {listed}; exit 0\n"
-        'fi\n'
-        'if [ "$#" -eq 5 ] && [ "$1" = profiles ] && [ "$2" = show ] && [ "$3" = --json ] '
-        f'&& [ "$4" = -- ] && [ "$5" = {PROFILE} ]; then\n'
-        f"    printf '%s' {shown}; exit 0\n"
-        'fi\n'
-        'exit 2\n')
-    (commands / "backbone").chmod(0o755)
-    env.update(SHELL="/bin/sh", PATH=f"{commands}:{env.get('PATH', '')}")
-    (root / ".profile").write_text(f'PATH={shlex.quote(str(commands))}:"$PATH"\nexport PATH\n')
+    env, served, socket_path = prepare_profile_env(root, profile_id=PROFILE)
 
     class Provider(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -108,40 +58,21 @@ with tempfile.TemporaryDirectory(prefix="connections-smoke-", dir="/tmp") as dir
                 status, body = 404, {}
             else:
                 body = dict(items=[], has_more=False, next_cursor=None)
-            encoded = json.dumps(body).encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(encoded)))
-            self.end_headers()
-            self.wfile.write(encoded)
+            send_json(self, status, body)
 
         def log_message(self, *_):
             pass
 
-    class Server(socketserver.ThreadingUnixStreamServer):
-        daemon_threads = True
-
-    server = Server(str(profile / "api.sock"), Provider)
-    os.chmod(profile / "api.sock", 0o600)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server = start_unix_server(socket_path, Provider)
     # One workspace whose only pane is Connections, so no navigation is needed.
-    library = root / "library"
-    library.mkdir()
     leaf = dict(id="000000000003", agent=None, view="connections")
     model = dict(version=2, focus=False, selected="000000000001", workspaces=[
         dict(id="000000000001", name="Fixture", profile_id=PROFILE, selected="000000000002", tabs=[
             dict(id="000000000002", name="Fixture tab", focus=leaf["id"], tree=leaf)])])
-    with sqlite3.connect(library / "layouts.db") as db:
-        db.execute("CREATE TABLE terminal_layout (id INTEGER PRIMARY KEY, value TEXT)")
-        db.execute("INSERT INTO terminal_layout VALUES (1, ?)", (json.dumps(model),))
+    library = write_library(root, model)
 
     def command(*args, check=True):
-        # Match the other checks' bounded OCR worker count on constrained
-        # runners, where one reading can also take long.
-        reading = args[0] == "tesseract"
-        command_env = {**env, "OMP_THREAD_LIMIT": "1"} if reading else env
-        return subprocess.run(args, env=command_env, text=True, capture_output=True,
-                              timeout=60 if reading else 15, check=check).stdout.strip()
+        return run_command(env, *args, check=check)
 
     app = wm = window = None
     with (OUTPUT / "app.txt").open("w") as app_log, (OUTPUT / "wm.txt").open("w") as wm_log:
@@ -359,16 +290,8 @@ with tempfile.TemporaryDirectory(prefix="connections-smoke-", dir="/tmp") as dir
             )
             capture("narrow")
         finally:
-            for process in (app, wm):
-                if process and process.poll() is None:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
-            subprocess.run(["tmux", "-S", str(root / "tmux/profile.sock"), "kill-server"],
-                           env=env, capture_output=True, check=False)
+            terminate_processes(app, wm)
+            kill_profile_tmux(root, env)
             server.shutdown()
             server.server_close()
 print(f"Connections captures are in {OUTPUT}")

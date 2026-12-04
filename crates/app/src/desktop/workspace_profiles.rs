@@ -26,6 +26,8 @@ pub(super) struct Registry {
     entries: HashMap<String, Entry>,
     /// Display names by profile id, from verified selections.
     names: HashMap<String, String>,
+    /// Monotonic revision bumped on every route/binding mutation.
+    revision: u64,
 }
 
 struct Entry {
@@ -64,8 +66,13 @@ impl Work {
 }
 
 impl Registry {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Re-resolve only workspaces still using the superseded verified instance.
     pub fn expire_connection(&mut self, key: &agent_interface_roster::profiles::ConnectionKey) {
+        let before = self.entries.len();
         self.entries.retain(|_, entry| {
             !entry
                 .result
@@ -73,6 +80,9 @@ impl Registry {
                 .and_then(|r| r.as_ref().ok())
                 .is_some_and(|c| c.connection_key() == *key)
         });
+        if self.entries.len() != before {
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 
     /// New native windows share successful snapshots, never a selected-profile pointer.
@@ -94,30 +104,39 @@ impl Registry {
                 })
                 .collect(),
             names: self.names.clone(),
+            revision: self.revision,
         }
     }
     /// Reconcile every workspace, not just the currently selected one.
     /// At most two read/handshake attempts run concurrently per native window.
     pub fn reconcile(&mut self, layout: &Layout, client: Option<&Client>) -> Vec<Work> {
+        let before = self.entries.len();
         self.entries.retain(|id, entry| {
             layout.workspaces.iter().any(|space| {
                 &space.id == id && space.profile_id.as_deref() == Some(&entry.profile_id)
             })
         });
+        let mut changed = self.entries.len() != before;
         for space in &layout.workspaces {
             let Some(profile_id) = &space.profile_id else {
                 continue;
             };
-            self.entries
-                .entry(space.id.clone())
-                .or_insert_with(|| Entry {
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                self.entries.entry(space.id.clone())
+            {
+                slot.insert(Entry {
                     profile_id: profile_id.clone(),
                     selection: Selection::default(),
                     result: None,
                     reason: None,
                 });
+                changed = true;
+            }
         }
         let Some(client) = client else {
+            if changed {
+                self.revision = self.revision.wrapping_add(1);
+            }
             return Vec::new();
         };
         let mut running = self
@@ -157,8 +176,14 @@ impl Registry {
                         attempt,
                     });
                 }
-                Err(error) => entry.result = Some(Err(error)),
+                Err(error) => {
+                    entry.result = Some(Err(error));
+                    changed = true;
+                }
             }
+        }
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
         }
         work
     }
@@ -194,6 +219,7 @@ impl Registry {
             entry.result = Some(result);
             entry.reason = reason;
         }
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
@@ -237,6 +263,7 @@ impl Registry {
                 reason: None,
             },
         );
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
@@ -288,7 +315,9 @@ impl Registry {
     /// Retrying affects this workspace only. Retained panes still own their old
     /// connection until desktop reconciliation explicitly closes those panes.
     pub fn retry(&mut self, space: &Workspace) {
-        self.entries.remove(&space.id);
+        if self.entries.remove(&space.id).is_some() {
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 }
 
@@ -487,6 +516,13 @@ impl Browser {
     }
 
     pub(super) fn retire_profile_panes(&mut self) {
+        let key = (
+            self.layout.as_ref().map(|l| l.structure_revision()),
+            self.workspace_profiles.revision(),
+        );
+        if self.reconcile.retire_key == Some(key) {
+            return;
+        }
         let mut owners = HashMap::new();
         let mut changed = Vec::new();
         let mut binding_changed = false;
@@ -527,6 +563,7 @@ impl Browser {
         self.new_panes
             .retain(|id, _| self.pane_owners.get(id) == owners.get(id) && owners.contains_key(id));
         self.pane_owners = owners;
+        self.reconcile.retire_key = Some(key);
         if !changed.is_empty() {
             let closed = "The workspace binding changed. Existing panes were closed.";
             // The shells that a workspace just given a profile left running.
@@ -1296,17 +1333,15 @@ fn rebind<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::roster::content::tests::provider;
+    use crate::roster::content::tests::provider_joined;
 
     #[test]
     fn browser_routes_hidden_panes_attention_and_failures_by_owning_workspace() {
         use super::super::components::AgentState;
         use crate::library::WindowLayout;
         use agent_interface_store::Document;
-        let (_a_dir, a, a_server) = provider("a", vec![]);
-        let (_b_dir, b, b_server) = provider("b", vec![]);
-        a_server.join().unwrap();
-        b_server.join().unwrap();
+        let (_a_dir, a) = provider_joined("a");
+        let (_b_dir, b) = provider_joined("b");
         let raw = r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[],"selected":""}],"selected":"000000000001","focus":false}"#;
         let path = std::path::Path::new("layouts.db");
         let base = Document::parse(raw.into(), path).unwrap();
@@ -1400,10 +1435,8 @@ mod tests {
 
     #[test]
     fn transfers_and_new_windows_retain_exact_connection_ownership() {
-        let (_first_dir, first, first_server) = provider("a", vec![]);
-        let (_second_dir, second, second_server) = provider("a", vec![]);
-        first_server.join().unwrap();
-        second_server.join().unwrap();
+        let (_first_dir, first) = provider_joined("a");
+        let (_second_dir, second) = provider_joined("a");
         let mut layout = Layout::initial("/tmp".into());
         layout.add_workspace("Second".into());
         let mut registry = Registry::default();
@@ -1433,10 +1466,8 @@ mod tests {
 
     #[test]
     fn a_restarted_instance_retires_only_workspaces_still_bound_to_it() {
-        let (_a, old, s1) = provider("a", vec![]);
-        let (_b, new, s2) = provider("a", vec![]);
-        s1.join().unwrap();
-        s2.join().unwrap();
+        let (_a, old) = provider_joined("a");
+        let (_b, new) = provider_joined("a");
         let mut layout = Layout::initial("/".into());
         layout.workspaces[0].profile_id = Some("profile-a".into());
         layout.add_workspace("Another".into());
@@ -1461,8 +1492,7 @@ mod tests {
 
     #[test]
     fn new_windows_retry_failed_lookups_without_replacing_successful_connections() {
-        let (root, connection, server) = provider("a", vec![]);
-        server.join().unwrap();
+        let (root, connection) = provider_joined("a");
         let mut layout = Layout::initial("/tmp".into());
         layout.workspaces[0].profile_id = Some("profile-a".into());
         layout.add_workspace("Unavailable".into());
@@ -1504,10 +1534,8 @@ mod tests {
 
     #[test]
     fn saved_bindings_never_fall_back_and_reconciliation_invalidates_changed_owners() {
-        let (_a_dir, a, a_server) = provider("a", vec![]);
-        let (_b_dir, b, b_server) = provider("b", vec![]);
-        a_server.join().unwrap();
-        b_server.join().unwrap();
+        let (_a_dir, a) = provider_joined("a");
+        let (_b_dir, b) = provider_joined("b");
         let mut layout = Layout::initial("/tmp".into());
         let first = layout.selected.clone();
         layout.workspaces[0].profile_id = Some("profile-a".into());

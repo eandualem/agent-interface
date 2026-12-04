@@ -16,7 +16,7 @@ mod window;
 pub use location::library_directory;
 pub use shells::{
     existing_shell_sessions, existing_shell_socket, ordinary_session, reconnect_shells_from,
-    remember_shell_directory, shell_socket_for_creation,
+    remember_shell_directory,
 };
 pub(crate) use shells::{prepare_shell, remember_server};
 pub use window::WindowLayout;

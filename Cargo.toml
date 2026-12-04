@@ -20,7 +20,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/eandualem/agent-interface"
@@ -80,7 +80,7 @@ tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["std", "fmt", "json", "registry"] }
 tracing-appender = "=0.2.5"
 
-uuid = { version = "=1.28.0", features = ["v4", "v7"] }
+uuid = { version = "=1.28.0", features = ["v4"] }
 # Window handle traits a platform wrapper must forward. GPUI already builds
 # this version, so it adds no package.
 raw-window-handle = "=0.6.2"

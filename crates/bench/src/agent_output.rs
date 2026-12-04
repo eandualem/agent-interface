@@ -123,16 +123,47 @@ impl Activity for Agent {
         b"\x1b[?2026l\x1b[0m\x1b[?1049l\x1b[?25h"
     }
 
+    /// Moves on by one frame and appends what it draws to `out`.
     fn frame(&mut self, out: &mut Vec<u8>) {
-        Agent::frame(self, out);
+        self.frame += 1;
+        if let Phase::Away(left) = &mut self.phase {
+            if *left > 0 {
+                *left -= 1;
+                self.print_marker(out);
+                return;
+            }
+            out.extend_from_slice(ALT_ENTER);
+            self.blocks_left = self.rng.range(self.rate.blocks.0, self.rate.blocks.1);
+            self.phase = self.thinking();
+        } else {
+            self.advance();
+            if let Phase::Away(_) = self.phase {
+                out.extend_from_slice(ALT_LEAVE);
+                out.extend_from_slice(
+                    format!("✓ agent-output stepped away at frame {}\n", self.frame).as_bytes(),
+                );
+                self.unshown = self.marker.is_some();
+                self.print_marker(out);
+                return;
+            }
+        }
+        let scroll = std::mem::take(&mut self.scroll);
+        self.draw(out, scroll);
+        self.unshown = false;
     }
 
+    /// Takes the request `line`, as described in the module documentation.
     fn mark(&mut self, line: &str) {
-        Agent::mark(self, line);
+        let request = line.trim();
+        if !request.is_empty() {
+            self.marker = Some(painted(request));
+            self.unshown = true;
+        }
     }
 
     fn resize(&mut self, cols: usize, rows: usize) {
-        Agent::resize(self, cols, rows);
+        self.cols = cols.max(MIN_COLS);
+        self.rows = rows.max(MIN_ROWS);
     }
 }
 
@@ -615,20 +646,6 @@ impl Agent {
         agent
     }
 
-    pub fn resize(&mut self, cols: usize, rows: usize) {
-        self.cols = cols.max(MIN_COLS);
-        self.rows = rows.max(MIN_ROWS);
-    }
-
-    /// Takes the request `line`, as described in the module documentation.
-    pub fn mark(&mut self, line: &str) {
-        let request = line.trim();
-        if !request.is_empty() {
-            self.marker = Some(painted(request));
-            self.unshown = true;
-        }
-    }
-
     fn frames(&self, seconds: f64) -> u64 {
         (seconds * self.fps).round() as u64
     }
@@ -638,35 +655,6 @@ impl Agent {
         let seconds = low + (high - low) * self.rng.below(1_000) as f64 / 1_000.0;
         self.verb = "Thinking";
         Phase::Think(self.frames(seconds))
-    }
-
-    /// Moves on by one frame and appends what it draws to `out`.
-    pub fn frame(&mut self, out: &mut Vec<u8>) {
-        self.frame += 1;
-        if let Phase::Away(left) = &mut self.phase {
-            if *left > 0 {
-                *left -= 1;
-                self.print_marker(out);
-                return;
-            }
-            out.extend_from_slice(ALT_ENTER);
-            self.blocks_left = self.rng.range(self.rate.blocks.0, self.rate.blocks.1);
-            self.phase = self.thinking();
-        } else {
-            self.advance();
-            if let Phase::Away(_) = self.phase {
-                out.extend_from_slice(ALT_LEAVE);
-                out.extend_from_slice(
-                    format!("✓ agent-output stepped away at frame {}\n", self.frame).as_bytes(),
-                );
-                self.unshown = self.marker.is_some();
-                self.print_marker(out);
-                return;
-            }
-        }
-        let scroll = std::mem::take(&mut self.scroll);
-        self.draw(out, scroll);
-        self.unshown = false;
     }
 
     fn print_marker(&mut self, out: &mut Vec<u8>) {
@@ -888,8 +876,9 @@ mod tests {
 
     #[test]
     fn the_same_seed_writes_the_same_frames() {
-        assert_eq!(frames(3, 2_000), frames(3, 2_000));
-        assert_ne!(frames(3, 2_000), frames(4, 2_000));
+        let first = frames(3, 2_000);
+        assert_eq!(first, frames(3, 2_000));
+        assert_ne!(first, frames(4, 2_000));
     }
 
     #[test]
@@ -898,8 +887,9 @@ mod tests {
         let mut on_alternate = true;
         let mut drawn = 0;
         for frame in &all {
-            assert_eq!(count(frame, SYNC_BEGIN), count(frame, SYNC_END));
-            assert!(count(frame, SYNC_BEGIN) <= 1);
+            let begins = count(frame, SYNC_BEGIN);
+            assert_eq!(begins, count(frame, SYNC_END));
+            assert!(begins <= 1);
             if frame.starts_with(ALT_ENTER) {
                 assert!(!on_alternate);
                 on_alternate = true;
@@ -908,7 +898,7 @@ mod tests {
                 assert!(on_alternate);
                 on_alternate = false;
             }
-            if count(frame, SYNC_BEGIN) == 1 {
+            if begins == 1 {
                 assert!(on_alternate);
                 assert!(frame.ends_with(SYNC_END));
                 drawn += 1;

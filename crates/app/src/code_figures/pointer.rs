@@ -39,6 +39,18 @@ pub const LIMIT: usize = 64;
 /// the attributes already in its tag; at this size the slowest step measured
 /// late in a 4 MiB tag of distinct attributes took about 0.11 s.
 const STEP: usize = 1024;
+
+/// Bytes between deadline checks: amortized across normal tags (64 KiB), but
+/// every [`STEP`] once markup has not advanced for a `STEP` from `start`. A
+/// `>` inside a quoted attribute ends a feed but not its tag, so a tag whose
+/// attributes grow without end is still checked often enough to stop.
+fn check_every(start: usize, markup_end: usize) -> usize {
+    if start - markup_end.min(start) >= STEP {
+        STEP
+    } else {
+        64 * 1024
+    }
+}
 /// The most paths a diff pointer may name.
 const PATHS: usize = 100;
 
@@ -95,7 +107,7 @@ pub struct Found {
 /// module describes, closed by `</figure>`.
 /// None are found once `until` passes.
 pub fn find(html: &str, until: &Until) -> Vec<Found> {
-    scan(html, until, false).pointers
+    scan(html, until, false, html.len()).pointers
 }
 
 /// Completed, non-overlapping blocks. Each list is in source order.
@@ -105,7 +117,10 @@ pub(super) struct Blocks {
     pub json: Vec<(Range<usize>, String)>,
 }
 
-pub(super) fn scan(html: &str, until: &Until, include_json: bool) -> Blocks {
+pub(super) fn scan(html: &str, until: &Until, include_json: bool, stop_after: usize) -> Blocks {
+    if until.passed() {
+        return Blocks::default();
+    }
     let tokenizer = Tokenizer::new(
         Sink {
             scan: RefCell::new(Scan {
@@ -127,35 +142,54 @@ pub(super) fn scan(html: &str, until: &Until, include_json: bool) -> Blocks {
         },
     );
     let queue = BufferQueue::default();
+    let bytes = html.as_bytes();
+    let mut checked_at = 0usize;
     // Every tag is emitted just as its closing `>` is consumed. End a feed
     // there so the sink knows the exact offset, even with quoted attributes.
     let mut start = 0;
     while start < html.len() {
-        let end = html[start..]
-            .find('>')
-            .map_or(html.len(), |at| start + at + 1);
-        let mut from = start;
-        while from < end {
+        if start - checked_at >= check_every(start, tokenizer.sink.scan.borrow().markup_end) {
+            checked_at = start;
             if until.passed() {
                 return Blocks::default();
             }
-            let mut to = (from + STEP).min(end);
-            while !html.is_char_boundary(to) {
-                to -= 1;
-            }
-            tokenizer.sink.end.set(to);
-            queue.push_back(StrTendril::from_slice(&html[from..to]));
+        }
+        let end = memchr::memchr(b'>', &bytes[start..]).map_or(html.len(), |at| start + at + 1);
+        if end - start <= STEP {
+            tokenizer.sink.end.set(end);
+            queue.push_back(StrTendril::from_slice(&html[start..end]));
             let _ = tokenizer.feed(&queue);
-            from = to;
+        } else {
+            let mut from = start;
+            while from < end {
+                if until.passed() {
+                    return Blocks::default();
+                }
+                let mut to = (from + STEP).min(end);
+                while !html.is_char_boundary(to) {
+                    to -= 1;
+                }
+                tokenizer.sink.end.set(to);
+                queue.push_back(StrTendril::from_slice(&html[from..to]));
+                let _ = tokenizer.feed(&queue);
+                from = to;
+            }
+            checked_at = end;
         }
-        if until.passed() {
-            return Blocks::default();
-        }
-        let scan = tokenizer.sink.scan.borrow();
-        if scan.found.pointers.len() == LIMIT && scan.json_left == 0 && scan.json.is_none() {
-            break;
+        {
+            let scan = tokenizer.sink.scan.borrow();
+            if (scan.markup_end >= stop_after && scan.open.is_none() && scan.json.is_none())
+                || (scan.found.pointers.len() == LIMIT
+                    && scan.json_left == 0
+                    && scan.json.is_none())
+            {
+                break;
+            }
         }
         start = end;
+    }
+    if until.passed() {
+        return Blocks::default();
     }
     tokenizer.sink.scan.into_inner().found
 }
@@ -1152,13 +1186,19 @@ mod tests {
 
     #[test]
     fn a_tag_that_is_slow_to_read_stops_at_the_deadline() {
-        let names: String = (0..100_000).map(|n| format!("a{n} ")).collect();
-        let hostile = format!("<p {names}>{}", code(""));
-        let started = std::time::Instant::now();
-        let soon = Until::new(started + std::time::Duration::from_millis(200));
-        assert_eq!(find(&hostile, &soon), vec![]);
-        // One step past the deadline, with room for a slow machine.
-        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        // Names alone, and values holding `>`, which ends a feed but not the tag.
+        for value in ["", "=\">\""] {
+            let names: String = (0..100_000).map(|n| format!("a{n}{value} ")).collect();
+            let hostile = format!("<p {names}>{}", code(""));
+            let started = std::time::Instant::now();
+            let soon = Until::new(started + std::time::Duration::from_millis(200));
+            assert_eq!(find(&hostile, &soon), vec![]);
+            // One step past the deadline, with room for a slow machine.
+            assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        }
+        // Inside a tag that has run on, the deadline is checked every step.
+        assert_eq!(check_every(10 * STEP, 0), STEP);
+        assert_eq!(check_every(10 * STEP, 10 * STEP - 1), 64 * 1024);
         // Steps keep every byte: a page split mid-character still reads.
         let wide = format!("<p title=\"x{}\">{}", "é".repeat(STEP), code(""));
         assert_eq!(find(&wide, &later()).len(), 1);

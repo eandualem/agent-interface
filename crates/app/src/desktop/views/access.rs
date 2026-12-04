@@ -17,10 +17,6 @@ use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
     time::Duration,
 };
 
@@ -184,13 +180,13 @@ pub(super) struct Pane {
 
 /// The worker that follows `browser.changed`, stopped when the pane goes.
 struct BrowserStream {
-    live: Arc<AtomicBool>,
+    live: agent_interface_roster::StreamCancel,
     _changes: Task<()>,
 }
 
 impl Drop for BrowserStream {
     fn drop(&mut self) {
-        self.live.store(false, Ordering::Relaxed);
+        self.live.stop();
     }
 }
 
@@ -1103,21 +1099,20 @@ impl BrowserStream {
     /// lives: a change replaces its browser in the list, or drops a deleted
     /// one, and the pane reads again, which reads the shown browser anew.
     fn start(connection: Connection, cx: &mut Context<Pane>) -> Self {
-        let live = Arc::new(AtomicBool::new(true));
+        let live = agent_interface_roster::StreamCancel::new();
         let (sender, mut changes) = futures::channel::mpsc::unbounded();
-        let following = Arc::clone(&live);
+        let following = live.clone();
         let started = std::thread::Builder::new()
             .name("access browsers stream".into())
             .spawn(move || {
-                let live = || following.load(Ordering::Relaxed);
-                while live() {
-                    let ended = connection.watch_browsers(&live, &mut |change| {
+                while following.is_live() {
+                    let ended = connection.watch_browsers_with_cancel(&following, &mut |change| {
                         let _ = sender.unbounded_send(change);
                     });
                     if ended == Err(Error::Unsupported) {
                         break;
                     }
-                    if live() {
+                    if following.is_live() {
                         std::thread::park_timeout(Duration::from_secs(2));
                     }
                 }
@@ -1189,8 +1184,104 @@ impl Render for Pane {
     }
 }
 
+/// A section of a detail panel: its uppercase label and note, then its card.
+fn section(label: &'static str, note: Option<String>, card: Div) -> Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .flex()
+        .flex_shrink_0()
+        .flex_col()
+        .gap(px(t.space.s6))
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(t.space.s8))
+                .px(px(t.space.s2))
+                .child(ui::text(div().text_color(c.muted), &t.text.label).child(label))
+                .children(
+                    note.map(|note| ui::text(div().text_color(c.muted), &t.text.meta).child(note)),
+                ),
+        )
+        .child(card)
+}
+
+/// One line on a section's card, separated from the line above by a hairline.
+fn line(first: bool) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s10))
+            .h(px(t.size.group_row))
+            .pl(px(t.space.s12))
+            .pr(px(t.space.s8))
+            .whitespace_nowrap()
+            .text_color(c.text_2)
+            .when(!first, |el| {
+                el.border_t(px(t.size.hairline)).border_color(c.line)
+            }),
+        &t.text.row,
+    )
+}
+
 fn should_start_initial_read(visible: bool, reading: bool, has_result: bool) -> bool {
     visible && !reading && !has_result
+}
+
+#[cfg(test)]
+pub(crate) fn bench_access_grouping_timed(
+    overview: &agent_interface_roster::profiles::access::Overview,
+) -> (usize, usize, usize, usize, usize) {
+    let grouped = std::hint::black_box(model::groups(overview, model::Filter::All));
+    (
+        grouped.orchestrators.len(),
+        grouped.coordinators.len(),
+        grouped.main.len(),
+        grouped.swarms.len(),
+        grouped.swarm_agents(),
+    )
+}
+
+#[cfg(test)]
+pub(crate) struct BenchAccessGroups {
+    pub orchestrators: Vec<String>,
+    pub coordinators: Vec<String>,
+    pub main: Vec<String>,
+    pub swarms: Vec<(String, Option<String>, Vec<String>)>,
+}
+
+#[cfg(test)]
+pub(crate) fn bench_access_grouping(
+    overview: &agent_interface_roster::profiles::access::Overview,
+) -> BenchAccessGroups {
+    let grouped = model::groups(overview, model::Filter::All);
+    BenchAccessGroups {
+        orchestrators: grouped
+            .orchestrators
+            .iter()
+            .map(|a| a.name.clone())
+            .collect(),
+        coordinators: grouped
+            .coordinators
+            .iter()
+            .map(|a| a.name.clone())
+            .collect(),
+        main: grouped.main.iter().map(|a| a.name.clone()).collect(),
+        swarms: grouped
+            .swarms
+            .iter()
+            .map(|s| {
+                (
+                    s.name.clone(),
+                    s.initiator.clone(),
+                    s.members.iter().map(|m| m.name.clone()).collect(),
+                )
+            })
+            .collect(),
+    }
 }
 
 #[cfg(test)]

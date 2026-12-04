@@ -229,7 +229,7 @@ impl Browser {
                         if let Some(layout) = &mut browser.layout
                             && layout.model().tab().is_some_and(|tab| tab.focus != id)
                         {
-                            layout.model_mut().choose_pane(&id);
+                            layout.navigate_mut(|m| m.choose_pane(&id));
                             cx.notify();
                         }
                     };
@@ -491,7 +491,12 @@ impl Browser {
                 let cwd = leaf
                     .cwd
                     .as_deref()
-                    .map(|path| home_relative(path, std::env::var("HOME").ok().as_deref()))
+                    .map(|path| {
+                        static HOME: std::sync::OnceLock<Option<String>> =
+                            std::sync::OnceLock::new();
+                        let home = HOME.get_or_init(|| std::env::var("HOME").ok());
+                        home_relative(path, home.as_deref())
+                    })
                     .unwrap_or_default();
                 row = row
                     .child(ui::icon(

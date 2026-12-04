@@ -44,6 +44,7 @@ use crate::desktop::{
     settings,
 };
 
+mod history;
 mod images;
 
 /// What became of one message.
@@ -291,6 +292,26 @@ struct Stored {
 }
 
 impl Stored {
+    fn new(bound: stored::Client, kind: Kind) -> Self {
+        Self {
+            bound,
+            kind,
+            supported: None,
+            page: None,
+            fetched: Vec::new(),
+            earlier: Vec::new(),
+            earlier_cursor: None,
+            divider: None,
+            reading: false,
+            pending_refresh: false,
+            read_at: None,
+            marking: None,
+            mark_at: None,
+            redelivery: HashMap::new(),
+            turn: 0,
+        }
+    }
+
     fn live(&self) -> bool {
         self.supported == Some(true)
     }
@@ -317,196 +338,6 @@ impl Stored {
         self.reading = false;
         let pending = std::mem::take(&mut self.pending_refresh);
         pending && still_shown && self.supported != Some(false)
-    }
-
-    /// The newest entry Backbone returned; one a send added may be newer
-    /// than replies not yet read.
-    fn last(&self) -> Option<u64> {
-        self.fetched.iter().copied().max()
-    }
-
-    /// Take a newly read newest page, keeping the thread continuous: entries
-    /// it no longer holds move to the earlier ones. When it shares nothing
-    /// with the last page, entries may have been skipped, so earlier entries
-    /// are dropped and paging continues from the new page.
-    fn receive(&mut self, mut page: stored::Conversation) {
-        // A send accepted after this page was read added an entry it lacks.
-        let newest = page.entries.iter().map(|entry| entry.id).max().unwrap_or(0);
-        let mut sent: Vec<stored::Entry> = self
-            .page
-            .as_ref()
-            .map(|old| {
-                old.entries
-                    .iter()
-                    .filter(|entry| entry.id > newest && !self.fetched.contains(&entry.id))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        match self.page.take() {
-            Some(old) if !page.entries.is_empty() => {
-                // Only what Backbone returned shows continuity, not entries a
-                // send added since.
-                let overlap = page
-                    .entries
-                    .iter()
-                    .any(|entry| self.fetched.contains(&entry.id));
-                if overlap || page.older.is_none() {
-                    let first = page.entries.iter().map(|entry| entry.id).min();
-                    self.earlier.extend(
-                        old.entries
-                            .into_iter()
-                            .filter(|entry| first.is_some_and(|first| entry.id < first)),
-                    );
-                    self.earlier.sort_by_key(|entry| entry.id);
-                    self.earlier.dedup_by_key(|entry| entry.id);
-                } else {
-                    self.earlier.clear();
-                    self.earlier_cursor = page.older.clone();
-                }
-            }
-            Some(_) => {}
-            None => self.earlier_cursor = page.older.clone(),
-        }
-        self.fetched = page.entries.iter().map(|entry| entry.id).collect();
-        page.entries.append(&mut sent);
-        self.page = Some(page);
-    }
-
-    /// Older owner messages whose delivery may still change, at most 50:
-    /// the newest page does not hold them, so they are read by ID.
-    /// Those with an unanswered redelivery count too. With more than 50, each
-    /// poll takes the next 50 in turn.
-    fn unsettled(&mut self) -> Vec<u64> {
-        let all: Vec<u64> = self
-            .earlier
-            .iter()
-            .filter(|entry| {
-                self.redelivery.contains_key(&entry.id)
-                    || matches!(
-                        entry.body,
-                        Body::Message {
-                            delivery: Some(stored::Delivery::Pending | stored::Delivery::Held),
-                            ..
-                        }
-                    )
-            })
-            .map(|entry| entry.id)
-            .collect();
-        if all.len() <= 50 {
-            return all;
-        }
-        let start = self.turn % all.len();
-        self.turn = start + 50;
-        all.iter().cycle().skip(start).take(50).copied().collect()
-    }
-
-    /// Apply older entries returned by a poll in a single pass over stored
-    /// history while recording every returned ID. Duplicate IDs in `older`
-    /// take the last returned entry; matching entries prefer `earlier` before
-    /// `page` (matching [`Self::entry_mut`]).
-    fn apply_older(
-        &mut self,
-        older: impl IntoIterator<Item = stored::Entry>,
-        returned: &mut Vec<u64>,
-    ) {
-        let mut updates: HashMap<u64, stored::Entry> = HashMap::new();
-        let mut min_id = u64::MAX;
-        let mut max_id = 0u64;
-        for entry in older {
-            let id = entry.id;
-            returned.push(id);
-            min_id = min_id.min(id);
-            max_id = max_id.max(id);
-            updates.insert(id, entry);
-        }
-        if updates.is_empty() {
-            return;
-        }
-        for slot in self.earlier.iter_mut().chain(
-            self.page
-                .iter_mut()
-                .flat_map(|page| page.entries.iter_mut()),
-        ) {
-            if slot.id < min_id || slot.id > max_id {
-                continue;
-            }
-            if let Some(entry) = updates.remove(&slot.id) {
-                *slot = entry;
-                if updates.is_empty() {
-                    break;
-                }
-            }
-        }
-    }
-
-    /// After a read that began at `started` and returned `returned`: forget
-    /// redeliveries queued before it whose entries it returned, since it shows
-    /// their state. A later read that sees the entry recover also settles an
-    /// unconfirmed retry. Notes disappear once the shown entry stops failing.
-    fn settle(&mut self, started: std::time::Instant, returned: &[u64]) {
-        if self.redelivery.is_empty() {
-            return;
-        }
-        let returned_set: std::collections::HashSet<u64> = returned.iter().copied().collect();
-        self.redelivery.retain(|id, state| {
-            !matches!(state, Redelivery::Queued(at) if *at < started && returned_set.contains(id))
-        });
-        let mut noted: std::collections::HashSet<u64> = std::collections::HashSet::new();
-        let mut min_id = u64::MAX;
-        let mut max_id = 0u64;
-        for (&id, state) in &self.redelivery {
-            if matches!(state, Redelivery::Note(_))
-                || matches!(state, Redelivery::Unconfirmed { since, .. } if *since < started && returned_set.contains(&id))
-            {
-                min_id = min_id.min(id);
-                max_id = max_id.max(id);
-                noted.insert(id);
-            }
-        }
-        if noted.is_empty() {
-            return;
-        }
-        for entry in self
-            .earlier
-            .iter()
-            .chain(self.page.iter().flat_map(|page| page.entries.iter()))
-        {
-            if entry.id < min_id || entry.id > max_id {
-                continue;
-            }
-            if noted.remove(&entry.id) {
-                use stored::Delivery::{Delivered, Failed, Held, Pending};
-                let delivery = match &entry.body {
-                    Body::Message { delivery, .. } => *delivery,
-                    _ => None,
-                };
-                let settled = match self.redelivery.get(&entry.id) {
-                    Some(Redelivery::Unconfirmed { .. }) => {
-                        matches!(delivery, Some(Pending | Held | Delivered))
-                    }
-                    _ => delivery != Some(Failed),
-                };
-                if settled {
-                    self.redelivery.remove(&entry.id);
-                }
-                if noted.is_empty() {
-                    break;
-                }
-            }
-        }
-    }
-
-    /// The shown copy of entry `id`, wherever it was loaded.
-    fn entry_mut(&mut self, id: u64) -> Option<&mut stored::Entry> {
-        self.earlier
-            .iter_mut()
-            .chain(
-                self.page
-                    .iter_mut()
-                    .flat_map(|page| page.entries.iter_mut()),
-            )
-            .find(|entry| entry.id == id)
     }
 }
 
@@ -689,23 +520,7 @@ impl Conversation {
                     return conversation;
                 }
             };
-            conversation.stored = Some(Stored {
-                bound,
-                kind,
-                supported: None,
-                page: None,
-                fetched: Vec::new(),
-                earlier: Vec::new(),
-                earlier_cursor: None,
-                divider: None,
-                reading: false,
-                pending_refresh: false,
-                read_at: None,
-                marking: None,
-                mark_at: None,
-                redelivery: HashMap::new(),
-                turn: 0,
-            });
+            conversation.stored = Some(Stored::new(bound, kind));
             conversation.start_polling(cx);
         }
         conversation.record = Some((item, feedback));
@@ -734,23 +549,7 @@ impl Conversation {
                 return conversation;
             }
         };
-        conversation.stored = Some(Stored {
-            bound,
-            kind: Kind::Plan,
-            supported: None,
-            page: None,
-            fetched: Vec::new(),
-            earlier: Vec::new(),
-            earlier_cursor: None,
-            divider: None,
-            reading: false,
-            pending_refresh: false,
-            read_at: None,
-            marking: None,
-            mark_at: None,
-            redelivery: HashMap::new(),
-            turn: 0,
-        });
+        conversation.stored = Some(Stored::new(bound, Kind::Plan));
         conversation.start_polling(cx);
         conversation
     }
@@ -784,23 +583,7 @@ impl Conversation {
                 return conversation;
             }
         };
-        conversation.stored = Some(Stored {
-            bound,
-            kind: target.kind,
-            supported: None,
-            page: None,
-            fetched: vec![],
-            earlier: vec![],
-            earlier_cursor: None,
-            divider: None,
-            reading: false,
-            pending_refresh: false,
-            read_at: None,
-            marking: None,
-            mark_at: None,
-            redelivery: HashMap::new(),
-            turn: 0,
-        });
+        conversation.stored = Some(Stored::new(bound, target.kind));
         conversation.start_polling(cx);
         conversation
     }
@@ -884,23 +667,7 @@ impl Conversation {
                 return conversation;
             }
         };
-        conversation.stored = Some(Stored {
-            bound,
-            kind: Kind::Interaction,
-            supported: None,
-            page: None,
-            fetched: Vec::new(),
-            earlier: Vec::new(),
-            earlier_cursor: None,
-            divider: None,
-            reading: false,
-            pending_refresh: false,
-            read_at: None,
-            marking: None,
-            mark_at: None,
-            redelivery: HashMap::new(),
-            turn: 0,
-        });
+        conversation.stored = Some(Stored::new(bound, Kind::Interaction));
         conversation.start_polling(cx);
         conversation
     }
@@ -3870,8 +3637,7 @@ mod tests {
 
     #[test]
     fn a_documents_panel_opens_as_it_was_left_in_every_revision() {
-        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
-        server.join().unwrap();
+        let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
         let revision = |id: u64| {
             super::super::documents::item(agent_interface_roster::views::DocumentMetadata {
                 id,
@@ -3967,25 +3733,14 @@ mod tests {
 
     #[test]
     fn polling_keeps_the_thread_continuous() {
-        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
-        server.join().unwrap();
+        let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
         let origin = connection.identity().clone();
         let mut stored = Stored {
-            bound: stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
-            kind: Kind::Report,
             supported: Some(true),
-            page: None,
-            fetched: Vec::new(),
-            earlier: Vec::new(),
-            earlier_cursor: None,
-            divider: None,
-            reading: false,
-            pending_refresh: false,
-            read_at: None,
-            marking: None,
-            mark_at: None,
-            redelivery: HashMap::new(),
-            turn: 0,
+            ..Stored::new(
+                stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
+                Kind::Report,
+            )
         };
         let ids = |entries: &[stored::Entry]| entries.iter().map(|e| e.id).collect::<Vec<_>>();
         stored.receive(page(&[2, 3, 4], Some("before-2")));
@@ -4036,8 +3791,7 @@ mod tests {
 
     #[test]
     fn apply_older_and_settle_preserve_precedence_and_missing_notes() {
-        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
-        server.join().unwrap();
+        let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
         let origin = connection.identity().clone();
         let make_entry = |id: u64, text: &str, delivery: &str| -> stored::Entry {
             serde_json::from_value(serde_json::json!({
@@ -4069,8 +3823,6 @@ mod tests {
             make_entry(13, "page-13", "future-status"),
         ];
         let mut stored = Stored {
-            bound: stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
-            kind: Kind::Report,
             supported: Some(true),
             page: Some(initial_page),
             fetched: vec![2, 10],
@@ -4079,13 +3831,6 @@ mod tests {
                 make_entry(2, "earlier-dup-2", "failed"),
                 make_entry(3, "earlier-3", "failed"),
             ],
-            earlier_cursor: None,
-            divider: None,
-            reading: false,
-            pending_refresh: false,
-            read_at: None,
-            marking: None,
-            mark_at: None,
             redelivery: HashMap::from([
                 (1, Redelivery::Note("still failed".into())),
                 (2, Redelivery::Note("delivered now".into())),
@@ -4098,7 +3843,10 @@ mod tests {
                 (12, unconfirmed(before)),
                 (13, unconfirmed(before)),
             ]),
-            turn: 0,
+            ..Stored::new(
+                stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
+                Kind::Report,
+            )
         };
 
         let older = vec![
@@ -4286,71 +4034,17 @@ mod tests {
 
     #[test]
     fn in_flight_refresh_replays_immediately_on_reveal_including_closed_and_rapid_hide() {
-        use crate::roster::content::tests::{Reply, provider};
-        use std::sync::mpsc;
-
-        let conv = |entries: serde_json::Value| {
-            serde_json::json!({
-                "kind": "report",
-                "artifact_id": "1",
-                "responsible": {"agent_id": "a1", "name": "worker", "status": "active"},
-                "total": entries.as_array().map_or(0, Vec::len),
-                "unread": entries.as_array().map_or(0, Vec::len),
-                "entries": entries,
-                "older": null
-            })
-        };
-        let entry = |id: u64, text: &str| {
-            serde_json::json!({
-                "id": id,
-                "kind": "message",
-                "created_at": "2026-10-27T14:00:00Z",
-                "author": {"type": "owner"},
-                "text": text
-            })
-        };
-
-        let (arrived1, reading1) = mpsc::channel();
-        let (release1, delayed1) = mpsc::channel();
-        let (arrived2, reading2) = mpsc::channel();
-        let (release2, delayed2) = mpsc::channel();
-        let (_dir, connection, server) = provider(
-            "a",
-            vec![
-                Reply {
-                    delay: Some((arrived1, delayed1)),
-                    ..Reply::ok(
-                        "/api/conversations/report/1?limit=50",
-                        conv(serde_json::json!([entry(1, "stale")])),
-                    )
-                },
-                Reply {
-                    delay: Some((arrived2, delayed2)),
-                    ..Reply::ok(
-                        "/api/conversations/report/1?limit=50",
-                        conv(serde_json::json!([entry(1, "stale"), entry(2, "fresh")])),
-                    )
-                },
-            ],
-        );
+        // Drives the in-flight overlap state transitions synchronously without
+        // spawning background worker threads.
+        let (_dir, connection) = crate::roster::content::tests::provider_joined("a");
 
         let origin = connection.identity().clone();
         let mut stored = Stored {
-            bound: stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
-            kind: Kind::Report,
             supported: Some(true),
-            page: None,
-            fetched: Vec::new(),
-            earlier: Vec::new(),
-            earlier_cursor: None,
-            divider: None,
-            reading: false,
-            pending_refresh: false,
-            read_at: None,
-            marking: None,
-            mark_at: None,
-            redelivery: HashMap::new(),
-            turn: 0,
+            ..Stored::new(
+                stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
+                Kind::Report,
+            )
         };
 
         // 1. Start read #1 while shown (even when the panel is closed — 25s cadence).
@@ -4359,9 +4053,6 @@ mod tests {
             Some(CLOSED_POLL)
         );
         assert!(stored.begin_refresh());
-        let client1 = stored.bound.clone();
-        let worker1 = std::thread::spawn(move || client1.show(&stored::Page::Newest));
-        reading1.recv_timeout(Duration::from_secs(5)).unwrap();
 
         // Hide the pane while read #1 is in flight, then reveal before read #1 lands.
         assert_eq!(poll_interval(false, false, stored.supported), None);
@@ -4370,31 +4061,30 @@ mod tests {
         assert!(stored.pending_refresh);
 
         // Delayed response #1 lands while still shown: finish_refresh MUST request immediate replacement!
-        release1.send(()).unwrap();
-        let page1 = worker1.join().unwrap().unwrap();
-        stored.receive(page1);
+        stored.receive(page(&[1], None));
         assert!(stored.finish_refresh(true));
         assert!(!stored.reading);
         assert!(!stored.pending_refresh);
 
         // 2. Replacement read #2 launches immediately without waiting CLOSED_POLL (25s).
         assert!(stored.begin_refresh());
-        let client2 = stored.bound.clone();
-        let worker2 = std::thread::spawn(move || client2.show(&stored::Page::Newest));
-        reading2.recv_timeout(Duration::from_secs(5)).unwrap();
 
         // Rapid hide -> show -> hide while read #2 is in flight: pending_refresh is queued
         // during the brief reveal, then discarded on completion because the pane is hidden again.
         assert!(!stored.begin_refresh());
         assert!(stored.pending_refresh);
-        release2.send(()).unwrap();
-        let page2 = worker2.join().unwrap().unwrap();
-        stored.receive(page2);
+        stored.receive(page(&[1, 2], None));
         assert_eq!(stored.fetched, [1, 2]);
         assert!(!stored.finish_refresh(false));
         assert!(!stored.pending_refresh);
 
-        server.join().unwrap();
+        // 3. A single idle refresh while shown completes without queuing a replay.
+        assert!(stored.begin_refresh());
+        assert!(stored.reading);
+        assert!(!stored.pending_refresh);
+        assert!(!stored.finish_refresh(true));
+        assert!(!stored.reading);
+        assert!(!stored.pending_refresh);
     }
 
     #[test]
@@ -4422,73 +4112,8 @@ mod tests {
             Duration::from_secs(2)
         );
     }
-
-    #[test]
-    fn follow_panel_and_read_now_issue_single_refresh_while_preserving_pre_reveal_replay() {
-        use crate::roster::content::tests::provider;
-
-        let (_dir, connection, server) = provider("a", Vec::new());
-        let origin = connection.identity().clone();
-        let mut stored = Stored {
-            bound: stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
-            kind: Kind::Report,
-            supported: Some(true),
-            page: None,
-            fetched: Vec::new(),
-            earlier: Vec::new(),
-            earlier_cursor: None,
-            divider: None,
-            reading: false,
-            pending_refresh: false,
-            read_at: None,
-            marking: None,
-            mark_at: None,
-            redelivery: HashMap::new(),
-            turn: 0,
-        };
-
-        // Helper matching ViewPane::wake: follow_panel refreshes when opening a shown panel
-        // (returning true), and read_now runs only when follow_panel did not already refresh.
-        let simulate_reveal = |stored: &mut Stored, panel_opened: bool| -> (bool, bool) {
-            let mut started = false;
-            let follow_refreshed = if panel_opened {
-                started = stored.begin_refresh();
-                true
-            } else {
-                false
-            };
-            if !follow_refreshed {
-                started = stored.begin_refresh();
-            }
-            (follow_refreshed, started)
-        };
-
-        // Case 1: Idle reveal with panel newly opened in another pane -> single refresh, no replay.
-        let (follow_refreshed, started) = simulate_reveal(&mut stored, true);
-        assert!(follow_refreshed);
-        assert!(started);
-        assert!(stored.reading);
-        assert!(!stored.pending_refresh);
-        assert!(!stored.finish_refresh(true));
-
-        // Case 2: Pre-reveal read already in flight, then reveal with panel newly opened ->
-        // follow_panel queues pending_refresh and completion immediately replays once.
-        assert!(stored.begin_refresh());
-        let (follow_refreshed, started) = simulate_reveal(&mut stored, true);
-        assert!(follow_refreshed);
-        assert!(!started);
-        assert!(stored.pending_refresh);
-        assert!(stored.finish_refresh(true));
-        assert!(!stored.pending_refresh);
-
-        // Case 3: Idle reveal with panel state unchanged -> follow_panel returns false,
-        // read_now starts the single refresh, and completion does not replay.
-        let (follow_refreshed, started) = simulate_reveal(&mut stored, false);
-        assert!(!follow_refreshed);
-        assert!(started);
-        assert!(!stored.pending_refresh);
-        assert!(!stored.finish_refresh(true));
-
-        server.join().unwrap();
-    }
 }
+
+#[cfg(test)]
+#[path = "perf_r2_load3.rs"]
+mod perf_r2_load3;

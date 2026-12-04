@@ -15,7 +15,15 @@ use agent_interface_roster::{
     views::{Agent, Part, content},
 };
 use gpui::{Context, Task, Window, div, prelude::*, px};
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 struct Reader {
     connection: Connection,
@@ -24,13 +32,14 @@ struct Reader {
     target: Option<Target>,
 }
 
-#[derive(PartialEq)]
-struct Snapshot {
-    agent: Agent,
-}
-
 impl Reader {
-    fn read(&mut self, section: AgentSection) -> Result<Snapshot, runtime_context::Error> {
+    /// Reads the section; once `live` turns false, its section and catalog
+    /// reads stop waiting.
+    fn read(
+        &mut self,
+        section: AgentSection,
+        live: &dyn Fn() -> bool,
+    ) -> Result<Agent, runtime_context::Error> {
         let mut agent = if let Some(target) = &self.target {
             target.refresh()?
         } else {
@@ -49,13 +58,14 @@ impl Reader {
             _ => Part::Card,
         };
         // A section's own read failing leaves the card; the section says why.
-        let _ = content::agent_part(&self.connection, &part, &mut agent, &|| true);
+        let _ = content::agent_part(&self.connection, &part, &mut agent, live);
         if let Some(Ok(loadout)) = &mut agent.skills
             && !loadout.skills.is_empty()
+            && live()
         {
-            attach_skill_artifacts(&self.connection, &mut loadout.skills);
+            attach_skill_artifacts(&self.connection, &mut loadout.skills, live);
         }
-        Ok(Snapshot { agent })
+        Ok(agent)
     }
 }
 
@@ -66,8 +76,9 @@ impl Reader {
 fn attach_skill_artifacts(
     connection: &Connection,
     skills: &mut [agent_interface_roster::views::Skill],
+    live: &dyn Fn() -> bool,
 ) {
-    let Ok(catalog) = library_snapshots::list(connection, Kind::Skill, &|| true) else {
+    let Ok(catalog) = library_snapshots::list(connection, Kind::Skill, live) else {
         return;
     };
     for skill in skills {
@@ -153,7 +164,7 @@ pub(super) struct Card {
     action_in_flight: bool,
     action_notice: Option<String>,
     reader: Option<Reader>,
-    snapshot: Option<Snapshot>,
+    snapshot: Option<Agent>,
     section: AgentSection,
     name: String,
     error: Option<&'static str>,
@@ -165,6 +176,10 @@ pub(super) struct Card {
     pending_refresh: bool,
     /// Redraws the card when an age it shows changes.
     clock: super::Clock,
+    /// Moves on when the card no longer wants the read in flight: its
+    /// section changed, or it was covered, hidden or removed. That read stops
+    /// waiting and its result is dropped.
+    generation: Arc<AtomicU64>,
     _poll: Option<Task<()>>,
 }
 
@@ -202,9 +217,23 @@ fn take_refresh_reader(
     }
 }
 
-fn finish_refresh(pending_refresh: &mut bool, section_changed: bool, can_poll: bool) -> bool {
+/// Whether the card still wants a read started under `started`.
+fn wanted(generation: &AtomicU64, started: u64) -> bool {
+    generation.load(Ordering::SeqCst) == started
+}
+
+/// A finished read: whether to show its result, and whether to read again at
+/// once while the card can poll: always after dropping a read it no longer
+/// wanted, otherwise when a refresh waited for this one.
+fn finish_read(
+    pending_refresh: &mut bool,
+    generation: &AtomicU64,
+    started: u64,
+    can_poll: bool,
+) -> (bool, bool) {
+    let current = wanted(generation, started);
     let pending = std::mem::take(pending_refresh);
-    can_poll && (section_changed || pending)
+    (current, can_poll && (!current || pending))
 }
 
 impl Card {
@@ -243,6 +272,7 @@ impl Card {
             waited: u64::MAX,
             pending_refresh: false,
             clock: super::Clock::default(),
+            generation: Arc::default(),
             _poll: None,
         };
         // Defer the initial read until after the caller applies the real window
@@ -267,6 +297,11 @@ impl Card {
 
     fn can_poll(&self) -> bool {
         should_poll(self.visible.get(), self.shown, self.removal)
+    }
+
+    /// Stop the read in flight, if any, and drop its result.
+    pub(super) fn invalidate(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
     }
 
     fn ensure_polling(&mut self, cx: &mut Context<Self>) {
@@ -298,10 +333,10 @@ impl Card {
     }
 
     fn open_row(&mut self, target: Row, cx: &mut Context<Self>) {
-        if let Some(snapshot) = &self.snapshot {
+        if let Some(agent) = &self.snapshot {
             cx.emit(Opened {
                 target,
-                agent: snapshot.agent.clone(),
+                agent: agent.clone(),
                 section: self.section,
             });
         }
@@ -331,6 +366,7 @@ impl Card {
                 match result {
                     Ok(()) => {
                         card.removal = Removal::Done;
+                        card.invalidate();
                         card._poll = None;
                         card.snapshot = None;
                         card.error = None;
@@ -395,6 +431,7 @@ impl Card {
     fn set_section(&mut self, section: AgentSection, cx: &mut Context<Self>) {
         if self.section != section {
             self.section = section;
+            self.invalidate();
             self.refresh(cx);
             cx.notify();
         }
@@ -409,6 +446,7 @@ impl Card {
                 self.refresh(cx);
             } else {
                 // Shown again, it is drawn afresh and asks again.
+                self.invalidate();
                 self._poll = None;
                 self.pending_refresh = false;
                 self.clock = super::Clock::default();
@@ -431,9 +469,11 @@ impl Card {
             return;
         };
         let section = self.section;
+        let generation = self.generation.clone();
+        let started = generation.load(Ordering::SeqCst);
         self.waited = 0;
         let work = cx.background_executor().spawn(async move {
-            let result = reader.read(section);
+            let result = reader.read(section, &|| wanted(&generation, started));
             (reader, result)
         });
         cx.spawn(async move |this, cx| {
@@ -444,20 +484,25 @@ impl Card {
                     card.pending_refresh = false;
                     return;
                 }
-                if card.section != section {
-                    // The section changed while this read ran: read it now
-                    // instead of showing another section's snapshot.
-                    let can_poll = card.can_poll();
-                    if finish_refresh(&mut card.pending_refresh, true, can_poll) {
+                let can_poll = card.can_poll();
+                let (current, again) = finish_read(
+                    &mut card.pending_refresh,
+                    &card.generation,
+                    started,
+                    can_poll,
+                );
+                if !current {
+                    // The card stopped wanting this read while it ran, even if
+                    // it came back to the same section: read afresh instead.
+                    if again {
                         card.refresh(cx);
                     }
                     return;
                 }
                 let (snapshot, error) = match result {
-                    Ok(mut snapshot) => {
-                        let previous = card.snapshot.as_ref().map(|previous| &previous.agent);
-                        super::settle_agent(&mut snapshot.agent, previous);
-                        (Some(snapshot), None)
+                    Ok(mut agent) => {
+                        super::settle_agent(&mut agent, card.snapshot.as_ref());
+                        (Some(agent), None)
                     }
                     // A refused/replaced registration must not leave a card
                     // looking current under a different agent's live state.
@@ -481,13 +526,19 @@ impl Card {
                         cx.notify();
                     }
                 }
-                let can_poll = card.can_poll();
-                if finish_refresh(&mut card.pending_refresh, false, can_poll) {
+                if again {
                     card.refresh(cx);
                 }
             });
         })
         .detach();
+    }
+}
+
+impl Drop for Card {
+    // A closed card's read in flight stops rather than running out its time.
+    fn drop(&mut self) {
+        self.invalidate();
     }
 }
 
@@ -553,24 +604,20 @@ impl Card {
             body = body.child(ui::text(div().text_color(c.muted), &t.text.row).child(done));
         } else if let Some(message) = self.error {
             body = body.child(ui::text(div().text_color(c.muted), &t.text.row).child(message));
-        } else if let Some(snapshot) = self.snapshot.as_ref().filter(|_| {
+        } else if let Some(agent) = self.snapshot.as_ref().filter(|_| {
             !matches!(
                 self.section,
                 AgentSection::Overview | AgentSection::Permissions
             )
         }) {
             let section = match self.section {
-                AgentSection::Connections => agent::connections(&snapshot.agent),
-                AgentSection::Skills => {
-                    agent::skills_section(&snapshot.agent, cx, Some(Self::open_row))
-                }
-                AgentSection::Policies => {
-                    agent::policies_section(&snapshot.agent, cx, Some(Self::open_row))
-                }
-                _ => agent::usage_section(&snapshot.agent),
+                AgentSection::Connections => agent::connections(agent),
+                AgentSection::Skills => agent::skills_section(agent, cx, Some(Self::open_row)),
+                AgentSection::Policies => agent::policies_section(agent, cx, Some(Self::open_row)),
+                _ => agent::usage_section(agent),
             };
             body = body.child(section);
-        } else if let Some(snapshot) = &self.snapshot
+        } else if let Some(agent) = &self.snapshot
             && self.section == AgentSection::Overview
         {
             // The card reads the agent itself, so its details are its state's.
@@ -579,12 +626,11 @@ impl Card {
             let local_id = self.connection.identity().installation_id.as_str();
             let (machines, machines_read) = self.agents.machines();
             let multi_machine = self.agents.is_multi_machine(&[])
-                || snapshot
-                    .agent
+                || agent
                     .machine
                     .as_ref()
                     .is_some_and(|machine| machine.id != local_id);
-            let machine_label = multi_machine.then(|| match &snapshot.agent.machine {
+            let machine_label = multi_machine.then(|| match &agent.machine {
                 Some(machine) if machine.id == local_id => {
                     let name = self.agents.machine_display_name(machine);
                     format!("{name} · this machine")
@@ -601,14 +647,13 @@ impl Card {
                 None => "Never started".into(),
             });
             // A run's view is on the tmux server of its agent's machine.
-            let here = snapshot
-                .agent
+            let here = agent
                 .machine
                 .as_ref()
                 .is_none_or(|machine| machine.id == local_id);
             body = body.child(agent::overview(
-                &snapshot.agent,
-                state(&snapshot.agent),
+                agent,
+                state(agent),
                 &runs,
                 machine_label,
                 cx,
@@ -656,21 +701,21 @@ impl Card {
                     .children(
                         self.snapshot
                             .as_ref()
-                            .map(|snapshot| ui::badge(snapshot.agent.runtime.clone())),
+                            .map(|agent| ui::badge(agent.runtime.clone())),
                     )
-                    .children(self.snapshot.as_ref().map(|snapshot| {
+                    .children(self.snapshot.as_ref().map(|agent| {
                         ui::agent_status(&Status::from_stale(
-                            state(&snapshot.agent),
-                            snapshot.agent.state_source.as_deref(),
-                            &snapshot.agent.evidence,
+                            state(agent),
+                            agent.state_source.as_deref(),
+                            &agent.evidence,
                         ))
                     }))
                     .when_some(
                         self.snapshot
                             .as_ref()
                             .filter(|_| self.removal == Removal::None),
-                        |header, snapshot| {
-                            let agent_state = state(&snapshot.agent);
+                        |header, agent| {
+                            let agent_state = state(agent);
                             if agent_state == AgentState::Offline {
                                 header
                                     .child(

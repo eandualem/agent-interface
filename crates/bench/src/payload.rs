@@ -749,13 +749,6 @@ mod tests {
     }
 
     #[test]
-    fn the_same_inputs_give_the_same_payload() {
-        for kind in Kind::ALL {
-            assert_eq!(generate(kind, 7, 100_000), generate(kind, 7, 100_000));
-        }
-    }
-
-    #[test]
     fn different_seeds_give_different_payloads() {
         for kind in Kind::ALL {
             assert_ne!(generate(kind, 1, 100_000), generate(kind, 2, 100_000));

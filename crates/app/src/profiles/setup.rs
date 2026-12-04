@@ -1,11 +1,11 @@
 //! Explicit schema-3 setup execution in the captured operator context.
 
-use super::{Client, Error, OUTPUT_LIMIT};
+use super::{Client, Error, Invocation, OUTPUT_LIMIT};
 use agent_interface_roster::profiles::setup::{Action, Event, Prepared, Stream, join};
 use std::{
     fs::File,
     os::unix::fs::FileExt,
-    process::{Child, Stdio},
+    process::Stdio,
     time::{Duration, Instant},
 };
 
@@ -204,7 +204,7 @@ pub(super) fn execute<L: Lines>(
             return Err(Error::TimedOut);
         }
         drain(&output, &mut offset, &mut stream, emit)?;
-        if let Some(status) = running.0.try_wait().map_err(|_| Error::Unavailable)? {
+        if let Some(status) = running.try_wait().map_err(|_| Error::Unavailable)? {
             drain(&output, &mut offset, &mut stream, emit)?;
             if !live() {
                 return Err(Error::Cancelled);
@@ -277,16 +277,6 @@ fn drain<L: Lines>(
         }
     }
     Ok(())
-}
-
-struct Invocation(Child);
-impl Drop for Invocation {
-    fn drop(&mut self) {
-        if self.0.try_wait().ok().flatten().is_none() {
-            let _ = self.0.kill();
-        }
-        let _ = self.0.wait();
-    }
 }
 
 #[cfg(test)]
