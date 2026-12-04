@@ -790,8 +790,26 @@ mod tests {
 
     #[test]
     fn in_flight_pin_check_replays_immediately_on_reveal_and_skips_when_rehidden() {
-        // Drives the in-flight overlap state transitions synchronously without
-        // spawning background worker threads.
+        use crate::roster::content::tests::{Reply, provider};
+
+        // Drives the in-flight overlap state transitions and scripted revision
+        // checks synchronously without spawning background worker threads.
+        let known = document(1, "<p>v1</p>").metadata;
+        let path = format!("/api/documents/{}/revisions?limit=1", known.document_id);
+        let rev = |id: u64| {
+            serde_json::json!({
+                "items": [{
+                    "revision_id": id.to_string(),
+                    "created_at": "2026-11-01T00:00:00Z",
+                    "author_name": "writer",
+                    "agent_name": null
+                }]
+            })
+        };
+        let (_dir, conn, server) = provider(
+            "a",
+            vec![Reply::ok(&path, rev(1)), Reply::ok(&path, rev(2))],
+        );
         let (mut pin_check, mut pin_checks, mut pin_check_again) = (None, 0u64, false);
 
         // 1. Start pin check #1.
@@ -802,6 +820,8 @@ mod tests {
         assert!(begin_pin_check(&mut pin_check, &mut pin_checks, &mut pin_check_again).is_none());
         assert!(pin_check_again);
 
+        let r1 = content::newest_document(&conn, &known).unwrap().unwrap();
+        assert_eq!(r1.id, 1);
         assert!(finish_pin_check(
             &mut pin_check,
             &mut pin_check_again,
@@ -819,6 +839,8 @@ mod tests {
         // Rapid show->hide before completion drops the queued follow-up.
         assert!(begin_pin_check(&mut pin_check, &mut pin_checks, &mut pin_check_again).is_none());
         assert!(pin_check_again);
+        let r2 = content::newest_document(&conn, &known).unwrap().unwrap();
+        assert_eq!(r2.id, 2);
         assert!(!finish_pin_check(
             &mut pin_check,
             &mut pin_check_again,
@@ -827,5 +849,7 @@ mod tests {
         ));
         assert!(pin_check.is_none());
         assert!(!pin_check_again);
+
+        server.join().unwrap();
     }
 }
