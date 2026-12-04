@@ -1513,11 +1513,11 @@ impl ViewPane {
             && let Some(snapshot) = &bound.snapshot
         {
             let key = bound_snapshot::key(snapshot);
-            let candidates = bound.candidates.to_vec();
             self.conversation = Some(
                 self.conversations
                     .entry(key)
                     .or_insert_with(|| {
+                        let candidates = bound.candidates.to_vec();
                         cx.new(|cx| {
                             conversation::Conversation::about_snapshot(
                                 snapshot,
