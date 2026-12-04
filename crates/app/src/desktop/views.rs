@@ -1151,17 +1151,18 @@ impl ViewPane {
             return;
         };
         let kind = bound.kind();
-        let Some(artifact) = bound.artifact.clone() else {
+        let artifact = bound.artifact.clone();
+        if kind == agent_interface_roster::library_snapshots::Kind::Policy && artifact.is_none() {
             open.text
                 .get_or_insert(Err(bound_snapshot::missing_snapshot(kind)));
             cx.notify();
             return;
-        };
+        }
         let ticket = bound.ticket();
         let read_ticket = ticket.clone();
         let read = cx
             .background_executor()
-            .spawn(async move { bound_snapshot::read(kind, Some(artifact), &read_ticket) });
+            .spawn(async move { bound_snapshot::read(kind, artifact, &read_ticket) });
         cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |pane, cx| {
