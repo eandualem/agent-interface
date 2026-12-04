@@ -1026,7 +1026,11 @@ publishing one wait up to 95 seconds, since on a joined machine Agent Backbone
 may take up to 90 seconds to carry a large one from the home; the list waits
 the usual 15. A listed document larger than the app's limit stays in the list,
 so a limit Agent Backbone raises later never hides the rest of a page; it is
-not read, and the reader says to update the app. A missing list is an error, distinct from an empty catalog. No
+not read, and the reader says to update the app. A revision learned to be too
+large only by reading it, such as a pinned document's newer revision, keeps
+its metadata, checked as strictly as an openable one's, and drops only its
+HTML: the reader shows its size and revision links, its pin keeps the size,
+and opening it again reads no HTML. A missing list is an error, distinct from an empty catalog. No
 local artifact is automatically imported under an authenticated author name.
 
 A Document carries no code of its own. To show a change or a passage of code

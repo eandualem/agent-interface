@@ -218,6 +218,11 @@ pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut C
     if let Some(connection) = &pane.connection {
         super::pins::keep_document(connection.identity(), &document.metadata, true);
     }
+    if !document.metadata.openable() {
+        keep_too_large(&mut pane.documents, &mut pane.reports, document);
+        pane.refetch(false, cx);
+        return;
+    }
     if !pane.documents.load(document) {
         return;
     }
@@ -256,6 +261,18 @@ pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut C
         until,
         _waiting: task,
     });
+}
+
+/// Show `document`, too large to open, with its read size and revision
+/// links. It has no page to make, and open as its read metadata, it is not
+/// read again.
+fn keep_too_large(
+    documents: &mut State,
+    reports: &mut super::reports::State,
+    document: &DocumentRevision,
+) {
+    documents.load(document);
+    reports.open = Some(item(document.metadata.clone()));
 }
 
 pub(super) fn selected(pane: &ViewPane) -> Option<&DocumentMetadata> {
@@ -704,6 +721,32 @@ mod tests {
         assert_eq!(newer.id, 6);
         assert!(newer.openable());
         assert_eq!((newer.supersedes_id, newer.superseded_by), (None, None));
+    }
+
+    #[test]
+    fn a_revision_read_as_too_large_shows_its_size_and_links_and_is_not_read_again() {
+        let mut large = document(5, "").metadata;
+        large.content_bytes = 40 * 1024 * 1024;
+        large.supersedes_id = Some(4);
+        large.superseded_by = Some(6);
+        let read = DocumentRevision {
+            metadata: large.clone(),
+            html: "".into(),
+        };
+        // Opened with its size unknown, as a pin brought up to it is.
+        let mut reports = super::super::reports::State::default();
+        reports.open = Some(item(revision_of(&large, 5)));
+        let document = agent_interface_roster::views::Request::Document(5);
+        assert_eq!(super::super::reports_request(&reports), document);
+        let mut documents = State::default();
+        keep_too_large(&mut documents, &mut reports, &read);
+        assert_eq!(documents.loaded.as_ref().unwrap().metadata, large);
+        assert!(documents.page().is_none() && documents.serving.is_none());
+        assert_eq!(
+            reports.open.as_ref().map(|open| &open.content),
+            Some(&ReportContent::Document(large))
+        );
+        assert_ne!(super::super::reports_request(&reports), document);
     }
 
     #[test]
