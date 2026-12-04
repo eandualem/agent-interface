@@ -189,12 +189,15 @@ impl<'a> Api<'a> {
         if !self.live() || self.error.get().is_some() {
             return Err(None);
         }
-        match self.connection.read_while(path, limit, wait, self.live) {
+        let response = self.connection.read_while(path, limit, wait, self.live);
+        // A read nobody wants any more is cancelled, whatever it brought:
+        // its body is not decoded, and its failure is not the binding's.
+        if !self.live() {
+            return Err(None);
+        }
+        match response {
             Ok(response) if (200..300).contains(&response.status) => Ok(response.body),
             Ok(response) => Err(Some(response.status)),
-            // A read stopped because nobody wants it is no failure of the
-            // binding; the chain reports it as cancelled.
-            Err(_) if !self.live() => Err(None),
             Err(failure) => {
                 self.error.set(Some(failure));
                 Err(None)
