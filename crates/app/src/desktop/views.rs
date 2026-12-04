@@ -41,8 +41,7 @@ mod additions;
 mod agent;
 pub(super) mod artifact_web;
 mod artifacts;
-mod bound_policies;
-mod bound_skills;
+mod bound_snapshot;
 mod clock;
 mod connections;
 /// The Connections pieces the panel draws its connection rows with.
@@ -193,8 +192,7 @@ pub(super) enum Target {
 /// What the reader shows in place of a list.
 pub(super) struct Open {
     pub target: Target,
-    bound_skill: Option<bound_skills::Open>,
-    bound_policy: Option<bound_policies::Open>,
+    bound: Option<bound_snapshot::Open>,
     /// The text the reader shows: a snapshot's once read, or a policy's listed
     /// text.
     pub text: Option<Result<std::sync::Arc<str>, &'static str>>,
@@ -1076,54 +1074,23 @@ impl ViewPane {
         let Some(connection) = &self.connection else {
             return;
         };
-        let bound = bound_policies::Open::capture(connection, source, candidates);
-        let initial = bound.source.text.as_ref().map(|text| Ok(text.clone()));
-        let artifact = bound.artifact.clone();
-        let ticket = bound.ticket();
+        let bound = bound_snapshot::Open::capture_policy(connection, source, candidates);
+        let initial = bound
+            .policy()
+            .and_then(|source| source.text.clone())
+            .map(Ok);
+        let target = Target::Policy(
+            bound
+                .policy()
+                .map(|source| source.path.to_string())
+                .unwrap_or_default(),
+        );
         self.open = Some(Open {
-            target: Target::Policy(bound.source.path.to_string()),
-            bound_skill: None,
-            bound_policy: Some(bound),
+            target,
+            bound: Some(bound),
             text: initial,
         });
-        if artifact.is_none() {
-            if let Some(open) = &mut self.open {
-                open.text
-                    .get_or_insert(Err("This policy has no provider snapshot available."));
-            }
-            cx.notify();
-            return;
-        }
-        let read_ticket = ticket.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { bound_policies::read(artifact, &read_ticket) });
-        cx.spawn(async move |this, cx| {
-            let result = read.await;
-            let _ = this.update(cx, |pane, cx| {
-                if let Some(open) = &mut pane.open
-                    && let Some(bound) = &mut open.bound_policy
-                    && bound.accepts(&ticket)
-                {
-                    open.text = Some(match result {
-                        Ok(snapshot) => {
-                            let text = snapshot
-                                .content
-                                .clone()
-                                .ok_or("This policy's source is unavailable.");
-                            bound.snapshot = Some(snapshot);
-                            text.map(Into::into)
-                        }
-                        Err(error) => Err(error),
-                    });
-                    if pane.visible.get() {
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
-        cx.notify();
+        self.load_bound_snapshot(cx);
     }
 
     fn open_with_skill(
@@ -1132,7 +1099,7 @@ impl ViewPane {
         captured: Option<(Option<views::Skill>, std::sync::Arc<[String]>)>,
         cx: &mut Context<Self>,
     ) {
-        let bound_skill = self.connection.as_ref().and_then(|connection| {
+        let bound = self.connection.as_ref().and_then(|connection| {
             let Target::Skill(path) = &target else {
                 return None;
             };
@@ -1162,34 +1129,44 @@ impl ViewPane {
                     _ => (None, std::sync::Arc::from([])),
                 },
             };
-            Some(bound_skills::Open::capture(connection, record, &team))
+            Some(bound_snapshot::Open::capture_skill(
+                connection, record, &team,
+            ))
         });
         self.open = Some(Open {
             target,
-            bound_skill,
-            bound_policy: None,
+            bound,
             text: None,
         });
-        // Only a profile's skill has a source to read.
-        let Some(bound) = self
-            .open
-            .as_ref()
-            .and_then(|open| open.bound_skill.as_ref())
-        else {
+        self.load_bound_snapshot(cx);
+    }
+
+    fn load_bound_snapshot(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            cx.notify();
+            return;
+        };
+        let Some(bound) = &open.bound else {
+            cx.notify();
+            return;
+        };
+        let kind = bound.kind();
+        let Some(artifact) = bound.artifact.clone() else {
+            open.text
+                .get_or_insert(Err(bound_snapshot::missing_snapshot(kind)));
             cx.notify();
             return;
         };
         let ticket = bound.ticket();
-        let artifact = bound.artifact.clone();
         let read_ticket = ticket.clone();
         let read = cx
             .background_executor()
-            .spawn(async move { bound_skills::read(artifact, &read_ticket) });
+            .spawn(async move { bound_snapshot::read(kind, Some(artifact), &read_ticket) });
         cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |pane, cx| {
                 if let Some(open) = &mut pane.open
-                    && let Some(bound) = &mut open.bound_skill
+                    && let Some(bound) = &mut open.bound
                     && bound.accepts(&ticket)
                 {
                     open.text = Some(match result {
@@ -1197,7 +1174,7 @@ impl ViewPane {
                             let text = snapshot
                                 .content
                                 .clone()
-                                .ok_or("This skill's source is unavailable.");
+                                .ok_or_else(|| bound_snapshot::missing_source(bound.kind()));
                             bound.snapshot = Some(snapshot);
                             text.map(Into::into)
                         }
@@ -1529,16 +1506,13 @@ impl ViewPane {
                     })
                     .clone()
             });
-        // Bound skill discussions retain the exact displayed artifact revision.
+        // Bound skill/policy discussions retain the exact displayed artifact revision.
         if self.conversation.is_none()
-            && let Some(bound) = self
-                .open
-                .as_ref()
-                .and_then(|open| open.bound_skill.as_ref())
+            && let Some(bound) = self.open.as_ref().and_then(|open| open.bound.as_ref())
             && let Some(snapshot) = &bound.snapshot
         {
-            let key = bound_skills::key(snapshot);
-            let candidates = bound.candidates.clone();
+            let key = bound_snapshot::key(snapshot);
+            let candidates = bound.candidates.to_vec();
             self.conversation = Some(
                 self.conversations
                     .entry(key)
@@ -1547,31 +1521,6 @@ impl ViewPane {
                             conversation::Conversation::about_snapshot(
                                 snapshot,
                                 candidates,
-                                self.visible.clone(),
-                                window,
-                                cx,
-                            )
-                        })
-                    })
-                    .clone(),
-            );
-        }
-        if self.conversation.is_none()
-            && let Some(bound) = self
-                .open
-                .as_ref()
-                .and_then(|open| open.bound_policy.as_ref())
-            && let Some(snapshot) = &bound.snapshot
-        {
-            let key = bound_policies::key(snapshot);
-            self.conversation = Some(
-                self.conversations
-                    .entry(key)
-                    .or_insert_with(|| {
-                        cx.new(|cx| {
-                            conversation::Conversation::about_snapshot(
-                                snapshot,
-                                bound.candidates.to_vec(),
                                 self.visible.clone(),
                                 window,
                                 cx,
