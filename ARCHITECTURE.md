@@ -1566,7 +1566,14 @@ bundle identifier. The executable, workspace crates, package archives and new
 install, configuration and data directories use `agent-interface`. The installer
 replaces only an installation and launchers that carry its own marker, and rolls
 back the app and launchers on failure. The ordinary-shell registry in the user's private socket directory maps
-a library directory and database identity to its tmux socket. A rename preserves
+a library directory and database identity to its tmux socket. The directory
+is `$TMUX_TMPDIR/agent-interface-UID`, following tmux's own socket folder, or
+`/tmp/agent-interface-UID` when `TMUX_TMPDIR` is unset or empty, so a test
+build with a private `TMUX_TMPDIR` never shares the installed app's registry.
+A relative `TMUX_TMPDIR`, or one too long for the registry's socket paths
+within the platform's Unix socket limit, is refused with an error when the
+registry is first used, rather than failing later as a shell starts.
+Opening a library only logs that error. A rename preserves
 both identities. Registration is serialized and committed atomically before
 publishing the portable `.shell-server.json` marker. A hard link kept outside
 the library indicates whether the source still holds its marker. It lives
