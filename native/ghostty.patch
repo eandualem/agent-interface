@@ -243,29 +243,32 @@ index 6c4db32..ffe65e3 100644
 +    s.assertIntegrity();
 +}
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index 0892012..f8a284a 100644
+index 0892012..1429ff7 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -528,6 +528,18 @@ const PrintSliceWidth = enum(u1) {
+@@ -526,6 +526,21 @@ const PrintSliceWidth = enum(u1) {
+     }
+ };
  
- /// Whether a codepoint above 0xFF is eligible for the batched print
- /// fast path with the given width class.
 +/// Whether `c` is a regional indicator about to print in the screen's last
-+/// column. tmux gives one a single column until a second one pairs with it,
-+/// so it prints there, and the pair forms in place, rather than wrapping or,
-+/// with autowrap off, being dropped.
++/// column, once a pending wrap has moved the cursor. tmux gives one a single
++/// column until a second one pairs with it, so it prints there, and the pair
++/// forms in place, rather than wrapping or, with autowrap off, being dropped.
 +fn regionalIndicatorAtEdge(self: *const Terminal, c: u32, right_limit: usize) bool {
 +    const cursor = &self.screens.active.cursor;
++    const x = if (cursor.pending_wrap and self.modes.get(.wraparound))
++        self.scrolling_region.left
++    else
++        cursor.x;
 +    return c >= 0x1F1E6 and c <= 0x1F1FF and
 +        right_limit == self.cols and
-+        cursor.x == self.cols - 1 and
-+        !(cursor.pending_wrap and self.modes.get(.wraparound));
++        x == self.cols - 1;
 +}
 +
+ /// Whether a codepoint above 0xFF is eligible for the batched print
+ /// fast path with the given width class.
  inline fn printSliceEligible(cp: u32, comptime width: PrintSliceWidth) bool {
-     assert(cp > 0xFF);
-     if (comptime build_options.kitty_graphics) {
-@@ -661,20 +673,24 @@ fn printSliceFill(
+@@ -661,20 +676,24 @@ fn printSliceFill(
  
          if (comptime width == .wide) {
              if (avail == 1) {
@@ -295,7 +298,7 @@ index 0892012..f8a284a 100644
                  try self.printWrap();
                  continue :outer;
              }
-@@ -902,9 +918,12 @@ pub fn print(self: *Terminal, c: u21) !void {
+@@ -902,9 +921,12 @@ pub fn print(self: *Terminal, c: u21) !void {
      // This is MUCH slower than the normal path so the conditional below is
      // purposely ordered in least-likely to most-likely so we can drop out
      // as quickly as possible.
@@ -309,7 +312,7 @@ index 0892012..f8a284a 100644
      grapheme: {
          @branchHint(.unlikely);
          // We need the previous cell to determine if we're at a grapheme
-@@ -985,6 +1004,15 @@ pub fn print(self: *Terminal, c: u21) !void {
+@@ -985,6 +1007,15 @@ pub fn print(self: *Terminal, c: u21) !void {
                      if (self.screens.active.cursor.x == right_limit - 1) {
                          if (!self.modes.get(.wraparound)) return;
  
@@ -325,7 +328,7 @@ index 0892012..f8a284a 100644
                          // This path can write a spacer_head before printWrap
                          // which can trigger integrity violations so mark
                          // the wrap first to keep the intermediary state valid
-@@ -1106,7 +1134,12 @@ pub fn print(self: *Terminal, c: u21) !void {
+@@ -1106,7 +1137,12 @@ pub fn print(self: *Terminal, c: u21) !void {
      // non-single-width characters properly. We have a fast-path for
      // byte-sized characters since they're so common. We can ignore
      // control characters because they're always filtered prior.
@@ -339,7 +342,7 @@ index 0892012..f8a284a 100644
  
      // Note: it is possible to have a width of "3" and a width of "-1" from
      // uucode.x's wcwidth. We should look into those cases and handle them
-@@ -1206,8 +1239,14 @@ pub fn print(self: *Terminal, c: u21) !void {
+@@ -1206,8 +1242,14 @@ pub fn print(self: *Terminal, c: u21) !void {
                      // though we call printWrap below because if there is
                      // a page resize during printCell then it'll fail
                      // integrity checks.
@@ -356,7 +359,7 @@ index 0892012..f8a284a 100644
                  } else {
                      self.printCell(0, .narrow);
                  }
-@@ -1421,8 +1460,26 @@ fn printWrap(self: *Terminal) !void {
+@@ -1421,8 +1463,26 @@ fn printWrap(self: *Terminal) !void {
      const old_semantic = cursor.semantic_content;
      const old_semantic_clear = cursor.semantic_content_clear_eol;
  
@@ -384,7 +387,7 @@ index 0892012..f8a284a 100644
      self.screens.active.cursorHorizontalAbsolute(self.scrolling_region.left);
  
      // Our pointer should never move
-@@ -4963,7 +5020,7 @@ test "Terminal: VS15 to make narrow character with pending wrap" {
+@@ -4963,7 +5023,7 @@ test "Terminal: VS15 to make narrow character with pending wrap" {
      }
  }
  
@@ -393,7 +396,7 @@ index 0892012..f8a284a 100644
      var t = try init(testing.allocator, .{ .rows = 5, .cols = 3 });
      defer t.deinit(testing.allocator);
  
-@@ -4974,47 +5031,56 @@ test "Terminal: VS16 to make wide character on next line" {
+@@ -4974,47 +5034,56 @@ test "Terminal: VS16 to make wide character on next line" {
      try t.print('#');
      try testing.expectEqual(@as(usize, 2), t.screens.active.cursor.x);
      try testing.expect(t.screens.active.cursor.pending_wrap);
@@ -473,7 +476,7 @@ index 0892012..f8a284a 100644
      var t = try init(testing.allocator, .{ .rows = 5, .cols = 3 });
      defer t.deinit(testing.allocator);
  
-@@ -5025,42 +5091,21 @@ test "Terminal: VS16 to make wide character on next line with hyperlink" {
+@@ -5025,42 +5094,21 @@ test "Terminal: VS16 to make wide character on next line with hyperlink" {
  
      t.cursorRight(2);
      try t.print('#');
@@ -521,7 +524,7 @@ index 0892012..f8a284a 100644
      }
  }
  
-@@ -5299,7 +5344,7 @@ test "Terminal: print Devanagari grapheme should be wide" {
+@@ -5299,7 +5347,7 @@ test "Terminal: print Devanagari grapheme should be wide" {
      }
  }
  
@@ -530,7 +533,7 @@ index 0892012..f8a284a 100644
      var t = try init(testing.allocator, .{ .rows = 5, .cols = 3 });
      defer t.deinit(testing.allocator);
  
-@@ -5315,39 +5360,24 @@ test "Terminal: print Devanagari grapheme should be wide on next line" {
+@@ -5315,39 +5363,24 @@ test "Terminal: print Devanagari grapheme should be wide on next line" {
      try testing.expectEqual(@as(usize, 2), t.screens.active.cursor.x);
      try testing.expect(t.screens.active.cursor.pending_wrap);
  
@@ -576,7 +579,7 @@ index 0892012..f8a284a 100644
      const rows = pagepkg.std_capacity.rows;
      const cols = pagepkg.std_capacity.cols;
      var t = try init(testing.allocator, .{ .rows = rows, .cols = cols });
-@@ -5364,45 +5394,31 @@ test "Terminal: print Devanagari grapheme should be wide on next page" {
+@@ -5364,45 +5397,31 @@ test "Terminal: print Devanagari grapheme should be wide on next page" {
  
      t.cursorRight(cols - 1);
  
@@ -634,7 +637,7 @@ index 0892012..f8a284a 100644
      }
  }
  
-@@ -6178,20 +6194,19 @@ test "Terminal: print wide char at right edge with hyperlink" {
+@@ -6178,20 +6197,19 @@ test "Terminal: print wide char at right edge with hyperlink" {
      // Move cursor to the last column (1-indexed)
      t.setCursorPos(1, 10);
  
@@ -659,7 +662,7 @@ index 0892012..f8a284a 100644
          try testing.expect(list_cell.row.wrap);
      }
      // Row 1, col 0: the wide char with hyperlink
-@@ -14398,3 +14413,134 @@ test "Terminal: glyph APC stores session glossary entries" {
+@@ -14398,3 +14416,156 @@ test "Terminal: glyph APC stores session glossary entries" {
      t.fullReset();
      try testing.expect(!t.glyph_glossary.contains(0xE0A0));
  }
@@ -792,6 +795,28 @@ index 0892012..f8a284a 100644
 +    {
 +        const list_cell = t.screens.active.pages.getCell(.{ .screen = .{ .x = 0, .y = 1 } }).?;
 +        try testing.expectEqual(@as(u21, 'x'), list_cell.cell.content.codepoint);
++    }
++}
++
++test "Terminal: regional indicators after a pending wrap in a one-column screen" {
++    // Each indicator wraps to its own row and the pair forms there, as in tmux.
++    const cases = [_]struct { input: []const u21, rows: []const []const u21 }{
++        .{ .input = &.{ 'a', 0x1F1FA, 0x1F1F8, 'x' }, .rows = &.{ &.{'a'}, &.{ 0x1F1FA, 0x1F1F8 }, &.{'x'} } },
++        .{ .input = &.{ 0x1F1FA, 0x1F1F8, 0x1F1EC, 0x1F1E7, 'x' }, .rows = &.{ &.{ 0x1F1FA, 0x1F1F8 }, &.{ 0x1F1EC, 0x1F1E7 }, &.{'x'} } },
++    };
++    for (cases) |case| {
++        var t = try init(testing.allocator, .{ .rows = 5, .cols = 1 });
++        defer t.deinit(testing.allocator);
++        t.modes.set(.grapheme_cluster, true);
++        for (case.input) |c| try t.print(c);
++
++        for (case.rows, 0..) |row, y| {
++            const list_cell = t.screens.active.pages.getCell(.{ .screen = .{ .x = 0, .y = @intCast(y) } }).?;
++            try testing.expectEqual(row[0], list_cell.cell.content.codepoint);
++            if (row.len > 1) {
++                try testing.expectEqualSlices(u21, row[1..], list_cell.node.page().lookupGrapheme(list_cell.cell).?);
++            }
++        }
 +    }
 +}
 diff --git a/src/terminal/osc.zig b/src/terminal/osc.zig
