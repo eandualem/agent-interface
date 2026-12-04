@@ -265,6 +265,8 @@ fn perf_r2_load1_uds_transport() {
         20,
         "all 20 quiet SSE streams must reach ready hello state"
     );
+    // Let every stream park on its next read, so cancellation wakes idle readers.
+    thread::sleep(Duration::from_secs(1));
     let cancel_t0 = Instant::now();
     cancel.stop();
     let mut payloads = Vec::with_capacity(20);

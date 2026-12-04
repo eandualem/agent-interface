@@ -477,8 +477,26 @@ pub fn run(options: &Options) -> Result<(), String> {
     eprintln!("ready: {}", root.path("manifest.json").display());
 
     let held = hold(&root, &run_id, &server, server_pid, &load, &started, sample);
+    // The run ends on a teardown, which stops the app: sweep once it has, so
+    // no shell it starts meanwhile loses its socket when the run's server
+    // removes their directory.
+    await_app_stop(&root.0);
     stop_app_shells();
     held
+}
+
+/// How long the run waits for a teardown to stop the app.
+const APP_STOP: Duration = Duration::from_secs(30);
+
+/// Waits, up to [`APP_STOP`], until the app `stress launch` started in
+/// `root` is recorded as stopped, or was never started.
+fn await_app_stop(root: &Path) {
+    let deadline = Instant::now() + APP_STOP;
+    while (root.join("app.json").exists() || root.join("app-pending.json").exists())
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// The tmux program on this process's `PATH`, which the server's own
