@@ -2330,7 +2330,7 @@ mod tests {
 
     #[test]
     fn same_name_replacement_cannot_inherit_displayed_agent_selection() {
-        let (_dir, connection, server) = crate::roster::content::tests::provider("a", vec![]);
+        let (_dir, connection) = crate::roster::content::tests::provider_joined("a");
         let origin = Origin::Bound(connection);
         let mut member = Member {
             name: "worker".into(),
@@ -2371,7 +2371,6 @@ mod tests {
                 .agent_view(&member)
                 .is_none()
         );
-        server.join().unwrap();
     }
 
     #[test]

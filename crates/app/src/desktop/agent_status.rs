@@ -1278,9 +1278,7 @@ mod tests {
     /// and connection.
     fn key() -> ConnectionKey {
         static KEY: std::sync::LazyLock<ConnectionKey> = std::sync::LazyLock::new(|| {
-            let (_directory, connection, server) =
-                crate::roster::content::tests::provider("a", vec![]);
-            server.join().unwrap();
+            let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
             connection.connection_key()
         });
         KEY.clone()
@@ -1769,13 +1767,11 @@ mod tests {
 
     #[test]
     fn fresh_verified_connections_do_not_reuse_retained_connection_workers() {
-        use crate::roster::content::tests::provider;
+        use crate::roster::content::tests::provider_joined;
 
         // Two independently authenticated snapshots report the same full identity.
-        let (_old_dir, old_connection, old_server) = provider("a", vec![]);
-        let (_new_dir, new_connection, new_server) = provider("a", vec![]);
-        old_server.join().unwrap();
-        new_server.join().unwrap();
+        let (_old_dir, old_connection) = provider_joined("a");
+        let (_new_dir, new_connection) = provider_joined("a");
         assert_eq!(old_connection.identity(), new_connection.identity());
         let origin = old_connection.identity().clone();
         let mut sources = Sources::default();

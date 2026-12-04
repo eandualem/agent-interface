@@ -57,6 +57,12 @@ pub(crate) fn provider(
     provider_with_tmux(label, replies, None)
 }
 
+pub(crate) fn provider_joined(label: &str) -> (tempfile::TempDir, Connection) {
+    let (directory, connection, server) = provider(label, vec![]);
+    server.join().unwrap();
+    (directory, connection)
+}
+
 pub(crate) fn provider_with_tmux(
     label: &str,
     replies: Vec<Reply>,

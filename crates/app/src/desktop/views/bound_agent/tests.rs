@@ -1,5 +1,5 @@
 use super::*;
-use crate::roster::content::tests::{Reply, provider};
+use crate::roster::content::tests::{Reply, provider, provider_joined};
 use agent_interface_core::AgentSection;
 use serde_json::{Value, json};
 
@@ -207,8 +207,7 @@ fn polling_pauses_when_hidden_or_covered_or_removed_and_resumes_on_visibility() 
 
 #[test]
 fn in_flight_same_section_reveal_replays_immediately_on_completion() {
-    let (_a, a, server) = provider("a", vec![]);
-    server.join().unwrap();
+    let (_a, a) = provider_joined("a");
 
     let mut slot = Some(reader(a));
     let mut pending_refresh = false;

@@ -3637,8 +3637,7 @@ mod tests {
 
     #[test]
     fn a_documents_panel_opens_as_it_was_left_in_every_revision() {
-        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
-        server.join().unwrap();
+        let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
         let revision = |id: u64| {
             super::super::documents::item(agent_interface_roster::views::DocumentMetadata {
                 id,
@@ -3734,8 +3733,7 @@ mod tests {
 
     #[test]
     fn polling_keeps_the_thread_continuous() {
-        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
-        server.join().unwrap();
+        let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
         let origin = connection.identity().clone();
         let mut stored = Stored {
             supported: Some(true),
@@ -3793,8 +3791,7 @@ mod tests {
 
     #[test]
     fn apply_older_and_settle_preserve_precedence_and_missing_notes() {
-        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
-        server.join().unwrap();
+        let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
         let origin = connection.identity().clone();
         let make_entry = |id: u64, text: &str, delivery: &str| -> stored::Entry {
             serde_json::from_value(serde_json::json!({
@@ -4037,8 +4034,7 @@ mod tests {
 
     #[test]
     fn in_flight_refresh_replays_immediately_on_reveal_including_closed_and_rapid_hide() {
-        let (_dir, connection, server) = crate::roster::content::tests::provider("a", vec![]);
-        server.join().unwrap();
+        let (_dir, connection) = crate::roster::content::tests::provider_joined("a");
 
         let origin = connection.identity().clone();
         let mut stored = Stored {

@@ -166,7 +166,7 @@ pub(super) fn key(snapshot: &Snapshot) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::roster::content::tests::{Reply, provider};
+    use crate::roster::content::tests::{Reply, provider, provider_joined};
     use agent_interface_roster::views;
     use serde_json::json;
     use sha2::{Digest, Sha256};
@@ -403,7 +403,7 @@ mod tests {
 
     #[test]
     fn closing_policy_reader_cancels_its_read_and_rejects_reopened_completion() {
-        let (_dir, connection, server) = provider("a", vec![]);
+        let (_dir, connection) = provider_joined("a");
         let source = Source {
             artifact_id: Some("artifact-1".into()),
             path: "/same/path".into(),
@@ -418,7 +418,6 @@ mod tests {
         assert!(!next.accepts(&old));
         assert!(next.accepts(&next.ticket()));
         assert!(read(Kind::Policy, next.artifact.clone(), &old).is_err());
-        server.join().unwrap();
     }
 
     #[test]
@@ -472,7 +471,7 @@ mod tests {
 
     #[test]
     fn closing_and_reopening_the_same_path_rejects_the_previous_completion() {
-        let (_dir, connection, server) = provider("a", vec![]);
+        let (_dir, connection) = provider_joined("a");
         let record = Skill {
             name: "skill".into(),
             path: "/same/path".into(),
@@ -488,7 +487,6 @@ mod tests {
         assert!(!next.accepts(&old));
         assert!(next.accepts(&next.ticket()));
         assert!(read(Kind::Skill, next.artifact.clone(), &old).is_err());
-        server.join().unwrap();
     }
 
     #[test]

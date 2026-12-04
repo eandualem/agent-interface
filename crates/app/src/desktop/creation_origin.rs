@@ -3,7 +3,7 @@
 use super::{Browser, layout_edit::Selection, navigation_origin::Origin};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[derive(Clone)]
 pub(super) struct Target {

@@ -103,7 +103,7 @@ mod tests {
 
     #[test]
     fn only_an_agent_on_a_different_machine_uses_a_profile_stream() {
-        let (_dir, connection, server) = provider("a", vec![]);
+        let (_dir, connection) = crate::roster::content::tests::provider_joined("a");
         let identity = connection.identity().clone();
         let origin = Origin::Bound(connection);
         let mut member = Member::default();
@@ -120,7 +120,6 @@ mod tests {
                 .remote_profile(&member)
                 .is_none()
         );
-        server.join().unwrap();
     }
 
     #[test]

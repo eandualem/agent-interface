@@ -1,5 +1,5 @@
 use super::*;
-use crate::roster::content::tests::provider;
+use crate::roster::content::tests::provider_joined;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -49,8 +49,7 @@ fn fixture(
     Client,
     thread::JoinHandle<()>,
 ) {
-    let (directory, connection, initial) = provider(label, vec![]);
-    initial.join().unwrap();
+    let (directory, connection) = provider_joined(label);
     let client = client(directory.path(), label, &connection);
     let path = directory.path().join("api.sock");
     fs::remove_file(&path).unwrap();
