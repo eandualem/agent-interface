@@ -3,7 +3,7 @@ use agent_interface_roster::{profiles, views::ReportQuery};
 use agent_interface_test_support::unix_http;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{sync::mpsc, time::Instant};
+use std::{io::Read, sync::mpsc, time::Instant};
 
 pub(crate) struct Reply {
     pub(crate) path: String,
@@ -11,10 +11,15 @@ pub(crate) struct Reply {
     pub(crate) status: u16,
     pub(crate) body: Value,
     pub(crate) delay: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    /// The client stops waiting for this delayed reply, which may then find
+    /// the connection closed.
+    pub(crate) abandoned: bool,
     pub(crate) replace: bool,
     pub(crate) post: bool,
     pub(crate) capture: Option<mpsc::Sender<(String, Vec<u8>)>>,
     pub(crate) drop_reply: bool,
+    /// Answer nothing: report the request, then wait for the client to close.
+    pub(crate) hang: Option<mpsc::Sender<()>>,
 }
 
 impl Reply {
@@ -25,10 +30,12 @@ impl Reply {
             status: 200,
             body,
             delay: None,
+            abandoned: false,
             replace: false,
             post: false,
             capture: None,
             drop_reply: false,
+            hang: None,
         }
     }
 
@@ -136,6 +143,14 @@ pub(crate) fn provider_with_tmux(
             if reply.drop_reply {
                 continue;
             }
+            if let Some(arrived) = reply.hang {
+                arrived.send(()).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(30)))
+                    .unwrap();
+                assert_eq!(stream.read(&mut [0]).unwrap(), 0, "the client closes");
+                continue;
+            }
             if let Some((arrived, release)) = reply.delay {
                 arrived.send(()).unwrap();
                 release.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -146,7 +161,18 @@ pub(crate) fn provider_with_tmux(
                 listener = unix_http::replace_socket(listener, &socket).unwrap();
             }
             let body = reply.body.to_string();
-            unix_http::write_response(&mut stream, reply.status, &body).unwrap();
+            let written = unix_http::write_response(&mut stream, reply.status, &body);
+            // An abandoned reply's client may have closed.
+            if let Err(error) = written {
+                assert!(
+                    reply.abandoned
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                        ),
+                    "{error}"
+                );
+            }
         }
     });
     let connection = profile.connect().unwrap();
@@ -330,6 +356,7 @@ fn delayed_workers_cancel_old_generations_and_clear_pending_results() {
         vec![
             Reply {
                 delay: Some((arrived, delayed)),
+                abandoned: true,
                 ..Reply::ok("/api/documents?limit=20", list.clone())
             },
             // The cancelled chain must not request roster enrichment.
@@ -370,8 +397,11 @@ fn delayed_workers_cancel_old_generations_and_clear_pending_results() {
     let observed_b = source_b.take_update().unwrap();
     assert_eq!(observed_b.read.identity, identity_b);
     assert!(format!("{:?}", observed_b.read.result).contains("sentinel-b"));
+    // Paused across both selections, so no read starts for the middle one.
+    source_a.set_active(false);
     source_a.set_request(content::Request::Response(7));
-    let generation = source_a.set_request(request);
+    source_a.set_request(request);
+    let generation = source_a.set_active(true);
     release.send(()).unwrap();
     woken_a.recv_timeout(Duration::from_secs(5)).unwrap();
     {
@@ -406,6 +436,42 @@ fn delayed_workers_cancel_old_generations_and_clear_pending_results() {
     }
     server_a.join().unwrap();
     server_b.join().unwrap();
+}
+
+#[test]
+fn a_document_read_nobody_wants_stops_holding_the_worker() {
+    let (arrived, reading) = mpsc::channel();
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply {
+                hang: Some(arrived),
+                ..Reply::ok("/api/documents/7", json!({}))
+            },
+            Reply::ok("/api/responses/7", record("a")),
+        ],
+    );
+    let (wake, woken) = mpsc::channel();
+    let source = BoundContentSource::start(
+        connection,
+        content::Request::Document(7),
+        Duration::from_secs(60),
+        true,
+        move || {
+            let _ = wake.send(());
+        },
+    )
+    .unwrap();
+    reading.recv_timeout(Duration::from_secs(5)).unwrap();
+    // The Document would wait 95 seconds and the fixture 30; the next
+    // selection is read well before either.
+    let generation = source.set_request(content::Request::Response(7));
+    woken.recv_timeout(Duration::from_secs(20)).unwrap();
+    let update = source.take_update().unwrap();
+    assert_eq!(update.generation, generation);
+    assert!(format!("{:?}", update.read.result).contains("sentinel-a"));
+    drop(source);
+    server.join().unwrap();
 }
 
 #[test]

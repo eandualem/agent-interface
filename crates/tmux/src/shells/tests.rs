@@ -225,8 +225,21 @@ exit "$status"
         id: "000000000003".into(),
         cwd: None,
     }];
-    let error = ensure(socket, &retry, &environment).unwrap_err();
-    assert!(error.to_string().contains("Ordinary-shell command failed"));
+    // A process another test thread is starting can still hold the wrapper's
+    // write handle; Linux refuses to run it (ETXTBSY) until that process has
+    // started. The refusal comes before the wrapper runs, so retrying is clean.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let error = loop {
+        let error = ensure(socket, &retry, &environment).unwrap_err();
+        if error.raw_os_error() != Some(libc::ETXTBSY) || Instant::now() >= deadline {
+            break error;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert!(
+        error.to_string().contains("Ordinary-shell command failed"),
+        "{error}"
+    );
     let calls = std::fs::read_to_string(&calls).unwrap();
     let calls: Vec<(&str, Vec<&str>)> = calls
         .lines()

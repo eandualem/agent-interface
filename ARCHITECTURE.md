@@ -721,9 +721,13 @@ metadata enrichment. Each observation retains its full identity and request.
 Bound reads use the socket captured by their connection.
 `app::roster::BoundContentSource` owns that connection for its lifetime. Selection
 and visibility changes invalidate pending results and in-flight generations;
-a Document's HTML waits for explicit refresh. Its wake callback belongs to the original
-owner. Dropping the source waits for its bounded in-flight request, so UI owners
-must drop it off the UI thread. A view redraws when a read changes what it
+a Document's HTML waits for explicit refresh. A read the source no longer wants
+stops waiting within a quarter second, unanswered and reported as cancelled, so
+the next read starts without waiting out the old one's deadline; a Document
+still open keeps its full wait. Writes are never stopped this way, since a
+write stopped in flight would leave its outcome unknown. Its wake callback
+belongs to the original owner. Dropping the source waits for its in-flight
+request to stop, so UI owners must drop it off the UI thread. A view redraws when a read changes what it
 draws, not after every read. Hiding its source drops a read still pending and
 discards one that lands, keeping the last data shown; showing it again starts
 a fresh read. Work a view started that finishes while it is hidden, such as
@@ -1026,7 +1030,11 @@ publishing one wait up to 95 seconds, since on a joined machine Agent Backbone
 may take up to 90 seconds to carry a large one from the home; the list waits
 the usual 15. A listed document larger than the app's limit stays in the list,
 so a limit Agent Backbone raises later never hides the rest of a page; it is
-not read, and the reader says to update the app. A missing list is an error, distinct from an empty catalog. No
+not read, and the reader says to update the app. A revision learned to be too
+large only by reading it, such as a pinned document's newer revision, keeps
+its metadata, checked as strictly as an openable one's, and drops only its
+HTML: the reader shows its size and revision links, its pin keeps the size,
+and opening it again reads no HTML. A missing list is an error, distinct from an empty catalog. No
 local artifact is automatically imported under an authenticated author name.
 
 A Document carries no code of its own. To show a change or a passage of code
@@ -1510,8 +1518,20 @@ discards an operating system command (OSC) longer than 1 MiB, tmux's default
 input limit, so a sequence that never ends holds bounded memory. When a
 two-column Unicode scalar reaches the last column with only one cell left,
 both scalar and batched printing preserve an occupied or styled cell there,
-as tmux does. An unused cell receives the usual spacer for reflow, including
-the active pen and hyperlink. The preparation
+as tmux does. An unused cell receives a spacer for reflow and copying, but
+not the active pen or hyperlink, so it draws blank as tmux leaves it. With
+autowrap on, a character that a variation selector, a second regional
+indicator or another joining code point widens in the screen's last column
+stays there and the following text wraps, as in tmux's grid; a lone regional
+indicator takes one column there, as tmux gives it, also with autowrap off.
+tmux's own client draws only the first code point of such a cluster, or a
+blank cell on a full redraw, so the pane can show the whole cluster in that
+cell where a tmux client does not. The kept cluster stays one column wide when
+the engine itself reflows the pane, which happens only for a resize the app
+cannot rebuild from tmux, where tmux widens it again. With autowrap off, tmux
+replaces the character in the last column with a variation selector or second
+regional indicator that follows, where the engine keeps the character and
+drops what follows. The preparation
 script checks the source and patch digests and reuses immutable prepared directories. See
 [the native build instructions](CONTRIBUTING.md#the-terminal-engines-native-build)
 for Zig, build modes, CPU targets and offline builds.
@@ -1559,7 +1579,14 @@ bundle identifier. The executable, workspace crates, package archives and new
 install, configuration and data directories use `agent-interface`. The installer
 replaces only an installation and launchers that carry its own marker, and rolls
 back the app and launchers on failure. The ordinary-shell registry in the user's private socket directory maps
-a library directory and database identity to its tmux socket. A rename preserves
+a library directory and database identity to its tmux socket. The directory
+is `$TMUX_TMPDIR/agent-interface-UID`, following tmux's own socket folder, or
+`/tmp/agent-interface-UID` when `TMUX_TMPDIR` is unset or empty, so a test
+build with a private `TMUX_TMPDIR` never shares the installed app's registry.
+A relative `TMUX_TMPDIR`, or one too long for the registry's socket paths
+within the platform's Unix socket limit, is refused with an error when the
+registry is first used, rather than failing later as a shell starts.
+Opening a library only logs that error. A rename preserves
 both identities. Registration is serialized and committed atomically before
 publishing the portable `.shell-server.json` marker. A hard link kept outside
 the library indicates whether the source still holds its marker. It lives

@@ -167,6 +167,97 @@ pub(super) mod tests {
         worker.join().unwrap();
     }
 
+    /// Accept one request, call `arrived` once it is read, and answer
+    /// nothing until the client closes it.
+    pub(crate) fn silent(
+        listener: UnixListener,
+        directory: tempfile::TempDir,
+        arrived: impl FnOnce() + Send + 'static,
+    ) -> thread::JoinHandle<()> {
+        listener.set_nonblocking(true).unwrap();
+        thread::spawn(move || {
+            let _directory = directory;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "fixture received no request");
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(30)))
+                .unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                socket.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            arrived();
+            let mut buffer = [0; 1024];
+            while socket.read(&mut buffer).unwrap() > 0 {}
+        })
+    }
+
+    /// A live check that turns false once the request has arrived.
+    pub(crate) fn wanted_until_arrival() -> (
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        impl FnOnce() + Send + 'static,
+    ) {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let wanted = Arc::new(AtomicBool::new(true));
+        let flag = Arc::clone(&wanted);
+        (wanted, move || flag.store(false, Ordering::SeqCst))
+    }
+
+    #[test]
+    fn a_read_nobody_wants_stops_waiting_and_closes_its_connection() {
+        let (directory, listener, socket) = local_listener();
+        let (wanted, arrived) = wanted_until_arrival();
+        let worker = silent(listener, directory, arrived);
+        let started = Instant::now();
+        let live = || wanted.load(std::sync::atomic::Ordering::SeqCst);
+        let response = super::local::profile_read(
+            &socket,
+            "/api/documents/7",
+            "0a1b2c3d4e5f",
+            1024,
+            Duration::from_secs(60),
+            &live,
+        );
+        assert!(response.is_err());
+        assert!(started.elapsed() < Duration::from_secs(10));
+        // The fixture sees the connection close, not its own read time out.
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn a_read_still_wanted_waits_until_its_deadline() {
+        let (directory, listener, socket) = local_listener();
+        let worker = silent(listener, directory, || {});
+        let started = Instant::now();
+        let response = super::local::profile_read(
+            &socket,
+            "/api/documents/7",
+            "0a1b2c3d4e5f",
+            1024,
+            Duration::from_secs(1),
+            &|| true,
+        );
+        assert!(response.is_err());
+        assert!(started.elapsed() >= Duration::from_secs(1));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        worker.join().unwrap();
+    }
+
     pub(crate) fn ok(body: &str) -> String {
         format!(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

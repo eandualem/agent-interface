@@ -36,9 +36,6 @@ pub struct Host {
     /// Free disk for an unprivileged user where the fixture lives, in bytes;
     /// [`host`] leaves it unread.
     pub disk_free_bytes: Option<u64>,
-    /// Whether the app's shell registry, at a path fixed in the product,
-    /// exists: an app under test would share it with an installed copy.
-    pub shell_registry: bool,
 }
 
 impl Host {
@@ -94,14 +91,7 @@ pub fn host() -> Host {
         memory_pressure: platform::memory_pressure(),
         builds: platform::builds(),
         disk_free_bytes: None,
-        shell_registry: std::fs::symlink_metadata(shell_registry()).is_ok(),
     }
-}
-
-/// The app's shell registry, which the product keeps at a fixed path that
-/// no environment variable moves (`/tmp/agent-interface-UID`).
-pub fn shell_registry() -> std::path::PathBuf {
-    std::path::PathBuf::from(format!("/tmp/agent-interface-{}", uid()))
 }
 
 /// Free disk for an unprivileged user on the file system holding `path`.

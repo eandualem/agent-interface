@@ -173,9 +173,15 @@ impl SessionSource {
                     if published {
                         wake();
                     }
-                    match stopped.recv_timeout(Duration::from_secs(5)) {
-                        Err(mpsc::RecvTimeoutError::Timeout) | Ok(()) => {}
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    let next = Instant::now() + Duration::from_secs(5);
+                    loop {
+                        match stopped.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                            Err(mpsc::RecvTimeoutError::Timeout) => break,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                            // A message for a change this observation already saw is stale.
+                            Ok(()) if !live() => break,
+                            Ok(()) => {}
+                        }
                     }
                 }
             })?;

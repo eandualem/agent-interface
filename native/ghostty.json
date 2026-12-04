@@ -1,10 +1,10 @@
 {
   "commit": "a887df42c56f6de86c0fe6da9c4eeca37931e083",
-  "patch_sha256": "6c89e15c231977ae45ace11fb268429dfa17ec399130160a84026cd54861c66d",
+  "patch_sha256": "6fc9030a37aade69ebd904d91b9e4768a3ad5f1999f3cb59898a2b19d28a4291",
   "files": {
     "src/terminal/PageList.zig": "e99d1826c40f363c1f68466a8a282afc8a3b722b16e550a3af8598865d3e79c8",
     "src/terminal/Screen.zig": "9cee3da72a2153c7dc3b98cb0d480cad03be25615b9b24f740eecb34e91e47d0",
-    "src/terminal/Terminal.zig": "48f5d57f4f3d4ea818c12f5487c0d365ada49f8f8fe0a68f3c9da0b6207323c8",
+    "src/terminal/Terminal.zig": "f33a16683432ebeffb82aadc649d2537aa6b702102279e359b0e9f1f08044a7c",
     "src/terminal/osc.zig": "5d220b5820457a5f96d1701f416c294a829776a6c382ed173aaacbd6fb9777ac",
     "src/terminal/stream.zig": "03b20243e75f48f162779abe6605ec5d4291a8b8134e4ac0b0c765e4f21172ad",
     "src/terminal/stream_terminal.zig": "17fc806933c43fb1b38404c4e8f62f9d39b79b6cee23ad59c04a0dd3e6c378ab"
