@@ -230,12 +230,18 @@ fn read<T: serde::de::DeserializeOwned>(
     if !live() {
         return Err(Error::Cancelled);
     }
-    let response = connection
-        .response(path, None, crate::RESPONSE_LIMIT)
-        .map_err(Error::Connection)?;
+    // A read nobody wants any more stops waiting, and is cancelled, not a
+    // failure of the binding.
+    let response = connection.read_while(
+        path,
+        crate::RESPONSE_LIMIT,
+        std::time::Duration::from_secs(15),
+        live,
+    );
     if !live() {
         return Err(Error::Cancelled);
     }
+    let response = response.map_err(Error::Connection)?;
     match response.status {
         200 => {}
         404 => return Err(Error::Missing),
@@ -250,4 +256,21 @@ fn object<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
         return Err(Error::Invalid);
     }
     serde_json::from_slice(body).map_err(|_| Error::Invalid)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_catalog_read_nobody_wants_stops_waiting_and_is_cancelled() {
+        let (directory, connection, listener) = crate::transport::tests::served_connection();
+        let fixture = crate::transport::tests::silent(listener, directory);
+        let started = Instant::now();
+        let live = || started.elapsed() < Duration::from_millis(300);
+        let listed = super::list(&connection, super::Kind::Policy, &live);
+        assert_eq!(listed.err(), Some(super::Error::Cancelled));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        fixture.join().unwrap();
+    }
 }

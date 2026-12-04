@@ -190,6 +190,7 @@ pub(crate) fn provider_with_tmux(
                 assert_eq!(stream.read(&mut [0]).unwrap(), 0, "the client closes");
                 continue;
             }
+            let delayed = reply.delay.is_some();
             if let Some((arrived, release)) = reply.delay {
                 arrived.send(()).unwrap();
                 release.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -203,13 +204,23 @@ pub(crate) fn provider_with_tmux(
                 fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
             }
             let body = reply.body.to_string();
-            write!(
+            let written = write!(
                 stream,
                 "HTTP/1.1 {} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 reply.status,
                 body.len()
-            )
-            .unwrap();
+            );
+            // A delayed reply's client may have stopped waiting and closed.
+            if let Err(error) = written {
+                assert!(
+                    delayed
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                        ),
+                    "{error}"
+                );
+            }
         }
     });
     let connection = profile.connect().unwrap();

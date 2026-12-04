@@ -707,6 +707,9 @@ impl Connection {
             }
             retries -= 1;
             std::thread::sleep(Duration::from_millis(250));
+            if !live() {
+                break response;
+            }
         };
         if response.body.len() > limit {
             return Err(Error::Invalid);

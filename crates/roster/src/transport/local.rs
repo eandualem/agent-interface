@@ -44,8 +44,9 @@ pub(crate) fn profile_response(
     exchange(socket, method(&body), path, auth, body, limit, timeout)
 }
 
-/// As [`profile_response`] for a GET, which stops waiting, unanswered, once
-/// `live` is false: a read nobody wants any more does not hold its caller.
+/// As [`profile_response`] for a GET, which is not sent, or stops waiting
+/// unanswered, once `live` is false: a read nobody wants any more does not
+/// hold its caller.
 pub(crate) fn profile_read(
     socket: &str,
     path: &str,
@@ -59,16 +60,7 @@ pub(crate) fn profile_read(
         request_id: None,
     };
     exchange_if(
-        socket,
-        "GET",
-        path,
-        auth,
-        None,
-        JSON,
-        &|| true,
-        live,
-        limit,
-        timeout,
+        socket, "GET", path, auth, None, JSON, live, live, limit, timeout,
     )
 }
 

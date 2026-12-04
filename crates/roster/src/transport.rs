@@ -151,7 +151,11 @@ pub(super) mod tests {
     }
 
     /// Accept one request and answer nothing, until the client closes it.
-    fn silent(listener: UnixListener, directory: tempfile::TempDir) -> thread::JoinHandle<()> {
+    pub(crate) fn silent(
+        listener: UnixListener,
+        directory: tempfile::TempDir,
+    ) -> thread::JoinHandle<()> {
+        listener.set_nonblocking(false).unwrap();
         thread::spawn(move || {
             let _directory = directory;
             let (mut socket, _) = listener.accept().unwrap();

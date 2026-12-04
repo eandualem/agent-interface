@@ -132,10 +132,11 @@ pub fn read(connection: &Connection, request: &Request, live: &dyn Fn() -> bool)
     // Enrichment is optional for ordinary HTTP refusals or unreadable metadata,
     // but a failed bound transport invalidates the whole chain, even if the
     // content decoder otherwise succeeded. Cancellation also discards results.
-    let result = if let Some(error) = error.get() {
-        Err(Error::Connection(error))
-    } else if !live() {
+    // A generation nobody wants any more is cancelled, whatever failed in it.
+    let result = if !live() {
         Err(Error::Cancelled)
+    } else if let Some(error) = error.get() {
+        Err(Error::Connection(error))
     } else {
         result.map_err(Error::Content)
     };
@@ -161,10 +162,10 @@ pub fn agent_part(
     let name = agent.name.clone();
     super::read_part(&api, &name, part, agent);
     let error = &api.error;
-    if let Some(error) = error.get() {
-        Err(Error::Connection(error))
-    } else if !live() {
+    if !live() {
         Err(Error::Cancelled)
+    } else if let Some(error) = error.get() {
+        Err(Error::Connection(error))
     } else {
         Ok(())
     }
