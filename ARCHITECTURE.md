@@ -1503,8 +1503,14 @@ discards an operating system command (OSC) longer than 1 MiB, tmux's default
 input limit, so a sequence that never ends holds bounded memory. When a
 two-column Unicode scalar reaches the last column with only one cell left,
 both scalar and batched printing preserve an occupied or styled cell there,
-as tmux does. An unused cell receives the usual spacer for reflow, including
-the active pen and hyperlink. The preparation
+as tmux does. An unused cell receives a spacer for reflow and copying, but
+not the active pen or hyperlink, so it draws blank as tmux leaves it. A
+character that a variation selector, a second regional indicator or another
+joining code point widens in the screen's last column stays there and the
+following text wraps, as in tmux's grid; a lone regional indicator takes one
+column there, as tmux gives it. tmux's own client draws only the first code
+point of such a cluster, or a blank cell on a full redraw, so the pane can show
+the whole cluster in that cell where a tmux client does not. The preparation
 script checks the source and patch digests and reuses immutable prepared directories. See
 [the native build instructions](CONTRIBUTING.md#the-terminal-engines-native-build)
 for Zig, build modes, CPU targets and offline builds.

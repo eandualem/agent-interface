@@ -243,19 +243,89 @@ index 6c4db32..ffe65e3 100644
 +    s.assertIntegrity();
 +}
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index 0892012..dfbcd73 100644
+index 0892012..6f6da9d 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -661,6 +661,8 @@ fn printSliceFill(
+@@ -528,6 +528,18 @@ const PrintSliceWidth = enum(u1) {
+ 
+ /// Whether a codepoint above 0xFF is eligible for the batched print
+ /// fast path with the given width class.
++/// Whether `c` is a regional indicator about to print in the screen's last
++/// column. tmux gives one a single column until a second one pairs with it,
++/// so it stays there, and the pair forms in place, rather than wrapping.
++fn regionalIndicatorAtEdge(self: *const Terminal, c: u32, right_limit: usize) bool {
++    const cursor = &self.screens.active.cursor;
++    return c >= 0x1F1E6 and c <= 0x1F1FF and
++        right_limit == self.cols and
++        cursor.x == self.cols - 1 and
++        !cursor.pending_wrap and
++        self.modes.get(.wraparound);
++}
++
+ inline fn printSliceEligible(cp: u32, comptime width: PrintSliceWidth) bool {
+     assert(cp > 0xFF);
+     if (comptime build_options.kitty_graphics) {
+@@ -661,20 +673,24 @@ fn printSliceFill(
  
          if (comptime width == .wide) {
              if (avail == 1) {
 +                // Let print() wrap past an occupied screen edge without replacing it.
 +                if (right_limit == self.cols and !cells[0].isZero()) break;
++                if (self.regionalIndicatorAtEdge(cps[printed], right_limit)) break;
                  // Only one cell left in the row: print() writes a
                  // spacer head (or a blank narrow cell if we're inside
                  // a right margin) and wraps. We require a simple cell,
-@@ -1206,8 +1208,14 @@ pub fn print(self: *Terminal, c: u21) !void {
+                 // otherwise fall back to print() for the cleanup.
+                 if (!SimpleMask.eqlScalar(cells[0], check_expected)) break;
+ 
+-                var spacer = template;
++                cursor.page_row.dirty = true;
+                 if (right_limit == self.cols) {
++                    // The cell is unused: like tmux, leave it without the pen.
+                     cursor.page_row.wrap = true;
+-                    spacer.wide = .spacer_head;
++                    cells[0].wide = .spacer_head;
++                } else {
++                    if (style_id != style.default_id) cursor.page_row.styled = true;
++                    cells[0] = template;
+                 }
+-                cursor.page_row.dirty = true;
+-                if (style_id != style.default_id) cursor.page_row.styled = true;
+-                cells[0] = spacer;
+                 try self.printWrap();
+                 continue :outer;
+             }
+@@ -985,6 +1001,15 @@ pub fn print(self: *Terminal, c: u21) !void {
+                     if (self.screens.active.cursor.x == right_limit - 1) {
+                         if (!self.modes.get(.wraparound)) return;
+ 
++                        // tmux keeps a cluster that widens in the screen's
++                        // last column where it is, and wraps what follows.
++                        if (right_limit == self.cols) {
++                            self.screens.active.cursor.pending_wrap = true;
++                            self.screens.active.cursorMarkDirty();
++                            try self.screens.active.appendGrapheme(prev.cell, c);
++                            return;
++                        }
++
+                         // This path can write a spacer_head before printWrap
+                         // which can trigger integrity violations so mark
+                         // the wrap first to keep the intermediary state valid
+@@ -1106,7 +1131,12 @@ pub fn print(self: *Terminal, c: u21) !void {
+     // non-single-width characters properly. We have a fast-path for
+     // byte-sized characters since they're so common. We can ignore
+     // control characters because they're always filtered prior.
+-    const width: usize = if (c <= 0xFF) 1 else @intCast(unicode.table.get(c).width);
++    const width: usize = if (c <= 0xFF)
++        1
++    else if (self.regionalIndicatorAtEdge(c, right_limit))
++        1
++    else
++        @intCast(unicode.table.get(c).width);
+ 
+     // Note: it is possible to have a width of "3" and a width of "-1" from
+     // uucode.x's wcwidth. We should look into those cases and handle them
+@@ -1206,8 +1236,12 @@ pub fn print(self: *Terminal, c: u21) !void {
                      // though we call printWrap below because if there is
                      // a page resize during printCell then it'll fail
                      // integrity checks.
@@ -263,16 +333,14 @@ index 0892012..dfbcd73 100644
 -                    self.printCell(0, .spacer_head);
 +                    const cursor = &self.screens.active.cursor;
 +                    cursor.page_row.wrap = true;
-+                    // tmux keeps the cell a wide character wraps past.
-+                    if (cursor.page_cell.isZero()) {
-+                        self.printCell(0, .spacer_head);
-+                    } else {
-+                        cursor.page_row.dirty = true;
-+                    }
++                    // tmux keeps the cell a wide character wraps past, and
++                    // leaves an unused one without the pen or hyperlink.
++                    if (cursor.page_cell.isZero()) cursor.page_cell.wide = .spacer_head;
++                    cursor.page_row.dirty = true;
                  } else {
                      self.printCell(0, .narrow);
                  }
-@@ -1421,8 +1429,26 @@ fn printWrap(self: *Terminal) !void {
+@@ -1421,8 +1455,26 @@ fn printWrap(self: *Terminal) !void {
      const old_semantic = cursor.semantic_content;
      const old_semantic_clear = cursor.semantic_content_clear_eol;
  
@@ -300,7 +368,282 @@ index 0892012..dfbcd73 100644
      self.screens.active.cursorHorizontalAbsolute(self.scrolling_region.left);
  
      // Our pointer should never move
-@@ -14398,3 +14424,41 @@ test "Terminal: glyph APC stores session glossary entries" {
+@@ -4963,7 +5015,7 @@ test "Terminal: VS15 to make narrow character with pending wrap" {
+     }
+ }
+ 
+-test "Terminal: VS16 to make wide character on next line" {
++test "Terminal: VS16 in the last column keeps the character there" {
+     var t = try init(testing.allocator, .{ .rows = 5, .cols = 3 });
+     defer t.deinit(testing.allocator);
+ 
+@@ -4974,47 +5026,56 @@ test "Terminal: VS16 to make wide character on next line" {
+     try t.print('#');
+     try testing.expectEqual(@as(usize, 2), t.screens.active.cursor.x);
+     try testing.expect(t.screens.active.cursor.pending_wrap);
+-    try testing.expect(t.isDirty(.{ .screen = .{ .x = 2, .y = 0 } }));
+     t.clearDirty();
+ 
+     try t.print(0xFE0F); // VS16 to make wide
+ 
++    // Like tmux, the character stays in the last column and what follows
++    // wraps.
+     try testing.expect(t.isDirty(.{ .screen = .{ .x = 2, .y = 0 } }));
+-    t.clearDirty();
+-    try testing.expectEqual(@as(usize, 1), t.screens.active.cursor.y);
++    try testing.expectEqual(@as(usize, 0), t.screens.active.cursor.y);
+     try testing.expectEqual(@as(usize, 2), t.screens.active.cursor.x);
+-    try testing.expect(!t.screens.active.cursor.pending_wrap);
+-
++    try testing.expect(t.screens.active.cursor.pending_wrap);
+     {
+-        // Previous cell turns into spacer_head
+         const list_cell = t.screens.active.pages.getCell(.{ .screen = .{ .x = 2, .y = 0 } }).?;
+         const cell = list_cell.cell;
+-        try testing.expectEqual(@as(u21, 0), cell.content.codepoint);
+-        try testing.expect(!cell.hasGrapheme());
+-        try testing.expectEqual(Cell.Wide.spacer_head, cell.wide);
++        try testing.expectEqual(@as(u21, '#'), cell.content.codepoint);
++        try testing.expectEqualSlices(u21, &.{0xFE0F}, list_cell.node.page().lookupGrapheme(cell).?);
++        try testing.expectEqual(Cell.Wide.narrow, cell.wide);
+     }
++
++    try t.print('x');
++    try testing.expectEqual(@as(usize, 1), t.screens.active.cursor.y);
+     {
+-        // '#' cell is wide
+         const list_cell = t.screens.active.pages.getCell(.{ .screen = .{ .x = 0, .y = 1 } }).?;
+-        const cell = list_cell.cell;
+-        try testing.expectEqual(@as(u21, '#'), cell.content.codepoint);
+-        try testing.expect(cell.hasGrapheme());
+-        try testing.expectEqualSlices(u21, &.{0xFE0F}, list_cell.node.page().lookupGrapheme(cell).?);
+-        try testing.expectEqual(Cell.Wide.wide, cell.wide);
++        try testing.expectEqual(@as(u21, 'x'), list_cell.cell.content.codepoint);
+     }
++}
++
++test "Terminal: regional indicator pair in the last column stays there" {
++    var t = try init(testing.allocator, .{ .rows = 5, .cols = 3 });
++    defer t.deinit(testing.allocator);
++
++    t.modes.set(.grapheme_cluster, true);
++
++    t.cursorRight(2);
++    try t.print(0x1F1FA);
++    try t.print(0x1F1F8);
++    try t.print('x');
+     {
+-        // spacer_tail
+-        const list_cell = t.screens.active.pages.getCell(.{ .screen = .{ .x = 1, .y = 1 } }).?;
++        const list_cell = t.screens.active.pages.getCell(.{ .screen = .{ .x = 2, .y = 0 } }).?;
+         const cell = list_cell.cell;
+-        try testing.expectEqual(@as(u21, 0), cell.content.codepoint);
+-        try testing.expect(!cell.hasGrapheme());
+-        try testing.expectEqual(Cell.Wide.spacer_tail, cell.wide);
++        try testing.expectEqual(@as(u21, 0x1F1FA), cell.content.codepoint);
++        try testing.expectEqualSlices(u21, &.{0x1F1F8}, list_cell.node.page().lookupGrapheme(cell).?);
++        try testing.expectEqual(Cell.Wide.narrow, cell.wide);
++    }
++    {
++        const list_cell = t.screens.active.pages.getCell(.{ .screen = .{ .x = 0, .y = 1 } }).?;
++        try testing.expectEqual(@as(u21, 'x'), list_cell.cell.content.codepoint);
+     }
+ }
+ 
+-test "Terminal: VS16 to make wide character on next line with hyperlink" {
+-    // Regression test for the crash fixed in print's grapheme `.wide` path:
+-    // writing a spacer_head at the screen edge before row.wrap was set.
++test "Terminal: VS16 in the last column with hyperlink" {
+     var t = try init(testing.allocator, .{ .rows = 5, .cols = 3 });
+     defer t.deinit(testing.allocator);
+ 
+@@ -5025,42 +5086,21 @@ test "Terminal: VS16 to make wide character on next line with hyperlink" {
+ 
+     t.cursorRight(2);
+     try t.print('#');
+-    try testing.expectEqual(@as(usize, 2), t.screens.active.cursor.x);
+-    try testing.expect(t.screens.active.cursor.pending_wrap);
+-
+-    // Without the fix, this panicked with UnwrappedSpacerHead.
+     try t.print(0xFE0F); // VS16 to make wide
+-
+-    try testing.expectEqual(@as(usize, 1), t.screens.active.cursor.y);
+-    try testing.expectEqual(@as(usize, 2), t.screens.active.cursor.x);
+-    try testing.expect(!t.screens.active.cursor.pending_wrap);
++    try t.print('x');
+ 
+     {
+-        // Previous cell turns into spacer_head and remains hyperlinked.
+         const list_cell = t.screens.active.pages.getCell(.{ .screen = .{ .x = 2, .y = 0 } }).?;
+         const cell = list_cell.cell;
+-        try testing.expectEqual(@as(u21, 0), cell.content.codepoint);
+-        try testing.expectEqual(Cell.Wide.spacer_head, cell.wide);
++        try testing.expectEqual(@as(u21, '#'), cell.content.codepoint);
++        try testing.expectEqual(Cell.Wide.narrow, cell.wide);
+         try testing.expect(cell.hyperlink);
+         try testing.expect(list_cell.row.wrap);
+     }
+     {
+-        // '#' cell is now wide and still hyperlinked.
+         const list_cell = t.screens.active.pages.getCell(.{ .screen = .{ .x = 0, .y = 1 } }).?;
+-        const cell = list_cell.cell;
+-        try testing.expectEqual(@as(u21, '#'), cell.content.codepoint);
+-        try testing.expect(cell.hasGrapheme());
+-        try testing.expectEqualSlices(u21, &.{0xFE0F}, list_cell.node.page().lookupGrapheme(cell).?);
+-        try testing.expectEqual(Cell.Wide.wide, cell.wide);
+-        try testing.expect(cell.hyperlink);
+-    }
+-    {
+-        // spacer_tail inherits hyperlink as part of the same grapheme cell.
+-        const list_cell = t.screens.active.pages.getCell(.{ .screen = .{ .x = 1, .y = 1 } }).?;
+-        const cell = list_cell.cell;
+-        try testing.expectEqual(@as(u21, 0), cell.content.codepoint);
+-        try testing.expectEqual(Cell.Wide.spacer_tail, cell.wide);
+-        try testing.expect(cell.hyperlink);
++        try testing.expectEqual(@as(u21, 'x'), list_cell.cell.content.codepoint);
++        try testing.expect(list_cell.cell.hyperlink);
+     }
+ }
+ 
+@@ -5299,7 +5339,7 @@ test "Terminal: print Devanagari grapheme should be wide" {
+     }
+ }
+ 
+-test "Terminal: print Devanagari grapheme should be wide on next line" {
++test "Terminal: print Devanagari grapheme in the last column stays there" {
+     var t = try init(testing.allocator, .{ .rows = 5, .cols = 3 });
+     defer t.deinit(testing.allocator);
+ 
+@@ -5315,39 +5355,24 @@ test "Terminal: print Devanagari grapheme should be wide on next line" {
+     try testing.expectEqual(@as(usize, 2), t.screens.active.cursor.x);
+     try testing.expect(t.screens.active.cursor.pending_wrap);
+ 
+-    // This one increases the width to wide
++    // This one would increase the width to wide; like tmux, the grapheme
++    // stays in the last column.
+     try t.print(0x0937);
+ 
+-    // We should have 2 cells taken up. It is one character but "wide".
+-    try testing.expectEqual(@as(usize, 1), t.screens.active.cursor.y);
++    try testing.expectEqual(@as(usize, 0), t.screens.active.cursor.y);
+     try testing.expectEqual(@as(usize, 2), t.screens.active.cursor.x);
+-    try testing.expect(!t.screens.active.cursor.pending_wrap);
++    try testing.expect(t.screens.active.cursor.pending_wrap);
+ 
+     {
+-        // Previous cell turns into spacer_head
+         const list_cell = t.screens.active.pages.getCell(.{ .screen = .{ .x = 2, .y = 0 } }).?;
+         const cell = list_cell.cell;
+-        try testing.expectEqual(@as(u21, 0), cell.content.codepoint);
+-        try testing.expect(!cell.hasGrapheme());
+-        try testing.expectEqual(Cell.Wide.spacer_head, cell.wide);
+-    }
+-    {
+-        // Devanagari grapheme is wide
+-        const list_cell = t.screens.active.pages.getCell(.{ .screen = .{ .x = 0, .y = 1 } }).?;
+-        const cell = list_cell.cell;
+         try testing.expectEqual(@as(u21, 0x0915), cell.content.codepoint);
+-        try testing.expect(cell.hasGrapheme());
+         try testing.expectEqualSlices(u21, &.{ 0x094D, 0x200D, 0x0937 }, list_cell.node.page().lookupGrapheme(cell).?);
+-        try testing.expectEqual(Cell.Wide.wide, cell.wide);
+-    }
+-    {
+-        const list_cell = t.screens.active.pages.getCell(.{ .screen = .{ .x = 1, .y = 1 } }).?;
+-        const cell = list_cell.cell;
+-        try testing.expectEqual(Cell.Wide.spacer_tail, cell.wide);
++        try testing.expectEqual(Cell.Wide.narrow, cell.wide);
+     }
+ }
+ 
+-test "Terminal: print Devanagari grapheme should be wide on next page" {
++test "Terminal: print Devanagari grapheme in the last column of a page's last row" {
+     const rows = pagepkg.std_capacity.rows;
+     const cols = pagepkg.std_capacity.cols;
+     var t = try init(testing.allocator, .{ .rows = rows, .cols = cols });
+@@ -5364,45 +5389,31 @@ test "Terminal: print Devanagari grapheme should be wide on next page" {
+ 
+     t.cursorRight(cols - 1);
+ 
+-    try testing.expectEqual(cols - 1, t.screens.active.cursor.x);
+-    try testing.expectEqual(rows - 1, t.screens.active.cursor.y);
+-
+     // क्‍ष
+     try t.print(0x0915);
+     try t.print(0x094D);
+     try t.print(0x200D);
+-    try testing.expectEqual(cols - 1, t.screens.active.cursor.x);
+-    try testing.expect(t.screens.active.cursor.pending_wrap);
+-
+-    // This one increases the width to wide
+     try t.print(0x0937);
+ 
+-    // We should have 2 cells taken up. It is one character but "wide".
++    // The grapheme stays; the next character wraps onto a new page.
+     try testing.expectEqual(rows - 1, t.screens.active.cursor.y);
+-    try testing.expectEqual(@as(usize, 2), t.screens.active.cursor.x);
+-    try testing.expect(!t.screens.active.cursor.pending_wrap);
+-
+-    {
+-        // Previous cell turns into spacer_head
+-        const list_cell = t.screens.active.pages.getCell(.{ .active = .{ .x = cols - 1, .y = rows - 2 } }).?;
+-        const cell = list_cell.cell;
+-        try testing.expectEqual(@as(u21, 0), cell.content.codepoint);
+-        try testing.expect(!cell.hasGrapheme());
+-        try testing.expectEqual(Cell.Wide.spacer_head, cell.wide);
+-    }
++    try testing.expectEqual(cols - 1, t.screens.active.cursor.x);
++    try testing.expect(t.screens.active.cursor.pending_wrap);
+     {
+-        // Devanagari grapheme is wide
+-        const list_cell = t.screens.active.pages.getCell(.{ .active = .{ .x = 0, .y = rows - 1 } }).?;
++        const list_cell = t.screens.active.pages.getCell(.{ .active = .{ .x = cols - 1, .y = rows - 1 } }).?;
+         const cell = list_cell.cell;
+         try testing.expectEqual(@as(u21, 0x0915), cell.content.codepoint);
+-        try testing.expect(cell.hasGrapheme());
+         try testing.expectEqualSlices(u21, &.{ 0x094D, 0x200D, 0x0937 }, list_cell.node.page().lookupGrapheme(cell).?);
+-        try testing.expectEqual(Cell.Wide.wide, cell.wide);
++        try testing.expectEqual(Cell.Wide.narrow, cell.wide);
+     }
++
++    try t.print('x');
++    try testing.expectEqual(rows - 1, t.screens.active.cursor.y);
++    try testing.expectEqual(@as(usize, 1), t.screens.active.cursor.x);
+     {
+-        const list_cell = t.screens.active.pages.getCell(.{ .active = .{ .x = 1, .y = rows - 1 } }).?;
+-        const cell = list_cell.cell;
+-        try testing.expectEqual(Cell.Wide.spacer_tail, cell.wide);
++        const list_cell = t.screens.active.pages.getCell(.{ .active = .{ .x = cols - 1, .y = rows - 2 } }).?;
++        try testing.expectEqual(@as(u21, 0x0915), list_cell.cell.content.codepoint);
++        try testing.expectEqualSlices(u21, &.{ 0x094D, 0x200D, 0x0937 }, list_cell.node.page().lookupGrapheme(list_cell.cell).?);
+     }
+ }
+ 
+@@ -6178,20 +6189,19 @@ test "Terminal: print wide char at right edge with hyperlink" {
+     // Move cursor to the last column (1-indexed)
+     t.setCursorPos(1, 10);
+ 
+-    // Print a wide character; this will call printCell(0, .spacer_head)
+-    // at the right edge before calling printWrap, triggering the
+-    // integrity violation.
++    // Print a wide character; this writes a spacer head at the right
++    // edge before calling printWrap.
+     try t.print(0x4E2D); // U+4E2D '中'
+ 
+     // Cursor wraps to row 2, after the wide char + spacer tail
+     try testing.expectEqual(@as(usize, 1), t.screens.active.cursor.y);
+     try testing.expectEqual(@as(usize, 2), t.screens.active.cursor.x);
+ 
+-    // Row 0, col 9: spacer head with hyperlink
++    // Row 0, col 9: spacer head without the hyperlink, as tmux leaves it
+     {
+         const list_cell = t.screens.active.pages.getCell(.{ .screen = .{ .x = 9, .y = 0 } }).?;
+         try testing.expectEqual(Cell.Wide.spacer_head, list_cell.cell.wide);
+-        try testing.expect(list_cell.cell.hyperlink);
++        try testing.expect(!list_cell.cell.hyperlink);
+         try testing.expect(list_cell.row.wrap);
+     }
+     // Row 1, col 0: the wide char with hyperlink
+@@ -14398,3 +14408,71 @@ test "Terminal: glyph APC stores session glossary entries" {
      t.fullReset();
      try testing.expect(!t.glyph_glossary.contains(0xE0A0));
  }
@@ -339,6 +682,36 @@ index 0892012..dfbcd73 100644
 +                try testing.expectEqual(Cell.ContentTag.bg_color_palette, cell.content_tag);
 +                try testing.expectEqual(@as(u8, 6), cell.content.color_palette);
 +            }
++        }
++    }
++}
++
++test "Terminal: wide char wrapping from an unused last cell leaves it without pen or link" {
++    const alloc = testing.allocator;
++    // Moving to the last column prints one scalar; a run from column zero
++    // takes the batched path.
++    const inputs = [_][]const u8{ "\x1b[1;5H\xe7\x95\x8c", "\xe5\xa4\xa9\xe5\x9c\xb0\xe7\x95\x8c" };
++    for (inputs) |input| {
++        for ([_]bool{ false, true }) |fragmented| {
++            var t = try init(alloc, .{ .rows = 3, .cols = 5 });
++            defer t.deinit(alloc);
++            var stream = t.vtStream();
++            defer stream.deinit();
++            stream.nextSlice("\x1b[44m\x1b]8;;http://example.com\x07");
++            if (fragmented) {
++                for (input) |byte| stream.next(byte);
++            } else stream.nextSlice(input);
++
++            const edge = t.screens.active.pages.getCell(.{ .active = .{ .x = 4, .y = 0 } }).?;
++            try testing.expectEqual(Cell.Wide.spacer_head, edge.cell.wide);
++            try testing.expectEqual(style.default_id, edge.cell.style_id);
++            try testing.expect(!edge.cell.hyperlink);
++            try testing.expect(edge.row.wrap);
++
++            const wide = t.screens.active.pages.getCell(.{ .active = .{ .x = 0, .y = 1 } }).?.cell;
++            try testing.expectEqual(@as(u21, 0x754C), wide.content.codepoint);
++            try testing.expect(wide.style_id != style.default_id);
++            try testing.expect(wide.hyperlink);
 +        }
 +    }
 +}
