@@ -1758,7 +1758,8 @@ fn read_keeping(
         (Some(kept), Ok(data)) => {
             // Read with no error shown, so only the data decides.
             let changed = read(&mut None, Ok(data));
-            changed || error.replace(kept) != Some(kept)
+            let shown = error.replace(kept) != Some(kept);
+            changed || shown
         }
         (_, update) => read(error, update),
     }
@@ -2079,6 +2080,14 @@ mod tests {
         assert!(read(&mut error, missing, Err(views::UNAVAILABLE)));
         assert_eq!(error, Some(views::UNAVAILABLE));
         assert!(read(&mut error, missing, page()));
+        assert_eq!(error, missing);
+        // So does a good read with new data.
+        assert!(read(&mut error, missing, Err(views::UNAVAILABLE)));
+        let renamed = Ok(Data::Agent(Box::new(views::Agent {
+            name: "renamed".into(),
+            ..Default::default()
+        })));
+        assert!(read(&mut error, missing, renamed));
         assert_eq!(error, missing);
         // With nothing kept, a good read clears it.
         assert!(read(&mut error, None, page()));
