@@ -16,7 +16,10 @@ fn main() -> ExitCode {
         .next_if(|argument| argument == "backbone-install")
         .is_some()
     {
-        return agent_interface_install::main(arguments);
+        return agent_interface_install::main(
+            arguments,
+            &agent_interface_roster::profiles::MINIMUM_BACKBONE,
+        );
     }
     match options(arguments) {
         Ok(Options::Open(directory)) => {

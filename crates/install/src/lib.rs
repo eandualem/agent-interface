@@ -10,7 +10,8 @@
 //! 2. `verify-manifest` verifies the downloaded manifest and its signature
 //!    against the release key and the installed version, and prints the
 //!    release's version and this target's archive name. Given the archive
-//!    too, it also checks the archive's digest and that it unpacks. It allows an earlier
+//!    too, it also checks the archive's digest, that it unpacks, and that its
+//!    program runs and reports the release. It allows an earlier
 //!    Backbone still in place, so the installer can verify the release
 //!    before it removes that one.
 //! 3. `install` verifies the manifest again, checks the archive's digest
@@ -81,7 +82,8 @@ pub const USAGE: &str = "Usage: agent-interface backbone-install check --target 
 const EARLIER: &str = "An earlier Agent Backbone was found and left in place.";
 
 /// The marker beside `backbone` that says this installer put it there. It
-/// also records the version placed, for whoever reads it; nothing does.
+/// also records the version placed: the installed version when the owned
+/// program cannot report its own.
 const MARKER: &str = ".agent-interface-backbone";
 const MARKER_HEADER: &str = "agent-interface backbone 1";
 
@@ -107,15 +109,22 @@ const TEXTS: [&str; 2] = ["LICENSE", "THIRD-PARTY-NOTICES"];
 type Texts = [Vec<u8>; 2];
 
 /// Runs the command `arguments` give, trusting the release key built into
-/// this build. The app binary calls this.
-pub fn main(arguments: impl IntoIterator<Item = OsString>) -> ExitCode {
-    run(arguments, RELEASE_KEY)
+/// this build. The app binary calls this with `minimum`, the lowest Agent
+/// Backbone it works with; an older release is refused.
+pub fn main(arguments: impl IntoIterator<Item = OsString>, minimum: &Version) -> ExitCode {
+    run(arguments, RELEASE_KEY, minimum)
 }
 
-/// Runs the command `arguments` give, trusting `key`. Only [`main`] passes
-/// the key of a shipped build; the installer tests' example passes theirs.
-pub fn run(arguments: impl IntoIterator<Item = OsString>, key: Option<&str>) -> ExitCode {
-    let result = parse(arguments).and_then(|command| execute(&command, key, &Places::from_env()?));
+/// Runs the command `arguments` give, trusting `key`, and refusing a
+/// release older than `minimum`. Only [`main`] passes the key of a shipped
+/// build; the installer tests' example passes theirs.
+pub fn run(
+    arguments: impl IntoIterator<Item = OsString>,
+    key: Option<&str>,
+    minimum: &Version,
+) -> ExitCode {
+    let result =
+        parse(arguments).and_then(|command| execute(&command, key, minimum, &Places::from_env()?));
     match result {
         Ok(output) => {
             print!("{output}");
@@ -274,6 +283,7 @@ impl Layout {
 /// Where Backbone and its [`TEXTS`] go, and where an earlier Backbone's
 /// login service is defined.
 struct Places {
+    home: PathBuf,
     bin: PathBuf,
     applications: PathBuf,
     share: PathBuf,
@@ -309,6 +319,7 @@ impl Places {
 
     fn new(home: &Path, config: &Path, data: &Path) -> Places {
         Places {
+            home: home.to_path_buf(),
             bin: home.join(".local/bin"),
             applications: home.join("Applications"),
             share: data.join("agent-backbone"),
@@ -370,7 +381,12 @@ impl Places {
     }
 }
 
-fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<String, Failure> {
+fn execute(
+    command: &Command,
+    key: Option<&str>,
+    minimum: &Version,
+    places: &Places,
+) -> Result<String, Failure> {
     match command {
         Command::Check { target } => {
             trusted(key)?;
@@ -383,10 +399,25 @@ fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<Stri
             signature,
             archive,
         } => {
+            // A build with no release key changes nothing.
+            trusted(key)?;
+            // Staging the archive needs `~/Applications` to itself.
+            let held = match archive {
+                Some(_) => hold(places, Layout::of(target))?,
+                None => None,
+            };
             // An earlier Backbone may still be in place: the installer
             // verifies the release before removing it, and `install` refuses
             // while it is there.
-            let manifest = verified(key, places, Layout::of(target), manifest, signature, true)?;
+            let manifest = verified(
+                key,
+                minimum,
+                places,
+                Layout::of(target),
+                manifest,
+                signature,
+                true,
+            )?;
             let name = manifest.artifact(target).map_err(refused)?;
             // The installer puts the name in a download URL.
             if name.starts_with('.')
@@ -401,7 +432,13 @@ fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<Stri
             if let Some(archive) = archive {
                 let archive = read_archive(archive)?;
                 let release = manifest.check(target, &archive).map_err(refused)?;
-                unpacks(places, &archive, Layout::of(target), &release.version)?;
+                unpacks(
+                    places,
+                    held.as_ref(),
+                    &archive,
+                    Layout::of(target),
+                    &release.version,
+                )?;
             }
             Ok(format!("{}\n{name}\n", manifest.version()))
         }
@@ -412,13 +449,16 @@ fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<Stri
             archive,
         } => {
             let layout = Layout::of(target);
-            let manifest = verified(key, places, layout, manifest, signature, false)?;
+            trusted(key)?;
+            let held = hold(places, layout)?;
+            let manifest = verified(key, minimum, places, layout, manifest, signature, false)?;
             let archive = read_archive(archive)?;
             let release = manifest.check(target, &archive).map_err(refused)?;
             match layout {
                 Layout::Program => place(places, &archive, &release.version)?,
                 Layout::Bundle | Layout::Launcher => {
-                    place_bundle(places, &archive, &release.version)?
+                    let held = held.as_ref().expect("held with the bundle's layouts");
+                    place_bundle(places, held, &archive, &release.version)?
                 }
             }
             Ok(format!("{}\n", release.version))
@@ -426,24 +466,143 @@ fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<Stri
     }
 }
 
+/// Holds `~/Applications` for the rest of this run with the bundle's
+/// layouts, so that no other run stages or sweeps there meanwhile: an
+/// exclusive lock on the folder itself, which ends with the process. A
+/// link there is refused, so the lock is the folder's own.
+fn hold(places: &Places, layout: Layout) -> Result<Option<File>, Failure> {
+    if layout == Layout::Program {
+        return Ok(None);
+    }
+    let folder = &places.applications;
+    applications(places)?;
+    create_synced(places, folder)?;
+    let found = fs::symlink_metadata(folder).map_err(|error| unreadable(folder, &error))?;
+    if !found.is_dir() {
+        return Err(not_a_folder(places));
+    }
+    let opened = File::open(folder).map_err(Failure::failed)?;
+    let metadata = opened.metadata().map_err(Failure::failed)?;
+    // Replaced by a link between the two looks.
+    if (metadata.dev(), metadata.ino()) != (found.dev(), found.ino()) {
+        return Err(not_a_folder(places));
+    }
+    match opened.try_lock() {
+        Ok(()) => Ok(Some(opened)),
+        Err(fs::TryLockError::WouldBlock) => Err(Failure::failed(
+            "another installation of Agent Backbone is running; wait for it to finish, then run the installer again",
+        )),
+        Err(fs::TryLockError::Error(error)) => Err(Failure::failed(error)),
+    }
+}
+
+/// Refuses an `~/Applications` that is there but is not a folder of its own:
+/// a link, even to a folder, or anything else. A missing one is made later.
+fn applications(places: &Places) -> Result<(), Failure> {
+    match exists(&places.applications)? {
+        Some(metadata) if !metadata.is_dir() => Err(not_a_folder(places)),
+        _ => Ok(()),
+    }
+}
+
+fn not_a_folder(places: &Places) -> Failure {
+    Failure::failed(format_args!(
+        "{} is a link or not a folder; make it a folder, then run the installer again",
+        places.applications.display()
+    ))
+}
+
+/// This account's user ID, from a file it makes where nothing it checks
+/// lies: a new file belongs to the account that made it.
+fn own() -> Result<u32, Failure> {
+    let file = tempfile::tempfile().map_err(Failure::failed)?;
+    Ok(file.metadata().map_err(Failure::failed)?.uid())
+}
+
+/// The run's unpacking folder in `~/Applications`. It is removed with the
+/// guard only while `~/Applications` is still the folder `held` locks:
+/// otherwise it stays in the folder that was moved, with the name a later
+/// run sweeps, and nothing is removed by its path from the folder now there.
+struct Staging<'a> {
+    places: &'a Places,
+    held: &'a File,
+    folder: Option<tempfile::TempDir>,
+}
+
+impl<'a> Staging<'a> {
+    fn new(places: &'a Places, held: &'a File) -> Result<Staging<'a>, Failure> {
+        let folder = tempfile::Builder::new()
+            .prefix(STAGING)
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(&places.applications)
+            .map_err(Failure::failed)?;
+        Ok(Staging {
+            places,
+            held,
+            folder: Some(folder),
+        })
+    }
+
+    fn path(&self) -> &Path {
+        self.folder.as_ref().expect("until dropped").path()
+    }
+
+    /// Leaves the folder in place for good, and returns where it is.
+    fn keep(&mut self) -> PathBuf {
+        self.folder.take().expect("until dropped").keep()
+    }
+}
+
+impl Drop for Staging<'_> {
+    fn drop(&mut self) {
+        if let Some(folder) = self.folder.take()
+            && unmoved(self.places, self.held).is_err()
+        {
+            let _ = folder.keep();
+        }
+    }
+}
+
+/// Refuses when `~/Applications` is no longer the folder `held` locks: moved,
+/// replaced or made a link since [`hold`] took it.
+fn unmoved(places: &Places, held: &File) -> Result<(), Failure> {
+    let folder = &places.applications;
+    let locked = held.metadata().map_err(Failure::failed)?;
+    let same = fs::symlink_metadata(folder).is_ok_and(|found| {
+        found.is_dir() && (found.dev(), found.ino()) == (locked.dev(), locked.ino())
+    });
+    if !same {
+        return Err(Failure::failed(format_args!(
+            "{} was moved or replaced while Agent Backbone was being installed there, so the installation stopped; run the installer again",
+            folder.display()
+        )));
+    }
+    Ok(())
+}
+
 /// Whether `archive` passes the checks `install` makes as it unpacks it,
 /// staged where `install` stages it and then removed, so a destination
 /// that cannot take it is refused before anything is replaced: each folder
 /// `install` writes must take a new file and open to be synced, and its
 /// texts must not land on folders.
+///
+/// With the bundle's layouts `held` is `~/Applications`, which [`hold`]
+/// made and locked.
 fn unpacks(
     places: &Places,
+    held: Option<&File>,
     archive: &[u8],
     layout: Layout,
     release: &Version,
 ) -> Result<(), Failure> {
-    let mut folders = vec![&places.bin, &places.share];
-    if layout != Layout::Program {
-        folders.push(&places.applications);
-    }
-    for folder in folders {
-        fs::create_dir_all(folder)
-            .and_then(|()| File::open(folder))
+    let own = own()?;
+    for folder in [&places.bin, &places.share] {
+        create_synced(places, folder)?;
+        // Checked before anything is made in it.
+        if folder == &places.bin {
+            yours(folder, own, layout)?;
+        }
+        File::open(folder)
             .and_then(|_| {
                 tempfile::Builder::new()
                     .prefix(".backbone.")
@@ -463,22 +622,23 @@ fn unpacks(
     }
     match layout {
         Layout::Program => {
-            let mut program = tempfile::Builder::new()
-                .prefix(".backbone.")
-                .tempfile_in(&places.bin)
-                .map_err(Failure::failed)?;
-            unpack(archive, program.as_file_mut())?;
+            stage(places, archive, release)?;
         }
         Layout::Bundle | Layout::Launcher => {
+            let held = held.expect("held with the bundle's layouts");
+            unmoved(places, held)?;
+            yours(&places.applications, own, layout)?;
             fs::read_dir(&places.applications).map_err(Failure::failed)?;
-            let staging = tempfile::Builder::new()
-                .prefix(STAGING)
-                .tempdir_in(&places.applications)
-                .map_err(Failure::failed)?;
+            let staging = Staging::new(places, held)?;
             if unpack_bundle(archive, staging.path())?.1 == Layout::Launcher {
                 stage_program(places, &staging.path().join("backbone"), release)?;
                 File::open(&places.programs).map_err(Failure::failed)?;
+            } else {
+                reports(&staging.path().join(BUNDLE).join(BUNDLE_PROGRAM), release)?;
             }
+            // The program staged may have run while `~/Applications` was
+            // replaced: what was checked is then not where `install` goes.
+            unmoved(places, held)?;
         }
     }
     Ok(())
@@ -497,16 +657,32 @@ fn trusted(key: Option<&str>) -> Result<TrustedKey, Failure> {
 /// `None` when there is none, or [`Failure::Earlier`] when another is in
 /// the way.
 ///
-/// With the bundle, an owned link that is missing or leads to a missing
-/// program is no installed version: an interrupted run left it, and a
-/// rerun completes it. The link may lead to either layout's program while
+/// With the bundle, an owned link that leads to a missing program, or a
+/// missing link with no program in the bundle, is no installed version: an
+/// interrupted run left it, and a rerun completes it. A missing link with
+/// the bundle's program in place is that program's version, so an older
+/// release stays refused. The link may lead to either layout's program while
 /// a launcher bundle replaces a bundle that held the program; once the
 /// launcher layout's program is placed, its version is the installed one.
 /// A program where that layout puts it is the installer's only under its
-/// marker.
+/// marker. An owned program that cannot report its version, as one an
+/// earlier installer placed without running it, has the version the marker
+/// records: the lowest it can be, since `backbone upgrade` only moves on.
 fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure> {
     // Checked first, so a folder that cannot be used is refused before an
-    // earlier Backbone is removed for it.
+    // earlier Backbone is removed for it, and before a marker or program in
+    // a folder other accounts can change is trusted or run.
+    let mut folders = vec![&places.bin];
+    if matches!(layout, Layout::Bundle | Layout::Launcher) {
+        applications(places)?;
+        folders.push(&places.applications);
+    }
+    let own = own()?;
+    for folder in folders {
+        if folder.exists() {
+            yours(folder, own, layout)?;
+        }
+    }
     if matches!(layout, Layout::Bundle | Layout::Launcher) {
         separate(places)?;
     }
@@ -522,9 +698,13 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
             let Some(metadata) = found else {
                 return Ok(None);
             };
-            if !metadata.is_file() || marked(places)? != Some(Some(Layout::Program)) {
+            let Some(Some((Layout::Program, recorded))) = marked(places)? else {
+                return Err(Failure::Earlier);
+            };
+            if !metadata.is_file() {
                 return Err(Failure::Earlier);
             }
+            Ok(Some(version(&program).unwrap_or(recorded)))
         }
         Layout::Bundle | Layout::Launcher => {
             let owned = marked(places)?;
@@ -533,14 +713,14 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
                 return Err(Failure::Earlier);
             }
             let placed = exists(&places.launcher_program())?;
-            match owned {
+            let recorded = match owned {
                 None if found.is_none() && bundle.is_none() && placed.is_none() => {
                     return Ok(None);
                 }
-                Some(Some(Layout::Launcher)) => {}
-                Some(Some(Layout::Bundle)) if placed.is_none() => {}
+                Some(Some((Layout::Launcher, recorded))) => recorded,
+                Some(Some((Layout::Bundle, recorded))) if placed.is_none() => recorded,
                 _ => return Err(Failure::Earlier),
-            }
+            };
             let target = match &found {
                 Some(metadata) => {
                     let target = metadata
@@ -558,33 +738,37 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
                 None => None,
             };
             if let Some(target) = &target
-                && exists(target)?.is_some_and(|metadata| !metadata.is_file())
+                && program_at(places, own, target)?.is_some_and(|metadata| !metadata.is_file())
             {
                 return Err(Failure::Earlier);
             }
+            // Without a link, the bundle's own program, if it holds one.
             let target = match placed {
                 Some(_) => places.launcher_program(),
-                None => match target {
-                    Some(target) => target,
-                    None => return Ok(None),
-                },
+                None => target.unwrap_or_else(|| places.bundle_program()),
             };
-            let Some(metadata) = exists(&target)? else {
+            if target == places.launcher_program() && places.programs.exists() {
+                programs_yours(places, own)?;
+            }
+            let Some(metadata) = program_at(places, own, &target)? else {
                 return Ok(None);
             };
             if !metadata.is_file() {
                 return Err(Failure::Earlier);
             }
-            return version(&target).map(Some);
+            Ok(Some(version(&target).unwrap_or(recorded)))
         }
     }
-    version(&program).map(Some)
 }
 
-/// The layout whose places the marker names, `Some(None)` when it names
-/// none of them, or `None` when there is no marker. A marker that is not a
-/// regular file names none.
-fn marked(places: &Places) -> Result<Option<Option<Layout>>, Failure> {
+/// A marker's layout and the version it records, as [`marked`] reads it.
+type Marked = Option<Option<(Layout, Version)>>;
+
+/// The layout whose places the marker names, with the version it records,
+/// `Some(None)` when it names none of them, or `None` when there is no
+/// marker. A marker that is not a regular file, or does not start with
+/// [`MARKER_HEADER`] and the version placed, names none.
+fn marked(places: &Places) -> Result<Marked, Failure> {
     let path = places.marker();
     let Some(metadata) = exists(&path)? else {
         return Ok(None);
@@ -593,8 +777,17 @@ fn marked(places: &Places) -> Result<Option<Option<Layout>>, Failure> {
         return Ok(Some(None));
     }
     let marker = fs::read(&path).map_err(|error| unreadable(&path, &error))?;
-    let lines: Vec<&[u8]> = marker
-        .split(|&byte| byte == b'\n')
+    let mut lines = marker.split(|&byte| byte == b'\n');
+    let recorded = (lines.next() == Some(MARKER_HEADER.as_bytes()))
+        .then(|| lines.next())
+        .flatten()
+        .and_then(|line| line.strip_prefix(b"version "))
+        .and_then(|version| std::str::from_utf8(version).ok())
+        .and_then(|version| Version::parse(version).ok());
+    let Some(recorded) = recorded else {
+        return Ok(Some(None));
+    };
+    let lines: Vec<&[u8]> = lines
         .filter(|line| {
             [&b"link "[..], b"bundle ", b"program "]
                 .iter()
@@ -604,8 +797,86 @@ fn marked(places: &Places) -> Result<Option<Option<Layout>>, Failure> {
     Ok(Some(
         [Layout::Program, Layout::Bundle, Layout::Launcher]
             .into_iter()
-            .find(|&layout| lines == places.marker_lines(layout)),
+            .find(|&layout| lines == places.marker_lines(layout))
+            .map(|layout| (layout, recorded)),
     ))
+}
+
+/// Makes `folder`, if missing, with any missing folder above it, each with
+/// mode 0755, which a umask can only narrow, so a folder it makes passes
+/// [`yours`] whatever the umask; and syncs the folder that holds `folder` and
+/// each one it made, so their entries are on disk before anything in them
+/// is. `folder` itself may have been made by an earlier run that stopped.
+/// Under the home folder it syncs every folder up to the home folder, made
+/// now or not: the shell installer makes `~/Applications` and `~/.local/bin`
+/// before these commands run.
+fn create_synced(places: &Places, folder: &Path) -> Result<(), Failure> {
+    let mut made = Vec::new();
+    let mut missing = Some(folder);
+    while let Some(path) = missing
+        && exists(path)?.is_none()
+    {
+        made.push(path);
+        missing = path.parent();
+    }
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o755)
+        .create(folder)
+        .map_err(Failure::failed)?;
+    for path in folder.ancestors() {
+        let under_home = path.starts_with(&places.home) && path != places.home;
+        let synced = path == folder || made.contains(&path) || under_home;
+        let Some(parent) = path.parent().filter(|_| synced) else {
+            break;
+        };
+        File::open(parent)
+            .and_then(|parent| parent.sync_all())
+            .map_err(Failure::failed)?;
+    }
+    Ok(())
+}
+
+/// The metadata of `program` itself, or `None` when nothing is there. The
+/// bundle's program is reached with no link at any step: a link, or a file
+/// where a folder goes, inside the bundle is not this installer's, and a
+/// missing folder there is nothing. Each folder on the way, and a program
+/// that is a file, must be this account's, `own`, alone: owned by it, with
+/// no group or other write.
+fn program_at(places: &Places, own: u32, program: &Path) -> Result<Option<fs::Metadata>, Failure> {
+    if program == places.bundle_program() {
+        let bundle = places.bundle();
+        for folder in [
+            bundle.clone(),
+            bundle.join("Contents"),
+            bundle.join("Contents/MacOS"),
+        ] {
+            match exists(&folder)? {
+                None => return Ok(None),
+                Some(metadata) if !metadata.is_dir() => return Err(Failure::Earlier),
+                Some(metadata) => alone(&folder, &metadata, own)?,
+            }
+        }
+    }
+    let found = exists(program)?;
+    if let Some(metadata) = &found
+        && metadata.is_file()
+    {
+        alone(program, metadata, own)?;
+    }
+    Ok(found)
+}
+
+/// Refuses `path` unless this account, `own`, owns it and neither its group
+/// nor other accounts can write to it.
+fn alone(path: &Path, metadata: &fs::Metadata, own: u32) -> Result<(), Failure> {
+    if metadata.uid() != own || metadata.mode() & 0o022 != 0 {
+        return Err(Failure::failed(format_args!(
+            "other accounts can change {}; make it yours alone (chmod go-w), then run the installer again",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 /// The metadata of `path` itself, or `None` when nothing is there.
@@ -621,7 +892,13 @@ fn unreadable(path: &Path, error: &io::Error) -> Failure {
     Failure::failed(format_args!("{} cannot be read: {error}", path.display()))
 }
 
-/// The version `program --version` reports, as `backbone X.Y.Z`.
+/// The most `--version` output [`version`] reads.
+const OUTPUT: u64 = 4096;
+
+/// The version `program --version` reports, as `backbone X.Y.Z`, within 10
+/// seconds for both its exit and its output: a program that leaves a helper
+/// holding its output open is refused too, and so is output longer than 4
+/// KiB.
 fn version(program: &Path) -> Result<Version, Failure> {
     let unreadable = |why: &dyn fmt::Display| {
         Failure::Refused(format!(
@@ -637,16 +914,31 @@ fn version(program: &Path) -> Result<Version, Failure> {
             .stderr(Stdio::null()),
     )
     .map_err(|error| unreadable(&error))?;
-    let status = finish(&mut child, Duration::from_secs(10))
-        .map_err(|error| unreadable(&error))?
-        .ok_or_else(|| unreadable(&"it did not answer within 10 seconds"))?;
-    let mut output = String::new();
-    child
-        .stdout
-        .take()
-        .expect("piped")
-        .read_to_string(&mut output)
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let late = || unreadable(&"it did not answer within 10 seconds");
+    // Read as it runs, on a thread the deadline can leave behind.
+    let stdout = child.stdout.take().expect("piped");
+    let (sender, output) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let mut output = Vec::new();
+        // One byte more than is kept, to tell output that is too long.
+        let read = stdout.take(OUTPUT + 1).read_to_end(&mut output);
+        let _ = sender.send(read.map(|_| output));
+    });
+    let status = finish(
+        &mut child,
+        deadline.saturating_duration_since(Instant::now()),
+    )
+    .map_err(|error| unreadable(&error))?
+    .ok_or_else(late)?;
+    let output = output
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|_| late())?
         .map_err(|error| unreadable(&error))?;
+    if output.len() as u64 > OUTPUT {
+        return Err(unreadable(&"it reported more than 4 KiB"));
+    }
+    let output = String::from_utf8_lossy(&output);
     let reported = output.trim_end();
     reported
         .strip_prefix("backbone ")
@@ -692,10 +984,12 @@ fn finish(
 }
 
 /// The release the manifest and its signature name, checked against the
-/// installed version. With `earlier`, an earlier Backbone in the way counts
-/// as nothing installed.
+/// installed version and with `minimum`, the lowest Agent Backbone the app
+/// works with. With `earlier`, an earlier Backbone in the way counts as
+/// nothing installed.
 fn verified(
     key: Option<&str>,
+    minimum: &Version,
     places: &Places,
     layout: Layout,
     manifest: &Path,
@@ -716,7 +1010,17 @@ fn verified(
     let signature =
         fs::read_to_string(signature).map_err(|error| unreadable("signature", error))?;
     let floor = installed.unwrap_or(Version::new(0, 0, 0));
-    backbone_release::verify_manifest(&manifest, &signature, &key, &floor).map_err(refused)
+    let manifest =
+        backbone_release::verify_manifest(&manifest, &signature, &key, &floor).map_err(refused)?;
+    // Full semantic precedence, as the app compares a running service's
+    // version: a pre-release of the minimum is older than it.
+    if manifest.version() < minimum {
+        return Err(Failure::Refused(format!(
+            "Agent Backbone's release was refused: it is {}, and this Agent Interface needs {minimum} or newer.",
+            manifest.version()
+        )));
+    }
+    Ok(manifest)
 }
 
 fn refused(refusal: Refusal) -> Failure {
@@ -729,35 +1033,82 @@ fn refused(refusal: Refusal) -> Failure {
     }
 }
 
-/// Unpacks `backbone` from `archive` beside its destination and renames it
-/// into place.
+/// Unpacks `backbone` from `archive` beside its destination, checks that it
+/// runs and reports `version`, and renames it into place.
 ///
 /// The texts, then the marker, are written first, so an interruption
 /// leaves either no program, or one this installer owns: the one it
 /// replaced, which the marker already covered, or the new one.
 fn place(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failure> {
-    fs::create_dir_all(&places.bin).map_err(Failure::failed)?;
-    let mut program = tempfile::Builder::new()
-        .prefix(".backbone.")
-        .tempfile_in(&places.bin)
-        .map_err(Failure::failed)?;
-    let texts = unpack(archive, program.as_file_mut())?;
-    let file = program.as_file();
-    file.set_permissions(fs::Permissions::from_mode(0o755))
-        .and_then(|()| file.sync_all())
-        .map_err(Failure::failed)?;
+    create_synced(places, &places.bin)?;
+    let (staged, texts) = stage(places, archive, version)?;
     write_texts(places, &texts)?;
     let first = !places.program().exists();
     write_marker(places, version, Layout::Program)?;
-    if let Err(error) = program.persist(places.program()) {
+    // The file that ran, from a folder only this account can change.
+    if let Err(error) = fs::rename(staged.path().join("backbone"), places.program()) {
         if first {
             let _ = fs::remove_file(places.marker());
         }
-        return Err(Failure::failed(error.error));
+        return Err(Failure::failed(error));
     }
     File::open(&places.bin)
         .and_then(|directory| directory.sync_all())
         .map_err(Failure::failed)
+}
+
+/// Unpacks `backbone` from `archive` as `backbone` in a new folder beside
+/// its destination that only this account can change, with mode 0755, and
+/// checks that it runs there and reports `release`. Its destination's
+/// folder must pass [`yours`].
+fn stage(
+    places: &Places,
+    archive: &[u8],
+    release: &Version,
+) -> Result<(tempfile::TempDir, Texts), Failure> {
+    yours(&places.bin, own()?, Layout::Program)?;
+    let staged = tempfile::Builder::new()
+        .prefix(".backbone.")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(&places.bin)
+        .map_err(Failure::failed)?;
+    let path = staged.path().join("backbone");
+    let mut file = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(Failure::failed)?;
+    let texts = unpack(archive, &mut file)?;
+    file.set_permissions(fs::Permissions::from_mode(0o755))
+        .and_then(|()| file.sync_all())
+        .map_err(Failure::failed)?;
+    // Closed for writing, so it can run.
+    drop(file);
+    reports(&path, release)?;
+    Ok((staged, texts))
+}
+
+/// Refuses `folder`, where a new program is staged and run, unless this
+/// account, `own`, owns it and other accounts cannot write to it. With the
+/// bundle's layouts, on macOS, its group must not write to it either: the
+/// accounts there share the group `staff`.
+fn yours(folder: &Path, own: u32, layout: Layout) -> Result<(), Failure> {
+    // On Linux a group may write to it: by default each account has a group
+    // of its own and umask 002, and whoever can write to the folder could
+    // replace the installed program anyway.
+    let (writers, change) = match layout {
+        Layout::Program => (0o002, "o-w"),
+        Layout::Bundle | Layout::Launcher => (0o022, "go-w"),
+    };
+    let metadata = fs::metadata(folder).map_err(Failure::failed)?;
+    if metadata.uid() != own || metadata.mode() & writers != 0 {
+        return Err(Failure::failed(format_args!(
+            "other accounts can change {}; make it yours alone (chmod {change}), then run the installer again",
+            folder.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Copies `backbone` from `archive` to `out`, and returns the [`TEXTS`].
@@ -812,16 +1163,20 @@ fn unpack(archive: &[u8], out: &mut File) -> Result<Texts, Failure> {
 /// leaves Backbone installed, or something [`installed`] owns and counts
 /// as no version, which a rerun completes. A bundle already in place is
 /// renamed into the folder, and removed with it.
-fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failure> {
-    for directory in [&places.bin, &places.applications] {
-        fs::create_dir_all(directory).map_err(Failure::failed)?;
-    }
+fn place_bundle(
+    places: &Places,
+    held: &File,
+    archive: &[u8],
+    version: &Version,
+) -> Result<(), Failure> {
+    // `~/Applications` is [`hold`]'s to make.
+    create_synced(places, &places.bin)?;
     separate(places)?;
-    sweep(&places.applications)?;
-    let staging = tempfile::Builder::new()
-        .prefix(STAGING)
-        .tempdir_in(&places.applications)
-        .map_err(Failure::failed)?;
+    unmoved(places, held)?;
+    let own = own()?;
+    yours(&places.bin, own, Layout::Bundle)?;
+    yours(&places.applications, own, Layout::Bundle)?;
+    let mut staging = Staging::new(places, held)?;
     let (texts, layout) = unpack_bundle(archive, staging.path())?;
     let program = match layout {
         Layout::Launcher => Some(stage_program(
@@ -829,7 +1184,10 @@ fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<()
             &staging.path().join("backbone"),
             version,
         )?),
-        Layout::Program | Layout::Bundle => None,
+        Layout::Program | Layout::Bundle => {
+            reports(&staging.path().join(BUNDLE).join(BUNDLE_PROGRAM), version)?;
+            None
+        }
     };
     // Opened before anything is replaced, so a folder that cannot be
     // synced changes nothing.
@@ -842,6 +1200,9 @@ fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<()
         .map(File::open)
         .collect::<io::Result<Vec<File>>>()
         .map_err(Failure::failed)?;
+    // `~/Applications` is looked up by its path again from here on: each
+    // step that changes something first checks it is still the folder held.
+    unmoved(places, held)?;
     write_texts(places, &texts)?;
     let (link, bundle) = (places.program(), places.bundle());
     let replaced = exists(&bundle)?.is_some();
@@ -859,19 +1220,44 @@ fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<()
     }
     let aside = staging.path().join("previous");
     if replaced {
+        unmoved(places, held)?;
         fs::rename(&bundle, &aside).map_err(Failure::failed)?;
     }
-    if let Err(error) = fs::rename(staging.path().join(BUNDLE), &bundle) {
-        if replaced {
-            let _ = fs::rename(&aside, &bundle);
+    let renamed = match unmoved(places, held) {
+        // Nothing goes back into a folder that replaced the one held, and
+        // the folder holding the bundle set aside is never removed.
+        Err(failure) => {
+            if replaced {
+                staging.keep();
+            }
+            Err(failure)
         }
+        Ok(()) => fs::rename(staging.path().join(BUNDLE), &bundle).map_err(|error| {
+            let failure = Failure::failed(error);
+            if !replaced {
+                return failure;
+            }
+            let restored = unmoved(places, held)
+                .and_then(|()| fs::rename(&aside, &bundle).map_err(Failure::failed));
+            if restored.is_ok() {
+                return failure;
+            }
+            let kept = staging.keep().join("previous");
+            Failure::failed(format_args!(
+                "the new bundle could not be put in place, and the previous one could not be put back; it is kept in {}: move it to {}, then run the installer again",
+                kept.display(),
+                bundle.display()
+            ))
+        }),
+    };
+    if let Err(failure) = renamed {
         // The marker goes only with the program it owns.
         if first
             && (layout != Layout::Launcher || fs::remove_file(places.launcher_program()).is_ok())
         {
             let _ = fs::remove_file(places.marker());
         }
-        return Err(Failure::failed(error));
+        return Err(failure);
     }
     tempfile::Builder::new()
         .prefix(".backbone.")
@@ -883,6 +1269,10 @@ fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<()
     for directory in directories {
         directory.sync_all().map_err(Failure::failed)?;
     }
+    // Only now that the new bundle is in place: an interrupted run can
+    // have left the previous one in its folder.
+    unmoved(places, held)?;
+    sweep(&places.applications, staging.path())?;
     if layout == Layout::Launcher && exists(&places.service)?.is_some() {
         reinstall_service(&places.launcher_program())?;
     }
@@ -969,27 +1359,13 @@ fn stage_program(
     unpacked: &Path,
     release: &Version,
 ) -> Result<tempfile::TempPath, Failure> {
-    // Requested mode 0755, still subject to the umask; the check below
-    // covers the owner and the group and other write bits, not ACLs.
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o755)
-        .create(&places.programs)
-        .map_err(Failure::failed)?;
+    create_synced(places, &places.programs)?;
+    // Checked before anything is made in it.
+    programs_yours(places, own()?)?;
     let mut program = tempfile::Builder::new()
         .prefix(".backbone.")
         .tempfile_in(&places.programs)
         .map_err(Failure::failed)?;
-    // The folder must be this account's, without group or other write bits,
-    // so the program is not replaced between its check and its rename.
-    let folder = fs::metadata(&places.programs).map_err(Failure::failed)?;
-    let own = program.as_file().metadata().map_err(Failure::failed)?.uid();
-    if folder.uid() != own || folder.mode() & 0o022 != 0 {
-        return Err(Failure::failed(format_args!(
-            "other accounts can change {}; make it yours alone or set BACKBONE_DIR to another folder",
-            places.programs.display()
-        )));
-    }
     File::open(unpacked)
         .and_then(|mut unpacked| io::copy(&mut unpacked, program.as_file_mut()))
         .and_then(|_| {
@@ -1001,13 +1377,34 @@ fn stage_program(
         .map_err(Failure::failed)?;
     // Closed for writing, so it can run.
     let program = program.into_temp_path();
-    let reported = version(&program)?;
+    reports(&program, release)?;
+    Ok(program)
+}
+
+/// Refuses the launcher layout's program folder unless this account, `own`,
+/// owns it and neither its group nor other accounts can write to it, so its
+/// program is not replaced between its check and its rename, or after.
+/// Access control lists are not checked.
+fn programs_yours(places: &Places, own: u32) -> Result<(), Failure> {
+    let folder = fs::metadata(&places.programs).map_err(Failure::failed)?;
+    if folder.uid() != own || folder.mode() & 0o022 != 0 {
+        return Err(Failure::failed(format_args!(
+            "other accounts can change {}; make it yours alone or set BACKBONE_DIR to another folder",
+            places.programs.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses `program` unless it runs and reports `release` for `--version`.
+fn reports(program: &Path, release: &Version) -> Result<(), Failure> {
+    let reported = version(program)?;
     if reported != *release {
         return Err(Failure::Refused(format!(
             "Agent Backbone's archive was refused: its program reports {reported}, not {release}."
         )));
     }
-    Ok(program)
+    Ok(())
 }
 
 /// Has `program` install Backbone's login service again, so that it runs
@@ -1033,12 +1430,15 @@ fn reinstall_service(program: &Path) -> Result<(), Failure> {
     }
 }
 
-/// Removes the folders that interrupted runs left in `applications`. A
-/// link or file with the same prefix is not this installer's, and stays.
-fn sweep(applications: &Path) -> Result<(), Failure> {
+/// Removes the folders that interrupted runs left in `applications`, all but
+/// this run's `own`. A link or file with the same prefix is not this
+/// installer's, and stays. Run only under [`hold`], so no other run is
+/// using one.
+fn sweep(applications: &Path, own: &Path) -> Result<(), Failure> {
     for entry in fs::read_dir(applications).map_err(Failure::failed)? {
         let entry = entry.map_err(Failure::failed)?;
         if entry.file_name().as_bytes().starts_with(STAGING.as_bytes())
+            && entry.path() != own
             && entry.file_type().map_err(Failure::failed)?.is_dir()
         {
             // One that cannot be removed is no reason to stop.
@@ -1117,14 +1517,23 @@ fn unpack_bundle(archive: &[u8], directory: &Path) -> Result<(Texts, Layout), Fa
                 Failure::failed(error)
             }
         };
+        // Folders and files that only this account can change, whatever
+        // the umask or the archive says, as for the folders around them.
+        let folder = |path: &Path| {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o755)
+                .create(path)
+                .map_err(conflict)
+        };
         if kind.is_dir() {
-            fs::create_dir_all(&out).map_err(conflict)?;
+            folder(&out)?;
             continue;
         }
         if let Some(parent) = out.parent() {
-            fs::create_dir_all(parent).map_err(conflict)?;
+            folder(parent)?;
         }
-        let mode = entry.header().mode().map_err(unreadable)? & 0o777;
+        let mode = entry.header().mode().map_err(unreadable)? & 0o755;
         let mut file = File::options()
             .write(true)
             .create_new(true)
@@ -1175,7 +1584,7 @@ fn read_text(entry: &mut impl Read) -> Result<Vec<u8>, Failure> {
 /// rename over its earlier copy. Nothing else in the folder is touched: it
 /// can hold the earlier Backbone's data.
 fn write_texts(places: &Places, texts: &Texts) -> Result<(), Failure> {
-    fs::create_dir_all(&places.share).map_err(Failure::failed)?;
+    create_synced(places, &places.share)?;
     // Opened first, so a folder that cannot be synced changes nothing.
     let folder = File::open(&places.share).map_err(Failure::failed)?;
     for (name, bytes) in TEXTS.iter().zip(texts) {
