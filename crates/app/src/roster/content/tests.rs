@@ -20,6 +20,8 @@ pub(crate) struct Reply {
     pub(crate) post: bool,
     pub(crate) capture: Option<mpsc::Sender<(String, Vec<u8>)>>,
     pub(crate) drop_reply: bool,
+    /// Answer nothing: report the request, then wait for the client to close.
+    pub(crate) hang: Option<mpsc::Sender<()>>,
 }
 
 impl Reply {
@@ -34,6 +36,7 @@ impl Reply {
             post: false,
             capture: None,
             drop_reply: false,
+            hang: None,
         }
     }
 
@@ -177,6 +180,14 @@ pub(crate) fn provider_with_tmux(
                 capture.send((request_id.to_owned(), body)).unwrap();
             }
             if reply.drop_reply {
+                continue;
+            }
+            if let Some(arrived) = reply.hang {
+                arrived.send(()).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(30)))
+                    .unwrap();
+                assert_eq!(stream.read(&mut [0]).unwrap(), 0, "the client closes");
                 continue;
             }
             if let Some((arrived, release)) = reply.delay {
@@ -458,6 +469,42 @@ fn delayed_workers_cancel_old_generations_and_clear_pending_results() {
     }
     server_a.join().unwrap();
     server_b.join().unwrap();
+}
+
+#[test]
+fn a_document_read_nobody_wants_stops_holding_the_worker() {
+    let (arrived, reading) = mpsc::channel();
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply {
+                hang: Some(arrived),
+                ..Reply::ok("/api/documents/7", json!({}))
+            },
+            Reply::ok("/api/responses/7", record("a")),
+        ],
+    );
+    let (wake, woken) = mpsc::channel();
+    let source = BoundContentSource::start(
+        connection,
+        content::Request::Document(7),
+        Duration::from_secs(60),
+        true,
+        move || {
+            let _ = wake.send(());
+        },
+    )
+    .unwrap();
+    reading.recv_timeout(Duration::from_secs(5)).unwrap();
+    // The Document would wait 95 seconds and the fixture 30; the next
+    // selection is read well before either.
+    let generation = source.set_request(content::Request::Response(7));
+    woken.recv_timeout(Duration::from_secs(20)).unwrap();
+    let update = source.take_update().unwrap();
+    assert_eq!(update.generation, generation);
+    assert!(format!("{:?}", update.read.result).contains("sentinel-a"));
+    drop(source);
+    server.join().unwrap();
 }
 
 #[test]

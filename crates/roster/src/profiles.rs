@@ -660,21 +660,49 @@ impl Connection {
         limit: usize,
         wait: Duration,
     ) -> Result<local::Response, Error> {
+        self.respond(path, body, limit, wait, &|| true)
+    }
+
+    /// As [`Self::response_within`] for a read, which stops waiting, as
+    /// unavailable, once `live` is false.
+    pub(crate) fn read_while(
+        &self,
+        path: &str,
+        limit: usize,
+        wait: Duration,
+        live: &dyn Fn() -> bool,
+    ) -> Result<local::Response, Error> {
+        self.respond(path, None, limit, wait, live)
+    }
+
+    fn respond(
+        &self,
+        path: &str,
+        body: Option<Vec<u8>>,
+        limit: usize,
+        wait: Duration,
+        live: &dyn Fn() -> bool,
+    ) -> Result<local::Response, Error> {
         // The agent list refuses a read until its next refresh after an agent is
         // removed. That is a moment to read again, not a failure to show anyone.
         // Callers are I/O workers, so waiting here holds no interface thread.
         let mut retries = if path == "/api/agents" { 40 } else { 0 };
+        let socket = self.socket.to_str().ok_or(Error::Invalid)?;
+        let profile_id = &self.identity.profile_id;
         let response = loop {
-            let response = local::profile_response(
-                self.socket.to_str().ok_or(Error::Invalid)?,
-                path,
-                &self.identity.profile_id,
-                body.clone(),
-                limit,
-                wait,
-            )
+            let response = match &body {
+                None => local::profile_read(socket, path, profile_id, limit, wait, live),
+                Some(body) => local::profile_response(
+                    socket,
+                    path,
+                    profile_id,
+                    Some(body.clone()),
+                    limit,
+                    wait,
+                ),
+            }
             .map_err(|_| Error::Unavailable)?;
-            if retries == 0 || !registrations_settling(&response) {
+            if retries == 0 || !live() || !registrations_settling(&response) {
                 break response;
             }
             retries -= 1;
