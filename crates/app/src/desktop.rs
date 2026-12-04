@@ -3939,16 +3939,6 @@ impl Render for Browser {
                 terminal.update(cx, |terminal, cx| terminal.show(cx));
             }
         }
-        // Only a pane drawn now can show an image over the window.
-        let covered = !self.window_hidden
-            && !self.profile_content_unavailable()
-            && self.views.iter().any(|(id, (view, _))| {
-                shown_ids.contains(id.as_str())
-                    && expanded.is_none_or(|focused| focused == id)
-                    && view.read(cx).covers_window(cx)
-            });
-        // No conversation behind it counts as read while an image covers it.
-        views::ImageCover::set(window.window_handle().window_id(), covered, cx);
         for (id, (view, _)) in &self.views {
             // A pane the layout hides goes with its native page; one hidden
             // only with the window pauses.
@@ -3972,11 +3962,24 @@ impl Render for Browser {
                     });
                 });
             }
-            // Native child views are above GPUI drawing. Hide them while a
-            // popover, an image shown over the window or a geometry gesture
-            // needs that space or its pointer input.
-            view.read(cx)
-                .occlude_web(self.web_content_occluded() || covered, cx);
+        }
+        // Only a pane drawn now can show an image over the window, judged
+        // once each pane knows whether it shows in this frame.
+        let covered = !self.window_hidden
+            && !self.profile_content_unavailable()
+            && self.views.iter().any(|(id, (view, _))| {
+                shown_ids.contains(id.as_str())
+                    && expanded.is_none_or(|focused| focused == id)
+                    && view.read(cx).covers_window(cx)
+            });
+        // No conversation behind it counts as read while an image covers it.
+        views::ImageCover::set(window.window_handle().window_id(), covered, cx);
+        // Native child views are above GPUI drawing. Hide them while a
+        // popover, an image shown over the window or a geometry gesture
+        // needs that space or its pointer input.
+        let occluded = self.web_content_occluded() || covered;
+        for (view, _) in self.views.values() {
+            view.read(cx).occlude_web(occluded, cx);
         }
         let empty: Vec<String> = drawn
             .iter()
