@@ -1693,8 +1693,9 @@ files. `install` unpacks `backbone` into a new folder in `~/.local/bin` that
 only this account can open (mode 0700), with mode 0600 until it is made 0755,
 runs it there with `--version` and refuses it unless it reports the release's
 version, then renames that same file over `~/.local/bin/backbone`, so nothing
-partial, and no program that cannot run, is ever in place. `~/.local/bin` must
-belong to this account and not be writable by other accounts. A group may write
+partial, and no program that cannot run, is ever in place. Before anything is
+made in it, `~/.local/bin` must belong to this account and not be writable by
+other accounts. A group may write
 to it: Linux gives each account a group of its own and umask 002 by default,
 and whoever can write to the folder could replace the installed program
 anyway. Linux has no unpacking folder to sweep: the new folder is removed when
@@ -1728,17 +1729,21 @@ setuid, setgid or sticky bits, so the program stays executable and the
 bundle's signature holds; the installer never writes inside a placed
 bundle and never signs it. In order, `install`:
 
-1. takes an exclusive lock on `~/Applications` itself, refused when that is
-   a link, and holds it until it ends; `verify-manifest` holds the same lock
-   while it stages an archive. Another run then fails with a plain message
-   and leaves this one's folders alone, and the lock ends with the process,
-   so an interrupted run leaves none behind;
-2. unpacks the bundle, and the launcher layout's program, into a new folder
-   named `.agent-backbone.*` in `~/Applications` that only this account can
-   open (mode 0700), so a refused archive changes nothing more, after
-   refusing `~/Applications` unless this account owns it and neither its
-   group nor other accounts can write to it (macOS accounts share the group
-   `staff`); when the program is
+1. takes an exclusive lock on `~/Applications` itself, making it with mode
+   0755 when it is missing, and holds it until it ends; `verify-manifest`
+   holds the same lock while it stages an archive. Another run then fails
+   with a plain message and leaves this one's folders alone, and the lock
+   ends with the process, so an interrupted run leaves none behind. An
+   `~/Applications` that is a link, even to a folder, or anything else but a
+   folder is refused with a plain message, by `check` and `verify-manifest`
+   too, before anything is run through it;
+2. checks that `~/Applications` is still the folder it locked, and refuses it
+   unless this account owns it and neither its group nor other accounts can
+   write to it (macOS accounts share the group `staff`); only then unpacks
+   the bundle, and the launcher layout's program, into a new folder named
+   `.agent-backbone.*` in it that only this account can open (mode 0700), so
+   a refused archive changes nothing more; `verify-manifest` stages the same
+   way; when the program is
    inside the bundle, runs it there with `--version` and refuses it unless it
    reports the release's version;
 3. copies the launcher layout's program to a temporary file beside its
@@ -1748,8 +1753,8 @@ bundle and never signs it. In order, `install`:
    lists are not checked), runs it there with `--version` and refuses it
    unless it reports the release's version, then opens the folders it will
    sync, so one that cannot be synced changes nothing;
-4. checks that `~/Applications` is still the folder it locked, as it does
-   again before each rename in step 7 and before step 9, and stops with a
+4. checks again that `~/Applications` is still the folder it locked, as it
+   does before each rename in step 7 and before step 9, and stops with a
    plain message, changing nothing more, if it was moved or replaced; then
    puts the texts in place;
 5. writes the marker, and syncs its folder;
@@ -1775,8 +1780,8 @@ is trusted only through the digest the signed manifest names, and nothing in
 the manifest is read before its signature holds, so neither GitHub nor the
 connection needs to be trusted. The key's public half is the constant
 `RELEASE_KEY` in the `install` crate (key ID `7BE270324422E708`). A build
-without it trusts no release, and the installer says Backbone is not published
-yet. The installer tests sign their fixture releases with a key they make,
+without it trusts no release: the commands change nothing, and the installer
+says Backbone is not published yet. The installer tests sign their fixture releases with a key they make,
 through an example program of the `install` crate that packaging never builds.
 
 The installer replaces `~/.local/bin/backbone` only while its marker

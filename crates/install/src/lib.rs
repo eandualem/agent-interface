@@ -399,8 +399,10 @@ fn execute(
             signature,
             archive,
         } => {
+            // A build with no release key changes nothing.
+            trusted(key)?;
             // Staging the archive needs `~/Applications` to itself.
-            let _held = match archive {
+            let held = match archive {
                 Some(_) => hold(places, Layout::of(target))?,
                 None => None,
             };
@@ -430,7 +432,13 @@ fn execute(
             if let Some(archive) = archive {
                 let archive = read_archive(archive)?;
                 let release = manifest.check(target, &archive).map_err(refused)?;
-                unpacks(places, &archive, Layout::of(target), &release.version)?;
+                unpacks(
+                    places,
+                    held.as_ref(),
+                    &archive,
+                    Layout::of(target),
+                    &release.version,
+                )?;
             }
             Ok(format!("{}\n{name}\n", manifest.version()))
         }
@@ -441,6 +449,7 @@ fn execute(
             archive,
         } => {
             let layout = Layout::of(target);
+            trusted(key)?;
             let held = hold(places, layout)?;
             let manifest = verified(key, minimum, places, layout, manifest, signature, false)?;
             let archive = read_archive(archive)?;
@@ -466,23 +475,18 @@ fn hold(places: &Places, layout: Layout) -> Result<Option<File>, Failure> {
         return Ok(None);
     }
     let folder = &places.applications;
+    applications(places)?;
     // Made, when missing, as [`yours`] needs it, whatever the umask.
     create_synced(places, folder, 0o755)?;
-    let not_a_folder = || {
-        Failure::failed(format_args!(
-            "{} is a link or not a folder; make it a folder, then run the installer again",
-            folder.display()
-        ))
-    };
     let found = fs::symlink_metadata(folder).map_err(|error| unreadable(folder, &error))?;
     if !found.is_dir() {
-        return Err(not_a_folder());
+        return Err(not_a_folder(places));
     }
     let opened = File::open(folder).map_err(Failure::failed)?;
     let metadata = opened.metadata().map_err(Failure::failed)?;
     // Replaced by a link between the two looks.
     if (metadata.dev(), metadata.ino()) != (found.dev(), found.ino()) {
-        return Err(not_a_folder());
+        return Err(not_a_folder(places));
     }
     match opened.try_lock() {
         Ok(()) => Ok(Some(opened)),
@@ -491,6 +495,29 @@ fn hold(places: &Places, layout: Layout) -> Result<Option<File>, Failure> {
         )),
         Err(fs::TryLockError::Error(error)) => Err(Failure::failed(error)),
     }
+}
+
+/// Refuses an `~/Applications` that is there but is not a folder of its own:
+/// a link, even to a folder, or anything else. A missing one is made later.
+fn applications(places: &Places) -> Result<(), Failure> {
+    match exists(&places.applications)? {
+        Some(metadata) if !metadata.is_dir() => Err(not_a_folder(places)),
+        _ => Ok(()),
+    }
+}
+
+fn not_a_folder(places: &Places) -> Failure {
+    Failure::failed(format_args!(
+        "{} is a link or not a folder; make it a folder, then run the installer again",
+        places.applications.display()
+    ))
+}
+
+/// This account's user ID, from a file it makes where nothing it checks
+/// lies: a new file belongs to the account that made it.
+fn own() -> Result<u32, Failure> {
+    let file = tempfile::tempfile().map_err(Failure::failed)?;
+    Ok(file.metadata().map_err(Failure::failed)?.uid())
 }
 
 /// Refuses when `~/Applications` is no longer the folder `held` locks: moved,
@@ -515,18 +542,23 @@ fn unmoved(places: &Places, held: &File) -> Result<(), Failure> {
 /// that cannot take it is refused before anything is replaced: each folder
 /// `install` writes must take a new file and open to be synced, and its
 /// texts must not land on folders.
+///
+/// With the bundle's layouts `held` is `~/Applications`, which [`hold`]
+/// made and locked.
 fn unpacks(
     places: &Places,
+    held: Option<&File>,
     archive: &[u8],
     layout: Layout,
     release: &Version,
 ) -> Result<(), Failure> {
-    let mut folders = vec![&places.bin, &places.share];
-    if layout != Layout::Program {
-        folders.push(&places.applications);
-    }
-    for folder in folders {
+    let own = own()?;
+    for folder in [&places.bin, &places.share] {
         create_synced(places, folder, 0o777)?;
+        // Checked before anything is made in it.
+        if layout == Layout::Program && folder == &places.bin {
+            yours(folder, own, layout)?;
+        }
         File::open(folder)
             .and_then(|_| {
                 tempfile::Builder::new()
@@ -550,14 +582,14 @@ fn unpacks(
             stage(places, archive, release)?;
         }
         Layout::Bundle | Layout::Launcher => {
+            unmoved(places, held.expect("held with the bundle's layouts"))?;
+            yours(&places.applications, own, layout)?;
             fs::read_dir(&places.applications).map_err(Failure::failed)?;
             let staging = tempfile::Builder::new()
                 .prefix(STAGING)
                 .permissions(fs::Permissions::from_mode(0o700))
                 .tempdir_in(&places.applications)
                 .map_err(Failure::failed)?;
-            let own = fs::metadata(staging.path()).map_err(Failure::failed)?.uid();
-            yours(&places.applications, own, layout)?;
             if unpack_bundle(archive, staging.path())?.1 == Layout::Launcher {
                 stage_program(places, &staging.path().join("backbone"), release)?;
                 File::open(&places.programs).map_err(Failure::failed)?;
@@ -597,6 +629,7 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
     // Checked first, so a folder that cannot be used is refused before an
     // earlier Backbone is removed for it.
     if matches!(layout, Layout::Bundle | Layout::Launcher) {
+        applications(places)?;
         separate(places)?;
     }
     for service in &places.earlier_services {
@@ -947,13 +980,12 @@ fn stage(
     archive: &[u8],
     release: &Version,
 ) -> Result<(tempfile::TempDir, Texts), Failure> {
+    yours(&places.bin, own()?, Layout::Program)?;
     let staged = tempfile::Builder::new()
         .prefix(".backbone.")
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(&places.bin)
         .map_err(Failure::failed)?;
-    let own = fs::metadata(staged.path()).map_err(Failure::failed)?.uid();
-    yours(&places.bin, own, Layout::Program)?;
     let path = staged.path().join("backbone");
     let mut file = File::options()
         .write(true)
@@ -1051,17 +1083,16 @@ fn place_bundle(
     archive: &[u8],
     version: &Version,
 ) -> Result<(), Failure> {
-    for directory in [&places.bin, &places.applications] {
-        create_synced(places, directory, 0o777)?;
-    }
+    // `~/Applications` is [`hold`]'s to make.
+    create_synced(places, &places.bin, 0o777)?;
     separate(places)?;
+    unmoved(places, held)?;
+    yours(&places.applications, own()?, Layout::Bundle)?;
     let staging = tempfile::Builder::new()
         .prefix(STAGING)
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(&places.applications)
         .map_err(Failure::failed)?;
-    let own = fs::metadata(staging.path()).map_err(Failure::failed)?.uid();
-    yours(&places.applications, own, Layout::Bundle)?;
     let (texts, layout) = unpack_bundle(archive, staging.path())?;
     let program = match layout {
         Layout::Launcher => Some(stage_program(
