@@ -15,7 +15,15 @@ use agent_interface_roster::{
     views::{Agent, Part, content},
 };
 use gpui::{Context, Task, Window, div, prelude::*, px};
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 struct Reader {
     connection: Connection,
@@ -30,7 +38,13 @@ struct Snapshot {
 }
 
 impl Reader {
-    fn read(&mut self, section: AgentSection) -> Result<Snapshot, runtime_context::Error> {
+    /// Reads the section; once `live` turns false, its section and catalog
+    /// reads stop waiting.
+    fn read(
+        &mut self,
+        section: AgentSection,
+        live: &dyn Fn() -> bool,
+    ) -> Result<Snapshot, runtime_context::Error> {
         let mut agent = if let Some(target) = &self.target {
             target.refresh()?
         } else {
@@ -49,11 +63,12 @@ impl Reader {
             _ => Part::Card,
         };
         // A section's own read failing leaves the card; the section says why.
-        let _ = content::agent_part(&self.connection, &part, &mut agent, &|| true);
+        let _ = content::agent_part(&self.connection, &part, &mut agent, live);
         if let Some(Ok(loadout)) = &mut agent.skills
             && !loadout.skills.is_empty()
+            && live()
         {
-            attach_skill_artifacts(&self.connection, &mut loadout.skills);
+            attach_skill_artifacts(&self.connection, &mut loadout.skills, live);
         }
         Ok(Snapshot { agent })
     }
@@ -66,8 +81,9 @@ impl Reader {
 fn attach_skill_artifacts(
     connection: &Connection,
     skills: &mut [agent_interface_roster::views::Skill],
+    live: &dyn Fn() -> bool,
 ) {
-    let Ok(catalog) = library_snapshots::list(connection, Kind::Skill, &|| true) else {
+    let Ok(catalog) = library_snapshots::list(connection, Kind::Skill, live) else {
         return;
     };
     for skill in skills {
@@ -165,6 +181,10 @@ pub(super) struct Card {
     pending_refresh: bool,
     /// Redraws the card when an age it shows changes.
     clock: super::Clock,
+    /// Moves on when the card no longer wants the read in flight: its
+    /// section changed, or it was covered, hidden or removed. That read stops
+    /// waiting and its result is dropped.
+    generation: Arc<AtomicU64>,
     _poll: Option<Task<()>>,
 }
 
@@ -202,9 +222,14 @@ fn take_refresh_reader(
     }
 }
 
-fn finish_refresh(pending_refresh: &mut bool, section_changed: bool, can_poll: bool) -> bool {
+fn finish_refresh(pending_refresh: &mut bool, dropped: bool, can_poll: bool) -> bool {
     let pending = std::mem::take(pending_refresh);
-    can_poll && (section_changed || pending)
+    can_poll && (dropped || pending)
+}
+
+/// Whether the card still wants a read started under `started`.
+fn wanted(generation: &AtomicU64, started: u64) -> bool {
+    generation.load(Ordering::SeqCst) == started
 }
 
 impl Card {
@@ -243,6 +268,7 @@ impl Card {
             waited: u64::MAX,
             pending_refresh: false,
             clock: super::Clock::default(),
+            generation: Arc::default(),
             _poll: None,
         };
         // Defer the initial read until after the caller applies the real window
@@ -269,6 +295,11 @@ impl Card {
         should_poll(self.visible.get(), self.shown, self.removal)
     }
 
+    /// Stop the read in flight, if any, and drop its result.
+    fn invalidate(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
     fn ensure_polling(&mut self, cx: &mut Context<Self>) {
         if !self.can_poll() || self._poll.is_some() {
             return;
@@ -281,6 +312,7 @@ impl Card {
                 cx.background_executor().timer(Duration::from_secs(3)).await;
                 let keep = this.update(cx, |card, cx| {
                     if !card.can_poll() {
+                        card.invalidate();
                         card._poll = None;
                         return false;
                     }
@@ -331,6 +363,7 @@ impl Card {
                 match result {
                     Ok(()) => {
                         card.removal = Removal::Done;
+                        card.invalidate();
                         card._poll = None;
                         card.snapshot = None;
                         card.error = None;
@@ -395,6 +428,7 @@ impl Card {
     fn set_section(&mut self, section: AgentSection, cx: &mut Context<Self>) {
         if self.section != section {
             self.section = section;
+            self.invalidate();
             self.refresh(cx);
             cx.notify();
         }
@@ -409,6 +443,7 @@ impl Card {
                 self.refresh(cx);
             } else {
                 // Shown again, it is drawn afresh and asks again.
+                self.invalidate();
                 self._poll = None;
                 self.pending_refresh = false;
                 self.clock = super::Clock::default();
@@ -418,6 +453,7 @@ impl Card {
 
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
         if !self.can_poll() {
+            self.invalidate();
             self._poll = None;
             self.pending_refresh = false;
             return;
@@ -431,9 +467,11 @@ impl Card {
             return;
         };
         let section = self.section;
+        let generation = self.generation.clone();
+        let started = generation.load(Ordering::SeqCst);
         self.waited = 0;
         let work = cx.background_executor().spawn(async move {
-            let result = reader.read(section);
+            let result = reader.read(section, &|| wanted(&generation, started));
             (reader, result)
         });
         cx.spawn(async move |this, cx| {
@@ -444,9 +482,9 @@ impl Card {
                     card.pending_refresh = false;
                     return;
                 }
-                if card.section != section {
-                    // The section changed while this read ran: read it now
-                    // instead of showing another section's snapshot.
+                if !wanted(&card.generation, started) {
+                    // The card stopped wanting this read while it ran, even if
+                    // it came back to the same section: read afresh instead.
                     let can_poll = card.can_poll();
                     if finish_refresh(&mut card.pending_refresh, true, can_poll) {
                         card.refresh(cx);

@@ -41,21 +41,25 @@ fn native_cards_retain_registration_and_delayed_profile_origin() {
     let (_b, b, server_b) = provider("b", vec![Reply::ok(&inspect_path, inspect("b"))]);
     let worker = std::thread::spawn(move || {
         let mut reader = reader(a);
-        let snapshot = reader.read(AgentSection::Overview).unwrap();
+        let snapshot = reader.read(AgentSection::Overview, &|| true).unwrap();
         (reader, snapshot)
     });
     waiting.recv_timeout(Duration::from_secs(5)).unwrap();
-    let snapshot_b = reader(b).read(AgentSection::Overview).unwrap();
+    let snapshot_b = reader(b).read(AgentSection::Overview, &|| true).unwrap();
     release.send(()).unwrap();
     let (mut reader_a, snapshot_a) = worker.join().unwrap();
     assert_eq!(snapshot_a.agent.repo, "sentinel-a");
     assert_eq!(snapshot_b.agent.repo, "sentinel-b");
     assert_eq!(
-        reader_a.read(AgentSection::Overview).unwrap().agent.repo,
+        reader_a
+            .read(AgentSection::Overview, &|| true)
+            .unwrap()
+            .agent
+            .repo,
         "sentinel-a"
     );
     assert!(matches!(
-        reader_a.read(AgentSection::Overview),
+        reader_a.read(AgentSection::Overview, &|| true),
         Err(runtime_context::Error::RegistrationChanged)
     ));
     assert_eq!(reader_a.target.as_ref().unwrap().registration_id(), REG);
@@ -107,7 +111,7 @@ fn a_section_reads_on_the_card_connection_and_missing_parts_keep_the_card() {
         ],
     );
     let mut reader = reader(a);
-    let snapshot = reader.read(AgentSection::Skills).unwrap();
+    let snapshot = reader.read(AgentSection::Skills, &|| true).unwrap();
     assert_eq!(snapshot.agent.repo, "sentinel-a");
     assert!(matches!(snapshot.agent.skills, Some(Err(_))));
     server.join().unwrap();
@@ -170,7 +174,7 @@ fn skill_rows_take_their_catalog_identity_by_name() {
             Reply::ok("/api/skills", catalog),
         ],
     );
-    let snapshot = reader(a).read(AgentSection::Skills).unwrap();
+    let snapshot = reader(a).read(AgentSection::Skills, &|| true).unwrap();
     let Some(Ok(loadout)) = &snapshot.agent.skills else {
         panic!("skills were not read");
     };
@@ -206,7 +210,7 @@ fn the_overview_read_carries_the_wait_counts_and_processes_from_the_services_fix
         registration: registration.into(),
         target: None,
     }
-    .read(AgentSection::Overview)
+    .read(AgentSection::Overview, &|| true)
     .unwrap();
     let agent = snapshot.agent;
     assert_eq!(agent.model_source.as_deref(), Some("runtime_default"));
@@ -272,7 +276,7 @@ fn in_flight_same_section_reveal_replays_immediately_on_completion() {
     // 1. Skills section (30s cadence) begins read #1.
     let mut r1 = take_refresh_reader(&mut slot, &mut pending_refresh, true).unwrap();
     let worker1 = std::thread::spawn(move || {
-        let res = r1.read(AgentSection::Skills);
+        let res = r1.read(AgentSection::Skills, &|| true);
         (r1, res)
     });
     reading1.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -296,7 +300,7 @@ fn in_flight_same_section_reveal_replays_immediately_on_completion() {
     // 2. Replacement read #2 starts immediately on the same Skills section.
     let mut r2 = take_refresh_reader(&mut slot, &mut pending_refresh, true).unwrap();
     let worker2 = std::thread::spawn(move || {
-        let res = r2.read(AgentSection::Skills);
+        let res = r2.read(AgentSection::Skills, &|| true);
         (r2, res)
     });
     reading2.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -328,4 +332,56 @@ fn deferred_initial_read_respects_hidden_visibility_and_prior_wake() {
     assert!(!should_start_initial_read(true, true, false));
     assert!(!should_start_initial_read(true, false, true));
     assert!(!should_start_initial_read(true, true, true));
+}
+
+// A stalled Skills read the card no longer wants, as when the person switches
+// to Policies, stops waiting at once and is dropped, and the Policies read
+// the switch queued then starts. Coming back to Skills does not make the
+// stalled read wanted again.
+#[test]
+fn a_section_read_the_card_no_longer_wants_stops_and_the_current_one_starts() {
+    let inspect_path = format!("/api/agents/worker/inspect?expected_registration_id={REG}");
+    let (arrived, reading) = std::sync::mpsc::channel();
+    let (_a, a, server) = provider(
+        "a",
+        vec![
+            Reply::ok(&inspect_path, inspect("a")),
+            Reply {
+                hang: Some(arrived),
+                ..Reply::ok("/api/skills/preview/worker", json!({}))
+            },
+        ],
+    );
+    let generation = Arc::new(AtomicU64::new(0));
+    let mut slot = Some(reader(a));
+    let mut pending_refresh = false;
+    let mut skills = take_refresh_reader(&mut slot, &mut pending_refresh, true).unwrap();
+    let started = generation.load(Ordering::SeqCst);
+    let worker = {
+        let generation = generation.clone();
+        std::thread::spawn(move || {
+            let begun = std::time::Instant::now();
+            let _ = skills.read(AgentSection::Skills, &|| wanted(&generation, started));
+            (skills, begun.elapsed())
+        })
+    };
+    reading.recv_timeout(Duration::from_secs(5)).unwrap();
+    // Skills -> Policies: the switch invalidates the read and its refresh
+    // waits for the reader.
+    generation.fetch_add(1, Ordering::SeqCst);
+    assert!(take_refresh_reader(&mut slot, &mut pending_refresh, true).is_none());
+    // The fixture would hold the preview for 30 s.
+    let (skills, waited) = worker.join().unwrap();
+    assert!(waited < Duration::from_secs(10));
+    slot = Some(skills);
+    assert!(!wanted(&generation, started));
+    // Dropped, the Policies read starts while the card can be seen.
+    assert!(finish_refresh(&mut pending_refresh, true, true));
+    assert!(take_refresh_reader(&mut slot, &mut pending_refresh, true).is_some());
+    // Policies -> Skills leaves the stalled read unwanted, and a hidden card
+    // reads nothing.
+    generation.fetch_add(1, Ordering::SeqCst);
+    assert!(!wanted(&generation, started));
+    assert!(!finish_refresh(&mut pending_refresh, true, false));
+    server.join().unwrap();
 }
