@@ -80,7 +80,26 @@ impl Fixture {
         assert_eq!(self.run(&release), Ok(format!("{version}\n")));
     }
 
+    /// Runs `command`. A child another test starts holds a copy of this
+    /// fixture's lock on `~/Applications` from its fork until its exec, so a
+    /// refusal for a running installation is tried again for a moment; only
+    /// the tests start programs from several threads.
     fn run(&self, command: &Command) -> Result<String, Failure> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.run_once(command) {
+                Err(failure)
+                    if failure.to_string().contains("another installation")
+                        && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                ran => return ran,
+            }
+        }
+    }
+
+    fn run_once(&self, command: &Command) -> Result<String, Failure> {
         execute(command, Some(&self.key), &TEST_MINIMUM, &self.places)
     }
 
@@ -1467,7 +1486,7 @@ fn a_running_installation_s_folders_are_not_swept() {
     let held = File::open(applications).unwrap();
     held.try_lock().unwrap();
     for command in [verify_only(&release), release] {
-        let failure = fixture.run(&command).unwrap_err();
+        let failure = fixture.run_once(&command).unwrap_err();
         assert_eq!(failure.status(), status::FAILED, "{failure}");
         assert!(
             failure.to_string().contains("another installation"),
