@@ -296,12 +296,14 @@ impl ViewPane {
         self.artifacts.is_some() || documents::selected(self).is_some()
     }
 
-    /// Whether the pane can be seen; true when it just became visible, for
-    /// [`Self::wake`]. Hidden with `dispose`, as when the layout no longer
-    /// shows it, its document page is hidden too, keeping its scroll, and
-    /// its other native pages go; hidden with the window, it only pauses and
-    /// keeps them, with their scroll and controls.
-    pub fn set_visible(&self, visible: bool, dispose: bool, cx: &gpui::App) -> bool {
+    /// Whether the pane can be seen; whether it just became visible, for
+    /// [`Self::wake`], and whether it just left the layout, for
+    /// [`Self::release_images`]. Hidden with `dispose`, as when the layout no
+    /// longer shows it, its document page is hidden too, keeping its scroll,
+    /// and its other native pages go; hidden with the window, it only pauses
+    /// and keeps them, with their scroll and controls.
+    pub fn set_visible(&self, visible: bool, dispose: bool, cx: &gpui::App) -> (bool, bool) {
+        let left = dispose && !visible && self.visible.get();
         let appeared = show_source(&self.visible, self.source.as_ref(), visible, self.feeds());
         if !visible && dispose {
             self.documents.surface.borrow_mut().park();
@@ -309,7 +311,18 @@ impl ViewPane {
         if let Some(artifacts) = &self.artifacts {
             artifacts.read(cx).set_visible(visible, dispose);
         }
-        appeared
+        (appeared, left)
+    }
+
+    /// Let go of its conversations' images, as the pane leaves the layout;
+    /// they are read again when it shows.
+    pub fn release_images(&mut self, cx: &mut Context<Self>) {
+        for conversation in self.conversations.values() {
+            conversation.update(cx, |conversation, cx| conversation.release_hidden(cx));
+        }
+        if let Some(interactions) = &self.interactions {
+            interactions.update(cx, |interactions, cx| interactions.release_images(cx));
+        }
     }
 
     /// Read the shown section again now that the pane can be seen: plans,

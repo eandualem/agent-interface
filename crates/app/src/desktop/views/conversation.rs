@@ -216,7 +216,8 @@ impl ImageCover {
         }
     }
 
-    fn covers(window: gpui::WindowId, cx: &App) -> bool {
+    /// Whether an image covers `window`.
+    pub fn covers(window: gpui::WindowId, cx: &App) -> bool {
         cx.try_global::<Self>()
             .is_some_and(|cover| cover.0.contains(&window))
     }
@@ -1914,15 +1915,17 @@ impl Conversation {
         }
         self.loading_images += sources.len();
         let count = sources.len();
-        let worker = cx
-            .background_executor()
-            .spawn(async move { sources.into_iter().map(images::load).collect::<Vec<_>>() });
+        // Each batch is decoded after the one before, so separate pastes
+        // never decode more at once than one choice of files does.
+        let executor = cx.background_executor().clone();
         let earlier = self.attaching.take();
         self.attaching = Some(cx.spawn(async move |this, cx| {
-            let loaded = worker.await;
             if let Some(earlier) = earlier {
                 earlier.await;
             }
+            let loaded = executor
+                .spawn(async move { sources.into_iter().map(images::load).collect::<Vec<_>>() })
+                .await;
             let _ = this.update(cx, |conversation, cx| {
                 conversation.loading_images = conversation.loading_images.saturating_sub(count);
                 for picked in loaded {
@@ -2028,11 +2031,12 @@ impl Conversation {
             let thumbnail = worker.await;
             let _ = this.update(cx, |conversation, cx| {
                 conversation.reading_image = false;
-                // A sent image's own thumbnail may have arrived meanwhile;
-                // it is drawn already, and this one never was.
-                if !matches!(
+                // Only into the place it was read for: a sent image's own
+                // thumbnail may have taken it, drawn already, or the thread
+                // let it go, hidden or moved on, meanwhile.
+                if matches!(
                     conversation.shown_images.get(&id),
-                    Some(images::Shown::Ready(_))
+                    Some(images::Shown::Loading)
                 ) {
                     conversation.shown_images.insert(
                         id,
@@ -2136,7 +2140,7 @@ impl Conversation {
 
     /// Let go of a hidden conversation's pixels: they are read again when it
     /// shows. Released once the window is done drawing, so from it too.
-    fn release_hidden(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn release_hidden(&mut self, cx: &mut Context<Self>) {
         self.viewer_next = None;
         let viewed = match self.viewing.take() {
             Some(images::Viewing::Ready(image)) => Some(image),
