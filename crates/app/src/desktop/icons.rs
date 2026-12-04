@@ -9,24 +9,77 @@ use gpui::{AssetSource, SharedString};
 
 macro_rules! icons {
     (
-        workspace: [$($ws:literal),* $(,)?],
-        ui: [$($ui:literal),* $(,)?],
+        ui_head: [$($ui_head:literal),* $(,)?],
+        terminal: $terminal:literal,
+        bot: $bot:literal,
+        circle: $circle:literal,
+        ws_lead: [$($ws_lead:literal),* $(,)?],
+        ws_mid: [$($ws_mid:literal),* $(,)?],
+        shapes: [$($shapes:literal),* $(,)?],
+        ws_brain: [$($ws_brain:literal),* $(,)?],
+        ws_tail: [$($ws_tail:literal),* $(,)?],
+        ui_tail: [$($ui_tail:literal),* $(,)?],
     ) => {
         const ICONS: &[(&str, &[u8])] = &[
-            $(($ws, include_bytes!(concat!("../../assets/icons/", $ws, ".svg")))),*,
-            $(($ui, include_bytes!(concat!("../../assets/icons/", $ui, ".svg")))),*
+            $(($ui_head, include_bytes!(concat!("../../assets/icons/", $ui_head, ".svg")))),*,
+            ($terminal, include_bytes!(concat!("../../assets/icons/", $terminal, ".svg"))),
+            ($bot, include_bytes!(concat!("../../assets/icons/", $bot, ".svg"))),
+            ($circle, include_bytes!(concat!("../../assets/icons/", $circle, ".svg"))),
+            $(($ws_lead, include_bytes!(concat!("../../assets/icons/", $ws_lead, ".svg")))),*,
+            $(($ws_mid, include_bytes!(concat!("../../assets/icons/", $ws_mid, ".svg")))),*,
+            $(($shapes, include_bytes!(concat!("../../assets/icons/", $shapes, ".svg")))),*,
+            $(($ws_brain, include_bytes!(concat!("../../assets/icons/", $ws_brain, ".svg")))),*,
+            $(($ws_tail, include_bytes!(concat!("../../assets/icons/", $ws_tail, ".svg")))),*,
+            $(($ui_tail, include_bytes!(concat!("../../assets/icons/", $ui_tail, ".svg")))),*
         ];
 
         /// Icons a workspace can show, in the order the picker offers them.
-        pub const WORKSPACE: &[&str] = &[$($ws),*];
+        pub const WORKSPACE: &[&str] = &[
+            $($ws_lead),*,
+            $terminal,
+            $($ws_mid),*,
+            $($ws_brain),*,
+            $bot,
+            $($ws_tail),*,
+            $circle,
+            $($shapes),*
+        ];
     };
 }
 
 icons!(
-    workspace: [
+    ui_head: [
+        "locate-fixed",
+        "arrow-right",
+        "check-check",
+        "triangle-alert",
+        "corner-down-left",
+        "panel-left-close",
+        "panel-left-open",
+        "link-2-off",
+        "clock",
+        "info",
+        "circle-help",
+        "arrow-left-right",
+        "arrow-down-left",
+        "arrow-up-right",
+        "chevron-down",
+        "chevron-up",
+        "hash",
+        "plus",
+        "minus",
+        "ellipsis",
+        "settings",
+        "x",
+    ],
+    terminal: "terminal",
+    bot: "bot",
+    circle: "circle",
+    ws_lead: [
         "briefcase",
         "code",
-        "terminal",
+    ],
+    ws_mid: [
         "rocket",
         "star",
         "heart",
@@ -47,10 +100,17 @@ icons!(
         "sparkles",
         "gem",
         "diamond",
+    ],
+    shapes: [
+        "triangle",
+        "square",
+    ],
+    ws_brain: [
         "flag",
         "pencil",
         "brain",
-        "bot",
+    ],
+    ws_tail: [
         "cpu",
         "server",
         "database",
@@ -75,33 +135,8 @@ icons!(
         "git-branch",
         "package",
         "layers",
-        "circle",
-        "triangle",
-        "square",
     ],
-    ui: [
-        "locate-fixed",
-        "arrow-right",
-        "check-check",
-        "triangle-alert",
-        "corner-down-left",
-        "panel-left-close",
-        "panel-left-open",
-        "link-2-off",
-        "clock",
-        "info",
-        "circle-help",
-        "arrow-left-right",
-        "arrow-down-left",
-        "arrow-up-right",
-        "chevron-down",
-        "chevron-up",
-        "hash",
-        "plus",
-        "minus",
-        "ellipsis",
-        "settings",
-        "x",
+    ui_tail: [
         "chevrons-up-down",
         "search",
         "sliders-horizontal",
