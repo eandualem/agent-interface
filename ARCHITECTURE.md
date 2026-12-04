@@ -1680,6 +1680,14 @@ there and removes nothing from it: the earlier Python Backbone kept its data
 in the same folder. The texts are never written inside the program's folder or
 the bundle, whose signature would then no longer hold.
 
+Every folder these commands write into is made if it is missing, and the
+folder that holds it is synced, as is the folder above each one made with it,
+so a new folder's entry is on disk before anything in it is. Inside the home
+folder, every folder up to the home folder is synced, whoever made it: the
+shell installer makes `~/Applications` and `~/.local/bin` before these
+commands run. A folder that cannot be opened to sync it fails the command
+before anything is replaced.
+
 On Linux the archive holds exactly `backbone` and the two texts, as regular
 files. `install` unpacks `backbone` to a temporary file in `~/.local/bin`,
 runs it there with `--version` and refuses it unless it reports the release's

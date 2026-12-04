@@ -1083,6 +1083,58 @@ fn a_share_folder_that_cannot_be_synced_keeps_its_texts() {
 }
 
 #[test]
+fn a_folder_s_entry_is_synced_in_the_folder_that_holds_it() {
+    // Each case leaves a folder that can be written and searched but not
+    // opened to sync it, and that holds a folder the install needs.
+    type Setup = fn(&Fixture) -> PathBuf;
+    let cases: [(&str, Setup); 3] = [
+        ("a new share folder", |fixture| {
+            let data = fixture.places.share.parent().unwrap().to_path_buf();
+            fs::create_dir_all(&data).unwrap();
+            data
+        }),
+        ("a new ~/.local/bin", |fixture| {
+            let local = fixture.places.bin.parent().unwrap().to_path_buf();
+            fs::create_dir_all(&local).unwrap();
+            local
+        }),
+        ("a ~/.local/bin the shell installer made", |fixture| {
+            fs::create_dir_all(&fixture.places.bin).unwrap();
+            fixture.places.bin.parent().unwrap().to_path_buf()
+        }),
+    ];
+    for (case, setup) in cases {
+        for target in [TARGET, APPLE] {
+            let fixture = Fixture::new();
+            let unopenable = setup(&fixture);
+            fs::set_permissions(&unopenable, fs::Permissions::from_mode(0o300)).unwrap();
+            let readable = File::open(&unopenable).is_ok();
+            let release = match target {
+                TARGET => fixture.release("0.2.0", &good(&program("0.2.0"))),
+                _ => fixture.bundle_release("0.2.0"),
+            };
+            let results = [verify_only(&release), release].map(|command| fixture.run(&command));
+            fs::set_permissions(&unopenable, fs::Permissions::from_mode(0o755)).unwrap();
+            if readable {
+                // Run as root, which opens it anyway.
+                continue;
+            }
+            for result in results {
+                let failure = result.unwrap_err();
+                assert_eq!(
+                    failure.status(),
+                    status::FAILED,
+                    "{case}, {target}: {failure}"
+                );
+            }
+            assert!(!fixture.places.program().exists(), "{case}, {target}");
+            assert!(!fixture.places.marker().exists(), "{case}, {target}");
+            assert!(!fixture.places.bundle().exists(), "{case}, {target}");
+        }
+    }
+}
+
+#[test]
 fn the_share_folder_follows_xdg_data_home() {
     let places = |data: Option<&str>| {
         Places::from_variables(|name| match name {

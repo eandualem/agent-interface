@@ -283,6 +283,7 @@ impl Layout {
 /// Where Backbone and its [`TEXTS`] go, and where an earlier Backbone's
 /// login service is defined.
 struct Places {
+    home: PathBuf,
     bin: PathBuf,
     applications: PathBuf,
     share: PathBuf,
@@ -318,6 +319,7 @@ impl Places {
 
     fn new(home: &Path, config: &Path, data: &Path) -> Places {
         Places {
+            home: home.to_path_buf(),
             bin: home.join(".local/bin"),
             applications: home.join("Applications"),
             share: data.join("agent-backbone"),
@@ -463,7 +465,7 @@ fn hold(places: &Places, layout: Layout) -> Result<Option<File>, Failure> {
         return Ok(None);
     }
     let folder = &places.applications;
-    fs::create_dir_all(folder).map_err(Failure::failed)?;
+    create_synced(places, folder, 0o777)?;
     let not_a_folder = || {
         Failure::failed(format_args!(
             "{} is a link or not a folder; make it a folder, then run the installer again",
@@ -505,8 +507,8 @@ fn unpacks(
         folders.push(&places.applications);
     }
     for folder in folders {
-        fs::create_dir_all(folder)
-            .and_then(|()| File::open(folder))
+        create_synced(places, folder, 0o777)?;
+        File::open(folder)
             .and_then(|_| {
                 tempfile::Builder::new()
                     .prefix(".backbone.")
@@ -688,6 +690,40 @@ fn marked(places: &Places) -> Result<Marked, Failure> {
     ))
 }
 
+/// Makes `folder`, if missing, with any missing folder above it, each with
+/// `mode` subject to the umask, and syncs the folder that holds `folder` and
+/// each one it made, so their entries are on disk before anything in them
+/// is. `folder` itself may have been made by an earlier run that stopped.
+/// Under the home folder it syncs every folder up to the home folder, made
+/// now or not: the shell installer makes `~/Applications` and `~/.local/bin`
+/// before these commands run.
+fn create_synced(places: &Places, folder: &Path, mode: u32) -> Result<(), Failure> {
+    let mut made = Vec::new();
+    let mut missing = Some(folder);
+    while let Some(path) = missing
+        && exists(path)?.is_none()
+    {
+        made.push(path);
+        missing = path.parent();
+    }
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(mode)
+        .create(folder)
+        .map_err(Failure::failed)?;
+    for path in folder.ancestors() {
+        let under_home = path.starts_with(&places.home) && path != places.home;
+        let synced = path == folder || made.contains(&path) || under_home;
+        let Some(parent) = path.parent().filter(|_| synced) else {
+            break;
+        };
+        File::open(parent)
+            .and_then(|parent| parent.sync_all())
+            .map_err(Failure::failed)?;
+    }
+    Ok(())
+}
+
 /// The metadata of `path` itself, or `None` when nothing is there.
 fn exists(path: &Path) -> Result<Option<fs::Metadata>, Failure> {
     match fs::symlink_metadata(path) {
@@ -828,7 +864,7 @@ fn refused(refusal: Refusal) -> Failure {
 /// leaves either no program, or one this installer owns: the one it
 /// replaced, which the marker already covered, or the new one.
 fn place(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failure> {
-    fs::create_dir_all(&places.bin).map_err(Failure::failed)?;
+    create_synced(places, &places.bin, 0o777)?;
     let (program, texts) = stage(places, archive, version)?;
     write_texts(places, &texts)?;
     let first = !places.program().exists();
@@ -920,7 +956,7 @@ fn unpack(archive: &[u8], out: &mut File) -> Result<Texts, Failure> {
 /// renamed into the folder, and removed with it.
 fn place_bundle(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failure> {
     for directory in [&places.bin, &places.applications] {
-        fs::create_dir_all(directory).map_err(Failure::failed)?;
+        create_synced(places, directory, 0o777)?;
     }
     separate(places)?;
     let staging = tempfile::Builder::new()
@@ -1082,11 +1118,7 @@ fn stage_program(
 ) -> Result<tempfile::TempPath, Failure> {
     // Requested mode 0755, still subject to the umask; the check below
     // covers the owner and the group and other write bits, not ACLs.
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o755)
-        .create(&places.programs)
-        .map_err(Failure::failed)?;
+    create_synced(places, &places.programs, 0o755)?;
     let mut program = tempfile::Builder::new()
         .prefix(".backbone.")
         .tempfile_in(&places.programs)
@@ -1295,7 +1327,7 @@ fn read_text(entry: &mut impl Read) -> Result<Vec<u8>, Failure> {
 /// rename over its earlier copy. Nothing else in the folder is touched: it
 /// can hold the earlier Backbone's data.
 fn write_texts(places: &Places, texts: &Texts) -> Result<(), Failure> {
-    fs::create_dir_all(&places.share).map_err(Failure::failed)?;
+    create_synced(places, &places.share, 0o777)?;
     // Opened first, so a folder that cannot be synced changes nothing.
     let folder = File::open(&places.share).map_err(Failure::failed)?;
     for (name, bytes) in TEXTS.iter().zip(texts) {
