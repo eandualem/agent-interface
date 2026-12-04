@@ -2,7 +2,8 @@
 //! answers the app's reads over a private Unix socket, so the app can list
 //! and open the fixture's records without publishing anything anywhere.
 //!
-//! It speaks protocol 1 as the app's local transport expects: one HTTP/1.1
+//! It speaks protocol 2 by default (or protocol 1 when `--protocol 1` is
+//! passed), as the app's local transport expects: one HTTP/1.1
 //! request per connection, JSON replies. Each route is a row of [`ROUTES`];
 //! a read no route answers gets an empty page. Document bodies are
 //! generated on request from their seed and size, so a hundred near-limit
@@ -122,7 +123,7 @@ impl Served {
         }
         if bytes > document::LIMIT {
             return Err(format!(
-                "--document-bytes: at most the app's limit, {}",
+                "--document-bytes: at most the stress fixture's limit, {}",
                 document::LIMIT
             ));
         }

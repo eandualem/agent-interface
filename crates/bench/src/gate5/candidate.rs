@@ -4,6 +4,7 @@
 //! The snapshot conversion is shared with the app. Neither the tmux nor
 //! terminal crate depends on the other.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use agent_interface_term::Terminal;
@@ -12,7 +13,7 @@ use agent_interface_tmux::recovery::{Attach, Rebuilt, Recovery, Snapshot, Step};
 
 #[path = "../../../app/src/restore.rs"]
 mod restore;
-use restore::restore;
+use restore::into_restore;
 #[path = "../../../app/src/stream.rs"]
 mod stream;
 
@@ -33,7 +34,7 @@ pub struct Candidate {
     /// Every delivered byte after the original rebuild, in order.
     pub applied: Vec<u8>,
     /// The latest snapshot, retained for resize diagnostics.
-    pub seed: Snapshot,
+    pub seed: Arc<Snapshot>,
     /// Bytes fed after that snapshot, retained for exact replay.
     pub replayed: Vec<u8>,
     // The engine cannot express an off-grid column, and its pending-wrap
@@ -47,8 +48,9 @@ impl Candidate {
     /// Rebuilds a pane from `snapshot`, applies `output`, the pane's output
     /// after the snapshot, and takes later output from the connection's
     /// event `next` on.
-    pub fn rebuilt(snapshot: &Snapshot, output: &[u8], next: usize) -> Result<Self, String> {
-        let mut restore = restore(snapshot);
+    pub fn rebuilt(snapshot: Snapshot, output: &[u8], next: usize) -> Result<Self, String> {
+        let pane = snapshot.pane;
+        let mut restore = into_restore(snapshot.clone());
         let captured = restore.cursor.0 >= restore.width;
         if captured {
             restore.cursor = (0, 0);
@@ -65,10 +67,10 @@ impl Candidate {
         Ok(Self {
             terminal,
             size: (restore.width, restore.height),
-            pane: snapshot.pane,
+            pane,
             next,
             applied: output.to_vec(),
-            seed: snapshot.clone(),
+            seed: Arc::new(snapshot),
             replayed: output[..fed].to_vec(),
             captured,
             needs_capture,
@@ -127,7 +129,7 @@ impl Candidate {
                     self.applied.extend_from_slice(&data);
                 }
             }
-            let mut candidate = Self::rebuilt(&rebuilt.snapshot, &rebuilt.output, next)?;
+            let mut candidate = Self::rebuilt(rebuilt.snapshot, &rebuilt.output, next)?;
             candidate.applied = std::mem::take(&mut self.applied);
             *self = candidate;
         }
