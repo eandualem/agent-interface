@@ -183,8 +183,10 @@ usage: agent-interface-bench probe-display --pid PID [options]   (macOS)
   --window ID         the window of PID to capture (its first one on screen)";
 
 /// Stops the programs the display gates started that are not children of
-/// this process, before an interrupt stops the tmux servers.
+/// this process, and the app's shell servers in a stress run's tmux
+/// directory, before an interrupt stops the tmux servers.
 fn stop_started_programs() {
+    stress::stop_app_shells();
     #[cfg(target_os = "macos")]
     macos::targets::stop_all_opened();
 }
