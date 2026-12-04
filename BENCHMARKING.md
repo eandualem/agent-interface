@@ -296,12 +296,11 @@ same order. When the run stops, `stop.json` says why.
 
 ### Isolation
 
-The app keeps its shell registry at a fixed path, `/tmp/agent-interface-UID`,
-that no environment variable moves. An app under test can therefore be
-isolated only on an account where that path does not exist: otherwise it
-would share the installed app's registry and lock (see #442). `stress launch --app`
-refuses to start while the path exists, and the guard ends a run with the app
-if it appears. The fixture's library binds every terminal pane to the
+The app keeps its shell registry in `$TMUX_TMPDIR/agent-interface-UID`
+(`/tmp/agent-interface-UID` when `TMUX_TMPDIR` is unset or empty). The
+fixture starts the app with its own private `TMUX_TMPDIR`, so the app under
+test keeps its registry and lock there, apart from the installed app's.
+The fixture's library binds every terminal pane to the
 fixture's own tmux server, so the app never needs to start a shell of its
 own.
 

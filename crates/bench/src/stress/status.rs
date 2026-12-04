@@ -123,7 +123,6 @@ fn status(
         "load_average": host.load_average,
         "memory_pressure": host.memory_pressure,
         "builds": host.builds,
-        "shell_registry": host.shell_registry,
         "disk_free_bytes": host.disk_free_bytes,
         "disk_floor_bytes": guards.disk_floor,
         "app": app,
@@ -694,7 +693,6 @@ mod tests {
             memory_pressure: Some(1),
             builds: Some(0),
             disk_free_bytes: Some(100 << 30),
-            shell_registry: false,
         }
     }
 
