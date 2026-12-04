@@ -285,163 +285,117 @@ fn fetch(
     }
 }
 
-/// Exact byte length of `s` when serialized as a compact JSON string by
-/// `serde_json::to_vec` (including surrounding quotes and escapes).
-fn json_str_len(s: &str) -> usize {
-    let mut len = 2;
-    for &b in s.as_bytes() {
-        len += match b {
-            b'"' | b'\\' | 0x08 | 0x0c | b'\n' | b'\r' | b'\t' => 2,
-            0x00..=0x1f => 6,
-            _ => 1,
-        };
-    }
-    len
+const SERDE_JSON_NUMBER_TOKEN: &str = "$serde_json::private::Number";
+const SERDE_JSON_RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
+
+/// Outcome of streaming a top-level `"html"` field directly into `String`
+/// without building a `serde_json::Value` tree for a 32 MiB body.
+enum HtmlSlot {
+    String(String),
+    /// A valid JSON value that is not a string; tracked with last-key-wins
+    /// semantics so duplicate `"html"` keys match `serde_json::Value`.
+    NonString,
 }
 
-/// Exact byte length of `v` serialized as a JSON unsigned integer.
-fn json_u64_len(mut v: u64) -> usize {
-    let mut digits = 1;
-    while v >= 10 {
-        v /= 10;
-        digits += 1;
-    }
-    digits
-}
+impl<'de> Deserialize<'de> for HtmlSlot {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct HtmlVisitor;
 
-/// Exact byte length of `v` serialized as a JSON signed integer.
-fn json_i64_len(v: i64) -> usize {
-    if v < 0 {
-        1 + json_u64_len(v.unsigned_abs())
-    } else {
-        json_u64_len(v as u64)
-    }
-}
+        impl<'de> serde::de::Visitor<'de> for HtmlVisitor {
+            type Value = HtmlSlot;
 
-/// Exact byte length of `v` serialized as a JSON number by `serde_json`.
-fn json_f64_len(v: f64) -> usize {
-    struct Counter(usize);
-    impl std::io::Write for Counter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0 += buf.len();
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut counter = Counter(0);
-    let _ = serde_json::to_writer(&mut counter, &v);
-    counter.0
-}
-
-/// Bounded JSON visitor for unknown metadata fields: enforces the exact
-/// serialized [`METADATA_LIMIT`] and a recursion cap without constructing a
-/// `Value` tree.
-struct BoundedSkip<'a> {
-    used: &'a mut usize,
-    depth: usize,
-}
-
-impl BoundedSkip<'_> {
-    fn charge<E: serde::de::Error>(&mut self, bytes: usize) -> Result<(), E> {
-        *self.used = self.used.saturating_add(bytes);
-        if *self.used > METADATA_LIMIT {
-            return Err(E::custom("metadata limit exceeded"));
-        }
-        Ok(())
-    }
-}
-
-impl<'de> serde::de::DeserializeSeed<'de> for BoundedSkip<'_> {
-    type Value = ();
-
-    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> serde::de::Visitor<'de> for BoundedSkip<'_> {
-    type Value = ();
-
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a JSON value within metadata bounds")
-    }
-
-    fn visit_bool<E: serde::de::Error>(mut self, v: bool) -> Result<(), E> {
-        self.charge(if v { 4 } else { 5 })
-    }
-
-    fn visit_i64<E: serde::de::Error>(mut self, v: i64) -> Result<(), E> {
-        self.charge(json_i64_len(v))
-    }
-
-    fn visit_u64<E: serde::de::Error>(mut self, v: u64) -> Result<(), E> {
-        self.charge(json_u64_len(v))
-    }
-
-    fn visit_f64<E: serde::de::Error>(mut self, v: f64) -> Result<(), E> {
-        self.charge(json_f64_len(v))
-    }
-
-    fn visit_str<E: serde::de::Error>(mut self, v: &str) -> Result<(), E> {
-        self.charge(json_str_len(v))
-    }
-
-    fn visit_unit<E: serde::de::Error>(mut self) -> Result<(), E> {
-        self.charge(4)
-    }
-
-    fn visit_none<E: serde::de::Error>(mut self) -> Result<(), E> {
-        self.charge(4)
-    }
-
-    fn visit_some<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        deserializer.deserialize_any(self)
-    }
-
-    fn visit_seq<A: serde::de::SeqAccess<'de>>(mut self, mut seq: A) -> Result<(), A::Error> {
-        if self.depth >= 128 {
-            return Err(serde::de::Error::custom("nesting limit exceeded"));
-        }
-        self.charge(2)?;
-        let mut count = 0usize;
-        while seq
-            .next_element_seed(BoundedSkip {
-                used: self.used,
-                depth: self.depth + 1,
-            })?
-            .is_some()
-        {
-            if count > 0 {
-                self.charge(1)?;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON value for the html field")
             }
-            count += 1;
-        }
-        Ok(())
-    }
 
-    fn visit_map<A: serde::de::MapAccess<'de>>(mut self, mut map: A) -> Result<(), A::Error> {
-        if self.depth >= 128 {
-            return Err(serde::de::Error::custom("nesting limit exceeded"));
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(HtmlSlot::String(v.to_owned()))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(HtmlSlot::String(v))
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(HtmlSlot::NonString)
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(HtmlSlot::NonString)
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(HtmlSlot::NonString)
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(HtmlSlot::NonString)
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(HtmlSlot::NonString)
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(HtmlSlot::NonString)
+            }
+
+            fn visit_some<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                deserializer.deserialize_any(self)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde_json::Value>()?.is_some() {}
+                Ok(HtmlSlot::NonString)
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                use serde::de::Error;
+                let Some(first_key) = map.next_key::<String>()? else {
+                    return Ok(HtmlSlot::NonString);
+                };
+                if first_key == SERDE_JSON_NUMBER_TOKEN {
+                    let raw: String = map.next_value()?;
+                    serde_json::from_str::<serde_json::Number>(&raw).map_err(A::Error::custom)?;
+                    if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
+                        return Err(A::Error::custom("trailing synthetic number entry"));
+                    }
+                    return Ok(HtmlSlot::NonString);
+                }
+                if first_key == SERDE_JSON_RAW_VALUE_TOKEN {
+                    let raw: String = map.next_value()?;
+                    serde_json::from_str::<serde_json::Value>(&raw).map_err(A::Error::custom)?;
+                    if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
+                        return Err(A::Error::custom("trailing synthetic raw value entry"));
+                    }
+                    return Ok(HtmlSlot::NonString);
+                }
+                let _: serde_json::Value = map.next_value()?;
+                while map.next_entry::<String, serde_json::Value>()?.is_some() {}
+                Ok(HtmlSlot::NonString)
+            }
         }
-        self.charge(2)?;
-        let mut count = 0usize;
-        while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
-            self.charge(usize::from(count > 0) + json_str_len(&key) + 1)?;
-            count += 1;
-            map.next_value_seed(BoundedSkip {
-                used: self.used,
-                depth: self.depth + 1,
-            })?;
-        }
-        Ok(())
+
+        deserializer.deserialize_any(HtmlVisitor)
     }
 }
 
+/// Top-level revision envelope parsed with the exact metadata normalization of
+/// `serde_json::Value` (including `arbitrary_precision`, last-key-wins
+/// duplicates, and `KeyClassifier` first-key handling) while streaming the
+/// `"html"` string directly instead of inserting 32 MiB into a `Value` tree.
 struct DecodedRevision {
-    metadata: DocumentMetadata,
-    html: String,
+    metadata: serde_json::Map<String, serde_json::Value>,
+    html: Option<HtmlSlot>,
 }
 
 impl<'de> Deserialize<'de> for DecodedRevision {
@@ -460,126 +414,63 @@ impl<'de> Deserialize<'de> for DecodedRevision {
                 mut map: A,
             ) -> Result<DecodedRevision, A::Error> {
                 use serde::de::Error;
-                let mut used = 2usize; // `{}`
-                let mut entries = 0usize;
-                let charge = |used: &mut usize, bytes: usize| -> Result<(), A::Error> {
-                    *used = used.saturating_add(bytes);
-                    if *used > METADATA_LIMIT {
-                        return Err(A::Error::custom("metadata limit exceeded"));
+                let mut metadata = serde_json::Map::new();
+                let mut html = None;
+                let mut first = true;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    if first {
+                        first = false;
+                        if key == SERDE_JSON_NUMBER_TOKEN {
+                            // `Value::visit_map` turns this into `Value::Number`,
+                            // which has no `"html"` entry.
+                            return Err(A::Error::custom("unexpected synthetic number"));
+                        }
+                        if key == SERDE_JSON_RAW_VALUE_TOKEN {
+                            let raw: String = map.next_value()?;
+                            if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
+                                return Err(A::Error::custom("trailing synthetic raw value entry"));
+                            }
+                            return serde_json::from_str::<DecodedRevision>(&raw)
+                                .map_err(A::Error::custom);
+                        }
                     }
-                    Ok(())
-                };
-
-                let mut id = None;
-                let mut document_id = None;
-                let mut author_id = None;
-                let mut author_name = None;
-                let mut agent_name: Option<Option<String>> = None;
-                let mut title = None;
-                let mut created_at = None;
-                let mut content_bytes = None;
-                let mut content_sha256 = None;
-                let mut supersedes_id: Option<Option<u64>> = None;
-                let mut superseded_by: Option<Option<u64>> = None;
-                let mut html: Option<String> = None;
-
-                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
-                    charge(&mut used, usize::from(entries > 0) + json_str_len(&key) + 1)?;
-                    entries += 1;
-                    match key.as_ref() {
-                        "html" => {
-                            // Charge the empty placeholder `""` just as compact
-                            // serialized metadata validation expects.
-                            charge(&mut used, 2)?;
-                            html = Some(map.next_value()?);
-                        }
-                        "id" => {
-                            let v: u64 = map.next_value()?;
-                            charge(&mut used, json_u64_len(v))?;
-                            id = Some(v);
-                        }
-                        "document_id" => {
-                            let v: String = map.next_value()?;
-                            charge(&mut used, json_str_len(&v))?;
-                            document_id = Some(v);
-                        }
-                        "author_id" => {
-                            let v: String = map.next_value()?;
-                            charge(&mut used, json_str_len(&v))?;
-                            author_id = Some(v);
-                        }
-                        "author_name" => {
-                            let v: String = map.next_value()?;
-                            charge(&mut used, json_str_len(&v))?;
-                            author_name = Some(v);
-                        }
-                        "agent_name" => {
-                            let v: Option<String> = map.next_value()?;
-                            charge(&mut used, v.as_deref().map_or(4, json_str_len))?;
-                            agent_name = Some(v);
-                        }
-                        "title" => {
-                            let v: String = map.next_value()?;
-                            charge(&mut used, json_str_len(&v))?;
-                            title = Some(v);
-                        }
-                        "created_at" => {
-                            let v: String = map.next_value()?;
-                            charge(&mut used, json_str_len(&v))?;
-                            created_at = Some(v);
-                        }
-                        "content_bytes" => {
-                            let v: usize = map.next_value()?;
-                            charge(&mut used, json_u64_len(v as u64))?;
-                            content_bytes = Some(v);
-                        }
-                        "content_sha256" => {
-                            let v: String = map.next_value()?;
-                            charge(&mut used, json_str_len(&v))?;
-                            content_sha256 = Some(v);
-                        }
-                        "supersedes_id" => {
-                            let v: Option<u64> = map.next_value()?;
-                            charge(&mut used, v.map_or(4, json_u64_len))?;
-                            supersedes_id = Some(v);
-                        }
-                        "superseded_by" => {
-                            let v: Option<u64> = map.next_value()?;
-                            charge(&mut used, v.map_or(4, json_u64_len))?;
-                            superseded_by = Some(v);
-                        }
-                        _ => {
-                            map.next_value_seed(BoundedSkip {
-                                used: &mut used,
-                                depth: 1,
-                            })?;
-                        }
+                    if key == "html" {
+                        html = Some(map.next_value::<HtmlSlot>()?);
+                        metadata.insert(key, serde_json::Value::String(String::new()));
+                    } else {
+                        let value: serde_json::Value = map.next_value()?;
+                        metadata.insert(key, value);
                     }
                 }
 
-                let metadata = DocumentMetadata {
-                    id: id.ok_or_else(|| A::Error::missing_field("id"))?,
-                    document_id: document_id
-                        .ok_or_else(|| A::Error::missing_field("document_id"))?,
-                    author_id: author_id.ok_or_else(|| A::Error::missing_field("author_id"))?,
-                    author_name: author_name
-                        .ok_or_else(|| A::Error::missing_field("author_name"))?,
-                    agent_name: agent_name.unwrap_or(None),
-                    title: title.ok_or_else(|| A::Error::missing_field("title"))?,
-                    created_at: created_at.ok_or_else(|| A::Error::missing_field("created_at"))?,
-                    content_bytes: content_bytes
-                        .ok_or_else(|| A::Error::missing_field("content_bytes"))?,
-                    content_sha256: content_sha256
-                        .ok_or_else(|| A::Error::missing_field("content_sha256"))?,
-                    supersedes_id: supersedes_id.unwrap_or(None),
-                    superseded_by: superseded_by.unwrap_or(None),
-                };
-                let html = html.ok_or_else(|| A::Error::missing_field("html"))?;
                 Ok(DecodedRevision { metadata, html })
             }
         }
 
         deserializer.deserialize_map(RevisionVisitor)
+    }
+}
+
+/// `io::Write` sink that enforces an exact serialized byte cap without
+/// allocating a `Vec<u8>`.
+struct BoundedCounter {
+    written: usize,
+    limit: usize,
+}
+
+impl std::io::Write for BoundedCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let next = self.written.saturating_add(buf.len());
+        if next > self.limit {
+            return Err(std::io::Error::other("metadata limit exceeded"));
+        }
+        self.written = next;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -602,24 +493,31 @@ fn decode(body: &[u8], id: u64) -> Result<DocumentRevision, &'static str> {
         return Err(UNREADABLE);
     }
     let decoded: DecodedRevision = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
-    if !decoded.metadata.valid()
-        || decoded.metadata.id != id
-        || decoded.metadata.content_bytes != decoded.html.len()
-        || !sha256_matches_hex(decoded.html.as_bytes(), &decoded.metadata.content_sha256)
+    let Some(HtmlSlot::String(html)) = decoded.html else {
+        return Err(UNREADABLE);
+    };
+    let meta_value = serde_json::Value::Object(decoded.metadata);
+    let mut counter = BoundedCounter {
+        written: 0,
+        limit: METADATA_LIMIT,
+    };
+    serde_json::to_writer(&mut counter, &meta_value).map_err(|_| UNREADABLE)?;
+    let metadata: DocumentMetadata = serde_json::from_value(meta_value).map_err(|_| UNREADABLE)?;
+    if !metadata.valid()
+        || metadata.id != id
+        || metadata.content_bytes != html.len()
+        || !sha256_matches_hex(html.as_bytes(), &metadata.content_sha256)
     {
         return Err(UNREADABLE);
     }
     // One too large to open keeps its checked size and revision links, so
     // the reader can say so and step to the others; its HTML is dropped.
-    let html = if decoded.metadata.openable() {
-        Arc::new(decoded.html)
+    let html = if metadata.openable() {
+        Arc::new(html)
     } else {
         Arc::new(String::new())
     };
-    Ok(DocumentRevision {
-        metadata: decoded.metadata,
-        html,
-    })
+    Ok(DocumentRevision { metadata, html })
 }
 
 #[cfg(test)]
@@ -847,5 +745,186 @@ mod tests {
             METADATA_LIMIT + 1
         );
         assert!(decode(&serde_json::to_vec(&ctrl).unwrap(), 7).is_err());
+    }
+
+    #[test]
+    fn decode_matches_legacy_value_oracle_on_arbitrary_precision_duplicates_and_reserved_keys() {
+        fn legacy_decode(body: &[u8], id: u64) -> Result<DocumentRevision, &'static str> {
+            if body.len() > WIRE_LIMIT || !crate::within_depth(body) {
+                return Err(UNREADABLE);
+            }
+            let mut value: serde_json::Value =
+                serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
+            let html = value.get_mut("html").ok_or(UNREADABLE)?.take();
+            let serde_json::Value::String(html) = html else {
+                return Err(UNREADABLE);
+            };
+            value["html"] = serde_json::Value::String(String::new());
+            if serde_json::to_vec(&value).map_err(|_| UNREADABLE)?.len() > METADATA_LIMIT {
+                return Err(UNREADABLE);
+            }
+            let metadata: DocumentMetadata =
+                serde_json::from_value(value).map_err(|_| UNREADABLE)?;
+            if !metadata.valid()
+                || metadata.id != id
+                || metadata.content_bytes != html.len()
+                || metadata.content_sha256 != format!("{:x}", Sha256::digest(html.as_bytes()))
+            {
+                return Err(UNREADABLE);
+            }
+            let html = if metadata.openable() {
+                Arc::new(html)
+            } else {
+                Arc::new(String::new())
+            };
+            Ok(DocumentRevision { metadata, html })
+        }
+
+        let check = |label: &str, body: &[u8]| {
+            assert_eq!(
+                decode(body, 7),
+                legacy_decode(body, 7),
+                "differential mismatch on case {label}"
+            );
+        };
+
+        let base_str = serde_json::to_string(&record("ok")).unwrap();
+        let base_inner = base_str
+            .strip_prefix('{')
+            .unwrap()
+            .strip_suffix('}')
+            .unwrap();
+
+        // 1. arbitrary_precision decimals, exponents, and out-of-u64 integers right at 8192/8193.
+        for (name, num_token) in [
+            ("decimal", "0.5"),
+            ("high_prec_decimal", "1.2345678901234567890123456789"),
+            ("exponent", "1e309"),
+            ("huge_int", "999999999999999999999999999999999999"),
+            ("neg_huge_int", "-999999999999999999999999999999999999"),
+        ] {
+            let raw = format!(r#"{{{base_inner},"num":{num_token}}}"#);
+            let mut val: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            val["html"] = serde_json::json!("");
+            let exact_len = serde_json::to_vec(&val).unwrap().len();
+            let pad_len = METADATA_LIMIT - exact_len - r#","p":"""#.len();
+            let at_limit = format!(
+                r#"{{{base_inner},"num":{num_token},"p":"{}"}}"#,
+                "x".repeat(pad_len)
+            );
+            let over_limit = format!(
+                r#"{{{base_inner},"num":{num_token},"p":"{}"}}"#,
+                "x".repeat(pad_len + 1)
+            );
+            assert!(
+                legacy_decode(at_limit.as_bytes(), 7).is_ok(),
+                "{name} at_limit"
+            );
+            assert!(
+                legacy_decode(over_limit.as_bytes(), 7).is_err(),
+                "{name} over_limit"
+            );
+            check(&format!("{name}_at_limit"), at_limit.as_bytes());
+            check(&format!("{name}_over_limit"), over_limit.as_bytes());
+        }
+
+        // 2. Duplicate keys (last-key-wins): oversized first unknown key overwritten by tiny value,
+        //    wrong-type known key overwritten by valid value, and duplicate html keys.
+        let dup_unknown_ok = format!(
+            r#"{{"extra":"{}",{base_inner},"extra":1}}"#,
+            "z".repeat(METADATA_LIMIT + 100)
+        );
+        assert!(legacy_decode(dup_unknown_ok.as_bytes(), 7).is_ok());
+        check("dup_unknown_shrunk_ok", dup_unknown_ok.as_bytes());
+
+        let dup_known_ok = format!(r#"{{"id":"not-a-number","title":123,{base_inner}}}"#);
+        assert!(legacy_decode(dup_known_ok.as_bytes(), 7).is_ok());
+        check("dup_known_overwritten_ok", dup_known_ok.as_bytes());
+
+        let dup_known_bad = format!(r#"{{{base_inner},"id":"not-a-number"}}"#);
+        assert!(legacy_decode(dup_known_bad.as_bytes(), 7).is_err());
+        check("dup_known_overwritten_bad", dup_known_bad.as_bytes());
+
+        let dup_html_nonstring_first = format!(r#"{{"html":1.5,{base_inner}}}"#);
+        assert!(legacy_decode(dup_html_nonstring_first.as_bytes(), 7).is_ok());
+        check(
+            "dup_html_nonstring_first",
+            dup_html_nonstring_first.as_bytes(),
+        );
+
+        let dup_html_nonstring_last = format!(r#"{{{base_inner},"html":[1,2,3]}}"#);
+        assert!(legacy_decode(dup_html_nonstring_last.as_bytes(), 7).is_err());
+        check(
+            "dup_html_nonstring_last",
+            dup_html_nonstring_last.as_bytes(),
+        );
+
+        let dup_html_string_override = format!(r#"{{"html":"stale",{base_inner}}}"#);
+        assert!(legacy_decode(dup_html_string_override.as_bytes(), 7).is_ok());
+        check(
+            "dup_html_string_override",
+            dup_html_string_override.as_bytes(),
+        );
+
+        // 3. serde_json reserved keys ($serde_json::private::Number & RawValue) in first & later positions.
+        let num_first_single = r#"{"$serde_json::private::Number":"42"}"#;
+        check("reserved_number_first_single", num_first_single.as_bytes());
+
+        let num_first_with_rest =
+            format!(r#"{{"$serde_json::private::Number":"42",{base_inner}}}"#);
+        assert!(legacy_decode(num_first_with_rest.as_bytes(), 7).is_err());
+        check(
+            "reserved_number_first_with_rest",
+            num_first_with_rest.as_bytes(),
+        );
+
+        let num_later = format!(r#"{{{base_inner},"$serde_json::private::Number":"42"}}"#);
+        assert!(legacy_decode(num_later.as_bytes(), 7).is_ok());
+        check("reserved_number_later", num_later.as_bytes());
+
+        let raw_first_single = serde_json::json!({
+            "$serde_json::private::RawValue": base_str
+        })
+        .to_string();
+        assert!(legacy_decode(raw_first_single.as_bytes(), 7).is_ok());
+        check("reserved_raw_first_single", raw_first_single.as_bytes());
+
+        let raw_first_with_rest =
+            format!(r#"{{"$serde_json::private::RawValue":"{{}}",{base_inner}}}"#);
+        assert!(legacy_decode(raw_first_with_rest.as_bytes(), 7).is_err());
+        check(
+            "reserved_raw_first_with_rest",
+            raw_first_with_rest.as_bytes(),
+        );
+
+        let raw_later = format!(r#"{{{base_inner},"$serde_json::private::RawValue":"ok"}}"#);
+        assert!(legacy_decode(raw_later.as_bytes(), 7).is_ok());
+        check("reserved_raw_later", raw_later.as_bytes());
+
+        // 4. Depth boundary: serde_json's recursion limit + within_depth (127 passes, 128/129 fail).
+        let open_126 = "[".repeat(126);
+        let close_126 = "]".repeat(126);
+        let depth_127 = format!(r#"{{{base_inner},"d":{open_126}{close_126}}}"#);
+        assert!(legacy_decode(depth_127.as_bytes(), 7).is_ok());
+        check("depth_127_ok", depth_127.as_bytes());
+
+        let open_127 = "[".repeat(127);
+        let close_127 = "]".repeat(127);
+        let depth_128 = format!(r#"{{{base_inner},"d":{open_127}{close_127}}}"#);
+        assert!(legacy_decode(depth_128.as_bytes(), 7).is_err());
+        check("depth_128_err", depth_128.as_bytes());
+
+        let open_128 = "[".repeat(128);
+        let close_128 = "]".repeat(128);
+        let depth_129 = format!(r#"{{{base_inner},"d":{open_128}{close_128}}}"#);
+        assert!(legacy_decode(depth_129.as_bytes(), 7).is_err());
+        check("depth_129_err", depth_129.as_bytes());
+
+        let shadowed_html_depth_129 = format!(r#"{{"html":{open_128}{close_128},{base_inner}}}"#);
+        assert!(legacy_decode(shadowed_html_depth_129.as_bytes(), 7).is_err());
+        check(
+            "shadowed_html_depth_129_err",
+            shadowed_html_depth_129.as_bytes(),
+        );
     }
 }
