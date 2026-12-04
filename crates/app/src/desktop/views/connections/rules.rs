@@ -553,7 +553,7 @@ mod tests {
             (local.as_str(), &["own"][..]),
             (&other[3..], &["v1:", "starts"][..]),
             (&other[..40], &["64"][..]),
-            (uppercase.as_str(), &["0", "f"][..]),
+            (uppercase.as_str(), &["0–9", "a–f"][..]),
         ] {
             let IdCheck::Invalid(reason) = check_id(invalid, &local) else {
                 panic!("expected invalid id for {invalid:?}");
