@@ -264,10 +264,12 @@ mod tests {
 
     #[test]
     fn a_catalog_read_nobody_wants_stops_waiting_and_is_cancelled() {
-        let (directory, connection, listener) = crate::transport::tests::served_connection();
-        let fixture = crate::transport::tests::silent(listener, directory);
+        use crate::transport::tests::{served_connection, silent, wanted_until_arrival};
+        let (directory, connection, listener) = served_connection();
+        let (wanted, arrived) = wanted_until_arrival();
+        let fixture = silent(listener, directory, arrived);
         let started = Instant::now();
-        let live = || started.elapsed() < Duration::from_millis(300);
+        let live = || wanted.load(std::sync::atomic::Ordering::SeqCst);
         let listed = super::list(&connection, super::Kind::Policy, &live);
         assert_eq!(listed.err(), Some(super::Error::Cancelled));
         assert!(started.elapsed() < Duration::from_secs(10));

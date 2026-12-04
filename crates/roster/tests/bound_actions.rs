@@ -167,6 +167,7 @@ fn provider_with_probe(
                 stream.read_exact(&mut body).unwrap();
                 assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
             }
+            let delayed = step.delay.is_some();
             if let Some((arrived, release)) = step.delay {
                 arrived.send(()).unwrap();
                 release.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -180,7 +181,23 @@ fn provider_with_probe(
             }
             if let Some((status, body)) = step.reply {
                 let body = body.to_string();
-                write!(stream,"HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+                let written = write!(
+                    stream,
+                    "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                // A delayed reply's client may have stopped waiting and closed.
+                if let Err(error) = written {
+                    assert!(
+                        delayed
+                            && matches!(
+                                error.kind(),
+                                std::io::ErrorKind::BrokenPipe
+                                    | std::io::ErrorKind::ConnectionReset
+                            ),
+                        "{error}"
+                    );
+                }
             }
         }
     });
