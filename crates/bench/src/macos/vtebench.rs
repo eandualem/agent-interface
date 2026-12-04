@@ -657,11 +657,7 @@ mod tests {
         let judged = both(&[100, 100, 300], &[95, 95, 10]);
         assert_eq!(judged.len(), CASES.len());
         assert_eq!(judged[0].0, Outcome::Passes, "{judged:?}");
-        assert!(
-            judged[0].1.contains("0.95") && judged[0].1.contains("needs 0.95"),
-            "{}",
-            judged[0].1
-        );
+        assert!(judged[0].1.contains("needs 0.95"), "{}", judged[0].1);
         let failed = both(&[100], &[94]);
         assert_eq!(failed[0].0, Outcome::Fails);
         assert!(
@@ -669,10 +665,12 @@ mod tests {
             "{}",
             failed[0].1
         );
-        assert_eq!(both(&[0], &[94])[0].0, Outcome::Undecided);
+        let zero = both(&[0], &[94]);
+        assert_eq!(zero[0].0, Outcome::Undecided);
         let alone = judge(&[run(Target::App, 1, &[100])], 0.95);
         assert_eq!(alone[0].0, Outcome::Undecided);
         assert!(!alone[0].1.trim().is_empty(), "{alone:?}");
+        assert_ne!(alone[0].1, zero[0].1);
     }
 
     #[test]

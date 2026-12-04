@@ -159,8 +159,9 @@ URIs:
 
 The file is exactly `--bytes` long. The default, 4,193,280 bytes, is just under
 the 4 MiB (4,194,304-byte) limit on a local artifact's UTF-8 HTML, inline images
-included (served Documents accept up to 32 MiB). Use a different `--seed` for each Document that must differ. Each
-Document tells an observation build when it has loaded and drawn (see
+included (served Documents accept up to 32 MiB). Use a different `--seed` for
+each Document that must differ. Each Document tells an observation build when it
+has loaded and drawn (see
 [Receipts from an observation build](#receipts-from-an-observation-build)).
 
 ## Run the stress test
