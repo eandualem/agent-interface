@@ -19,6 +19,7 @@ pub mod host;
 mod launch;
 mod observe;
 mod run;
+pub use run::stop_app_shells;
 mod seed;
 mod serve;
 mod status;

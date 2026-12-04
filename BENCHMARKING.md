@@ -205,7 +205,8 @@ The fixture also serves a profile, a stand-in for Agent Backbone, on a private
 socket. It answers the app's reads with one large Document per tab, generated
 on request. A `backbone` command in the fixture lets the app find the profile.
 The profile speaks Agent Backbone protocol 2 by default; `--protocol 1` serves app
-builds from before protocol 2.
+builds from before protocol 2. Such a build is older than the shell registry's
+move under `TMUX_TMPDIR`, so the limits under [Isolation](#isolation) apply to it.
 
 The directory's path must be short enough for the sockets inside it (about 60
 characters). `stress run` writes these files there:
@@ -296,14 +297,21 @@ same order. When the run stops, `stop.json` says why.
 
 ### Isolation
 
-The app keeps its shell registry at a fixed path, `/tmp/agent-interface-UID`,
-that no environment variable moves. An app under test can therefore be
-isolated only on an account where that path does not exist: otherwise it
-would share the installed app's registry and lock (see #442). `stress launch --app`
-refuses to start while the path exists, and the guard ends a run with the app
-if it appears. The fixture's library binds every terminal pane to the
+The app keeps its shell registry in `$TMUX_TMPDIR/agent-interface-UID`
+(`/tmp/agent-interface-UID` when `TMUX_TMPDIR` is unset or empty). The
+fixture starts the app with its own private `TMUX_TMPDIR`, so the app under
+test keeps its registry and lock there, apart from the installed app's.
+The fixture's library binds every terminal pane to the
 fixture's own tmux server, so the app never needs to start a shell of its
-own.
+own. A shell server the app starts anyway, from Open Terminal, has its socket
+in that registry; a teardown, and the end of `stress run`, stop it with the
+fixture's own servers.
+
+`stress launch --app` supports only builds that keep the registry under
+`TMUX_TMPDIR`. An earlier build, any build served with `--protocol 1`
+included, keeps its registry at `/tmp/agent-interface-UID` whatever its
+environment, and so shares the installed app's registry and lock. Do not
+launch one on an account where that path exists.
 
 `stress launch` refuses an installed app. It starts the build through Launch
 Services from a disposable bundle with its own bundle identifier, asking for

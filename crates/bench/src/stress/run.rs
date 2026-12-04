@@ -6,7 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use agent_interface_test_support::TmuxServer;
@@ -23,6 +23,17 @@ use crate::options::Options;
 const SOCKET_PATH: usize = 103;
 
 const PROFILE: &str = "5e7e55000438";
+
+/// The run's root, so that an interrupt can stop the app's shell servers.
+static ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+/// Stops the app's shell servers in the run's private tmux directory, which
+/// goes, with their sockets, when the run's server stops.
+pub fn stop_app_shells() {
+    if let Some(root) = ROOT.get() {
+        status::stop_app_shells(root);
+    }
+}
 
 /// Pseudo-terminals a plan cut short by the reserve leaves free above it,
 /// so a finished seed never leaves the guard holding new load, the app
@@ -271,6 +282,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     }
 
     let server = start_registered(&root.0)?;
+    let _ = ROOT.set(root.0.clone());
     let (tmpdir, socket_name) = server.address();
     let uid = fs::metadata(tmpdir)
         .map_err(|error| error.to_string())?
@@ -417,7 +429,9 @@ pub fn run(options: &Options) -> Result<(), String> {
     root.write("manifest.json", &format!("{manifest:#}\n"))?;
     eprintln!("ready: {}", root.path("manifest.json").display());
 
-    hold(&root, &run_id, &server, server_pid, &load, &started, sample)
+    let held = hold(&root, &run_id, &server, server_pid, &load, &started, sample);
+    stop_app_shells();
+    held
 }
 
 /// The tmux program on this process's `PATH`, which the server's own
