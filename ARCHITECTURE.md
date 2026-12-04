@@ -602,14 +602,21 @@ reply as Backbone returns it and reads again; it never changes anything ahead
 of Backbone's answer. Its main agents list puts agents with waiting requests first,
 then those the workspace's live roster shows running, so neither is folded
 away. Jump opens it in the workspace's Access pane, a visible empty pane, or a
-new tab; unlike Connections it never splits beside a pane. Each Unix request owns a
-short-lived runtime and connection so timeouts cancel all associated work.
+new tab; unlike Connections it never splits beside a pane. Local Unix requests
+reuse a per-thread single-threaded Tokio runtime with deterministic HTTP/1
+connection-task abort and teardown on completion or timeout, so timeouts still
+cancel all associated work without per-request runtime churn; long-lived SSE
+streams use cooperative cancellation (`StreamCancel`) instead of periodic idle
+polling.
 Selection changes coalesce and cancel obsolete request chains. Views and
-empty-pane choosers hidden by an expanded pane pause their polling. So do they,
+empty-pane choosers hidden by an expanded pane pause their polling (including
+Sheets, Current plans, Interactions, and local Artifacts). So do they,
 and the chooser for attaching a session, while their window is hidden,
 minimised or fully covered. Shown again, polling sources and choosers read at
-once and an open Document rereads its revision; an open workbook draws what it
-already has until refreshed. A pane's view source starts paused and reads
+once; a parked immutable Document revision already loaded and served stays
+retained across hide/reveal while its metadata-only history check resumes
+polling and explicit Refresh still forces a fresh body read; an open workbook
+draws what it already has until refreshed. A pane's view source starts paused and reads
 first in the frame that places the pane, so a pane made in a hidden window
 reads nothing until it shows. A Reports pane's source also pauses while Sheets,
 Current plans or Interactions draws over its record feed. Current plans show
@@ -720,8 +727,11 @@ failures remain typed and invalidate the whole read even during optional
 metadata enrichment. Each observation retains its full identity and request.
 Bound reads use the socket captured by their connection.
 `app::roster::BoundContentSource` owns that connection for its lifetime. Selection
-and visibility changes invalidate pending results and in-flight generations;
-a Document's HTML waits for explicit refresh. A read the source no longer wants
+changes invalidate pending results and in-flight generations; a satisfied
+immutable Document revision stays retained across hide/reveal while its
+lightweight history check continues polling and explicit refresh forces a new
+body read, whereas a failed or interrupted Document read still retries on reveal.
+A read the source no longer wants
 stops waiting within a quarter second, unanswered and reported as cancelled, so
 the next read starts without waiting out the old one's deadline; a Document
 still open keeps its full wait. Writes are never stopped this way, since a
@@ -1002,7 +1012,8 @@ Interface owns native selection, filtering and rendering. The list is latest
 per document, not per author. Agent-name and stable-author filters persist across
 paging. The reader keeps the selected revision until an explicit navigation;
 checking for a correction does not replace its contents. Document lists poll
-like the report feeds; a body is read only on an explicit request or reveal.
+like the report feeds; a body is read only on an explicit request (or on reveal
+if a prior read has not yet satisfied that revision).
 While a Document is open and its pane visible, the reader reads
 `/api/documents/{document_id}/revisions?limit=1` every three seconds, metadata
 without HTML, and offers a newer revision it finds. Backbone has no change
@@ -1052,12 +1063,20 @@ revision, stops that work, a running Git command included. Refresh reads the
 pointers again, so a commit fetched since then appears; a pointer that could
 not be read is never remembered.
 
-- **Finding pointers.** The `html5ever` tokenizer reads the page as a browser
-  does, so markup in comments, attribute values, scripts, styles, text areas,
-  titles, `noscript`, SVG and MathML is not a pointer. The page is fed to it in
-  pieces that each end at a `>`, which places the end of every tag at an exact
-  byte offset: only the figure's content is replaced, and every other byte,
-  the figure's own tags included, is served as stored. A figure with another
+- **Finding pointers.** A fast `memchr`-accelerated ASCII case-insensitive scan
+  first checks for `data-backbone-code`, `data-backbone-diff`, or
+  `data-backbone-json` so ordinary Documents (including image `<figure>`s)
+  bypass `html5ever` completely. When a marker is present, the `html5ever`
+  tokenizer reads the page as a browser does, so markup in comments, attribute
+  values, scripts, styles, text areas, titles, `noscript`, SVG and MathML is
+  not a pointer. Outside oversized start tags, chunks are batched across
+  `>` tag boundaries via `memchr`, placing the end of every tag at an exact
+  byte offset while preserving the duplicate-attribute guard: only the figure's
+  content is replaced, and every other byte, the figure's own tags included, is
+  served as stored. For Git pointers, eligible checkouts are probed lazily with
+  one `git cat-file --batch-check` per checkout per document transform rather
+  than spawning one probe per figure, and tagged JSON blocks are rendered in a
+  single streaming pass with linear patch assembly. A figure with another
   version, a short or non-hexadecimal commit, a path that is absolute or has
   `..`, empty parts, backslashes or control characters, unreadable JSON, a
   repeated attribute, or content other than whitespace, comments and one
@@ -1284,6 +1303,19 @@ pane; it exposes no terminal commands, filesystem access or Backbone API.
 This isolates the integration, but does not make arbitrary animations free:
 visible documents still consume WebKit CPU and memory according to their code.
 
+Browser render reconciliation tracks separate structural and selection revisions
+on `WindowLayout` alongside `workspace_profiles::Registry` revisions so steady
+and tab-switch frames perform zero `LeafIndex` rebuilds and zero full-library
+walks, sharing one `LeafIndex` on structural mutations. The sidebar `#agents`
+panel caches its summary counts and flattened `agent_groups::Row` tree keyed by
+workspace, profile, roster, fold, and browser revisions, and `turning_arc`
+registers its spinner timer only when its laid-out rectangle intersects the
+active content clip mask. `LiveAgents` diffs roster polls incrementally to
+reuse unchanged `Rc<Status>` entries and caches swarm stage labels until the
+next elapsed or overdue minute boundary; `Runs::of` lazily indexes larger run
+lists by registration ID, and `Access` grouping uses hash lookups to stay linear
+in the number of agents and swarms.
+
 ## Dependencies and licences
 
 The project is MIT-licensed. [`Cargo.toml`](Cargo.toml) declares dependency
@@ -1482,7 +1514,8 @@ build-time advisory exception are described below.
 - **`caseless` 0.2.2:** MIT, pinned exactly. Full Unicode case folding for
   attachment filters in `core`.
 - **`memchr` 2.8.3:** Unlicense OR MIT. Fast byte searches in the `tmux`
-  control-mode decoder and `term`'s escape-sequence scanning.
+  control-mode decoder, `term`'s escape-sequence scanning, and `app`'s Document
+  marker precheck and HTML tag-boundary scanning.
 - **`thiserror` 2.0.21:** MIT OR Apache-2.0. The error types of `store`,
   `term` and `tmux`.
 - **`signal-hook` 0.4.5:** MIT OR Apache-2.0. Lets `test-support` stop the
