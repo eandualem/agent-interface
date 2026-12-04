@@ -173,6 +173,7 @@ fn every_answer_s_words_agree_with_its_status_and_buttons() {
         "operator_required",
         "new_code",
     ];
+    let (mut closed_status, mut open_status) = (None, None);
     for cancel in [false, true] {
         for given in ["completed", "failed", "action_required", "paused"] {
             for code in own.into_iter().chain(codes) {
@@ -267,17 +268,37 @@ fn every_answer_s_words_agree_with_its_status_and_buttons() {
                     // Open or closed, as the status line and buttons say.
                     assert!(!line.is_empty(), "{row}");
                     if s.closed() {
+                        // A closed ambiguous outcome must communicate
+                        // uncertainty rather than claiming started, cancelled,
+                        // or not added.
+                        let lower = line.to_ascii_lowercase();
+                        assert!(
+                            lower.contains("not known")
+                                || lower.contains("unknown")
+                                || lower.contains("not confirmed"),
+                            "{row}: {line}"
+                        );
+                        assert!(
+                            !lower.contains("started")
+                                && !lower.contains("cancelled")
+                                && !lower.contains("not added")
+                                && !lower.contains("wasn't added"),
+                            "{row}: {line}"
+                        );
+                        assert_eq!(*closed_status.get_or_insert(line), line, "{row}");
                         assert!(
                             !again && !again_cancel && !Command::Cancel.allowed(Some(&s)),
                             "{row}"
                         );
                     } else {
+                        assert_eq!(*open_status.get_or_insert(line), line, "{row}");
                         assert_eq!(Command::Cancel.allowed(Some(&s)), !cancel, "{row}");
                     }
                 }
             }
         }
     }
+    assert_ne!(closed_status.unwrap(), open_status.unwrap());
     // A cancellation's final answer that didn't cancel leaves the original
     // open, unless it is too old to run now, which closes it.
     for (code, retry, open) in [
