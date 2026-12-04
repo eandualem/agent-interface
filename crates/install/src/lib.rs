@@ -497,9 +497,11 @@ fn trusted(key: Option<&str>) -> Result<TrustedKey, Failure> {
 /// `None` when there is none, or [`Failure::Earlier`] when another is in
 /// the way.
 ///
-/// With the bundle, an owned link that is missing or leads to a missing
-/// program is no installed version: an interrupted run left it, and a
-/// rerun completes it. The link may lead to either layout's program while
+/// With the bundle, an owned link that leads to a missing program, or a
+/// missing link with no program in the bundle, is no installed version: an
+/// interrupted run left it, and a rerun completes it. A missing link with
+/// the bundle's program in place is that program's version, so an older
+/// release stays refused. The link may lead to either layout's program while
 /// a launcher bundle replaces a bundle that held the program; once the
 /// launcher layout's program is placed, its version is the installed one.
 /// A program where that layout puts it is the installer's only under its
@@ -562,12 +564,10 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
             {
                 return Err(Failure::Earlier);
             }
+            // Without a link, the bundle's own program, if it holds one.
             let target = match placed {
                 Some(_) => places.launcher_program(),
-                None => match target {
-                    Some(target) => target,
-                    None => return Ok(None),
-                },
+                None => target.unwrap_or_else(|| places.bundle_program()),
             };
             let Some(metadata) = exists(&target)? else {
                 return Ok(None);

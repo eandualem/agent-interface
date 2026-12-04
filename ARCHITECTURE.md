@@ -1763,11 +1763,14 @@ link is never followed. A marker of the Linux layout owns nothing on macOS, and
 the reverse. The
 installed version, against which an older release is refused, is the one
 the owned program reports for `--version`, run directly on macOS: the launcher
-layout's program once it is placed, else the link's target; a
+layout's program once it is placed, else the link's target, else, with the
+link missing, the program inside the bundle; a
 program the installer does not own is never run. The marker is written before
 the renames, so an interruption leaves either no program or an owned one. On
-macOS an owned link that is missing or leads to a missing program counts as no
-installed version, which a rerun completes. An unmanaged program, link or
+macOS an owned link that leads to a missing program, or a missing link with no
+program in the bundle, counts as no installed version, which a rerun
+completes. A missing link beside an intact bundle does not: the bundle's
+program gives the installed version, so an older release is still refused. An unmanaged program, link or
 bundle, or an earlier Backbone login service, blocks the signed install.
 On that refusal the shell installer can recognize the 0.3.0 uv tool by
 its receipt and linked entry point. If its user service is present

@@ -1089,13 +1089,30 @@ fn an_interrupted_bundle_install_is_completed_by_a_rerun() {
     fixture.assert_bundle("0.3.0");
     assert_eq!(fixture.applications(), [BUNDLE]);
 
-    // After the bundle was put in place, before the link was.
+    // After the bundle was put in place, before the link was: the bundle's
+    // program is the installed version, so only an older release is refused.
     let fixture = Fixture::new();
-    fixture.install_bundle("0.2.0");
+    fixture.install_bundle("0.3.0");
     fs::remove_file(fixture.places.program()).unwrap();
-    assert_eq!(installed(&fixture.places, Layout::Bundle), Ok(None));
-    fixture.install_bundle("0.2.0");
-    fixture.assert_bundle("0.2.0");
+    assert_eq!(
+        installed(&fixture.places, Layout::Bundle),
+        Ok(Some(Version::new(0, 3, 0)))
+    );
+    let older = fixture.bundle_release("0.2.0");
+    for command in [manifest_only(&older), verify_only(&older), older] {
+        let failure = fixture.run(&command).unwrap_err();
+        assert!(
+            failure.to_string().contains("older than 0.3.0"),
+            "{failure}"
+        );
+    }
+    assert_eq!(fixture.bin(), [MARKER]);
+    assert_eq!(
+        fs::read(fixture.places.bundle_program()).unwrap(),
+        program("0.3.0")
+    );
+    fixture.install_bundle("0.3.0");
+    fixture.assert_bundle("0.3.0");
 }
 
 #[test]
@@ -1144,6 +1161,11 @@ fn an_earlier_bundle_or_link_is_left_in_place() {
     fn bundle(fixture: &Fixture) {
         fs::create_dir_all(fixture.places.bundle_program().parent().unwrap()).unwrap();
         fs::write(fixture.places.bundle_program(), program("0.2.0")).unwrap();
+        fs::set_permissions(
+            fixture.places.bundle_program(),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
     }
     fn link(fixture: &Fixture, to: &Path) {
         fs::create_dir_all(&fixture.places.bin).unwrap();
@@ -1220,7 +1242,7 @@ fn an_earlier_bundle_or_link_is_left_in_place() {
     fs::write(fixture.places.program(), program("0.2.0")).unwrap();
     assert_eq!(fixture.run(&check(TARGET)), Err(Failure::Earlier));
 
-    // Owned, with no installed version; a rerun completes each.
+    // Owned, by an interrupted run; a rerun completes each.
     let cases: [(&str, Setup); 3] = [
         ("a marker", |_| {}),
         ("a marker and a bundle", bundle),
