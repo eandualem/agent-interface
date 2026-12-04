@@ -704,6 +704,7 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
             if !metadata.is_file() {
                 return Err(Failure::Earlier);
             }
+            alone(&program, &metadata, own)?;
             Ok(Some(version(&program).unwrap_or(recorded)))
         }
         Layout::Bundle | Layout::Launcher => {
