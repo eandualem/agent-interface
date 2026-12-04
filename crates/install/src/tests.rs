@@ -514,14 +514,16 @@ fn the_installed_version_is_the_program_s_own() {
         b"#!/bin/sh\necho 'something else'\n",
     )
     .unwrap();
-    for command in [check(TARGET), manifest_only(&older)] {
-        let failure = fixture.run(&command).unwrap_err();
-        assert_eq!(failure.status(), status::REFUSED);
-        assert!(
-            failure.to_string().contains("\"something else\""),
-            "{failure}"
-        );
-    }
+    // A program that does not report its version has the one its marker
+    // records.
+    assert_eq!(fixture.run(&check(TARGET)), Ok(String::new()));
+    // Signed again: installing 0.5.0 wrote its files over these.
+    let older = fixture.release("0.3.0", &good(&program("0.3.0")));
+    let failure = fixture.run(&manifest_only(&older)).unwrap_err();
+    assert!(
+        failure.to_string().contains("older than 0.5.0"),
+        "{failure}"
+    );
 }
 
 #[test]
@@ -742,7 +744,8 @@ fn a_marker_without_its_header_owns_nothing() {
             fixture.places.bundle().display()
         )
     }
-    let markers: [(&str, fn(&Fixture) -> String); 5] = [
+    type Marker = fn(&Fixture) -> String;
+    let markers: [(&str, Marker); 5] = [
         ("empty", |_| String::new()),
         ("no header", |_| "version 0.2.0\n".into()),
         ("no version", |_| format!("{MARKER_HEADER}\n")),
@@ -1544,6 +1547,87 @@ fn a_program_that_does_not_report_the_release_changes_nothing() {
     }
     fixture.assert_bundle("0.2.0");
     assert_eq!(names(&fixture.places.programs), Vec::<String>::new());
+
+    // The same in the other layouts, for a program that reports another
+    // version and one that cannot run, on a first install and an update.
+    let programs: [(&[u8], &str); 2] = [
+        (b"#!/bin/sh\necho 'backbone 0.3.1'\n", "reports 0.3.1"),
+        (b"#!/bin/sh\nexit 1\n", "cannot be read"),
+    ];
+    for (program_bytes, why) in programs {
+        for first in [true, false] {
+            for target in [TARGET, APPLE] {
+                let fixture = Fixture::new();
+                if !first {
+                    match target {
+                        TARGET => fixture.installed("0.2.0"),
+                        _ => fixture.install_bundle("0.2.0"),
+                    }
+                }
+                let before = (fixture.bin(), fixture.applications());
+                let release = match target {
+                    TARGET => fixture.release("0.3.0", &good(program_bytes)),
+                    _ => fixture.release_for(
+                        APPLE,
+                        "0.3.0",
+                        &raw_archive(&bundle_entries(program_bytes)),
+                    ),
+                };
+                for command in [verify_only(&release), release] {
+                    let failure = fixture.run(&command).unwrap_err();
+                    assert_eq!(failure.status(), status::REFUSED, "{target}: {failure}");
+                    assert!(failure.to_string().contains(why), "{target}: {failure}");
+                }
+                assert_eq!((fixture.bin(), fixture.applications()), before, "{target}");
+                if !first {
+                    let path = match target {
+                        TARGET => fixture.places.program(),
+                        _ => fixture.places.bundle_program(),
+                    };
+                    assert_eq!(fs::read(path).unwrap(), program("0.2.0"), "{target}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_program_that_cannot_run_has_the_version_its_marker_records() {
+    // As an earlier installer left it: placed without being run.
+    for target in [TARGET, APPLE] {
+        let fixture = Fixture::new();
+        let path = match target {
+            TARGET => {
+                fixture.installed("0.3.0");
+                fixture.places.program()
+            }
+            _ => {
+                fixture.install_bundle("0.3.0");
+                fixture.places.bundle_program()
+            }
+        };
+        fs::write(&path, b"#!/bin/sh\nexit 1\n").unwrap();
+        assert_eq!(
+            installed(&fixture.places, Layout::of(target)),
+            Ok(Some(Version::new(0, 3, 0))),
+            "{target}"
+        );
+        assert_eq!(fixture.run(&check(target)), Ok(String::new()), "{target}");
+        let older = match target {
+            TARGET => fixture.release("0.2.0", &good(&program("0.2.0"))),
+            _ => fixture.bundle_release("0.2.0"),
+        };
+        let failure = fixture.run(&older).unwrap_err();
+        assert!(
+            failure.to_string().contains("older than 0.3.0"),
+            "{target}: {failure}"
+        );
+        match target {
+            TARGET => fixture.installed("0.3.0"),
+            _ => fixture.install_bundle("0.3.0"),
+        }
+        assert_eq!(fs::read(&path).unwrap(), program("0.3.0"), "{target}");
+    }
 }
 
 #[test]

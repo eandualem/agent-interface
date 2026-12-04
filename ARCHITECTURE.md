@@ -1653,9 +1653,10 @@ its manifest changed.
    built into the app, refuses a version older than the installed one, and
    prints the version and this target's archive name. Given the archive as
    well, it also checks the archive's SHA-256 and stages it where `install`
-   would, with the checks `install` makes, then removes what it staged: the
-   launcher layout's program must be placed, run and report the release, in
-   a folder that is this account's alone.
+   would, with the checks `install` makes, then removes what it staged: in
+   every layout the program must run where it is staged and report the
+   release for `--version`, and the launcher layout's program must be
+   placed in a folder that is this account's alone.
    It allows an earlier Backbone still in place, which only `check` and
    `install` refuse; `check` refuses an unusable `BACKBONE_DIR` first. The
    installer records the earlier installation before asking (its places, its
@@ -1676,8 +1677,10 @@ in the same folder. The texts are never written inside the program's folder or
 the bundle, whose signature would then no longer hold.
 
 On Linux the archive holds exactly `backbone` and the two texts, as regular
-files. `install` unpacks `backbone` and renames it over `~/.local/bin/backbone`
-from a temporary file in that directory, so nothing partial is ever in place.
+files. `install` unpacks `backbone` to a temporary file in `~/.local/bin`,
+runs it there with `--version` and refuses it unless it reports the release's
+version, then renames it over `~/.local/bin/backbone`, so nothing partial, and
+no program that cannot run, is ever in place.
 
 On macOS, a target ending in `-apple-darwin`, Backbone is a signed app bundle,
 so that macOS keeps one named Local Network permission for it across upgrades.
@@ -1710,7 +1713,9 @@ bundle and never signs it. In order, `install`:
    interrupted run left; links and files with that name are not its own and
    stay;
 2. unpacks the bundle, and the launcher layout's program, into a new such
-   folder, so a refused archive changes nothing more;
+   folder, so a refused archive changes nothing more; when the program is
+   inside the bundle, runs it there with `--version` and refuses it unless it
+   reports the release's version;
 3. copies the launcher layout's program to a temporary file beside its
    destination, with mode 0755, after making that folder, if missing,
    with mode 0755 subject to the umask, and refusing it when another
@@ -1765,7 +1770,10 @@ installed version, against which an older release is refused, is the one
 the owned program reports for `--version`, run directly on macOS: the launcher
 layout's program once it is placed, else the link's target, else, with the
 link missing, the program inside the bundle; a
-program the installer does not own is never run. The marker is written before
+program the installer does not own is never run. An owned program that
+cannot report its version, as one an earlier installer placed without
+running it, has the version its marker records, the lowest it can be, so a
+rerun can replace it with a release that is not older. The marker is written before
 the renames, so an interruption leaves either no program or an owned one. On
 macOS an owned link that leads to a missing program, or a missing link with no
 program in the bundle, counts as no installed version, which a rerun
