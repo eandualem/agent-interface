@@ -42,6 +42,7 @@ fn team_to_tags_navigation_and_visibility_keep_original_profile_generation() {
     let (release, held) = mpsc::channel();
     let mut replies = vec![Reply {
         delay: Some((arrived, held)),
+        abandoned: true,
         ..Reply::ok("/api/agents", agents("old-a"))
     }];
     // Request change cancels the stale Team chain before its swarms enrichment.

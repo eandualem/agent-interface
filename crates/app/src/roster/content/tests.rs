@@ -16,6 +16,9 @@ pub(crate) struct Reply {
     pub(crate) status: u16,
     pub(crate) body: Value,
     pub(crate) delay: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    /// The client stops waiting for this delayed reply, which may then find
+    /// the connection closed.
+    pub(crate) abandoned: bool,
     pub(crate) replace: bool,
     pub(crate) post: bool,
     pub(crate) capture: Option<mpsc::Sender<(String, Vec<u8>)>>,
@@ -32,6 +35,7 @@ impl Reply {
             status: 200,
             body,
             delay: None,
+            abandoned: false,
             replace: false,
             post: false,
             capture: None,
@@ -190,7 +194,6 @@ pub(crate) fn provider_with_tmux(
                 assert_eq!(stream.read(&mut [0]).unwrap(), 0, "the client closes");
                 continue;
             }
-            let delayed = reply.delay.is_some();
             if let Some((arrived, release)) = reply.delay {
                 arrived.send(()).unwrap();
                 release.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -210,10 +213,10 @@ pub(crate) fn provider_with_tmux(
                 reply.status,
                 body.len()
             );
-            // A delayed reply's client may have stopped waiting and closed.
+            // An abandoned reply's client may have closed.
             if let Err(error) = written {
                 assert!(
-                    delayed
+                    reply.abandoned
                         && matches!(
                             error.kind(),
                             io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
@@ -404,6 +407,7 @@ fn delayed_workers_cancel_old_generations_and_clear_pending_results() {
         vec![
             Reply {
                 delay: Some((arrived, delayed)),
+                abandoned: true,
                 ..Reply::ok("/api/documents?limit=20", list.clone())
             },
             // The cancelled chain must not request roster enrichment.
