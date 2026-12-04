@@ -42,6 +42,9 @@ pub(super) struct State {
     newest: Option<u64>,
     /// The check for a newer revision of the open document, by its ID.
     watching: Option<(String, Task<()>)>,
+    /// Revisions read as too large to open, by ID, with the metadata they
+    /// were read with. Kept while the pane lives, so none is read again.
+    too_large: std::collections::HashMap<u64, DocumentMetadata>,
 }
 
 /// The work making a revision's page. Dropping it stops the work, Git
@@ -169,13 +172,20 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
                 continue;
             };
             let updated = pane.update(cx, |pane, cx| {
-                let Some(loaded) = &pane.documents.loaded else {
+                // One too large to open is shown from its record, unread.
+                let Some(shown) = pane
+                    .documents
+                    .loaded
+                    .as_ref()
+                    .map(|doc| &doc.metadata)
+                    .or_else(|| selected(pane))
+                else {
                     return;
                 };
-                if loaded.metadata.document_id != watched {
+                if shown.document_id != watched {
                     return;
                 }
-                let newer = (newest > loaded.metadata.id).then_some(newest);
+                let newer = (newest > shown.id).then_some(newest);
                 if pane.documents.newest != newer {
                     pane.documents.newest = newer;
                     if pane.visible.get() {
@@ -204,6 +214,8 @@ pub(super) fn wake(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
         .map(|doc| doc.metadata.document_id.clone())
     {
         watch(pane, &document_id, true, cx);
+    } else {
+        watch_unread(pane, cx);
     }
     if pane.shown == super::Shown::Records && pane.reports.open.is_none() {
         check_pins(pane, cx);
@@ -265,14 +277,45 @@ pub(super) fn serve(pane: &mut ViewPane, document: &DocumentRevision, cx: &mut C
 
 /// Show `document`, too large to open, with its read size and revision
 /// links. It has no page to make, and open as its read metadata, it is not
-/// read again.
+/// read again, here or when opened again.
 fn keep_too_large(
     documents: &mut State,
     reports: &mut super::reports::State,
     document: &DocumentRevision,
 ) {
     documents.load(document);
+    documents
+        .too_large
+        .insert(document.metadata.id, document.metadata.clone());
     reports.open = Some(item(document.metadata.clone()));
+}
+
+/// Make `item` the open record, dropping the last Document's page. A
+/// revision already read as too large to open takes the metadata it was
+/// read with, so its HTML is not read again.
+pub(super) fn select(
+    documents: &mut State,
+    reports: &mut super::reports::State,
+    mut item: ReportItem,
+) {
+    documents.clear();
+    if let ReportContent::Document(metadata) = &mut item.content
+        && let Some(known) = documents.too_large.get(&metadata.id)
+    {
+        *metadata = known.clone();
+    }
+    reports.open = Some(item);
+}
+
+/// Watch the open Document for a newer revision when no read of its HTML
+/// will: one known too large to open.
+pub(super) fn watch_unread(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    if let Some(document_id) = selected(pane)
+        .filter(|metadata| !metadata.openable())
+        .map(|metadata| metadata.document_id.clone())
+    {
+        watch(pane, &document_id, true, cx);
+    }
 }
 
 pub(super) fn selected(pane: &ViewPane) -> Option<&DocumentMetadata> {
@@ -440,9 +483,9 @@ fn open(pane: &mut ViewPane, metadata: DocumentMetadata, cx: &mut Context<ViewPa
     if let Some(connection) = &pane.connection {
         super::seen::mark(&item, connection.identity(), cx);
     }
-    pane.documents.clear();
-    pane.reports.open = Some(item);
+    select(&mut pane.documents, &mut pane.reports, item);
     pane.refetch(false, cx);
+    watch_unread(pane, cx);
 }
 
 /// An arrow of the reader's revision stepper, opening revision `to`; inert
@@ -557,6 +600,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                     // Read again from Git as well: commits may have arrived.
                     pane.documents.clear();
                     pane.refetch(false, cx);
+                    watch_unread(pane, cx);
                 },
             )),
         );
@@ -744,9 +788,30 @@ mod tests {
         assert!(documents.page().is_none() && documents.serving.is_none());
         assert_eq!(
             reports.open.as_ref().map(|open| &open.content),
-            Some(&ReportContent::Document(large))
+            Some(&ReportContent::Document(large.clone()))
         );
         assert_ne!(super::super::reports_request(&reports), document);
+        // Back a revision with the stepper, then forward again: the newer
+        // one's size is unknown to the stepper, but not to the pane.
+        select(&mut documents, &mut reports, item(revision_of(&large, 4)));
+        assert_eq!(
+            super::super::reports_request(&reports),
+            agent_interface_roster::views::Request::Document(4)
+        );
+        let older = reports.open.clone().unwrap();
+        let ReportContent::Document(older) = older.content else {
+            panic!("a document");
+        };
+        select(&mut documents, &mut reports, item(revision_of(&older, 5)));
+        assert_ne!(super::super::reports_request(&reports), document);
+        // Back to the list, then its pinned card, as last listed, size unknown.
+        super::super::leave(&mut documents, &mut reports);
+        select(&mut documents, &mut reports, item(revision_of(&large, 5)));
+        assert_ne!(super::super::reports_request(&reports), document);
+        assert_eq!(
+            reports.open.as_ref().map(|open| &open.content),
+            Some(&ReportContent::Document(large))
+        );
     }
 
     #[test]

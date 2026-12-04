@@ -310,9 +310,9 @@ fn open_record(pane: &mut ViewPane, item: ReportItem, cx: &mut Context<ViewPane>
     if let Some(connection) = &pane.connection {
         seen::mark(&item, connection.identity(), cx);
     }
-    pane.documents.clear();
-    pane.reports.open = Some(item);
+    super::documents::select(&mut pane.documents, &mut pane.reports, item);
     pane.refetch(false, cx);
+    super::documents::watch_unread(pane, cx);
 }
 
 /// The records of `page` a reader can step through, in list order.
