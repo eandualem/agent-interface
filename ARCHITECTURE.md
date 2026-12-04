@@ -925,14 +925,17 @@ again only when Backbone no longer knows it, under a new request ID; since
 Backbone answers a repeated request ID as it first did, that refusal means
 nothing was stored, even after an unknown outcome. Send waits while
 images are read or an earlier message's images go up, and Retry while an
-earlier message's images go up, so messages keep their order. A stored message's images are read back (`GET …/attachments/{id}`)
+earlier message's images go up, so messages keep their order. That wait is
+shared by every view of the same conversation, such as two panes on one
+revision, through a count kept per conversation for the whole app. A stored message's images are read back (`GET …/attachments/{id}`)
 one at a time while its panel is shown, those the person chose first, then the
 newest. Only thumbnails are kept, of the thread's 48 newest images and up to
 8 older ones chosen; others show a button that reads them. Thumbnails leave the
 window's atlas once the thread no longer keeps them or the conversation is no
-longer shown. Read marks wait while a full view covers the window.
+longer shown or its panel closes; the draft keeps its own. Read marks wait while a full view covers the window.
 `conversation/images.rs` turns pasted or chosen files into PNG, JPEG, GIF or
-WebP, converting other formats the `image` crate reads to PNG, and decodes every
+WebP, converting other formats the `image` crate reads to PNG a few kilobytes at
+a time, so one too large to send stops being encoded once it is, and decodes every
 image itself, within dimension and memory limits, to one still frame of bounded
 size, turned upright as its orientation says: GPUI never decodes an image from a
 file or from Backbone. The full view is decoded when opened, read again from
@@ -1445,6 +1448,9 @@ build-time advisory exception are described below.
   full views; it also turns an image added to a message into a format Agent
   Backbone takes, such as a TIFF from the clipboard into PNG. It was already in the graph
   through GPUI, which enables those formats too.
+- **`png` 0.18.1:** MIT OR Apache-2.0, pinned exactly to the version `image`
+  uses, with no features. It streams a converted image's PNG in small pieces,
+  where `image`'s own encoder compresses the whole image into memory first.
 - **`objc2-app-kit` 0.3.2:** Zlib OR Apache-2.0 OR MIT, pinned exactly, macOS
   only, with the `NSAccessibility`, `NSApplication`, `NSResponder`,
   `NSRunningApplication` and `NSWorkspace` features: Open in Chrome yields
