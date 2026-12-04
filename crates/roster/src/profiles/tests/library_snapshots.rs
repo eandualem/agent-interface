@@ -39,6 +39,7 @@ fn retained_artifacts_keep_delayed_reads_and_same_id_origins_separate() {
                 arrived.send(()).unwrap();
                 held.recv_timeout(Duration::from_secs(5)).unwrap();
             }
+            false
         },
     );
     let b_server = serve(
@@ -137,9 +138,12 @@ fn cancellation_after_version_selection_stops_before_snapshot_read() {
         listener,
         vec![(200, identity), (200, listing()), (200, versions())],
         move |at| {
-            if at == 2 {
+            // The cancelled read may stop waiting before its reply is sent.
+            let cancelled = at == 2;
+            if cancelled {
                 stop.store(false, std::sync::atomic::Ordering::SeqCst);
             }
+            cancelled
         },
     );
     let connection = profile.connect().unwrap();
