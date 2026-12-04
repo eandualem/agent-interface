@@ -48,28 +48,35 @@ fn a_number_is_confirmed_first_then_waits_for_the_owner() {
 
 #[test]
 fn every_ending_says_how_the_join_ended() {
-    let cases: &[(Outcome, bool, &[&str])] = &[
-        (Outcome::Joined { served: true }, true, &["join", "team"]),
-        (Outcome::Denied, false, &["approv", "owner"]),
-        (Outcome::Expired, false, &["lapsed"]),
-        (Outcome::Cancelled, false, &["cancel"]),
+    let cases: &[(Outcome, bool, &str, &[&str])] = &[
+        (
+            Outcome::Joined { served: true },
+            true,
+            "joined",
+            &["team", "agents"],
+        ),
+        (Outcome::Denied, false, "not approved", &["owner", "team"]),
+        (Outcome::Expired, false, "lapsed", &["lapsed", "new"]),
+        (Outcome::Cancelled, false, "cancelled", &["nothing changed"]),
         (
             Outcome::ProRequired {
                 feature: "machines".into(),
             },
             false,
-            &["pro"],
+            "pro",
+            &["pro", "machine"],
         ),
         (
             Outcome::Failed {
                 reason: "home_unreachable".into(),
             },
             false,
-            &["reach"],
+            "couldn't join",
+            &["team", "reached"],
         ),
     ];
     let mut titles = std::collections::BTreeSet::new();
-    for (outcome, expected_joined, expected_terms) in cases {
+    for (outcome, expected_joined, title_term, note_terms) in cases {
         let Ok(Stage::Ended {
             title,
             note,
@@ -79,13 +86,17 @@ fn every_ending_says_how_the_join_ended() {
             panic!("not an ending");
         };
         assert_eq!(joined, *expected_joined);
-        assert!(!title.trim().is_empty());
         assert!(titles.insert(title.to_string()), "duplicate ending title");
-        let combined = format!("{title} {note}").to_lowercase();
-        for term in *expected_terms {
+        let title_lower = title.to_lowercase();
+        assert!(
+            title_lower.contains(title_term),
+            "expected {title_term:?} in ending title {title:?}"
+        );
+        let note_lower = note.to_lowercase();
+        for term in *note_terms {
             assert!(
-                combined.contains(term),
-                "expected {term:?} in ending text {combined:?}"
+                note_lower.contains(term),
+                "expected {term:?} in ending note {note:?}"
             );
         }
     }

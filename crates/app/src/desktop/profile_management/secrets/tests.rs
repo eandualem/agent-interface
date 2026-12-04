@@ -56,6 +56,11 @@ fn each_system_names_only_the_restart_commands_that_apply_there() {
     let (other, other_commands) = OTHER_RESTART;
     assert_eq!(other_commands, ["backbone down", "backbone up --detach"]);
     for (paragraph, commands) in [MACOS_RESTART, OTHER_RESTART] {
+        let lower = paragraph.to_lowercase();
+        assert!(
+            lower.contains("takes effect") && lower.contains("next start"),
+            "{paragraph}"
+        );
         for command in commands {
             assert!(paragraph.contains(&format!("\"{command}\"")), "{command}");
         }

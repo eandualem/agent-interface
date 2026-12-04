@@ -11,6 +11,13 @@ fn refusal(body: &str) -> Refusal {
 #[test]
 fn each_sign_up_refusal_has_its_own_sentence() {
     let say = |body: &str| refused(&refusal(body));
+    let has_count = |text: &str, count: &str, unit: &str| {
+        let words: Vec<&str> = text
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        words.windows(2).any(|pair| pair == [count, unit])
+    };
 
     let bad_email = say(r#"{"detail":{"code":"invalid_email"}}"#);
     let unavailable = say(r#"{"detail":{"code":"signup_unavailable"}}"#);
@@ -26,20 +33,28 @@ fn each_sign_up_refusal_has_its_own_sentence() {
     let tries_1 = say(r#"{"detail":{"code":"invalid_code","tries_left":1}}"#);
     let tries_0 = say(r#"{"detail":{"code":"invalid_code","tries_left":0}}"#);
     let expired = say(r#"{"detail":{"code":"code_expired"}}"#);
-    assert!(tries_3.contains("3 tries"), "{tries_3}");
-    assert!(tries_1.contains("1 try"), "{tries_1}");
-    assert!(!tries_1.contains("1 tries"), "{tries_1}");
+    assert!(has_count(&tries_3, "3", "tries"), "{tries_3}");
+    assert!(has_count(&tries_1, "1", "try"), "{tries_1}");
+    assert!(!has_count(&tries_1, "1", "tries"), "{tries_1}");
     assert!(tries_0.to_lowercase().contains("no tries"), "{tries_0}");
+    assert!(
+        tries_0.to_lowercase().contains("ask for a new"),
+        "{tries_0}"
+    );
     assert!(expired.to_lowercase().contains("expired"), "{expired}");
+    assert!(
+        expired.to_lowercase().contains("ask for a new"),
+        "{expired}"
+    );
     assert_ne!(expired, tries_0);
     assert_ne!(expired, tries_1);
 
     let wait_61 = say(r#"{"detail":{"code":"too_many_attempts","retry_after":61}}"#);
     let wait_5 = say(r#"{"detail":{"code":"too_many_attempts","retry_after":5}}"#);
     let wait_none = say(r#"{"detail":{"code":"too_many_attempts"}}"#);
-    assert!(wait_61.contains("2 minutes"), "{wait_61}");
-    assert!(wait_5.contains("1 minute"), "{wait_5}");
-    assert!(!wait_5.contains("1 minutes"), "{wait_5}");
+    assert!(has_count(&wait_61, "2", "minutes"), "{wait_61}");
+    assert!(has_count(&wait_5, "1", "minute"), "{wait_5}");
+    assert!(!has_count(&wait_5, "1", "minutes"), "{wait_5}");
     assert!(!wait_none.contains("minute"), "{wait_none}");
     assert!(
         wait_none.to_lowercase().contains("try again")
@@ -50,7 +65,13 @@ fn each_sign_up_refusal_has_its_own_sentence() {
 
     let closed =
         say(r#"{"detail":{"code":"signup_closed","message":"Pro sign-up isn't open yet: soon."}}"#);
-    assert!(closed.to_lowercase().contains("open"), "{closed}");
+    let closed_lower = closed.to_lowercase();
+    assert!(
+        closed_lower.contains("isn't open")
+            || closed_lower.contains("not open")
+            || closed_lower.contains("closed"),
+        "{closed}"
+    );
     assert!(!closed.contains("soon"), "{closed}");
 
     let connections = say(r#"{"detail":{"code":"pro_required","feature":"connections"}}"#);

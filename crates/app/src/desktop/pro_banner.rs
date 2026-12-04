@@ -145,18 +145,27 @@ mod tests {
         let now = chrono::DateTime::parse_from_rfc3339("2026-12-27T12:00:00Z")
             .unwrap()
             .to_utc();
+        let has_count = |text: &str, count: &str, unit: &str| {
+            let words: Vec<&str> = text
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .collect();
+            words.windows(2).any(|pair| pair == [count, unit])
+        };
         let ending = status(r#"{"plan":"pro_trial","state":"expiring","days_left":3}"#);
         let ending_text = sentence(&ending, now).unwrap();
-        assert!(ending_text.contains("3 days"), "{ending_text}");
+        let ending_lower = ending_text.to_lowercase();
+        assert!(has_count(&ending_text, "3", "days"), "{ending_text}");
         assert!(
-            ending_text.contains("main profile") && ending_text.contains("usable"),
+            ending_lower.contains("main profile stays") && ending_lower.contains("usable"),
             "{ending_text}"
         );
-        assert!(ending_text.contains("lock"), "{ending_text}");
         assert!(
-            ending_text.contains("machines")
-                && ending_text.contains("Connections")
-                && ending_text.contains("stop"),
+            ending_lower.contains("other profiles lock"),
+            "{ending_text}"
+        );
+        assert!(
+            ending_lower.contains("machines and connections stop"),
             "{ending_text}"
         );
         assert!(ending_text.contains("Nothing is deleted"), "{ending_text}");

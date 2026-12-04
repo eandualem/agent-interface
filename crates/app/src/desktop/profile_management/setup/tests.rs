@@ -355,7 +355,7 @@ fn every_answer_s_words_agree_with_its_status_and_buttons() {
     ] {
         let (label, action) = main_button(Some(&answer), None).unwrap();
         assert_eq!(action, then);
-        assert!(!label.trim().is_empty());
+        assert!(label.to_lowercase().contains("try again"), "{label}");
     }
     // Setup said nothing: `said` supplies non-empty fallback text before any
     // appended next-step guidance.

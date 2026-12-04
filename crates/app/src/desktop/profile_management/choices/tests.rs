@@ -754,8 +754,16 @@ fn an_older_backbones_reason_ends_in_one_full_stop() {
     let with_dot = older_note(&format!("{reason}."));
     let without_dot = older_note(reason);
     assert_eq!(with_dot, without_dot);
-    assert!(with_dot.starts_with(&format!("{reason}. ")));
+    let prefix = format!("{reason}. ");
+    let fallback = with_dot
+        .strip_prefix(&prefix)
+        .expect("reason followed by one full stop and fallback guidance");
     assert!(!with_dot.contains(".."));
+    let fallback_lower = fallback.to_lowercase();
+    assert!(
+        fallback_lower.contains("profile") && fallback_lower.contains("default"),
+        "{fallback}"
+    );
 }
 
 #[test]
