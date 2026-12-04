@@ -849,7 +849,7 @@ fn a_marker_without_its_header_owns_nothing() {
                 fs::set_permissions(fixture.places.program(), fs::Permissions::from_mode(0o755))
                     .unwrap();
             }
-            fs::write(fixture.places.marker(), marker(&fixture)).unwrap();
+            own_marker(&fixture.places.marker(), marker(&fixture));
             let before = (fixture.bin(), fixture.applications());
             let release = match target {
                 TARGET => fixture.release("0.3.0", &good(&program("0.3.0"))),
@@ -1357,7 +1357,7 @@ fn an_earlier_bundle_or_link_is_left_in_place() {
             let marker = format!(
                 "{MARKER_HEADER}\nversion 0.2.0\nlink /elsewhere/backbone\nbundle /elsewhere/{BUNDLE}\n"
             );
-            fs::write(fixture.places.marker(), marker).unwrap();
+            own_marker(&fixture.places.marker(), marker);
         }),
     ];
     for (case, setup) in cases {
@@ -1733,6 +1733,13 @@ fn a_program_others_can_change_is_not_run() {
         }
     }
     assert!(!ran.exists());
+}
+
+/// Writes a marker as the installer does: this account's alone, whatever the
+/// umask.
+fn own_marker(path: &Path, text: impl AsRef<[u8]>) {
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 #[test]
@@ -2442,7 +2449,7 @@ fn a_folder_that_cannot_take_it_is_refused_before_replacing() {
     let failure = fixture.run(&verify_only(&release)).unwrap_err();
     assert!(failure.to_string().contains("is a folder"), "{failure}");
     fs::remove_dir(&marker).unwrap();
-    fs::write(&marker, text).unwrap();
+    own_marker(&marker, text);
     fixture.assert_bundle("0.2.0");
     // Verifying stages it there, then leaves nothing behind.
     let applications = names(&fixture.places.applications);
