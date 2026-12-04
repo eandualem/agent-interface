@@ -299,9 +299,15 @@ impl Surface {
                 .into(),
             };
             if let Some(view) = &self.view {
-                #[cfg(target_os = "linux")]
-                let _trap = LinuxXErrorTrap::new("document_update_x_error");
                 let zoom = page_zoom(window, view);
+                // Popping a trap can wait on the X server, so a frame that
+                // changes nothing here sets none.
+                #[cfg(target_os = "linux")]
+                let _trap = (self.bounds != Some(bounds)
+                    || self.zoom != zoom
+                    || self.theme.as_ref() != Some(theme)
+                    || (self.parked.get() && !self.occluded))
+                    .then(|| LinuxXErrorTrap::new("document_update_x_error"));
                 if self.bounds != Some(bounds) {
                     view.set_bounds(rect).map_err(|error| error.to_string())?;
                 }

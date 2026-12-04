@@ -1845,7 +1845,9 @@ The installer replaces `~/.local/bin/backbone` only while its marker
 `~/.local/bin/.agent-interface-backbone` exists. A marker is the installer's
 only when it is a regular file that starts with its header line,
 `agent-interface backbone 1`, and the version it placed; any other file of
-that name owns nothing. The marker lies outside the
+that name owns nothing. A marker another account owns, or its group or other
+accounts can write, is refused before it is read, since on Linux the folder
+around it may be group writable. The marker lies outside the
 app's installation, so app updates and rollbacks keep it, and `backbone
 upgrade` replacing the program or the bundle in place keeps it the
 installer's. On macOS the marker also names the link and the bundle, and with
