@@ -2070,9 +2070,10 @@ those shortcuts. The child follows pane bounds, interface zoom, theme and overla
 a pane another tab or workspace hides parks its view, hidden with its scroll,
 until the pane is drawn again, and closing the document destroys it. Child placement uses
 physical pixels on Linux, and page zoom compensates for GPUI's fractional display
-scale versus GTK's integer scale. Teardown and queued GTK event dispatch trap
-GDK X errors: closing the GPUI parent can destroy its child XID before a queued
-property update runs. Expected BadWindow errors are logged at debug level; other
+scale versus GTK's integer scale. Teardown, queued GTK event dispatch and the
+child's resize, show, hide and focus calls trap GDK X errors: closing the GPUI
+parent can destroy its child XID before a queued property update or a late
+resize runs. Expected BadWindow errors are logged at debug level; other
 X errors are warnings. The trap is scoped to the document bridge, so a late child
 update cannot terminate other native windows.
 Native document clicks focus the GTK child so moving the pointer does not redirect

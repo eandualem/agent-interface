@@ -48,8 +48,9 @@ impl std::ops::Deref for NativeView {
 }
 
 /// GDK may process queued property changes after GPUI closes a foreign X11
-/// parent. Both immediate destruction and later main-loop dispatch can then
-/// encounter BadWindow; neither should terminate unrelated native windows.
+/// parent. Immediate destruction, later main-loop dispatch and a late resize,
+/// show, hide or focus can then encounter BadWindow; none should terminate
+/// unrelated native windows.
 #[cfg(target_os = "linux")]
 struct LinuxXErrorTrap {
     display: Option<gdkx11::X11Display>,
@@ -133,6 +134,8 @@ impl Surface {
             && let Some(view) = &self.view
         {
             self.focused.set(true);
+            #[cfg(target_os = "linux")]
+            let _trap = LinuxXErrorTrap::new("document_update_x_error");
             let _ = view.focus();
         }
     }
@@ -141,6 +144,8 @@ impl Surface {
         self.focused.set(false);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(view) = &self.view {
+            #[cfg(target_os = "linux")]
+            let _trap = LinuxXErrorTrap::new("document_update_x_error");
             let _ = view.focus_parent();
         }
     }
@@ -181,6 +186,8 @@ impl Surface {
             && let Some(view) = &self.view
         {
             self.release_focus();
+            #[cfg(target_os = "linux")]
+            let _trap = LinuxXErrorTrap::new("document_update_x_error");
             let _ = view.set_visible(false);
             view.park(true);
         }
@@ -196,6 +203,8 @@ impl Surface {
             if !self.parked.get()
                 && let Some(view) = &self.view
             {
+                #[cfg(target_os = "linux")]
+                let _trap = LinuxXErrorTrap::new("document_update_x_error");
                 let _ = view.set_visible(!occluded);
             }
         }
@@ -290,6 +299,8 @@ impl Surface {
                 .into(),
             };
             if let Some(view) = &self.view {
+                #[cfg(target_os = "linux")]
+                let _trap = LinuxXErrorTrap::new("document_update_x_error");
                 let zoom = page_zoom(window, view);
                 if self.bounds != Some(bounds) {
                     view.set_bounds(rect).map_err(|error| error.to_string())?;
