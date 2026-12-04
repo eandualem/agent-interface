@@ -1544,6 +1544,7 @@ mod tests {
             })
         );
         assert_eq!(agent.state_source.as_deref(), Some("push"));
+        assert_eq!(agent.model_source.as_deref(), Some("runtime_default"));
         assert_eq!(
             agent.evidence,
             [
