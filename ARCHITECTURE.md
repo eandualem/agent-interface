@@ -1695,10 +1695,12 @@ runs it there with `--version` and refuses it unless it reports the release's
 version, then renames that same file over `~/.local/bin/backbone`, so nothing
 partial, and no program that cannot run, is ever in place. Before anything is
 made in it, `~/.local/bin` must belong to this account and not be writable by
-other accounts. A group may write
-to it: Linux gives each account a group of its own and umask 002 by default,
-and whoever can write to the folder could replace the installed program
-anyway. Linux has no unpacking folder to sweep: the new folder is removed when
+other accounts; the same rule holds for `~/.local/bin` and `~/Applications`
+on macOS. Group write is refused on macOS and accepted on Linux, by design:
+Linux's default per-account groups and umask 002 leave `~/.local/bin` group
+writable, as `install.sh` itself creates it. That is safe because a new
+program is always staged and run in a folder the installer creates with mode
+0700. Linux has no unpacking folder to sweep: the new folder is removed when
 the command ends, and one a killed run leaves stays as a hidden `.backbone.*`
 folder.
 
@@ -1745,7 +1747,11 @@ bundle and never signs it. In order, `install`:
    a refused archive changes nothing more; `verify-manifest` stages the same
    way; when the program is
    inside the bundle, runs it there with `--version` and refuses it unless it
-   reports the release's version;
+   reports the release's version. `verify-manifest` then checks once more
+   that `~/Applications` is the folder it locked, so it never reports an
+   archive checked in a folder that has since been replaced; the unpacking
+   folder then stays in the folder that was moved, for a later run to
+   sweep, and nothing is removed by its path from the folder now there;
 3. copies the launcher layout's program to a temporary file beside its
    destination, with mode 0755, after making that folder, if missing,
    with mode 0755 subject to the umask, and refusing it when another
@@ -1806,13 +1812,20 @@ any step inside the bundle. A marker of the Linux layout owns nothing on macOS, 
 the reverse. The
 installed version, against which an older release is refused, is the one
 the owned program reports for `--version` within 10 seconds, for its exit
-and its output both, run directly on macOS: the launcher
+and its output both, with at most 4 KiB of output, run directly on macOS: the launcher
 layout's program once it is placed, else the link's target, else, with the
 link missing, the program inside the bundle; a
-program the installer does not own is never run. An owned program that
+program the installer does not own is never run. Nor is one in a folder
+other accounts can change: before the marker is read or a program run,
+`check`, `verify-manifest` and `install` refuse `~/.local/bin`, and on macOS
+`~/Applications`, under the rule for staging above, including group write on
+macOS. An owned program that
 cannot report its version, as one an earlier installer placed without
 running it, has the version its marker records, the lowest it can be, so a
-rerun can replace it with a release that is not older. The marker is written before
+rerun can replace it with a release that is not older. That is the one way
+a release older than the version installed can be placed: when `backbone
+upgrade` updated a program that then cannot report its version, a signed
+release at or above the marker's version replaces it. The marker is written before
 the renames, so an interruption leaves either no program or an owned one. On
 macOS an owned link that leads to a missing program, or a missing link with no
 program in the bundle, counts as no installed version, which a rerun

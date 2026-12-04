@@ -1619,6 +1619,75 @@ fn a_folder_others_can_write_is_refused_before_a_program_runs_there() {
 }
 
 #[test]
+fn an_installed_program_in_a_folder_others_can_write_is_not_run() {
+    // Group write is refused on macOS only, as for staging.
+    for (target, applications, mode) in [
+        (TARGET, false, 0o757),
+        (TARGET, false, 0o777),
+        (APPLE, true, 0o775),
+        (APPLE, true, 0o757),
+        (APPLE, false, 0o775),
+        (APPLE, false, 0o777),
+    ] {
+        let fixture = Fixture::new();
+        let ran = fixture.root.path().join("ran");
+        // An owned install whose program would run for its version: with
+        // the bundle, the one in it, with the link missing.
+        let release = if target == TARGET {
+            fixture.installed("0.2.0");
+            fs::write(fixture.places.program(), sentinel(&ran, "0.2.0")).unwrap();
+            fixture.release("0.3.0", &good(&program("0.3.0")))
+        } else {
+            fixture.install_bundle("0.2.0");
+            fs::remove_file(fixture.places.program()).unwrap();
+            fs::write(fixture.places.bundle_program(), sentinel(&ran, "0.2.0")).unwrap();
+            fixture.bundle_release("0.3.0")
+        };
+        let folder = if applications {
+            &fixture.places.applications
+        } else {
+            &fixture.places.bin
+        };
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+        for command in [
+            check(target),
+            manifest_only(&release),
+            verify_only(&release),
+            release,
+        ] {
+            let failure = fixture.run(&command).unwrap_err();
+            assert_eq!(
+                failure.status(),
+                status::FAILED,
+                "{target} {} {mode:o}: {failure}",
+                folder.display()
+            );
+            assert!(
+                failure.to_string().contains("other accounts can change"),
+                "{failure}"
+            );
+        }
+        assert!(!ran.exists(), "{target} {} {mode:o}", folder.display());
+    }
+}
+
+#[test]
+fn output_longer_than_kept_is_refused() {
+    let fixture = Fixture::new();
+    // The version, then blanks up to the cutoff, then more.
+    let script = format!(
+        "#!/bin/sh\nprintf 'backbone 0.2.0%{}s' ''\necho more\n",
+        4096 - "backbone 0.2.0".len()
+    );
+    let path = fixture.root.path().join("long");
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    let failure = version(&path).unwrap_err();
+    assert_eq!(failure.status(), status::REFUSED, "{failure}");
+    assert!(failure.to_string().contains("more than 4 KiB"), "{failure}");
+}
+
+#[test]
 fn a_link_inside_the_bundle_is_not_followed() {
     for part in ["Contents", "Contents/MacOS"] {
         for linked in [true, false] {
@@ -1659,33 +1728,47 @@ fn a_link_inside_the_bundle_is_not_followed() {
 
 #[test]
 fn an_applications_folder_replaced_during_the_install_changes_nothing() {
-    let fixture = Fixture::new();
-    fixture.install_bundle("0.2.0");
-    let applications = &fixture.places.applications;
-    fs::create_dir_all(applications.join(".agent-backbone.left/previous")).unwrap();
-    let marker = fs::read(fixture.places.marker()).unwrap();
-    // Run in its unpacking folder, the new program moves ~/Applications
-    // aside and makes another before it answers.
-    let moving = b"#!/bin/sh\na=\"${0%/*/*/*/*/*}\"\n[ -d \"$a.moved\" ] || { mv \"$a\" \"$a.moved\" && mkdir \"$a\"; }\necho 'backbone 0.3.0'\n";
-    let release = fixture.release_for(APPLE, "0.3.0", &raw_archive(&bundle_entries(moving)));
-    let failure = fixture.run(&release).unwrap_err();
-    assert_eq!(failure.status(), status::FAILED, "{failure}");
-    assert!(
-        failure.to_string().contains("moved or replaced"),
-        "{failure}"
-    );
-    let moved = applications.with_extension("moved");
-    assert!(moved.join(".agent-backbone.left/previous").is_dir());
-    assert_eq!(
-        fs::read(moved.join(BUNDLE).join(BUNDLE_PROGRAM)).unwrap(),
-        program("0.2.0")
-    );
-    assert_eq!(fixture.applications(), Vec::<String>::new());
-    assert_eq!(fs::read(fixture.places.marker()).unwrap(), marker);
-    assert_eq!(
-        fs::read_link(fixture.places.program()).unwrap(),
-        fixture.places.bundle_program()
-    );
+    for verify in [true, false] {
+        let fixture = Fixture::new();
+        fixture.install_bundle("0.2.0");
+        let applications = &fixture.places.applications;
+        fs::create_dir_all(applications.join(".agent-backbone.left/previous")).unwrap();
+        let marker = fs::read(fixture.places.marker()).unwrap();
+        // Run in its unpacking folder, the new program moves ~/Applications
+        // aside and makes another before it answers.
+        let moving = b"#!/bin/sh\na=\"${0%/*/*/*/*/*}\"\n[ -d \"$a.moved\" ] || { mv \"$a\" \"$a.moved\" && mkdir \"$a\"; }\necho 'backbone 0.3.0'\n";
+        let release = fixture.release_for(APPLE, "0.3.0", &raw_archive(&bundle_entries(moving)));
+        let command = if verify {
+            verify_only(&release)
+        } else {
+            release
+        };
+        let failure = fixture.run(&command).unwrap_err();
+        assert_eq!(failure.status(), status::FAILED, "{failure}");
+        assert!(
+            failure.to_string().contains("moved or replaced"),
+            "{failure}"
+        );
+        // The unpacking folder stays in the folder moved, for a later sweep.
+        let moved = applications.with_extension("moved");
+        let left = names(&moved);
+        assert_eq!(left.len(), 3, "{left:?}");
+        assert!(
+            left.iter()
+                .all(|name| name == BUNDLE || name.starts_with(STAGING))
+        );
+        assert!(moved.join(".agent-backbone.left/previous").is_dir());
+        assert_eq!(
+            fs::read(moved.join(BUNDLE).join(BUNDLE_PROGRAM)).unwrap(),
+            program("0.2.0")
+        );
+        assert_eq!(fixture.applications(), Vec::<String>::new());
+        assert_eq!(fs::read(fixture.places.marker()).unwrap(), marker);
+        assert_eq!(
+            fs::read_link(fixture.places.program()).unwrap(),
+            fixture.places.bundle_program()
+        );
+    }
 }
 
 #[test]

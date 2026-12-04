@@ -596,6 +596,15 @@ fn unpacks(
             } else {
                 reports(&staging.path().join(BUNDLE).join(BUNDLE_PROGRAM), release)?;
             }
+            // The program staged may have run while `~/Applications` was
+            // replaced: what was checked is then not where `install` goes.
+            // The unpacking folder stays in the folder moved, with the name
+            // a later run sweeps, and nothing is removed by its path from
+            // the folder now there.
+            if let Err(failure) = unmoved(places, held.expect("held with the bundle's layouts")) {
+                let _ = staging.keep();
+                return Err(failure);
+            }
         }
     }
     Ok(())
@@ -627,9 +636,20 @@ fn trusted(key: Option<&str>) -> Result<TrustedKey, Failure> {
 /// records: the lowest it can be, since `backbone upgrade` only moves on.
 fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure> {
     // Checked first, so a folder that cannot be used is refused before an
-    // earlier Backbone is removed for it.
+    // earlier Backbone is removed for it, and before a marker or program in
+    // a folder other accounts can change is trusted or run.
+    let mut folders = vec![&places.bin];
     if matches!(layout, Layout::Bundle | Layout::Launcher) {
         applications(places)?;
+        folders.push(&places.applications);
+    }
+    let own = own()?;
+    for folder in folders {
+        if folder.exists() {
+            yours(folder, own, layout)?;
+        }
+    }
+    if matches!(layout, Layout::Bundle | Layout::Launcher) {
         separate(places)?;
     }
     for service in &places.earlier_services {
@@ -814,9 +834,13 @@ fn unreadable(path: &Path, error: &io::Error) -> Failure {
     Failure::failed(format_args!("{} cannot be read: {error}", path.display()))
 }
 
+/// The most `--version` output [`version`] reads.
+const OUTPUT: u64 = 4096;
+
 /// The version `program --version` reports, as `backbone X.Y.Z`, within 10
 /// seconds for both its exit and its output: a program that leaves a helper
-/// holding its output open is refused too. Only the first 4 KiB is read.
+/// holding its output open is refused too, and so is output longer than 4
+/// KiB.
 fn version(program: &Path) -> Result<Version, Failure> {
     let unreadable = |why: &dyn fmt::Display| {
         Failure::Refused(format!(
@@ -839,7 +863,8 @@ fn version(program: &Path) -> Result<Version, Failure> {
     let (sender, output) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let mut output = Vec::new();
-        let read = stdout.take(4096).read_to_end(&mut output);
+        // One byte more than is kept, to tell output that is too long.
+        let read = stdout.take(OUTPUT + 1).read_to_end(&mut output);
         let _ = sender.send(read.map(|_| output));
     });
     let status = finish(
@@ -852,6 +877,9 @@ fn version(program: &Path) -> Result<Version, Failure> {
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         .map_err(|_| late())?
         .map_err(|error| unreadable(&error))?;
+    if output.len() as u64 > OUTPUT {
+        return Err(unreadable(&"it reported more than 4 KiB"));
+    }
     let output = String::from_utf8_lossy(&output);
     let reported = output.trim_end();
     reported
