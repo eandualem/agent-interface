@@ -30,13 +30,14 @@ fn holds_images(item: &ClipboardItem) -> bool {
     }) {
         return !paths.paths().is_empty()
             && paths.paths().iter().all(|path| {
+                // What the app decodes, by the decoder's own names, and HEIC,
+                // which it names as unsupported when added.
                 path.extension()
                     .and_then(|extension| extension.to_str())
                     .is_some_and(|extension| {
-                        matches!(
-                            extension.to_ascii_lowercase().as_str(),
-                            "png" | "jpg" | "jpeg" | "gif" | "webp" | "tif" | "tiff" | "heic"
-                        )
+                        image::ImageFormat::from_extension(extension)
+                            .is_some_and(|format| format.reading_enabled())
+                            || matches!(extension.to_ascii_lowercase().as_str(), "heic" | "heif")
                     })
             });
     }
@@ -938,6 +939,10 @@ mod tests {
         };
         assert!(holds_images(&files(&["Shot.PNG", "photo.jpeg"])));
         assert!(!holds_images(&files(&["Shot.png", "notes.txt"])));
+        // The decoder's own names, and HEIC to say it can't be sent; a
+        // format the app doesn't decode stays text.
+        assert!(holds_images(&files(&["old.jfif", "Photo.HEIC"])));
+        assert!(!holds_images(&files(&["layers.psd"])));
         assert!(holds_images(&ClipboardItem {
             entries: vec![ClipboardEntry::Image(Image::from_bytes(
                 ImageFormat::Png,

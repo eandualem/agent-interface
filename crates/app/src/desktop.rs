@@ -3892,6 +3892,10 @@ impl Render for Browser {
                                 // Only a pane drawn now: not one an expanded
                                 // pane hides, nor in a hidden window.
                                 if !browser.web_content_occluded()
+                                    && !views::ImageCover::covers(
+                                        window.window_handle().window_id(),
+                                        cx,
+                                    )
                                     && !browser.window_hidden
                                     && let Some(layout) = &mut browser.layout
                                     && (!layout.model().focus_mode()
@@ -3951,15 +3955,21 @@ impl Render for Browser {
             let in_layout = !self.profile_content_unavailable()
                 && shown_ids.contains(id.as_str())
                 && expanded.is_none_or(|focused| focused == id);
-            let appeared =
+            let (appeared, left) =
                 view.read(cx)
                     .set_visible(!self.window_hidden && in_layout, !in_layout, cx);
             // After this frame: a view told of a change while the window
             // draws would not be drawn again.
-            if appeared {
+            if appeared || left {
                 let view = view.downgrade();
                 window.on_next_frame(move |_, cx| {
-                    let _ = view.update(cx, |view, cx| view.wake(cx));
+                    let _ = view.update(cx, |view, cx| {
+                        if appeared {
+                            view.wake(cx)
+                        } else {
+                            view.release_images(cx)
+                        }
+                    });
                 });
             }
             // Native child views are above GPUI drawing. Hide them while a
