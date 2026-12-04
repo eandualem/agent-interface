@@ -1,11 +1,11 @@
 use super::*;
-use crate::roster::content::tests::{Reply, provider, provider_joined};
+use crate::roster::content::tests::{Reply, provider};
 use agent_interface_core::AgentSection;
 use serde_json::{Value, json};
 
 const REG: &str = "1234567890abcdef1234567890abcdef";
 fn inspect(label: &str) -> Value {
-    json!({"name":"worker","registration_id":REG,"runtime":"codex","known":true,"repo":format!("sentinel-{label}")})
+    json!({"name":"worker","registration_id":REG,"runtime":"codex","model_source":"runtime_default","known":true,"repo":format!("sentinel-{label}")})
 }
 fn reader(connection: Connection) -> Reader {
     Reader {
@@ -49,6 +49,7 @@ fn native_cards_retain_registration_and_delayed_profile_origin() {
     release.send(()).unwrap();
     let (mut reader_a, snapshot_a) = worker.join().unwrap();
     assert_eq!(snapshot_a.repo, "sentinel-a");
+    assert_eq!(snapshot_a.model_source.as_deref(), Some("runtime_default"));
     assert_eq!(snapshot_b.repo, "sentinel-b");
     assert_eq!(
         reader_a.read(AgentSection::Overview).unwrap().repo,
@@ -207,34 +208,65 @@ fn polling_pauses_when_hidden_or_covered_or_removed_and_resumes_on_visibility() 
 
 #[test]
 fn in_flight_same_section_reveal_replays_immediately_on_completion() {
-    let (_a, a) = provider_joined("a");
+    let inspect_path = format!("/api/agents/worker/inspect?expected_registration_id={REG}");
+    let preview = |name: &str| {
+        json!({
+            "name": "worker", "runtime": "codex", "tags": ["coder"], "directories": [],
+            "skills": [{"name": name, "tags": ["all"], "description": "d", "links": {}}],
+            "repository": [], "user_directories": [], "user": [], "notices": []
+        })
+    };
+    let catalog = json!({"items": [], "total": 0});
+    let (_a, a, server) = provider(
+        "a",
+        vec![
+            Reply::ok(&inspect_path, inspect("stale")),
+            Reply::ok("/api/skills/preview/worker", preview("old-skill")),
+            Reply::ok("/api/skills", catalog.clone()),
+            Reply::ok(&inspect_path, inspect("fresh")),
+            Reply::ok("/api/skills/preview/worker", preview("new-skill")),
+            Reply::ok("/api/skills", catalog),
+        ],
+    );
 
     let mut slot = Some(reader(a));
     let mut pending_refresh = false;
 
     // 1. Skills section (30s cadence) begins read #1.
-    let r1 = take_refresh_reader(&mut slot, &mut pending_refresh, true).unwrap();
+    let mut r1 = take_refresh_reader(&mut slot, &mut pending_refresh, true).unwrap();
 
     // Hide then reveal while read #1 is still in flight on the SAME Skills section:
     // take_refresh_reader queues pending_refresh instead of dropping the reveal read.
     assert!(take_refresh_reader(&mut slot, &mut pending_refresh, true).is_none());
     assert!(pending_refresh);
 
-    // Delayed response #1 arrives while still visible: finish_refresh triggers immediate replay!
+    // Response #1 arrives while still visible: finish_refresh triggers immediate replay.
+    let res1 = r1.read(AgentSection::Skills).unwrap();
+    let Some(Ok(loadout1)) = &res1.skills else {
+        panic!("expected skills loadout 1");
+    };
+    assert_eq!(loadout1.skills[0].name, "old-skill");
     slot = Some(r1);
     assert!(finish_refresh(&mut pending_refresh, false, true));
     assert!(!pending_refresh);
 
     // 2. Replacement read #2 starts immediately on the same Skills section.
-    let r2 = take_refresh_reader(&mut slot, &mut pending_refresh, true).unwrap();
+    let mut r2 = take_refresh_reader(&mut slot, &mut pending_refresh, true).unwrap();
 
     // Rapid show->hide before read #2 lands: queued follow-up is discarded when hidden.
     assert!(take_refresh_reader(&mut slot, &mut pending_refresh, true).is_none());
     assert!(pending_refresh);
+    let res2 = r2.read(AgentSection::Skills).unwrap();
+    let Some(Ok(loadout2)) = &res2.skills else {
+        panic!("expected skills loadout 2");
+    };
+    assert_eq!(loadout2.skills[0].name, "new-skill");
     slot = Some(r2);
     assert!(!finish_refresh(&mut pending_refresh, false, false));
     assert!(!pending_refresh);
     assert!(slot.is_some());
+
+    server.join().unwrap();
 }
 
 #[test]
