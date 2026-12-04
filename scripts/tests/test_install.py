@@ -1017,7 +1017,7 @@ esac''')
         # Agreeing removes nothing until the release that replaces it is
         # downloaded and verified: a refused archive leaves it in place.
         self.command(manager, manager_script)
-        self.publish_backbone("0.1.9", targets=(target,), digest="0" * 64)
+        self.publish_backbone("0.2.9", targets=(target,), digest="0" * 64)
         result, prompt = self.install_with_terminal("yes")
         self.assertIn("earlier uv tool agent-backbone", prompt)
         self.assertIn("digest differs", result.stderr)
