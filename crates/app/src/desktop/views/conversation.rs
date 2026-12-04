@@ -24,7 +24,7 @@ use std::{
 use agent_interface_roster::{
     conversations::{self as stored, Author, Body, Kind},
     feedback::{self, Outcome},
-    profiles::Connection,
+    profiles::{Connection, Identity},
     views::{ReportContent, ReportItem},
 };
 use gpui::{
@@ -196,6 +196,7 @@ pub(super) struct Conversation {
     _paste: Subscription,
     _viewer_blur: Subscription,
     _release: Subscription,
+    _sends: Subscription,
 }
 
 /// The windows an image covers in this frame. No thread behind one counts
@@ -220,6 +221,35 @@ impl ImageCover {
     pub fn covers(window: gpui::WindowId, cx: &App) -> bool {
         cx.try_global::<Self>()
             .is_some_and(|cover| cover.0.contains(&window))
+    }
+}
+
+/// Messages with images going up, by the conversation they post to. Every
+/// view of that conversation waits for them, so no later message overtakes.
+#[derive(Default)]
+struct ImageSends(HashMap<Thread, usize>);
+
+/// A conversation on its Backbone, as [`stored::Client::thread`] names it.
+type Thread = (Identity, Kind, String);
+
+impl gpui::Global for ImageSends {}
+
+impl ImageSends {
+    fn begin(&mut self, thread: Thread) {
+        *self.0.entry(thread).or_default() += 1;
+    }
+
+    fn end(&mut self, thread: &Thread) {
+        if let Some(sending) = self.0.get_mut(thread) {
+            *sending -= 1;
+            if *sending == 0 {
+                self.0.remove(thread);
+            }
+        }
+    }
+
+    fn busy(&self, thread: &Thread) -> bool {
+        self.0.contains_key(thread)
     }
 }
 
@@ -1017,6 +1047,8 @@ impl Conversation {
         let release = cx.on_release_in(window, |conversation, window, _| {
             conversation.release_images(window)
         });
+        // Another view's images done going up may let this one send.
+        let sends = cx.observe_global::<ImageSends>(|conversation, cx| conversation.redraw(cx));
         Self {
             agents: crate::desktop::agent_status::LiveAgents::default(),
             record: None,
@@ -1069,6 +1101,7 @@ impl Conversation {
             _paste: paste,
             _viewer_blur: viewer_blur,
             _release: release,
+            _sends: sends,
         }
     }
 
@@ -1457,6 +1490,10 @@ impl Conversation {
             .filter(|(_, picked)| picked.uploaded.is_none())
             .map(|(at, picked)| (at, picked.media_type, picked.bytes.clone()))
             .collect();
+        let sending = (!message.images.is_empty()).then(|| target.thread());
+        if let Some(thread) = &sending {
+            cx.default_global::<ImageSends>().begin(thread.clone());
+        }
         let worker = cx.background_executor().spawn(async move {
             for (at, media_type, bytes) in uploads {
                 match target.upload(media_type, bytes.to_vec()) {
@@ -1477,6 +1514,10 @@ impl Conversation {
         });
         cx.spawn(async move |this, cx| {
             let (kept, outcome) = worker.await;
+            // Settled in the same turn as the message, even if this view went.
+            if let Some(thread) = sending {
+                cx.update(|cx| cx.default_global::<ImageSends>().end(&thread));
+            }
             let _ = this.update(cx, |conversation, cx| {
                 for (picked, id) in conversation.messages[index].images.iter_mut().zip(kept) {
                     picked.uploaded = id;
@@ -1510,6 +1551,10 @@ impl Conversation {
                             }
                         }
                         conversation.add_entry(*entry);
+                        // A closed or hidden thread keeps none; it reads them when shown.
+                        if !conversation.open || !conversation.shown() {
+                            conversation.release_hidden(cx);
+                        }
                         Delivery::Stored
                     }
                     stored::Outcome::Refused { error, message } => refused(
@@ -1642,9 +1687,9 @@ impl Conversation {
         }
         self.open = open;
         self.return_focus = None;
-        if !open && let Some(images::Viewing::Ready(image)) = self.viewing.take() {
-            // Its pixels leave the window's atlas when the panel next draws.
-            self.retired.push(image);
+        if !open {
+            // A closed panel keeps its draft but none of its pixels.
+            self.release_hidden(cx);
         }
         self.viewing = None;
         if let Some(stored) = &mut self.stored {
@@ -1681,7 +1726,7 @@ impl Conversation {
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
-        self.release_view(window);
+        self.release_hidden(cx);
         self.remember_panel();
         if let Some(stored) = &mut self.stored {
             stored.divider = None;
@@ -1712,7 +1757,7 @@ impl Conversation {
             && !field.composing()
             && !field.value().trim().is_empty()
             && (self.recipient.is_some() || !self.needs_recipient())
-            && self.images_busy().is_none()
+            && self.images_busy(cx).is_none()
     }
 
     fn send(&mut self, cx: &mut Context<Self>) {
@@ -1788,7 +1833,7 @@ impl Conversation {
     /// Nothing is retried while an earlier message's images go up, which
     /// it must not overtake.
     fn retry(&mut self, index: usize, cx: &mut Context<Self>) {
-        if images_busy(0, &self.messages).is_some() {
+        if self.sending_images(cx) {
             return;
         }
         let message = &self.messages[index];
@@ -1895,8 +1940,17 @@ impl Conversation {
     /// Why Send waits for images, if it does: some are still being read, or
     /// an earlier message's are still going up, which its later messages
     /// must not overtake.
-    fn images_busy(&self) -> Option<&'static str> {
-        images_busy(self.loading_images, &self.messages)
+    fn images_busy(&self, cx: &App) -> Option<&'static str> {
+        images_busy(self.loading_images, self.sending_images(cx))
+    }
+
+    /// Whether a message's images are going up to this conversation, from
+    /// this view or another of it.
+    fn sending_images(&self, cx: &App) -> bool {
+        self.target().is_some_and(|target| {
+            cx.try_global::<ImageSends>()
+                .is_some_and(|sends| sends.busy(&target.thread()))
+        })
     }
 
     /// Add images from `sources` to the draft, up to a message's most.
@@ -2358,14 +2412,12 @@ impl Conversation {
 }
 
 /// Why Send waits: images still being read (`loading`), or an earlier
-/// message's images still going up, which a later message must not overtake.
-fn images_busy(loading: usize, messages: &[Message]) -> Option<&'static str> {
+/// message's images still going up (`sending`), which a later message must
+/// not overtake.
+fn images_busy(loading: usize, sending: bool) -> Option<&'static str> {
     if loading > 0 {
         Some("Adding images…")
-    } else if messages
-        .iter()
-        .any(|message| !message.images.is_empty() && message.delivery == Delivery::Sending)
-    {
+    } else if sending {
         Some("Sending images…")
     } else {
         None
@@ -3154,7 +3206,7 @@ impl Conversation {
             .child(div().flex_1())
             .children(entries);
         // A retry waits, like Send, while an earlier message's images go up.
-        let retryable = images_busy(0, &self.messages).is_none();
+        let retryable = !self.sending_images(cx);
         for (index, message) in self.messages.iter().enumerate() {
             if matches!(message.delivery, Delivery::Moved | Delivery::Stored) {
                 continue;
@@ -3529,7 +3581,7 @@ impl Conversation {
                     }),
                 if self.blocked {
                     Some("Waiting to send".into())
-                } else if let Some(busy) = self.images_busy() {
+                } else if let Some(busy) = self.images_busy(cx) {
                     Some(busy.into())
                 } else {
                     self.image_note.clone().map(SharedString::from)
@@ -3734,13 +3786,34 @@ mod tests {
 
     #[test]
     fn send_waits_for_images_being_read_or_going_up() {
-        assert_eq!(images_busy(1, &[]), Some("Adding images…"));
-        assert_eq!(
-            images_busy(0, &[with_image(Delivery::Sending)]),
-            Some("Sending images…")
+        assert_eq!(images_busy(1, false), Some("Adding images…"));
+        assert_eq!(images_busy(0, true), Some("Sending images…"));
+        assert_eq!(images_busy(0, false), None);
+    }
+
+    #[test]
+    fn every_view_of_a_conversation_waits_for_its_images() {
+        use crate::roster::content::tests::provider;
+
+        let (_dir, connection, _server) = provider("a", Vec::new());
+        let origin = connection.identity().clone();
+        let client = |id: &str| {
+            stored::Client::new(connection.clone(), &origin, Kind::Document, id.into()).unwrap()
+        };
+        // Two views of one revision's conversation name the same thread.
+        let (one, other, elsewhere) = (
+            client("d").thread(),
+            client("d").thread(),
+            client("e").thread(),
         );
-        let done = with_image(Delivery::NotSent("no".into()));
-        assert_eq!(images_busy(0, &[done]), None);
+        let mut sends = ImageSends::default();
+        sends.begin(one.clone());
+        sends.begin(one.clone());
+        assert!(sends.busy(&other) && !sends.busy(&elsewhere));
+        sends.end(&one);
+        assert!(sends.busy(&other));
+        sends.end(&one);
+        assert!(!sends.busy(&other));
     }
 
     #[test]

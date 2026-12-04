@@ -428,6 +428,12 @@ impl Client {
         self.connection.identity()
     }
 
+    /// The conversation this client posts to: clients with equal threads
+    /// post to the same one.
+    pub fn thread(&self) -> (Identity, Kind, String) {
+        (self.identity().clone(), self.kind, self.id.clone())
+    }
+
     /// Read a page on this artifact's original connection, on an I/O worker.
     pub fn show(&self, page: &Page) -> Result<Conversation, Error> {
         show_using(&self.connection, self.kind, &self.id, page)
