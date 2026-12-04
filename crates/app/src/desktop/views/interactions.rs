@@ -299,7 +299,6 @@ impl Interactions {
         }
     }
 
-    /// Whether its open conversation shows an image over the window.
     /// Let go of its conversations' images, as its pane leaves the layout.
     pub fn release_images(&mut self, cx: &mut Context<Self>) {
         for conversation in self.conversations.values() {
@@ -307,6 +306,7 @@ impl Interactions {
         }
     }
 
+    /// Whether its open conversation shows an image over the window.
     pub fn covers_window(&self, cx: &gpui::App) -> bool {
         self.shown
             && self
