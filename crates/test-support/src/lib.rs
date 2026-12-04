@@ -7,6 +7,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod unix_http;
+
 use std::ffi::c_int;
 use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
