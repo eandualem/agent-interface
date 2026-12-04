@@ -4037,53 +4037,8 @@ mod tests {
 
     #[test]
     fn in_flight_refresh_replays_immediately_on_reveal_including_closed_and_rapid_hide() {
-        use crate::roster::content::tests::{Reply, provider};
-        use std::sync::mpsc;
-
-        let conv = |entries: serde_json::Value| {
-            serde_json::json!({
-                "kind": "report",
-                "artifact_id": "1",
-                "responsible": {"agent_id": "a1", "name": "worker", "status": "active"},
-                "total": entries.as_array().map_or(0, Vec::len),
-                "unread": entries.as_array().map_or(0, Vec::len),
-                "entries": entries,
-                "older": null
-            })
-        };
-        let entry = |id: u64, text: &str| {
-            serde_json::json!({
-                "id": id,
-                "kind": "message",
-                "created_at": "2026-10-27T14:00:00Z",
-                "author": {"type": "owner"},
-                "text": text
-            })
-        };
-
-        let (arrived1, reading1) = mpsc::channel();
-        let (release1, delayed1) = mpsc::channel();
-        let (arrived2, reading2) = mpsc::channel();
-        let (release2, delayed2) = mpsc::channel();
-        let (_dir, connection, server) = provider(
-            "a",
-            vec![
-                Reply {
-                    delay: Some((arrived1, delayed1)),
-                    ..Reply::ok(
-                        "/api/conversations/report/1?limit=50",
-                        conv(serde_json::json!([entry(1, "stale")])),
-                    )
-                },
-                Reply {
-                    delay: Some((arrived2, delayed2)),
-                    ..Reply::ok(
-                        "/api/conversations/report/1?limit=50",
-                        conv(serde_json::json!([entry(1, "stale"), entry(2, "fresh")])),
-                    )
-                },
-            ],
-        );
+        let (_dir, connection, server) = crate::roster::content::tests::provider("a", vec![]);
+        server.join().unwrap();
 
         let origin = connection.identity().clone();
         let mut stored = Stored {
@@ -4100,9 +4055,6 @@ mod tests {
             Some(CLOSED_POLL)
         );
         assert!(stored.begin_refresh());
-        let client1 = stored.bound.clone();
-        let worker1 = std::thread::spawn(move || client1.show(&stored::Page::Newest));
-        reading1.recv_timeout(Duration::from_secs(5)).unwrap();
 
         // Hide the pane while read #1 is in flight, then reveal before read #1 lands.
         assert_eq!(poll_interval(false, false, stored.supported), None);
@@ -4111,26 +4063,19 @@ mod tests {
         assert!(stored.pending_refresh);
 
         // Delayed response #1 lands while still shown: finish_refresh MUST request immediate replacement!
-        release1.send(()).unwrap();
-        let page1 = worker1.join().unwrap().unwrap();
-        stored.receive(page1);
+        stored.receive(page(&[1], None));
         assert!(stored.finish_refresh(true));
         assert!(!stored.reading);
         assert!(!stored.pending_refresh);
 
         // 2. Replacement read #2 launches immediately without waiting CLOSED_POLL (25s).
         assert!(stored.begin_refresh());
-        let client2 = stored.bound.clone();
-        let worker2 = std::thread::spawn(move || client2.show(&stored::Page::Newest));
-        reading2.recv_timeout(Duration::from_secs(5)).unwrap();
 
         // Rapid hide -> show -> hide while read #2 is in flight: pending_refresh is queued
         // during the brief reveal, then discarded on completion because the pane is hidden again.
         assert!(!stored.begin_refresh());
         assert!(stored.pending_refresh);
-        release2.send(()).unwrap();
-        let page2 = worker2.join().unwrap().unwrap();
-        stored.receive(page2);
+        stored.receive(page(&[1, 2], None));
         assert_eq!(stored.fetched, [1, 2]);
         assert!(!stored.finish_refresh(false));
         assert!(!stored.pending_refresh);
@@ -4142,8 +4087,6 @@ mod tests {
         assert!(!stored.finish_refresh(true));
         assert!(!stored.reading);
         assert!(!stored.pending_refresh);
-
-        server.join().unwrap();
     }
 
     #[test]

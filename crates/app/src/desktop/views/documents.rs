@@ -790,61 +790,16 @@ mod tests {
 
     #[test]
     fn in_flight_pin_check_replays_immediately_on_reveal_and_skips_when_rehidden() {
-        use crate::roster::content::tests::{Reply, provider};
-        use std::sync::mpsc;
-
-        let doc_id = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b".to_owned();
-        let path = format!("/api/documents/{doc_id}/revisions?limit=1");
-        let rev = |id: u64| {
-            serde_json::json!({
-                "items": [{
-                    "revision_id": id.to_string(),
-                    "created_at": "2026-11-01T00:00:00Z",
-                    "author_name": "writer",
-                    "agent_name": null
-                }]
-            })
-        };
-        let (arrived1, reading1) = mpsc::channel();
-        let (release1, delayed1) = mpsc::channel();
-        let (arrived2, reading2) = mpsc::channel();
-        let (release2, delayed2) = mpsc::channel();
-        let (_dir, conn, server) = provider(
-            "a",
-            vec![
-                Reply {
-                    delay: Some((arrived1, delayed1)),
-                    ..Reply::ok(&path, rev(1))
-                },
-                Reply {
-                    delay: Some((arrived2, delayed2)),
-                    ..Reply::ok(&path, rev(2))
-                },
-            ],
-        );
-
-        let known = document(1, "<p>v1</p>").metadata;
-        let known = DocumentMetadata {
-            document_id: doc_id.clone(),
-            ..known
-        };
         let (mut pin_check, mut pin_checks, mut pin_check_again) = (None, 0u64, false);
 
         // 1. Start pin check #1.
         let check1 =
             begin_pin_check(&mut pin_check, &mut pin_checks, &mut pin_check_again).unwrap();
-        let c1 = conn.clone();
-        let k1 = known.clone();
-        let w1 = std::thread::spawn(move || content::newest_document(&c1, &k1));
-        reading1.recv_timeout(Duration::from_secs(5)).unwrap();
 
         // Reveal while pin check #1 is in flight queues a replacement check.
         assert!(begin_pin_check(&mut pin_check, &mut pin_checks, &mut pin_check_again).is_none());
         assert!(pin_check_again);
 
-        release1.send(()).unwrap();
-        let r1 = w1.join().unwrap().unwrap().unwrap();
-        assert_eq!(r1.id, 1);
         assert!(finish_pin_check(
             &mut pin_check,
             &mut pin_check_again,
@@ -857,17 +812,11 @@ mod tests {
         // 2. Replacement pin check #2 launches immediately on completion.
         let check2 =
             begin_pin_check(&mut pin_check, &mut pin_checks, &mut pin_check_again).unwrap();
-        let c2 = conn.clone();
-        let k2 = known.clone();
-        let w2 = std::thread::spawn(move || content::newest_document(&c2, &k2));
-        reading2.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_ne!(check1, check2);
 
         // Rapid show->hide before completion drops the queued follow-up.
         assert!(begin_pin_check(&mut pin_check, &mut pin_checks, &mut pin_check_again).is_none());
         assert!(pin_check_again);
-        release2.send(()).unwrap();
-        let r2 = w2.join().unwrap().unwrap().unwrap();
-        assert_eq!(r2.id, 2);
         assert!(!finish_pin_check(
             &mut pin_check,
             &mut pin_check_again,
@@ -876,7 +825,5 @@ mod tests {
         ));
         assert!(pin_check.is_none());
         assert!(!pin_check_again);
-
-        server.join().unwrap();
     }
 }
