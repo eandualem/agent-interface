@@ -1400,7 +1400,8 @@ build-time advisory exception are described below.
 - **`semver` 1.0.28:** MIT OR Apache-2.0, pinned exactly as above. The
   `roster` crate also uses it to compare the version a service reports with
   the lowest Backbone the app supports, and the `install` crate to read the
-  installed Backbone's version, the lowest a release may have.
+  installed Backbone's version, the lowest a release may have, and to refuse
+  a release below that same minimum.
 - **`tar` 0.4.46:** MIT OR Apache-2.0, pinned exactly with default features
   off, as Agent Backbone pins it; reads Backbone's release archive in the
   `install` crate. It adds `filetime` 0.2.30 (MIT OR Apache-2.0). The existing
@@ -1651,12 +1652,18 @@ its manifest changed.
    is in the way, before anything is downloaded. It takes the target, like the
    other two, because the target's archive decides the layout below.
 2. `verify-manifest` verifies the manifest's signature against the release key
-   built into the app, refuses a version older than the installed one, and
+   built into the app, refuses a version older than the installed one or
+   than `MINIMUM_BACKBONE`, the lowest Agent Backbone the app works with,
+   which the app passes to these commands (the same rule, by full
+   semantic-version precedence, that it applies to a running service; the
+   `install` crate does not depend on `roster`, and its tests pass a minimum
+   of their own), and
    prints the version and this target's archive name. Given the archive as
    well, it also checks the archive's SHA-256 and stages it where `install`
-   would, with the checks `install` makes, then removes what it staged: the
-   launcher layout's program must be placed, run and report the release, in
-   a folder that is this account's alone.
+   would, with the checks `install` makes, then removes what it staged: in
+   every layout the program must run where it is staged and report the
+   release for `--version`, and the launcher layout's program must be
+   placed in a folder that is this account's alone.
    It allows an earlier Backbone still in place, which only `check` and
    `install` refuse; `check` refuses an unusable `BACKBONE_DIR` first. The
    installer records the earlier installation before asking (its places, its
@@ -1676,9 +1683,32 @@ there and removes nothing from it: the earlier Python Backbone kept its data
 in the same folder. The texts are never written inside the program's folder or
 the bundle, whose signature would then no longer hold.
 
+Every folder these commands write into is made if it is missing, and the
+folder that holds it is synced, as is the folder above each one made with it,
+so a new folder's entry is on disk before anything in it is. Inside the home
+folder, every folder up to the home folder is synced, whoever made it: the
+shell installer makes `~/Applications` and `~/.local/bin` before these
+commands run. A folder that cannot be opened to sync it fails the command
+before anything is replaced.
+
 On Linux the archive holds exactly `backbone` and the two texts, as regular
-files. `install` unpacks `backbone` and renames it over `~/.local/bin/backbone`
-from a temporary file in that directory, so nothing partial is ever in place.
+files. `install` unpacks `backbone` into a new folder in `~/.local/bin` that
+only this account can open (mode 0700), with mode 0600 until it is made 0755,
+runs it there with `--version` and refuses it unless it reports the release's
+version, then renames that same file over `~/.local/bin/backbone`, so nothing
+partial, and no program that cannot run, is ever in place. Before anything is
+made in it, `~/.local/bin` must belong to this account and not be writable by
+other accounts; the same rule holds for `~/.local/bin`, `~/Applications`
+and the launcher layout's `<Backbone folder>/bin` on macOS. Group write is
+refused on macOS and accepted on Linux, by design: Linux's default
+per-account groups and umask 002 leave `~/.local/bin` group writable when
+another tool creates it. That is safe because a new program is always staged
+and run in a folder the installer creates with mode 0700. Each folder the
+installer makes, and each folder `install.sh` makes for it (`~/Applications`
+and `~/.local/bin`), gets mode 0755, which a umask can only narrow, so the
+next run accepts it whatever the umask. Linux has no unpacking folder to sweep: the new folder is removed when
+the command ends, and one a killed run leaves stays as a hidden `.backbone.*`
+folder.
 
 On macOS, a target ending in `-apple-darwin`, Backbone is a signed app bundle,
 so that macOS keeps one named Local Network permission for it across upgrades.
@@ -1703,48 +1733,84 @@ the bundle or a `.agent-backbone.*` folder in `~/Applications`, or on a path
 with a line break is refused by the first check, before anything changes; the
 places are compared as the file system resolves them, through links and `..`,
 and without regard to case. Files keep the archive's permission bits, without
-setuid, setgid or sticky bits, so the program stays executable and the
+setuid, setgid or sticky bits or group and other write, and folders get mode
+0755, so the program stays executable and the
 bundle's signature holds; the installer never writes inside a placed
 bundle and never signs it. In order, `install`:
 
-1. removes folders named `.agent-backbone.*` in `~/Applications`, which an
-   interrupted run left; links and files with that name are not its own and
-   stay;
-2. unpacks the bundle, and the launcher layout's program, into a new such
-   folder, so a refused archive changes nothing more;
+1. takes an exclusive lock on `~/Applications` itself, making it with mode
+   0755 when it is missing, and holds it until it ends; `verify-manifest`
+   holds the same lock while it stages an archive. Another run then fails
+   with a plain message and leaves this one's folders alone, and the lock
+   ends with the process, so an interrupted run leaves none behind. An
+   `~/Applications` that is a link, even to a folder, or anything else but a
+   folder is refused with a plain message, by `check` and `verify-manifest`
+   too, before anything is run through it;
+2. checks that `~/Applications` is still the folder it locked, and refuses it
+   unless this account owns it and neither its group nor other accounts can
+   write to it (macOS accounts share the group `staff`); only then unpacks
+   the bundle, and the launcher layout's program, into a new folder named
+   `.agent-backbone.*` in it that only this account can open (mode 0700), so
+   a refused archive changes nothing more; `verify-manifest` stages the same
+   way; when the program is
+   inside the bundle, runs it there with `--version` and refuses it unless it
+   reports the release's version. `verify-manifest` then checks once more
+   that `~/Applications` is the folder it locked, so it never reports an
+   archive checked in a folder that has since been replaced; the unpacking
+   folder then stays in the folder that was moved, for a later run to
+   sweep, and nothing is removed by its path from the folder now there;
 3. copies the launcher layout's program to a temporary file beside its
    destination, with mode 0755, after making that folder, if missing,
-   with mode 0755 subject to the umask, and refusing it when another
-   account owns it or its group or other write bits are set (access control
-   lists are not checked), runs it there with `--version` and refuses it
+   with mode 0755, and refusing it, before anything is made in it, when
+   another account owns it or its group or other write bits are set (access
+   control lists are not checked), runs it there with `--version` and refuses it
    unless it reports the release's version, then opens the folders it will
    sync, so one that cannot be synced changes nothing;
-4. puts the texts in place;
+4. checks again that `~/Applications` is still the folder it locked, as it
+   does before each rename in step 7 and before step 9, and stops with a
+   plain message, changing nothing more, if it was moved or replaced; then
+   puts the texts in place;
 5. writes the marker, and syncs its folder;
 6. renames the launcher layout's program to `<Backbone folder>/bin/backbone`;
 7. renames a bundle already in place into that folder, and the new bundle to
-   `~/Applications/Agent Backbone.app`; on a first install whose bundle cannot
-   be renamed into place, it removes the program it placed, then the marker;
+   `~/Applications/Agent Backbone.app`; when the new bundle cannot be renamed
+   into place, the one set aside goes back, but only into the folder it
+   locked, and on a first install it removes the program it placed, then the
+   marker. When the previous bundle cannot go back, the run keeps its own
+   folder, which holds it, and says where it is and to move it back;
 8. renames a new symbolic link to the program over `~/.local/bin/backbone`;
-9. with the launcher layout, when Backbone's login service is defined
+9. removes the other folders named `.agent-backbone.*` in `~/Applications`,
+   which interrupted runs left, with a previous bundle one of them set aside;
+   only now, so a refused archive never removes it. Links and files with that
+   name are not the installer's and stay;
+10. with the launcher layout, when Backbone's login service is defined
    (`~/Library/LaunchAgents/dev.agent-backbone-rs.plist`), runs the new
    program's `backbone service install`, so the service runs through the new
    bundle: after an upgrade from a bundle that held the program, the service
    still names that program, which step 7 removed. If it fails, `install`
    fails, and a rerun runs it again;
-10. removes the folder, and the previous bundle with it.
+11. removes its own folder, and the previous bundle with it.
+
+On every outcome, the run removes its own `.agent-backbone.*` folder only
+while `~/Applications` is still the folder it locked, and never while it holds
+the only copy of the previous bundle. Otherwise the folder
+stays where it was moved, for a later run's sweep, and nothing is removed by
+its path from the folder now there.
 
 The release key's signature of the manifest is the root of trust. The archive
 is trusted only through the digest the signed manifest names, and nothing in
 the manifest is read before its signature holds, so neither GitHub nor the
 connection needs to be trusted. The key's public half is the constant
 `RELEASE_KEY` in the `install` crate (key ID `7BE270324422E708`). A build
-without it trusts no release, and the installer says Backbone is not published
-yet. The installer tests sign their fixture releases with a key they make,
+without it trusts no release: the commands change nothing, and the installer
+says Backbone is not published yet. The installer tests sign their fixture releases with a key they make,
 through an example program of the `install` crate that packaging never builds.
 
 The installer replaces `~/.local/bin/backbone` only while its marker
-`~/.local/bin/.agent-interface-backbone` exists. The marker lies outside the
+`~/.local/bin/.agent-interface-backbone` exists. A marker is the installer's
+only when it is a regular file that starts with its header line,
+`agent-interface backbone 1`, and the version it placed; any other file of
+that name owns nothing. The marker lies outside the
 app's installation, so app updates and rollbacks keep it, and `backbone
 upgrade` replacing the program or the bundle in place keeps it the
 installer's. On macOS the marker also names the link and the bundle, and with
@@ -1757,15 +1823,33 @@ that held the program writes its marker before it moves the link. A file at
 the launcher layout's program path is the installer's only under the launcher
 layout's marker, and once it is there it is the installed version, whatever
 the link leads to. The link's target must itself be a regular file: a second
-link is never followed. A marker of the Linux layout owns nothing on macOS, and
+link is never followed, and the bundle's program is reached with no link at
+any step inside the bundle. The bundle, `Contents`, `Contents/MacOS` and the
+program must each belong to this account, with no group or other write,
+before the program runs. A marker of the Linux layout owns nothing on macOS, and
 the reverse. The
 installed version, against which an older release is refused, is the one
-the owned program reports for `--version`, run directly on macOS: the launcher
-layout's program once it is placed, else the link's target; a
-program the installer does not own is never run. The marker is written before
+the owned program reports for `--version` within 10 seconds, for its exit
+and its output both, with at most 4 KiB of output, run directly on macOS: the launcher
+layout's program once it is placed, else the link's target, else, with the
+link missing, the program inside the bundle; a
+program the installer does not own is never run. Nor is one in a folder
+other accounts can change: before the marker is read or a program run,
+`check`, `verify-manifest` and `install` refuse `~/.local/bin`, and on macOS
+`~/Applications` and, before the launcher layout's program runs,
+`<Backbone folder>/bin`, under the rule for staging above, including group
+write on macOS. An owned program that
+cannot report its version, as one an earlier installer placed without
+running it, has the version its marker records, the lowest it can be, so a
+rerun can replace it with a release that is not older. That is the one way
+a release older than the version installed can be placed: when `backbone
+upgrade` updated a program that then cannot report its version, a signed
+release at or above the marker's version replaces it. The marker is written before
 the renames, so an interruption leaves either no program or an owned one. On
-macOS an owned link that is missing or leads to a missing program counts as no
-installed version, which a rerun completes. An unmanaged program, link or
+macOS an owned link that leads to a missing program, or a missing link with no
+program in the bundle, counts as no installed version, which a rerun
+completes. A missing link beside an intact bundle does not: the bundle's
+program gives the installed version, so an older release is still refused. An unmanaged program, link or
 bundle, or an earlier Backbone login service, blocks the signed install.
 On that refusal the shell installer can recognize the 0.3.0 uv tool by
 its receipt and linked entry point. If its user service is present
