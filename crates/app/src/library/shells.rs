@@ -131,13 +131,6 @@ fn select_socket(
     Ok((for_creation || sessions.contains(&session)).then_some(socket))
 }
 
-/// Resolve the ordinary-shell socket for an explicit creation request. Unlike
-/// lookup, this may create the private parent, but never repairs unsafe metadata.
-/// The caller must have saved an eligible ordinary leaf before using this path.
-pub fn shell_socket_for_creation(resolved_directory: &Path, leaf_id: &str) -> io::Result<PathBuf> {
-    prepare_shell(resolved_directory, leaf_id, false)
-}
-
 pub(crate) fn prepare_shell(library: &Path, leaf_id: &str, automatic: bool) -> io::Result<PathBuf> {
     let uid = uzers::get_current_uid();
     creation_in(&socket_directory(uid), uid, library, leaf_id, automatic)

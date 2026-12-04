@@ -143,7 +143,7 @@ pub fn resize(version: (u32, u32), fixture: &Fixture, out: &Path) -> Result<Vec<
         let (rebuilt, next) = pause_and_rebuild(&connection, pane, None)?;
         let state = &rebuilt.snapshot.state;
         let rebuilt_size = (state.width, state.height);
-        candidate = Candidate::rebuilt(&rebuilt.snapshot, &rebuilt.output, next)?;
+        candidate = Candidate::rebuilt(rebuilt.snapshot, &rebuilt.output, next)?;
         // A fixture that has stopped drawing is compared at every size; one
         // still drawing only once it stops.
         if !drawing {
@@ -266,7 +266,7 @@ pub fn flow(version: (u32, u32), seconds: f64) -> Result<(Vec<Check>, [Compariso
     // is followed by enough output to check.
     while start.elapsed().as_secs_f64() < seconds - 1.0 {
         let (rebuilt, next) = pause_and_rebuild(&connection, pane, Some(STALL))?;
-        let mut rebuilt_pane = Candidate::rebuilt(&rebuilt.snapshot, &rebuilt.output, next)?;
+        let mut rebuilt_pane = Candidate::rebuilt(rebuilt.snapshot.clone(), &rebuilt.output, next)?;
         std::thread::sleep(Duration::from_millis(200));
         rebuilt_pane.catch_up(&connection)?;
         checks.push(Check {
@@ -431,7 +431,7 @@ fn rebuild_paused(
         Instant::now() + TIMEOUT,
     )?
     .ok_or("a command failed")?;
-    let candidate = Candidate::rebuilt(&rebuilt.snapshot, &rebuilt.output, next)?;
+    let candidate = Candidate::rebuilt(rebuilt.snapshot.clone(), &rebuilt.output, next)?;
     Ok((rebuilt.snapshot, candidate))
 }
 
@@ -522,7 +522,7 @@ pub fn exit_during_attach(version: (u32, u32)) -> Result<(Check, [Comparison; 2]
     connection.send(&line)?;
     let (snapshots, next) =
         candidate::attach(&connection, from, attach)?.ok_or("the second attach line failed")?;
-    let snapshot = snapshots.first().ok_or("no pane rebuilt")?;
+    let snapshot = snapshots.into_iter().next().ok_or("no pane rebuilt")?;
     let mut candidate = Candidate::rebuilt(snapshot, &[], next)?;
     let session_remains = session.run(&["has-session", "-t", SESSION]).is_ok();
     let result = match (failed, quiet_output, session_remains) {
@@ -629,7 +629,7 @@ fn first_attach(
     let (snapshots, next) = candidate::attach(&connection, from, attach)?
         .ok_or("a command of the attach line failed")?;
     let candidates = snapshots
-        .iter()
+        .into_iter()
         .map(|snapshot| Candidate::rebuilt(snapshot, &[], next))
         .collect::<Result<_, _>>()?;
     Ok((connection, candidates))
@@ -645,7 +645,7 @@ fn forced_pause(
     session.signal("flood")?;
     std::thread::sleep(Duration::from_millis(50));
     let (rebuilt, next) = pause_and_rebuild(connection, pane, Some(STALL))?;
-    Candidate::rebuilt(&rebuilt.snapshot, &rebuilt.output, next)
+    Candidate::rebuilt(rebuilt.snapshot, &rebuilt.output, next)
 }
 
 /// Pauses `pane` and rebuilds it. With `stall`, the connection stops reading
@@ -931,7 +931,7 @@ mod tests {
                 let column = if name == "nowrap-margin" { 38 } else { 40 };
                 assert_eq!(rebuilt.snapshot.state.cursor, (column, 5));
                 let mut candidate =
-                    Candidate::rebuilt(&rebuilt.snapshot, &rebuilt.output, next).unwrap();
+                    Candidate::rebuilt(rebuilt.snapshot, &rebuilt.output, next).unwrap();
                 for phase in ["rebuilt", "more", "input"] {
                     match phase {
                         "more" => {
@@ -1000,7 +1000,7 @@ mod tests {
         seed.state.modes.wrap = true;
         let prefix = vec![b'0'; 80];
         let output = [prefix.as_slice(), b"\x1b[5DX"].concat();
-        let candidate = Candidate::rebuilt(&seed, &output, 0).unwrap();
+        let candidate = Candidate::rebuilt(seed, &output, 0).unwrap();
         assert!(candidate.cursor().unwrap_err().contains("new snapshot"));
         assert_eq!(candidate.replayed, prefix);
         assert_eq!(candidate.applied, output);

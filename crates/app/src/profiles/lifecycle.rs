@@ -80,6 +80,7 @@ impl Operation {
     }
 
     /// Original exact request bytes for durable consumer storage and comparison.
+    #[cfg(test)]
     pub fn request_bytes(&self) -> &[u8] {
         self.prepared.bytes()
     }

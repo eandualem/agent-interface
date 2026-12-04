@@ -6,32 +6,8 @@ use agent_interface_term::{Attributes, Color, Style, Underline};
 use agent_interface_tmux::capture;
 use agent_interface_tmux::recovery::{self, Snapshot};
 
-/// Converts a borrowed snapshot into the terminal state it describes.
-/// Kept for the fidelity harness, which retains its seed snapshot.
-#[allow(dead_code)]
-pub(crate) fn restore(snapshot: &Snapshot) -> Restore {
-    let state = &snapshot.state;
-    Restore {
-        width: state.width,
-        height: state.height,
-        rows: snapshot.rows.iter().map(row).collect(),
-        history: state.history,
-        alternate: state.alternate_saved_cursor.map(|saved_cursor| Alternate {
-            saved_rows: snapshot.saved.iter().map(row).collect(),
-            saved_cursor,
-        }),
-        cursor: state.cursor,
-        cursor_visible: state.cursor_visible,
-        scroll_region: state.scroll_region,
-        tab_stops: state.tab_stops.clone(),
-        modes: modes(&state.modes),
-        pending: snapshot.pending.clone(),
-    }
-}
-
 /// Converts an owned snapshot into the terminal state it describes, moving
 /// row strings, links, tab stops and pending bytes without cloning.
-#[allow(dead_code)]
 pub(crate) fn into_restore(snapshot: Snapshot) -> Restore {
     let state = snapshot.state;
     Restore {
@@ -74,27 +50,6 @@ fn modes(modes: &recovery::Modes) -> restore::Modes {
     }
 }
 
-#[allow(dead_code)]
-fn row(row: &capture::Row) -> restore::Row {
-    restore::Row {
-        segments: row
-            .segments
-            .iter()
-            .map(|segment| restore::Segment {
-                style: style(&segment.style),
-                underline_color: color(segment.style.underline_color),
-                link: segment.link.as_ref().map(|link| restore::Link {
-                    params: link.params.clone(),
-                    uri: link.uri.clone(),
-                }),
-                line_drawing: segment.line_drawing,
-                text: segment.text.clone(),
-            })
-            .collect(),
-    }
-}
-
-#[allow(dead_code)]
 fn into_row(row: capture::Row) -> restore::Row {
     restore::Row {
         segments: row
@@ -162,7 +117,7 @@ mod tests {
     use agent_interface_tmux::control::PaneId;
 
     #[test]
-    fn owned_restore_matches_borrowed_restore_across_screens_styles_links_and_pending() {
+    fn into_restore_preserves_screens_styles_links_modes_tabs_and_pending() {
         let mut attrs = capture::Attributes::default();
         attrs.insert(capture::Attributes::BOLD);
         attrs.insert(capture::Attributes::OVERLINE);
@@ -198,7 +153,7 @@ mod tests {
                 top: 2,
                 width: 80,
                 height: 24,
-                history: 0,
+                history: 3,
                 alternate_saved_cursor: Some((4, 5)),
                 cursor: (6, 7),
                 cursor_visible: false,
@@ -216,8 +171,66 @@ mod tests {
             },
             pending: b"\x1b[38;2;".to_vec(),
         };
-        let expected = restore(&snapshot);
         let actual = into_restore(snapshot);
-        assert_eq!(actual, expected);
+
+        let mut expected_attrs = Attributes::default();
+        expected_attrs.insert(Attributes::BOLD);
+        expected_attrs.insert(Attributes::OVERLINE);
+        let expected_segment = restore::Segment {
+            style: Style {
+                foreground: Color::Rgb(10, 20, 30),
+                background: Color::Palette(7),
+                underline: Underline::Curly,
+                attributes: expected_attrs,
+            },
+            underline_color: Color::Rgb(200, 100, 50),
+            link: Some(restore::Link {
+                params: "id=link1".into(),
+                uri: "https://example.com".into(),
+            }),
+            line_drawing: true,
+            text: "hello".into(),
+        };
+        let expected_saved_segment = restore::Segment {
+            text: "saved-primary".into(),
+            ..expected_segment.clone()
+        };
+        assert_eq!(
+            actual,
+            Restore {
+                width: 80,
+                height: 24,
+                rows: vec![restore::Row {
+                    segments: vec![expected_segment],
+                }],
+                history: 3,
+                alternate: Some(Alternate {
+                    saved_rows: vec![restore::Row {
+                        segments: vec![expected_saved_segment],
+                    }],
+                    saved_cursor: (4, 5),
+                }),
+                cursor: (6, 7),
+                cursor_visible: false,
+                scroll_region: (1, 22),
+                tab_stops: vec![8, 16, 24],
+                modes: restore::Modes {
+                    cursor_keys: true,
+                    keypad: false,
+                    insert: false,
+                    wrap: true,
+                    origin: false,
+                    mouse_standard: false,
+                    mouse_button: false,
+                    mouse_all: false,
+                    mouse_utf8: false,
+                    mouse_sgr: false,
+                    bracketed_paste: Some(true),
+                    extended_keys: Some(restore::ExtendedKeys::Level2),
+                    focus_events: Some(false),
+                },
+                pending: b"\x1b[38;2;".to_vec(),
+            }
+        );
     }
 }
