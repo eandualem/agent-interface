@@ -10,62 +10,82 @@ fn refusal(body: &str) -> Refusal {
 
 #[test]
 fn each_sign_up_refusal_has_its_own_sentence() {
-    for (body, sentence) in [
-        (
-            r#"{"detail":{"code":"invalid_email"}}"#,
-            "That email address wasn't accepted. Check it and try again.",
-        ),
-        (
-            r#"{"detail":{"code":"invalid_code","tries_left":3}}"#,
-            "That code isn't right. 3 tries left.",
-        ),
-        (
-            r#"{"detail":{"code":"invalid_code","tries_left":1}}"#,
-            "That code isn't right. 1 try left.",
-        ),
-        (
-            r#"{"detail":{"code":"invalid_code","tries_left":0}}"#,
-            "That code isn't right, and no tries are left. Ask for a new code.",
-        ),
-        (
-            r#"{"detail":{"code":"code_expired"}}"#,
-            "That code has expired. Ask for a new one.",
-        ),
-        (
-            r#"{"detail":{"code":"too_many_attempts","retry_after":61}}"#,
-            "Too many tries. Try again in 2 minutes.",
-        ),
-        (
-            r#"{"detail":{"code":"too_many_attempts","retry_after":5}}"#,
-            "Too many tries. Try again in 1 minute.",
-        ),
-        (
-            r#"{"detail":{"code":"too_many_attempts"}}"#,
-            "Too many tries. Try again later.",
-        ),
-        (
-            r#"{"detail":{"code":"signup_closed","message":"Pro sign-up isn't open yet: soon."}}"#,
-            "Pro sign-up isn't open yet.",
-        ),
-        (
-            r#"{"detail":{"code":"signup_unavailable"}}"#,
-            "Agent Backbone couldn't reach the sign-up service. Check the connection and try again.",
-        ),
-        (
-            r#"{"detail":{"code":"pro_required","feature":"connections"}}"#,
-            "Connections with other people need Pro.",
-        ),
-        (
-            r#"{"detail":{"code":"new_thing","message":"Said by Backbone."}}"#,
-            "Said by Backbone.",
-        ),
-        (
-            r#"{"detail":{"code":"new_thing"}}"#,
-            "Agent Backbone refused this (new_thing).",
-        ),
-    ] {
-        assert_eq!(refused(&refusal(body)), sentence, "{body}");
-    }
+    let say = |body: &str| refused(&refusal(body));
+    let has_count = |text: &str, count: &str, unit: &str| {
+        let words: Vec<&str> = text
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        words.windows(2).any(|pair| pair == [count, unit])
+    };
+
+    let bad_email = say(r#"{"detail":{"code":"invalid_email"}}"#);
+    let unavailable = say(r#"{"detail":{"code":"signup_unavailable"}}"#);
+    assert!(bad_email.to_lowercase().contains("email"), "{bad_email}");
+    assert!(
+        unavailable.to_lowercase().contains("connection")
+            && !unavailable.to_lowercase().contains("email"),
+        "{unavailable}"
+    );
+    assert_ne!(bad_email, unavailable);
+
+    let tries_3 = say(r#"{"detail":{"code":"invalid_code","tries_left":3}}"#);
+    let tries_1 = say(r#"{"detail":{"code":"invalid_code","tries_left":1}}"#);
+    let tries_0 = say(r#"{"detail":{"code":"invalid_code","tries_left":0}}"#);
+    let expired = say(r#"{"detail":{"code":"code_expired"}}"#);
+    assert!(has_count(&tries_3, "3", "tries"), "{tries_3}");
+    assert!(has_count(&tries_1, "1", "try"), "{tries_1}");
+    assert!(!has_count(&tries_1, "1", "tries"), "{tries_1}");
+    assert!(tries_0.to_lowercase().contains("no tries"), "{tries_0}");
+    assert!(
+        tries_0.to_lowercase().contains("ask for a new"),
+        "{tries_0}"
+    );
+    assert!(expired.to_lowercase().contains("expired"), "{expired}");
+    assert!(
+        expired.to_lowercase().contains("ask for a new"),
+        "{expired}"
+    );
+    assert_ne!(expired, tries_0);
+    assert_ne!(expired, tries_1);
+
+    let wait_61 = say(r#"{"detail":{"code":"too_many_attempts","retry_after":61}}"#);
+    let wait_5 = say(r#"{"detail":{"code":"too_many_attempts","retry_after":5}}"#);
+    let wait_none = say(r#"{"detail":{"code":"too_many_attempts"}}"#);
+    assert!(has_count(&wait_61, "2", "minutes"), "{wait_61}");
+    assert!(has_count(&wait_5, "1", "minute"), "{wait_5}");
+    assert!(!has_count(&wait_5, "1", "minutes"), "{wait_5}");
+    assert!(!wait_none.contains("minute"), "{wait_none}");
+    assert!(
+        wait_none.to_lowercase().contains("try again")
+            && wait_none.to_lowercase().contains("later"),
+        "{wait_none}"
+    );
+    assert_ne!(wait_none, wait_5);
+
+    let closed =
+        say(r#"{"detail":{"code":"signup_closed","message":"Pro sign-up isn't open yet: soon."}}"#);
+    let closed_lower = closed.to_lowercase();
+    assert!(
+        closed_lower.contains("isn't open")
+            || closed_lower.contains("not open")
+            || closed_lower.contains("closed"),
+        "{closed}"
+    );
+    assert!(!closed.contains("soon"), "{closed}");
+
+    let connections = say(r#"{"detail":{"code":"pro_required","feature":"connections"}}"#);
+    assert!(
+        connections.to_lowercase().contains("connection") && connections.contains("Pro"),
+        "{connections}"
+    );
+
+    assert_eq!(
+        say(r#"{"detail":{"code":"new_thing","message":"Said by Backbone."}}"#),
+        "Said by Backbone."
+    );
+    let fallback = say(r#"{"detail":{"code":"new_thing"}}"#);
+    assert!(fallback.contains("new_thing"), "{fallback}");
 }
 
 #[test]

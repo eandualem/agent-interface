@@ -79,8 +79,9 @@ impl Operation {
         self.prepared.request_id()
     }
 
-    /// Original exact request bytes for durable consumer storage and comparison.
-    pub fn request_bytes(&self) -> &[u8] {
+    /// Test access to the original exact request bytes.
+    #[cfg(test)]
+    pub(crate) fn request_bytes(&self) -> &[u8] {
         self.prepared.bytes()
     }
 
