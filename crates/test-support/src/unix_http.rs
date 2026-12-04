@@ -38,8 +38,17 @@ pub fn replace_socket(listener: UnixListener, path: &Path) -> io::Result<UnixLis
 /// Waits up to `timeout` for a connection on a nonblocking `listener`, then
 /// configures the accepted stream with blocking I/O and 5-second timeouts.
 pub fn accept(listener: &UnixListener, timeout: Duration, label: &str) -> io::Result<UnixStream> {
+    accept_until(listener, Instant::now() + timeout, label)
+}
+
+/// Waits until `deadline` for a connection on a nonblocking `listener`, then
+/// configures the accepted stream with blocking I/O and 5-second timeouts.
+pub fn accept_until(
+    listener: &UnixListener,
+    deadline: Instant,
+    label: &str,
+) -> io::Result<UnixStream> {
     listener.set_nonblocking(true)?;
-    let deadline = Instant::now() + timeout;
     let stream = loop {
         match listener.accept() {
             Ok((stream, _)) => break stream,

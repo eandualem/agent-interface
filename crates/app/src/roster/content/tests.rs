@@ -3,7 +3,7 @@ use agent_interface_roster::{profiles, views::ReportQuery};
 use agent_interface_test_support::unix_http;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::sync::mpsc;
+use std::{sync::mpsc, time::Instant};
 
 pub(crate) struct Reply {
     pub(crate) path: String,
@@ -86,12 +86,12 @@ pub(crate) fn provider_with_tmux(
             .chain(replies)
             .peekable();
         while let Some(reply) = replies.next() {
+            let deadline = Instant::now() + Duration::from_secs(10);
             // The roster's push stream, which these providers don't have, is
             // refused, and the version check answered, without taking a
             // scripted reply.
             let (mut stream, headers, request) = loop {
-                let mut stream =
-                    unix_http::accept(&listener, Duration::from_secs(10), &reply.path).unwrap();
+                let mut stream = unix_http::accept_until(&listener, deadline, &reply.path).unwrap();
                 let headers = unix_http::read_headers(&mut stream).unwrap();
                 let request = headers.to_ascii_lowercase();
                 if request.starts_with("get /api/stream") {
