@@ -1,7 +1,7 @@
 //! Local control-plane execution retained by the original request and caller.
 //! A timeout is an unknown outcome, never permission to allocate another ID.
 
-use super::{Client, Error, OUTPUT_LIMIT};
+use super::{Client, Error, Invocation, OUTPUT_LIMIT};
 use agent_interface_roster::{
     pro,
     profiles::{
@@ -12,7 +12,7 @@ use agent_interface_roster::{
 use std::{
     ffi::OsString,
     os::unix::fs::FileExt,
-    process::{Child, ExitStatus, Stdio},
+    process::{ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
@@ -104,7 +104,7 @@ impl Operation {
     /// only stops waiting for this invocation; it does not claim that the
     /// service undid anything.
     pub fn apply(&mut self, live: &dyn Fn() -> bool) -> Result<Receipt, Error> {
-        self.apply_with_timeout(live, CREATE_TIMEOUT)
+        self.submit(live, CREATE_TIMEOUT, false)
     }
 
     /// Send the exact original request again after an unknown outcome. Only
@@ -114,14 +114,10 @@ impl Operation {
         self.submit(live, CREATE_TIMEOUT, true)
     }
 
-    fn apply_with_timeout(
-        &mut self,
-        live: &dyn Fn() -> bool,
-        timeout: Duration,
-    ) -> Result<Receipt, Error> {
-        self.submit(live, timeout, false)
-    }
-
+    /// Make the profile with the Rust service under this request's own ID.
+    /// It serves the profile at once, so there is nothing to start after.
+    /// A `repeat` follows an unknown outcome, so only what it shows of the
+    /// first send settles it.
     fn submit(
         &mut self,
         live: &dyn Fn() -> bool,
@@ -131,19 +127,6 @@ impl Operation {
         if !live() {
             return Err(Error::Cancelled);
         }
-        self.create_served(live, timeout, repeat)
-    }
-
-    /// Make the profile with the Rust service under this request's own ID.
-    /// It serves the profile at once, so there is nothing to start after.
-    /// A `repeat` follows an unknown outcome, so only what it shows of the
-    /// first send settles it.
-    fn create_served(
-        &mut self,
-        live: &dyn Fn() -> bool,
-        timeout: Duration,
-        repeat: bool,
-    ) -> Result<Receipt, Error> {
         let name = self
             .prepared
             .display_name()
@@ -246,7 +229,7 @@ impl Operation {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| Error::Unavailable)?;
-        let mut running = Invocation { child: Some(child) };
+        let mut running = Invocation(child);
         let deadline = Instant::now() + timeout;
         let mut bytes = Vec::new();
         loop {
@@ -296,29 +279,6 @@ fn drain(output: &std::fs::File, bytes: &mut Vec<u8>) -> Result<(), Error> {
         }
     }
     Ok(())
-}
-
-struct Invocation {
-    child: Option<Child>,
-}
-impl Invocation {
-    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        self.child.as_mut().map_or(Ok(None), Child::try_wait)
-    }
-}
-impl Drop for Invocation {
-    fn drop(&mut self) {
-        // Only the original direct child is ours to terminate. Service children
-        // and durable provider state must survive unknown outcomes.
-        let Some(mut child) = self.child.take() else {
-            return;
-        };
-        if child.try_wait().ok().flatten().is_some() {
-            return;
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-    }
 }
 
 #[cfg(test)]

@@ -75,7 +75,7 @@ FIXTURE
     let mut operation = Operation::new(&client, create());
     let original = operation.request_bytes().to_vec();
     assert_eq!(
-        operation.apply_with_timeout(&|| true, Duration::from_secs(2)),
+        operation.submit(&|| true, Duration::from_secs(2), false),
         Err(Error::TimedOut)
     );
     assert_eq!(operation.request_bytes(), original);
@@ -100,7 +100,7 @@ FIXTURE
     ));
     let started = Instant::now();
     let mut operation = Operation::new(&client, create());
-    let result = operation.apply_with_timeout(&|| true, Duration::from_secs(2));
+    let result = operation.submit(&|| true, Duration::from_secs(2), false);
     let pid: i32 = fs::read_to_string(dir.path().join("calls.pid"))
         .unwrap()
         .parse()
