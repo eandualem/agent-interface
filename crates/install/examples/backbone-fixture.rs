@@ -10,8 +10,12 @@
 
 use std::{ffi::OsString, fs, path::PathBuf, process::ExitCode};
 
-use agent_interface_roster::profiles::MINIMUM_BACKBONE as MINIMUM;
 use minisign::{KeyPair, SecretKeyBox};
+
+/// The lowest Agent Backbone the commands accept here. The app passes
+/// roster's `MINIMUM_BACKBONE`; the installer tests check the comparison
+/// with this minimum, so the install crate stays independent of roster.
+const MINIMUM: semver::Version = semver::Version::new(0, 2, 0);
 
 fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1);

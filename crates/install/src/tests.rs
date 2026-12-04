@@ -1,11 +1,16 @@
 use std::{io::Seek, os::unix::fs::symlink};
 
-use agent_interface_roster::profiles::MINIMUM_BACKBONE;
 use minisign::KeyPair;
 use sha2::{Digest, Sha256};
 use tar::EntryType;
 
 use super::*;
+
+/// The lowest Agent Backbone these tests pass to the commands. The app
+/// passes roster's `MINIMUM_BACKBONE`; these tests check the comparison
+/// with a minimum they are given, so this crate stays independent of
+/// roster.
+const TEST_MINIMUM: Version = Version::new(0, 2, 0);
 
 const TARGET: &str = "aarch64-unknown-linux-gnu";
 const APPLE: &str = "aarch64-apple-darwin";
@@ -76,7 +81,7 @@ impl Fixture {
     }
 
     fn run(&self, command: &Command) -> Result<String, Failure> {
-        execute(command, Some(&self.key), &MINIMUM_BACKBONE, &self.places)
+        execute(command, Some(&self.key), &TEST_MINIMUM, &self.places)
     }
 
     /// The files of a release of `version` with the bundle.
@@ -445,7 +450,7 @@ fn the_built_in_key_is_unset_or_a_key() {
             let command = fixture.release("0.2.0", &good(&program("0.2.0")));
             for command in [check(TARGET), manifest_only(&command), command] {
                 let failure =
-                    execute(&command, RELEASE_KEY, &MINIMUM_BACKBONE, &fixture.places).unwrap_err();
+                    execute(&command, RELEASE_KEY, &TEST_MINIMUM, &fixture.places).unwrap_err();
                 assert_eq!(failure, Failure::NotPublished);
                 assert!(failure.to_string().contains("not published yet"));
             }
@@ -466,7 +471,7 @@ fn the_built_in_key_is_unset_or_a_key() {
             verify_only(&release),
             release,
         ] {
-            let failure = execute(&command, None, &MINIMUM_BACKBONE, &fixture.places).unwrap_err();
+            let failure = execute(&command, None, &TEST_MINIMUM, &fixture.places).unwrap_err();
             assert_eq!(
                 failure.status(),
                 status::NOT_PUBLISHED,
@@ -709,7 +714,7 @@ fn a_release_older_than_the_app_s_minimum_is_refused() {
     // minimum is older than it.
     let pre = Version {
         pre: semver::Prerelease::new("rc.1").unwrap(),
-        ..MINIMUM_BACKBONE
+        ..TEST_MINIMUM
     };
     for version in ["0.1.9".to_owned(), pre.to_string()] {
         for target in [TARGET, APPLE] {
@@ -724,7 +729,7 @@ fn a_release_older_than_the_app_s_minimum_is_refused() {
                 assert!(
                     failure
                         .to_string()
-                        .contains(&format!("needs {MINIMUM_BACKBONE} or newer")),
+                        .contains(&format!("needs {TEST_MINIMUM} or newer")),
                     "{failure}"
                 );
             }
@@ -733,7 +738,7 @@ fn a_release_older_than_the_app_s_minimum_is_refused() {
         }
     }
     let fixture = Fixture::new();
-    fixture.installed(&MINIMUM_BACKBONE.to_string());
+    fixture.installed(&TEST_MINIMUM.to_string());
 }
 
 #[test]

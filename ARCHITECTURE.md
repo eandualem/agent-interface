@@ -1655,7 +1655,9 @@ its manifest changed.
    built into the app, refuses a version older than the installed one or
    than `MINIMUM_BACKBONE`, the lowest Agent Backbone the app works with,
    which the app passes to these commands (the same rule, by full
-   semantic-version precedence, that it applies to a running service), and
+   semantic-version precedence, that it applies to a running service; the
+   `install` crate does not depend on `roster`, and its tests pass a minimum
+   of their own), and
    prints the version and this target's archive name. Given the archive as
    well, it also checks the archive's SHA-256 and stages it where `install`
    would, with the checks `install` makes, then removes what it staged: in
