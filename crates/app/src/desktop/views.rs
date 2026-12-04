@@ -716,12 +716,17 @@ impl ViewPane {
                             pane.documents.pending_reveal_validation = false;
                         }
                         let authors = pane.reports.agents.clone();
-                        let changed = apply_read(
+                        let mut changed = apply_read(
                             &mut pane.data,
                             &mut pane.error,
                             &mut pane.read_at,
                             &mut pane.reports,
                             update,
+                        );
+                        changed |= keep_history_error(
+                            &mut pane.error,
+                            pane.documents.history_error,
+                            pane.reports.open.is_some(),
                         );
                         // Plans, interactions and sheets draw over a Reports
                         // pane's feed, which is kept and drawn on return; only
@@ -1736,6 +1741,23 @@ fn apply_read(
     }
 }
 
+/// A Document too large to open keeps the feed read under it, so a good feed
+/// read must not hide what the Document's own history check found, such as
+/// the Document being gone. Whether `error` changed.
+fn keep_history_error(
+    error: &mut Option<&'static str>,
+    history: Option<&'static str>,
+    open: bool,
+) -> bool {
+    match history {
+        Some(found) if open && error.is_none() => {
+            *error = Some(found);
+            true
+        }
+        _ => false,
+    }
+}
+
 thread_local! {
     /// Seconds until the soonest age or day label drawn since
     /// [`Clock::begin`] reads otherwise.
@@ -2025,6 +2047,31 @@ mod tests {
         assert_eq!(request, Request::Usage(Range::Week));
         drop(source);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_feed_read_under_a_large_document_keeps_its_history_error() {
+        let (mut data, mut read_at) = (None, None);
+        let mut reports = reports::State::default();
+        let missing = Some(views::DOCUMENT_NOT_FOUND);
+        // The history check found the open Document gone.
+        let mut error = missing;
+        assert!(apply_read(
+            &mut data,
+            &mut error,
+            &mut read_at,
+            &mut reports,
+            Ok(Data::Agent(Box::default())),
+        ));
+        assert!(keep_history_error(&mut error, missing, true));
+        assert_eq!(error, missing);
+        // A feed failure shows its own error; with nothing open, nothing is kept.
+        error = Some(views::UNAVAILABLE);
+        assert!(!keep_history_error(&mut error, missing, true));
+        assert_eq!(error, Some(views::UNAVAILABLE));
+        error = None;
+        assert!(!keep_history_error(&mut error, missing, false));
+        assert_eq!(error, None);
     }
 
     #[test]

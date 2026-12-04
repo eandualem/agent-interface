@@ -165,7 +165,7 @@ impl Browser {
                             meta: space.name.clone(),
                             agent: None,
                             target: Target::Tab {
-                                origin: self.navigation_origin(&space.id).expect("saved workspace"),
+                                origin: self.origin_of(space),
                                 tab: tab.id.clone(),
                             },
                         });

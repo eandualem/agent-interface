@@ -1,6 +1,7 @@
 //! Delayed navigation retains the displayed workspace and connection epoch.
 
 use super::{Browser, workspace_profiles::Route};
+use agent_interface_core::Workspace;
 use agent_interface_roster::profiles::ConnectionKey;
 use std::{path::PathBuf, rc::Rc};
 
@@ -107,7 +108,12 @@ impl Browser {
             .workspaces
             .iter()
             .find(|s| s.id == workspace)?;
-        Some(Origin {
+        Some(self.origin_of(space))
+    }
+
+    /// [`Self::navigation_origin`] for a workspace already at hand.
+    pub(super) fn origin_of(&self, space: &Workspace) -> Origin {
+        Origin {
             workspace: space.id.clone(),
             profile: space.profile_id.clone(),
             connection: match self.workspace_profiles.route(space) {
@@ -115,7 +121,7 @@ impl Browser {
                 _ => None,
             },
             directory: self.directory.clone(),
-        })
+        }
     }
 
     pub(super) fn pane_origin_is_current(&self, pane: &str, origin: Option<&Origin>) -> bool {

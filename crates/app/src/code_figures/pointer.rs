@@ -139,7 +139,10 @@ pub(super) fn scan(html: &str, until: &Until, include_json: bool, stop_after: us
     // there so the sink knows the exact offset, even with quoted attributes.
     let mut start = 0;
     while start < html.len() {
-        if start - checked_at >= CHECK_BYTES {
+        // A `>` inside a quoted attribute ends a feed but not its tag, so
+        // check every feed once a tag runs past `STEP`.
+        let unfinished = start - tokenizer.sink.scan.borrow().markup_end.min(start) >= STEP;
+        if unfinished || start - checked_at >= CHECK_BYTES {
             checked_at = start;
             if until.passed() {
                 return Blocks::default();

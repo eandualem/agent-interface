@@ -4,8 +4,9 @@
 //!     `full_library_walk_and_pane_origin`) on a 5 ws x 20 tabs x 6 panes
 //!     (600-leaf) layout with distinct workspace profiles and mixed view kinds.
 //!   - Headless reconciliation state machine across cold, repeated-unchanged,
-//!     tab-switch, and layout-mutation transitions counting actual index builds
-//!     and full walks.
+//!     tab-switch, and layout-mutation transitions counting actual index
+//!     builds. It models `Browser::render`'s revision gating; it is not the
+//!     render path itself.
 //!   - 240-agent / 24-swarm / 4-machine / 120-run bound roster updates
 //!     (unchanged, one-agent, one-run, stage-only) with owned inputs
 //!     preallocated outside timing, plus `agent_groups::tree` with populated
@@ -168,7 +169,7 @@ struct RetainedView {
 /// layout using a single shared `LeafIndex` on structural mutations, drops
 /// hidden `Access` views on selection-only switches without rebuilding
 /// `LeafIndex`, updates hidden-pane cwds from that index, and counts actual
-/// `LeafIndex::from_layout` builds and full library walks.
+/// `LeafIndex::from_layout` builds.
 #[derive(Default)]
 struct HeadlessReconciler {
     terminals: HashMap<String, RetainedTerminal>,
@@ -177,7 +178,6 @@ struct HeadlessReconciler {
     structure_rev: Option<u64>,
     selection_rev: Option<u64>,
     index_builds: usize,
-    full_walks: usize,
 }
 
 impl HeadlessReconciler {
@@ -741,7 +741,6 @@ fn perf_r2_load5_browser_reconcile() {
         let mut cold_samples = Vec::with_capacity(runs);
         let mut cold_sha = String::new();
         let mut cold_builds = 0usize;
-        let mut cold_walks = 0usize;
         for iter in 0..(warmups + runs) {
             let mut rec = HeadlessReconciler::default();
             let t0 = Instant::now();
@@ -750,7 +749,6 @@ fn perf_r2_load5_browser_reconcile() {
             assert_eq!(rec.terminals.len(), 5);
             assert_eq!(rec.views.len(), 1);
             cold_builds = rec.index_builds;
-            cold_walks = rec.full_walks;
             if iter == 0 {
                 cold_sha = rec.state_digest(&layout);
             }
@@ -764,7 +762,6 @@ fn perf_r2_load5_browser_reconcile() {
             &cold_samples,
             json!({
                 "index_builds": cold_builds,
-                "full_walks": cold_walks,
                 "retained_terminals": 5,
                 "retained_views": 1,
                 "sha256": cold_sha,
@@ -774,11 +771,9 @@ fn perf_r2_load5_browser_reconcile() {
         // 3b. Repeated unchanged frames (100 frames on seeded 500-terminal reconciler).
         let mut unchanged_samples = Vec::with_capacity(runs);
         let mut unchanged_builds = 0usize;
-        let mut unchanged_walks = 0usize;
         let unchanged_sha = seeded_reconciler.state_digest(&seeded_layout);
         for iter in 0..(warmups + runs) {
             seeded_reconciler.index_builds = 0;
-            seeded_reconciler.full_walks = 0;
             let t0 = Instant::now();
             for _ in 0..100 {
                 seeded_reconciler.reconcile(
@@ -789,7 +784,6 @@ fn perf_r2_load5_browser_reconcile() {
             }
             let ms = t0.elapsed().as_secs_f64() * 1000.0 / 100.0;
             unchanged_builds = seeded_reconciler.index_builds;
-            unchanged_walks = seeded_reconciler.full_walks;
             assert_eq!(
                 seeded_reconciler.state_digest(&seeded_layout),
                 unchanged_sha
@@ -805,7 +799,6 @@ fn perf_r2_load5_browser_reconcile() {
             json!({
                 "frames": 100,
                 "index_builds": unchanged_builds,
-                "full_walks": unchanged_walks,
                 "retained_terminals": seeded_reconciler.terminals.len(),
                 "retained_views": seeded_reconciler.views.len(),
                 "sha256": unchanged_sha,
@@ -815,12 +808,10 @@ fn perf_r2_load5_browser_reconcile() {
         // 3c. Tab switch across workspaces (20 switches).
         let mut switch_samples = Vec::with_capacity(runs);
         let mut switch_builds = 0usize;
-        let mut switch_walks = 0usize;
         let mut switch_sha = String::new();
         for iter in 0..(warmups + runs) {
             let mut l = seeded_layout.clone();
             seeded_reconciler.index_builds = 0;
-            seeded_reconciler.full_walks = 0;
             let mut transcript = String::new();
             let t0 = Instant::now();
             for step in 0..20usize {
@@ -833,7 +824,6 @@ fn perf_r2_load5_browser_reconcile() {
             }
             let ms = t0.elapsed().as_secs_f64() * 1000.0 / 20.0;
             switch_builds = seeded_reconciler.index_builds;
-            switch_walks = seeded_reconciler.full_walks;
             if iter == 0 {
                 let _ = writeln!(transcript, "{}", seeded_reconciler.state_digest(&l));
                 switch_sha = sha256_hex(transcript.as_bytes());
@@ -849,7 +839,6 @@ fn perf_r2_load5_browser_reconcile() {
             json!({
                 "switches": 20,
                 "index_builds": switch_builds,
-                "full_walks": switch_walks,
                 "retained_terminals": seeded_reconciler.terminals.len(),
                 "sha256": switch_sha,
             }),
@@ -858,7 +847,6 @@ fn perf_r2_load5_browser_reconcile() {
         // 3d. Layout mutation (toggle cwd + remove/re-add a tab leaf across 20 mutations).
         let mut mut_samples = Vec::with_capacity(runs);
         let mut mut_builds = 0usize;
-        let mut mut_walks = 0usize;
         let mut mut_sha = String::new();
         for iter in 0..(warmups + runs) {
             let mut l = seeded_layout.clone();
@@ -867,7 +855,6 @@ fn perf_r2_load5_browser_reconcile() {
             let mut sel_rev = 1u64;
             rec.reconcile(&l, struct_rev, sel_rev);
             rec.index_builds = 0;
-            rec.full_walks = 0;
             let t0 = Instant::now();
             for step in 0..20usize {
                 // Mutate cwd on active tab's first leaf and flip selected workspace.
@@ -884,7 +871,6 @@ fn perf_r2_load5_browser_reconcile() {
             }
             let ms = t0.elapsed().as_secs_f64() * 1000.0 / 20.0;
             mut_builds = rec.index_builds;
-            mut_walks = rec.full_walks;
             if iter == 0 {
                 mut_sha = rec.state_digest(&l);
             }
@@ -899,7 +885,6 @@ fn perf_r2_load5_browser_reconcile() {
             json!({
                 "mutations": 20,
                 "index_builds": mut_builds,
-                "full_walks": mut_walks,
                 "sha256": mut_sha,
             }),
         );
