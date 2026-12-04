@@ -7,7 +7,6 @@ use agent_interface_roster::profiles::{
     operations::{Prepared, Receipt},
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 
 const LIMIT: usize = journal::LIMIT;
@@ -137,13 +136,7 @@ impl Controller {
     /// Stable key for this original request, including after an ambiguous write.
     /// The same request ID cannot be enqueued twice under alternate record names.
     pub fn key(request_id: &str) -> String {
-        let mut digest = Sha256::new();
-        digest.update(b"lifecycle\0");
-        digest.update(request_id.as_bytes());
-        digest.finalize()[..16]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        super::controller_key("lifecycle", request_id)
     }
 
     /// Save fresh immutable intent before any submission. Existing request IDs

@@ -65,9 +65,10 @@ deny = [
     { crate = "agent-interface-install", wrappers = ["agent-interface-app"], reason = "only app dispatches the installer's Backbone commands" },
     { crate = "agent-interface-test-support", wrappers = [
         "agent-interface-tmux",
+        "agent-interface-roster",
         "agent-interface-app",
         "agent-interface-bench",
-    ], reason = "only tmux and app, as a development dependency, and the development-only benchmark harness use the test fixtures; review checks the dependency kind, which cargo-deny cannot tell apart" },
+    ], reason = "only tmux, roster and app, as development dependencies, and the development-only benchmark harness use the test fixtures; review checks the dependency kind, which cargo-deny cannot tell apart" },
 ]
 
 [sources]

@@ -74,7 +74,7 @@ refusal or ended stream leaves the reason and an explicit reopen action in the p
 
 | Crate | Responsibility |
 | --- | --- |
-| `core` | Workspace, tab and split models; validation; local navigation; three-way merge rules |
+| `core` | Workspace, tab and split models; validation; local navigation; three-way merge rules; shared `TERMS_VERSION` constant |
 | `store` | Initializing, reading and transactionally saving schema-v2 `layouts.db` files |
 | `tmux` | Server discovery and validation, control-mode protocol, pane capture, recovery and input commands |
 | `term` | Terminal engine ownership, input encoding and owned display snapshots |
@@ -92,9 +92,10 @@ stays inside `app` and terminal-engine types stay inside `term`. The
 dependency constraints are encoded in [`deny.toml`](deny.toml).
 
 Development-only crates are separate: `test-support` provides disposable tmux
-fixtures and `bench` runs measurements. `bench` also builds the stress test's
-libraries with `core` and writes them through `store`, so they pass the app's
-own schema checks.
+fixtures, HTTP-over-Unix-socket stand-ins (`unix_http`), and trial environment
+guards (used as a dev-dependency by `tmux`, `roster`, and `app`), while `bench`
+runs measurements. `bench` also builds the stress test's libraries with `core`
+and writes them through `store`, so they pass the app's own schema checks.
 
 Pane rearrangement lives in `app::desktop::pane_drag`; `core` moves an existing
 leaf within its tab and collapses its previous parent. While a pane is dragged
@@ -477,7 +478,7 @@ only bring that window forward. Accept saves `[terms]` (`version`,
 `accepted_at` in RFC 3339) in `settings.toml` and, only once that save has
 succeeded, opens the app as a launch normally would; a failed save is shown on
 the screen and Accept tries again. Enter accepts too. Because the check compares the saved version with
-`terms::VERSION`, an install that predates the screen and a changed version
+`core::TERMS_VERSION` (re-exported as `terms::VERSION` and shared with `bench`), an install that predates the screen and a changed version
 both ask once, explicit library directories included. The documents are hosted
 on the website; the app only links to them, from Settings and, on macOS, the
 Help menu (the pinned GPUI does not draw application menus on Linux).

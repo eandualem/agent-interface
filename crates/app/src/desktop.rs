@@ -5302,8 +5302,7 @@ mod tests {
 
     #[test]
     fn agent_state_lookup_omits_offline_and_unavailable_states() {
-        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
-        server.join().unwrap();
+        let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
         let mut model = Layout::initial("/".into());
         model.workspaces[0].profile_id = Some(connection.identity().profile_id.clone());
         let raw = r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[],"selected":""}],"selected":"000000000001","focus":false}"#;

@@ -347,12 +347,12 @@ fn good(program: &[u8]) -> Vec<(&str, &[u8])> {
     ]
 }
 
-fn manifest_only(command: &Command) -> Command {
+fn verify_command(command: &Command, with_archive: bool) -> Command {
     let Command::Install {
         target,
         manifest,
         signature,
-        ..
+        archive,
     } = command
     else {
         unreachable!()
@@ -361,31 +361,18 @@ fn manifest_only(command: &Command) -> Command {
         target: target.clone(),
         manifest: manifest.clone(),
         signature: signature.clone(),
-        archive: None,
+        archive: with_archive.then(|| archive.clone()),
     }
+}
+
+fn manifest_only(command: &Command) -> Command {
+    verify_command(command, false)
 }
 
 /// `command`'s verification of its manifest and archive, without
 /// installing.
 fn verify_only(command: &Command) -> Command {
-    let Command::Install { archive, .. } = command else {
-        unreachable!()
-    };
-    let Command::VerifyManifest {
-        target,
-        manifest,
-        signature,
-        ..
-    } = manifest_only(command)
-    else {
-        unreachable!()
-    };
-    Command::VerifyManifest {
-        target,
-        manifest,
-        signature,
-        archive: Some(archive.clone()),
-    }
+    verify_command(command, true)
 }
 
 fn check(target: &str) -> Command {
@@ -2001,22 +1988,32 @@ fn a_program_that_leaves_its_output_open_is_refused_in_time() {
 
 #[test]
 fn an_interrupted_launcher_install_is_completed_by_a_rerun() {
+    let interrupted = |version: &str| {
+        let fixture = Fixture::new();
+        fixture.install_bundle("0.2.0");
+        write_marker(
+            &fixture.places,
+            &Version::parse(version).unwrap(),
+            Layout::Launcher,
+        )
+        .unwrap();
+        make_dir(&fixture.places.programs).unwrap();
+        fs::write(
+            fixture.places.launcher_program(),
+            service_program(version, 0),
+        )
+        .unwrap();
+        fs::set_permissions(
+            fixture.places.launcher_program(),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        fixture
+    };
+
     // Marked and the program placed; the old bundle is aside and the
     // link still leads into it.
-    let fixture = Fixture::new();
-    fixture.install_bundle("0.2.0");
-    write_marker(&fixture.places, &Version::new(0, 2, 1), Layout::Launcher).unwrap();
-    make_dir(&fixture.places.programs).unwrap();
-    fs::write(
-        fixture.places.launcher_program(),
-        service_program("0.2.1", 0),
-    )
-    .unwrap();
-    fs::set_permissions(
-        fixture.places.launcher_program(),
-        fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    let fixture = interrupted("0.2.1");
     fs::remove_dir_all(fixture.places.bundle()).unwrap();
     assert_eq!(
         installed(&fixture.places, Layout::Bundle),
@@ -2028,20 +2025,7 @@ fn an_interrupted_launcher_install_is_completed_by_a_rerun() {
 
     // The placed program, not the old one the link still leads to, is
     // the installed version, so an older release stays refused.
-    let fixture = Fixture::new();
-    fixture.install_bundle("0.2.0");
-    write_marker(&fixture.places, &Version::new(0, 3, 0), Layout::Launcher).unwrap();
-    make_dir(&fixture.places.programs).unwrap();
-    fs::write(
-        fixture.places.launcher_program(),
-        service_program("0.3.0", 0),
-    )
-    .unwrap();
-    fs::set_permissions(
-        fixture.places.launcher_program(),
-        fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    let fixture = interrupted("0.3.0");
     let older = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
     let failure = fixture.run(&older).unwrap_err();
     assert!(

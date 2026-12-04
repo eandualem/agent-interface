@@ -125,10 +125,9 @@ pub struct AttachmentPolicy {
 /// interpret an ID-shaped name as an ID even with its exact-name prefix.
 ///
 /// This bounded read starts no server, attaches no client and changes no options.
-/// The reply must also carry the session's `destroy-unattached` value. Call on
-/// a worker with an absolute socket. Missing sessions or malformed replies
-/// return a fixed diagnostic, never a guessed identity. This is a snapshot:
-/// attachment code must revalidate the identity before any lifecycle
+/// Call on a worker with an absolute socket. Missing sessions or malformed
+/// replies return a fixed diagnostic, never a guessed identity. This is a
+/// snapshot: attachment code must revalidate the identity before any lifecycle
 /// operation. A later session reusing the name is a different target.
 pub fn read_attachment_policy(socket: &Path, session: &str) -> io::Result<AttachmentPolicy> {
     let _span = tracing::debug_span!("tmux_query", operation = "resolve_session").entered();
@@ -140,7 +139,7 @@ pub fn read_attachment_policy(socket: &Path, session: &str) -> io::Result<Attach
     command.args([
         "list-sessions",
         "-F",
-        "#{session_id}|#{window_id}|#{pid}|#{destroy-unattached}|#{session_name}",
+        "#{session_id}|#{window_id}|#{pid}|#{session_name}",
     ]);
     let output = capture(command, TIMEOUT).map_err(|_| unavailable())?;
     if !output.status.success() {
@@ -163,7 +162,7 @@ pub fn read_attachment_policy(socket: &Path, session: &str) -> io::Result<Attach
     } else {
         let matching_name = output
             .lines()
-            .any(|line| line.splitn(5, '|').nth(4) == Some(session));
+            .any(|line| line.splitn(4, '|').nth(3) == Some(session));
         tracing::debug!(
             event = "session_unresolved",
             matching_name,
@@ -176,8 +175,8 @@ pub fn read_attachment_policy(socket: &Path, session: &str) -> io::Result<Attach
 fn named_policy(output: &str, session: &str) -> Option<AttachmentPolicy> {
     let mut found = None;
     for line in output.strip_suffix('\n')?.split('\n') {
-        // The four fixed fields come first; a raw name may itself contain '|'.
-        let separator = line.match_indices('|').nth(3)?.0;
+        // The three fixed fields come first; a raw name may itself contain '|'.
+        let separator = line.match_indices('|').nth(2)?.0;
         if &line[separator + 1..] == session {
             if found.is_some() {
                 return None;
@@ -203,9 +202,6 @@ fn policy(line: &str) -> Option<AttachmentPolicy> {
     let session_id = number(fields.next()?.strip_prefix('$')?)?;
     let window_id = number(fields.next()?.strip_prefix('@')?)?;
     let server_pid = number(fields.next()?)?;
-    // The session's destroy-unattached policy: the reply must carry it,
-    // though attaching no longer depends on it.
-    fields.next()?;
     if server_pid == 0 || fields.next().is_some() {
         return None;
     }
@@ -390,10 +386,8 @@ mod tests {
                 "1",
             ])
             .unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
-        let mut found = read_sessions(Path::new(socket.trim_end())).unwrap();
+        let socket = server.socket().unwrap();
+        let mut found = read_sessions(&socket).unwrap();
         found.sort();
         let mut expected = vec![
             " a ",
@@ -446,10 +440,8 @@ mod tests {
                 "sleep 60",
             ])
             .unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
-        let socket = Path::new(socket.trim_end());
+        let socket = server.socket().unwrap();
+        let socket = socket.as_path();
         let mut query = command(socket).unwrap();
         query.env("LC_ALL", "C").args([
             "display-message",
@@ -473,10 +465,8 @@ mod tests {
     #[test]
     fn attachment_policy_reads_inherited_values_without_changing_the_source() {
         let server = TmuxServer::start().unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
-        let socket = Path::new(socket.trim_end());
+        let socket = server.socket().unwrap();
+        let socket = socket.as_path();
         let original = read_attachment_policy(socket, TmuxServer::SESSION).unwrap();
         let mut owner = server
             .control(&[
@@ -558,13 +548,13 @@ mod tests {
         let missing = server.address().0.join("missing.sock");
         assert!(read_attachment_policy(&missing, TmuxServer::SESSION).is_err());
         assert!(!missing.exists());
-        assert!(policy("$0|@0|123|future-policy").is_some());
-        assert!(policy("$0|@0|123|").is_some());
-        assert!(policy("$+0|@0|123|off").is_none());
-        assert!(policy("$0|@0|123|off\nextra").is_none());
-        assert!(policy("$0|@0|0|off").is_none());
+        assert!(policy("$0|@0|123").is_some());
+        assert!(policy("$0|@0|123|extra").is_none());
+        assert!(policy("$+0|@0|123").is_none());
+        assert!(policy("$0|@0|123\nextra").is_none());
+        assert!(policy("$0|@0|0").is_none());
         assert_eq!(
-            named_policy("$9|@2|123|off|work|session\n", "work|session")
+            named_policy("$9|@2|123|work|session\n", "work|session")
                 .unwrap()
                 .session_id,
             9

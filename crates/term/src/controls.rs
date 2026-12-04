@@ -76,12 +76,12 @@ fn control(byte: u8) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::{Color, Screen, Terminal};
 
     /// Writes `bytes` to one terminal whole and to another a byte at a time,
     /// checks both draw the same screen, and returns it.
-    fn drawn(bytes: &[u8]) -> Screen {
+    pub(crate) fn drawn(bytes: &[u8]) -> Screen {
         let mut screens = [Screen::default(), Screen::default()];
         let mut whole = Terminal::new(10, 2, 0).unwrap();
         whole.write(bytes);
@@ -96,7 +96,7 @@ mod tests {
         screen
     }
 
-    fn text(screen: &Screen, row: u16) -> String {
+    pub(crate) fn text(screen: &Screen, row: u16) -> String {
         (0..screen.cols())
             .map(|col| screen.cell(row, col).unwrap().0)
             .collect()

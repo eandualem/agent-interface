@@ -1,14 +1,9 @@
 use super::*;
 use agent_interface_roster::{profiles, views::ReportQuery};
+use agent_interface_test_support::unix_http;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    fs,
-    io::{Read, Write},
-    os::unix::{fs::PermissionsExt, net::UnixListener},
-    sync::mpsc,
-    time::Instant,
-};
+use std::{io::Read, sync::mpsc, time::Instant};
 
 pub(crate) struct Reply {
     pub(crate) path: String,
@@ -69,16 +64,19 @@ pub(crate) fn provider(
     provider_with_tmux(label, replies, None)
 }
 
+pub(crate) fn provider_joined(label: &str) -> (tempfile::TempDir, Connection) {
+    let (directory, connection, server) = provider(label, vec![]);
+    server.join().unwrap();
+    (directory, connection)
+}
+
 pub(crate) fn provider_with_tmux(
     label: &str,
     replies: Vec<Reply>,
     tmux: Option<std::path::PathBuf>,
 ) -> (tempfile::TempDir, Connection, JoinHandle<()>) {
     let directory = tempfile::tempdir().unwrap();
-    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    let socket = directory.path().join("api.sock");
-    let mut listener = UnixListener::bind(&socket).unwrap();
-    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    let (socket, mut listener) = unix_http::bind_private(directory.path(), "api.sock").unwrap();
     let identity = json!({
         "protocol_version":2, "profile_id":format!("profile-{label}"),
         "instance_id":format!("instance-{label}"), "machine":{"id":format!("machine-{label}")}
@@ -95,67 +93,26 @@ pub(crate) fn provider_with_tmux(
             .chain(replies)
             .peekable();
         while let Some(reply) = replies.next() {
-            listener.set_nonblocking(true).unwrap();
             let deadline = Instant::now() + Duration::from_secs(10);
             // The roster's push stream, which these providers don't have, is
             // refused, and the version check answered, without taking a
             // scripted reply.
             let (mut stream, headers, request) = loop {
-                let mut stream = loop {
-                    match listener.accept() {
-                        Ok((stream, _)) => break stream,
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                            assert!(Instant::now() < deadline, "no request for {}", reply.path);
-                            thread::sleep(Duration::from_millis(5));
-                        }
-                        Err(error) => panic!("{error}"),
-                    }
-                };
-                stream.set_nonblocking(false).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                stream
-                    .set_write_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut bytes = Vec::new();
-                while !bytes.ends_with(b"\r\n\r\n") {
-                    let mut byte = [0];
-                    stream.read_exact(&mut byte).unwrap();
-                    bytes.push(byte[0]);
-                    assert!(bytes.len() < 8192);
-                }
-                let headers = String::from_utf8(bytes).unwrap();
+                let mut stream = unix_http::accept_until(&listener, deadline, &reply.path).unwrap();
+                let headers = unix_http::read_headers(&mut stream).unwrap();
                 let request = headers.to_ascii_lowercase();
                 if request.starts_with("get /api/stream") {
-                    write!(
-                        stream,
-                        "HTTP/1.1 404 Fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    )
-                    .unwrap();
+                    unix_http::write_response(&mut stream, 404, "").unwrap();
                     continue;
                 }
                 if request.starts_with("get /health ") {
                     let body = json!({"version": profiles::MINIMUM_BACKBONE.to_string()});
-                    let body = body.to_string();
-                    write!(
-                        stream,
-                        "HTTP/1.1 200 Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                    .unwrap();
+                    unix_http::write_response(&mut stream, 200, &body.to_string()).unwrap();
                     continue;
                 }
                 break (stream, headers, request);
             };
-            let mut body = Vec::new();
-            if let Some(length) = request
-                .lines()
-                .find_map(|line| line.strip_prefix("content-length: "))
-            {
-                body.resize(length.trim().parse().unwrap(), 0);
-                stream.read_exact(&mut body).unwrap();
-            }
+            let body = unix_http::read_body(&mut stream, &request, usize::MAX).unwrap();
             if reply.prefix {
                 assert!(
                     request.starts_with(&format!("get {}", reply.path)),
@@ -201,18 +158,10 @@ pub(crate) fn provider_with_tmux(
             // Complete replacement before releasing the preceding response,
             // so the client cannot race a socket unlink/rebind gap.
             if replies.peek().is_some_and(|next| next.replace) {
-                drop(listener);
-                fs::remove_file(&socket).unwrap();
-                listener = UnixListener::bind(&socket).unwrap();
-                fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+                listener = unix_http::replace_socket(listener, &socket).unwrap();
             }
             let body = reply.body.to_string();
-            let written = write!(
-                stream,
-                "HTTP/1.1 {} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                reply.status,
-                body.len()
-            );
+            let written = unix_http::write_response(&mut stream, reply.status, &body);
             // An abandoned reply's client may have closed.
             if let Err(error) = written {
                 assert!(

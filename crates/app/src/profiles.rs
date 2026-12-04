@@ -327,5 +327,36 @@ impl Drop for Running {
     }
 }
 
+/// Drop guard for a direct child invocation whose spawned provider service
+/// descendants must survive unknown outcomes.
+struct Invocation(Child);
+
+impl Invocation {
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        self.0.try_wait()
+    }
+}
+
+impl Drop for Invocation {
+    fn drop(&mut self) {
+        if self.0.try_wait().ok().flatten().is_none() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+fn controller_key(domain: &str, request_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(domain.as_bytes());
+    digest.update(b"\0");
+    digest.update(request_id.as_bytes());
+    digest.finalize()[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests;

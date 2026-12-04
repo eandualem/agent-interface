@@ -109,10 +109,8 @@ mod tests {
     #[test]
     fn a_shell_at_its_prompt_is_not_running_and_one_with_a_command_is() {
         let server = TmuxServer::start().unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
-        let socket = Path::new(socket.trim_end());
+        let socket = server.socket().unwrap();
+        let socket = socket.as_path();
         let (idle, busy) = ("0123456789ab".to_owned(), "123456789abc".to_owned());
         for id in [&idle, &busy] {
             server

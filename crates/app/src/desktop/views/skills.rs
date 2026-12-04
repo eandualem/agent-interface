@@ -360,8 +360,8 @@ fn detail(
     let header = ui::view_header("diamond", "Skills").child("reading SKILL.md");
     let targets = targets(pane, library);
     let at = targets.iter().position(|target| *target == open.target);
-    let store = match &open.bound_skill {
-        Some(bound) => bound.record.as_ref(),
+    let store = match &open.bound {
+        Some(bound) => bound.skill(),
         None => library
             .store
             .items

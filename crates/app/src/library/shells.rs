@@ -354,12 +354,7 @@ mod tests {
         use agent_interface_test_support::TmuxServer;
 
         let server = TmuxServer::start().unwrap();
-        let socket = PathBuf::from(
-            server
-                .run(&["display-message", "-p", "#{socket_path}"])
-                .unwrap()
-                .trim_end(),
-        );
+        let socket = server.socket().unwrap();
         let cwd = server.address().0.canonicalize().unwrap();
         for (session, command) in [
             ("terminal-0123456789ab-extra", None),
@@ -410,11 +405,9 @@ mod tests {
                 "sh",
             ])
             .unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
+        let socket = server.socket().unwrap();
         assert_eq!(key_socket.parent(), Some(root));
-        std::fs::hard_link(socket.trim_end(), key_socket).unwrap();
+        std::fs::hard_link(&socket, key_socket).unwrap();
         server
     }
 
@@ -968,10 +961,8 @@ mod tests {
         use agent_interface_test_support::TmuxServer;
 
         let server = TmuxServer::start().unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
-        let socket = Path::new(socket.trim_end());
+        let socket = server.socket().unwrap();
+        let socket = socket.as_path();
         let directory = server.address().0.join("shell café path\n");
         std::fs::create_dir(&directory).unwrap();
         let directory = directory.canonicalize().unwrap();

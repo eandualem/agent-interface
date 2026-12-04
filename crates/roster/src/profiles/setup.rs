@@ -170,15 +170,15 @@ impl Prepared {
     /// A fresh bounded output stream for one submission or exact retry.
     pub fn stream(&self, action: Action) -> Stream {
         Stream {
-            request_id: self.request_id.clone(),
-            profile_id: self.profile_id.clone(),
-            name: self.name.clone(),
-            action,
-            sequence: 0,
-            total: 0,
-            pending: Vec::new(),
-            result: None,
-            failed: false,
+            lines: LineBuffer::default(),
+            decoder: Decoder {
+                request_id: self.request_id.clone(),
+                profile_id: self.profile_id.clone(),
+                name: self.name.clone(),
+                action,
+                sequence: 0,
+                result: None,
+            },
         }
     }
 }
@@ -448,30 +448,33 @@ struct CancelData {
     can_start_new_request: Option<bool>,
 }
 
-/// A bounded JSON-lines decoder owned by one exact request and action.
-/// Any malformed, foreign or contradictory event poisons this invocation.
-pub struct Stream {
-    request_id: String,
-    profile_id: String,
-    name: String,
-    action: Action,
-    sequence: u64,
+/// Bounded JSON-lines framing shared by setup streams. Any over-limit read or
+/// line error poisons the buffer for all subsequent reads and EOF.
+#[derive(Default)]
+struct LineBuffer {
     total: usize,
     pending: Vec<u8>,
-    result: Option<Event>,
     failed: bool,
 }
 
-impl Stream {
-    /// Decode zero or more complete lines, preserving partial reads.
-    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<Event>, Error> {
-        let result = self.push_inner(bytes);
+impl LineBuffer {
+    fn push<T>(
+        &mut self,
+        bytes: &[u8],
+        mut decode: impl FnMut(&[u8]) -> Result<T, Error>,
+    ) -> Result<Vec<T>, Error> {
+        let result = self.push_inner(bytes, &mut decode);
         if result.is_err() {
             self.failed = true;
         }
         result
     }
-    fn push_inner(&mut self, bytes: &[u8]) -> Result<Vec<Event>, Error> {
+
+    fn push_inner<T>(
+        &mut self,
+        bytes: &[u8],
+        decode: &mut impl FnMut(&[u8]) -> Result<T, Error>,
+    ) -> Result<Vec<T>, Error> {
         if self.failed {
             return Err(Error::Invalid);
         }
@@ -486,13 +489,58 @@ impl Stream {
                 return Err(Error::Invalid);
             }
             let line: Vec<_> = self.pending.drain(..=end).collect();
-            events.push(self.line(&line)?);
+            events.push(decode(&line)?);
         }
         if self.pending.len() > LINE_LIMIT {
             return Err(Error::Invalid);
         }
         Ok(events)
     }
+
+    fn finish<T>(mut self, decode: impl FnOnce(&[u8]) -> Result<T, Error>) -> Result<(), Error> {
+        if self.failed {
+            return Err(Error::Invalid);
+        }
+        if !self.pending.is_empty() {
+            let line = std::mem::take(&mut self.pending);
+            decode(&line)?;
+        }
+        Ok(())
+    }
+}
+
+/// A bounded JSON-lines decoder owned by one exact request and action.
+/// Any malformed, foreign or contradictory event poisons this invocation.
+pub struct Stream {
+    lines: LineBuffer,
+    decoder: Decoder,
+}
+
+struct Decoder {
+    request_id: String,
+    profile_id: String,
+    name: String,
+    action: Action,
+    sequence: u64,
+    result: Option<Event>,
+}
+
+impl Stream {
+    /// Decode zero or more complete lines, preserving partial reads.
+    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<Event>, Error> {
+        self.lines.push(bytes, |line| self.decoder.line(line))
+    }
+
+    /// Require a complete, noncontradictory final outcome. Process exit status
+    /// remains the executor's responsibility; EOF alone never implies success.
+    pub fn finish(self) -> Result<Event, Error> {
+        let Self { lines, mut decoder } = self;
+        lines.finish(|line| decoder.line(line))?;
+        decoder.result.ok_or(Error::Invalid)
+    }
+}
+
+impl Decoder {
     fn line(&mut self, bytes: &[u8]) -> Result<Event, Error> {
         if !unique_keys(bytes) {
             return Err(Error::Invalid);
@@ -600,18 +648,6 @@ impl Stream {
             self.result = Some(event.clone());
         }
         Ok(event)
-    }
-    /// Require a complete, noncontradictory final outcome. Process exit status
-    /// remains the executor's responsibility; EOF alone never implies success.
-    pub fn finish(mut self) -> Result<Event, Error> {
-        if self.failed {
-            return Err(Error::Invalid);
-        }
-        if !self.pending.is_empty() {
-            let line = std::mem::take(&mut self.pending);
-            self.line(&line)?;
-        }
-        self.result.ok_or(Error::Invalid)
     }
 }
 

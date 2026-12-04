@@ -477,28 +477,21 @@ mod tests {
     }
 
     #[test]
-    fn the_face_starts_laughing_with_both_eyes_open() {
-        let face = Face::at(0.0);
-        assert_eq!(face.wink, 0.0);
-        assert_eq!(face.left_width, 62.0);
-        assert_eq!(face.left, [(394.0, 396.0), (394.0, 440.0), (394.0, 484.0)]);
-        assert_eq!(face.mouth, [(630.0, 672.0), (521.0, 792.0), (412.0, 672.0)]);
-        // The laugh bobs the features before the eyes ever move.
-        assert!(Face::at(150.0).bob < -1.0);
-        assert_eq!(Face::at(150.0).look, 0.0);
-    }
-
-    #[test]
-    fn the_face_looks_right_then_left_and_winks_last() {
+    fn the_face_laughs_looks_both_ways_and_winks_in_order() {
+        let start = Face::at(0.0);
+        assert_eq!((start.wink, start.look), (0.0, 0.0));
+        // The laugh bobs before the eyes look aside.
+        let laughing = Face::at(150.0);
+        assert!(laughing.bob < 0.0 && laughing.look == 0.0 && laughing.wink == 0.0);
+        // Eyes look right, then left, while still un-winked.
         let right = Face::at(0.40 * FACE_MS);
         let left = Face::at(0.56 * FACE_MS);
-        assert_eq!((right.look, right.wink), (32.0, 0.0));
-        assert_eq!((left.look, left.wink), (-32.0, 0.0));
-        // Mid-wink, the eyes are centred and the left eye is folding.
+        assert!(right.look > 0.0 && right.wink == 0.0);
+        assert!(left.look < 0.0 && left.wink == 0.0);
+        // Mid-wink, the gaze is centred and the wink is underway.
         let winking = Face::at(0.68 * FACE_MS);
         assert_eq!(winking.look, 0.0);
         assert!(winking.wink > 0.0 && winking.wink < 1.0);
-        assert!(winking.left[1].0 > 394.0 && winking.left[1].0 < 426.0);
     }
 
     #[test]

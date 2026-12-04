@@ -12,31 +12,58 @@ fn entry(profile_id: &str) -> Value {
     })
 }
 
-fn stub(script: &str) -> (tempfile::TempDir, Client) {
-    let directory = tempfile::tempdir().unwrap();
-    let executable = directory.path().join("provider");
-    // Executing a file that any process holds open for writing fails on Linux
-    // with ETXTBSY, and a child another test thread forks while this one writes
-    // inherits the descriptor. So `cp` writes the executed file, in its own
-    // process, and this process never opens it for writing.
-    let source = directory.path().join("provider.sh");
-    fs::write(&source, format!("#!/bin/sh\n{script}\n")).unwrap();
-    let copied = std::process::Command::new("/bin/cp")
-        .arg(&source)
-        .arg(&executable)
-        .status()
-        .unwrap();
-    assert!(copied.success());
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-    let mut client = Client::new(executable, "/usr/bin:/bin".into()).unwrap();
-    client.environment.push((
-        "CAPTURE".into(),
-        directory.path().join("calls").into_os_string(),
-    ));
-    client
-        .environment
-        .push(("HOME".into(), directory.path().as_os_str().to_owned()));
-    (directory, client)
+/// A disposable temporary directory holding an executable `provider` script, a
+/// `Client` pointed at it, and a sibling journal path.
+pub(super) struct Stub {
+    pub(super) root: tempfile::TempDir,
+    pub(super) client: Client,
+    pub(super) journal: PathBuf,
+}
+
+impl Stub {
+    pub(super) fn new(script: &str) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().canonicalize().unwrap();
+        let executable = directory.join("provider");
+        // Executing a file that any process holds open for writing fails on Linux
+        // with ETXTBSY, and a child another test thread forks while this one writes
+        // inherits the descriptor. So `cp` writes the executed file, in its own
+        // process, and this process never opens it for writing.
+        let source = directory.join("provider.sh");
+        fs::write(&source, format!("#!/bin/sh\n{script}\n")).unwrap();
+        let copied = std::process::Command::new("/bin/cp")
+            .arg(&source)
+            .arg(&executable)
+            .status()
+            .unwrap();
+        assert!(copied.success());
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let client = Client {
+            executable,
+            directory: directory.clone(),
+            environment: vec![
+                ("PATH".into(), "/usr/bin:/bin".into()),
+                ("HOME".into(), directory.as_os_str().into()),
+                ("ROOT".into(), directory.as_os_str().into()),
+                ("CAPTURE".into(), directory.join("calls").into_os_string()),
+            ],
+        };
+        let journal = directory.join("journal");
+        Self {
+            root,
+            client,
+            journal,
+        }
+    }
+
+    pub(super) fn calls(&self) -> String {
+        fs::read_to_string(self.root.path().join("calls")).unwrap_or_default()
+    }
+}
+
+pub(super) fn stub(script: &str) -> (tempfile::TempDir, Client) {
+    let stub = Stub::new(script);
+    (stub.root, stub.client)
 }
 
 #[test]

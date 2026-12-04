@@ -103,7 +103,7 @@ mod tests {
 
     #[test]
     fn only_an_agent_on_a_different_machine_uses_a_profile_stream() {
-        let (_dir, connection, server) = provider("a", vec![]);
+        let (_dir, connection) = crate::roster::content::tests::provider_joined("a");
         let identity = connection.identity().clone();
         let origin = Origin::Bound(connection);
         let mut member = Member::default();
@@ -120,7 +120,6 @@ mod tests {
                 .remote_profile(&member)
                 .is_none()
         );
-        server.join().unwrap();
     }
 
     #[test]
@@ -129,11 +128,7 @@ mod tests {
         for session in ["run-0193a1b2c3d47e5f8a9b0c1d2e3f4a60", "shell-0123456789ab"] {
             tmux.run(&["new-session", "-d", "-s", session]).unwrap();
         }
-        let socket: PathBuf = tmux
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap()
-            .trim_end()
-            .into();
+        let socket = tmux.socket().unwrap();
         let (wake, ready) = mpsc::channel();
         let source = Origin::Standalone {
             socket: Some(socket),
@@ -165,11 +160,7 @@ mod tests {
         for session in ["run-0193a1b2c3d47e5f8a9b0c1d2e3f4a60", "shell-0123456789ab"] {
             tmux.run(&["new-session", "-d", "-s", session]).unwrap();
         }
-        let socket: PathBuf = tmux
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap()
-            .trim_end()
-            .into();
+        let socket = tmux.socket().unwrap();
         let identity = json!({"protocol_version":2,"profile_id":"profile-a","instance_id":"instance-a","machine":{"id":"machine-a"}});
         let (_dir, connection, server) = provider_with_tmux(
             "a",

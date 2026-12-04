@@ -43,13 +43,6 @@ fn wait_for_text(ready: &Ready, expected: &str, forbidden: &str) {
 fn equal_terminal_ids_keep_streams_and_input_isolated_when_one_profile_stops() {
     let a = TmuxServer::start().unwrap();
     let b = TmuxServer::start().unwrap();
-    let socket = |server: &TmuxServer| -> PathBuf {
-        server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap()
-            .trim()
-            .into()
-    };
     for (server, label) in [(&a, "A"), (&b, "B")] {
         // Identical session, window and pane IDs on separate private servers.
         server
@@ -114,8 +107,10 @@ fn equal_terminal_ids_keep_streams_and_input_isolated_when_one_profile_stops() {
             },
         )
     };
-    let (_a_directory, a_provider, target_a) = make_target("a", socket(&a), socket(&b));
-    let (_b_directory, b_provider, target_b) = make_target("b", socket(&b), socket(&a));
+    let (_a_directory, a_provider, target_a) =
+        make_target("a", a.socket().unwrap(), b.socket().unwrap());
+    let (_b_directory, b_provider, target_b) =
+        make_target("b", b.socket().unwrap(), a.socket().unwrap());
     assert!(!target_a.same_session(&target_b));
     let ready_a = connect(target_a).unwrap();
     let ready_b = connect(target_b).unwrap();
@@ -198,11 +193,7 @@ fn a_new_bound_pane_asks_for_the_profile_home_and_a_saved_folder_is_kept() {
 #[test]
 fn bound_shell_attaches_to_the_provider_session_and_never_creates_one() {
     let server = TmuxServer::start().unwrap();
-    let socket: PathBuf = server
-        .run(&["display-message", "-p", "#{socket_path}"])
-        .unwrap()
-        .trim()
-        .into();
+    let socket = server.socket().unwrap();
     server
         .run(&[
             "respawn-pane",
@@ -283,11 +274,7 @@ fn a_run_view_on_its_profile_server_is_shown_read_only() {
             "printf 'run-output\\n\\033[?1000h'; exec cat",
         ])
         .unwrap();
-    let socket: PathBuf = server
-        .run(&["display-message", "-p", "#{socket_path}"])
-        .unwrap()
-        .trim()
-        .into();
+    let socket = server.socket().unwrap();
     let identity = json!({"protocol_version":2,"profile_id":"profile-a",
         "instance_id":"instance-a","machine":{"id":"machine-a"}});
     let (_directory, connection, provider) = provider_with_tmux(

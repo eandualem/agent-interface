@@ -395,9 +395,7 @@ mod tests {
     fn an_old_executable_cannot_attach_to_a_supported_server() {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let server = agent_interface_test_support::TmuxServer::start().unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
+        let socket = server.socket().unwrap();
         let version = server
             .run(&["display-message", "-p", "#{version}"])
             .unwrap();
@@ -414,7 +412,7 @@ mod tests {
                 "--nocapture",
             ])
             .env("PATH", directory.path())
-            .env("TMUX_OLD_EXECUTABLE_SOCKET", socket.trim())
+            .env("TMUX_OLD_EXECUTABLE_SOCKET", &socket)
             .status()
             .unwrap();
         assert!(status.success());
@@ -465,10 +463,8 @@ mod tests {
         };
         // Another session holds ID `$0`; the name must not be read as that ID.
         assert_ne!(id("$0"), 0);
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
-        let mut connection = connect(Path::new(socket.trim()), "$0").unwrap();
+        let socket = server.socket().unwrap();
+        let mut connection = connect(&socket, "$0").unwrap();
         assert_eq!(connection.session, id("$0"));
         let _ = connection.client.kill();
         let _ = connection.client.wait();
@@ -480,10 +476,8 @@ mod tests {
         server
             .run(&["new-session", "-d", "-s", "listed", "cat"])
             .unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
-        let socket = Path::new(socket.trim());
+        let socket = server.socket().unwrap();
+        let socket = socket.as_path();
         // Neither a malformed size option nor a user's hook output after the
         // layout read may break the attachment or its window list.
         server
@@ -535,10 +529,8 @@ mod tests {
         server
             .run(&["new-window", "-d", "-t", "=reopened:", "cat"])
             .unwrap();
-        let socket = server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap();
-        let socket = Path::new(socket.trim());
+        let socket = server.socket().unwrap();
+        let socket = socket.as_path();
         let mut first = connect(socket, "reopened").unwrap();
         let selected = first
             .windows

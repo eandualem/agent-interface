@@ -1,7 +1,7 @@
 use super::*;
-use crate::profiles::tests::{answer, cancelled, first_agent, ready, request, step};
+use crate::profiles::tests::{Stub, answer, cancelled, first_agent, ready, request, step};
 use serde_json::Value;
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+use std::{fs, ops::Deref, os::unix::fs::PermissionsExt};
 
 /// The profile requests are for, and two others.
 const PROFILE: &str = "0a1b2c3d4e5f";
@@ -19,21 +19,17 @@ fn intent_for(n: u8, profile: &str) -> Prepared {
 fn named(n: u8, name: &str) -> Prepared {
     first_agent(&request(n), PROFILE, name)
 }
-struct Fixture {
-    root: tempfile::TempDir,
-    journal: PathBuf,
-    client: Client,
+struct Fixture(Stub);
+impl Deref for Fixture {
+    type Target = Stub;
+    fn deref(&self) -> &Stub {
+        &self.0
+    }
 }
 impl Fixture {
     fn new(extra: &str) -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let directory = root.path().canonicalize().unwrap();
-        let executable = directory.join("provider");
-        fs::write(
-            &executable,
-            format!(
-                r#"#!/bin/sh
-case "$(/bin/cat "$3")" in
+        Self(Stub::new(&format!(
+            r#"case "$(/bin/cat "$3")" in
   *'"action":"cancel_first_agent"'*) action=cancel;;
   *) action=first;;
 esac
@@ -42,26 +38,8 @@ printf '%s\n' "$action" >> "$ROOT/calls"
 {extra}
 /bin/cat "$ROOT/$action.reply"
 code=$(/bin/cat "$ROOT/$action.exit")
-exit "$code"
-"#
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-        let client = Client {
-            executable,
-            directory: directory.clone(),
-            environment: vec![
-                ("PATH".into(), "/usr/bin:/bin".into()),
-                ("HOME".into(), directory.as_os_str().into()),
-                ("ROOT".into(), directory.as_os_str().into()),
-            ],
-        };
-        Self {
-            root,
-            journal: directory.join("journal"),
-            client,
-        }
+exit "$code""#
+        )))
     }
     fn controller(&self) -> Controller {
         Controller::new(journal::Journal::open(&self.journal).unwrap(), &self.client)
@@ -90,9 +68,6 @@ exit "$code"
             retry,
         );
         self.reply(Action::FirstAgent, &result, 3);
-    }
-    fn calls(&self) -> String {
-        fs::read_to_string(self.root.path().join("calls")).unwrap_or_default()
     }
 }
 

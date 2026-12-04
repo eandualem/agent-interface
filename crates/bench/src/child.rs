@@ -14,8 +14,7 @@ use agent_interface_tmux::control::PaneId;
 
 use crate::display::Screen;
 use crate::dump::dump;
-use crate::engine::GRID;
-use crate::engines::Ghostty;
+use crate::engine::{GRID, NAME};
 use crate::memory;
 use crate::options::Options;
 use crate::replay::{self, Schedule};
@@ -39,7 +38,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         return Err("--runs must be above zero".to_owned());
     }
 
-    println!("engine {}", Ghostty::NAME);
+    println!("engine {NAME}");
     println!("revision {}", env!("BENCH_REVISION"));
     let mut screen = Screen::default();
     let mut last = None;

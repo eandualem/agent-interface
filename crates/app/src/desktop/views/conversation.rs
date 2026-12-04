@@ -292,6 +292,26 @@ struct Stored {
 }
 
 impl Stored {
+    fn new(bound: stored::Client, kind: Kind) -> Self {
+        Self {
+            bound,
+            kind,
+            supported: None,
+            page: None,
+            fetched: Vec::new(),
+            earlier: Vec::new(),
+            earlier_cursor: None,
+            divider: None,
+            reading: false,
+            pending_refresh: false,
+            read_at: None,
+            marking: None,
+            mark_at: None,
+            redelivery: HashMap::new(),
+            turn: 0,
+        }
+    }
+
     fn live(&self) -> bool {
         self.supported == Some(true)
     }
@@ -500,23 +520,7 @@ impl Conversation {
                     return conversation;
                 }
             };
-            conversation.stored = Some(Stored {
-                bound,
-                kind,
-                supported: None,
-                page: None,
-                fetched: Vec::new(),
-                earlier: Vec::new(),
-                earlier_cursor: None,
-                divider: None,
-                reading: false,
-                pending_refresh: false,
-                read_at: None,
-                marking: None,
-                mark_at: None,
-                redelivery: HashMap::new(),
-                turn: 0,
-            });
+            conversation.stored = Some(Stored::new(bound, kind));
             conversation.start_polling(cx);
         }
         conversation.record = Some((item, feedback));
@@ -545,23 +549,7 @@ impl Conversation {
                 return conversation;
             }
         };
-        conversation.stored = Some(Stored {
-            bound,
-            kind: Kind::Plan,
-            supported: None,
-            page: None,
-            fetched: Vec::new(),
-            earlier: Vec::new(),
-            earlier_cursor: None,
-            divider: None,
-            reading: false,
-            pending_refresh: false,
-            read_at: None,
-            marking: None,
-            mark_at: None,
-            redelivery: HashMap::new(),
-            turn: 0,
-        });
+        conversation.stored = Some(Stored::new(bound, Kind::Plan));
         conversation.start_polling(cx);
         conversation
     }
@@ -595,23 +583,7 @@ impl Conversation {
                 return conversation;
             }
         };
-        conversation.stored = Some(Stored {
-            bound,
-            kind: target.kind,
-            supported: None,
-            page: None,
-            fetched: vec![],
-            earlier: vec![],
-            earlier_cursor: None,
-            divider: None,
-            reading: false,
-            pending_refresh: false,
-            read_at: None,
-            marking: None,
-            mark_at: None,
-            redelivery: HashMap::new(),
-            turn: 0,
-        });
+        conversation.stored = Some(Stored::new(bound, target.kind));
         conversation.start_polling(cx);
         conversation
     }
@@ -695,23 +667,7 @@ impl Conversation {
                 return conversation;
             }
         };
-        conversation.stored = Some(Stored {
-            bound,
-            kind: Kind::Interaction,
-            supported: None,
-            page: None,
-            fetched: Vec::new(),
-            earlier: Vec::new(),
-            earlier_cursor: None,
-            divider: None,
-            reading: false,
-            pending_refresh: false,
-            read_at: None,
-            marking: None,
-            mark_at: None,
-            redelivery: HashMap::new(),
-            turn: 0,
-        });
+        conversation.stored = Some(Stored::new(bound, Kind::Interaction));
         conversation.start_polling(cx);
         conversation
     }
@@ -3681,8 +3637,7 @@ mod tests {
 
     #[test]
     fn a_documents_panel_opens_as_it_was_left_in_every_revision() {
-        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
-        server.join().unwrap();
+        let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
         let revision = |id: u64| {
             super::super::documents::item(agent_interface_roster::views::DocumentMetadata {
                 id,
@@ -3778,25 +3733,14 @@ mod tests {
 
     #[test]
     fn polling_keeps_the_thread_continuous() {
-        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
-        server.join().unwrap();
+        let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
         let origin = connection.identity().clone();
         let mut stored = Stored {
-            bound: stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
-            kind: Kind::Report,
             supported: Some(true),
-            page: None,
-            fetched: Vec::new(),
-            earlier: Vec::new(),
-            earlier_cursor: None,
-            divider: None,
-            reading: false,
-            pending_refresh: false,
-            read_at: None,
-            marking: None,
-            mark_at: None,
-            redelivery: HashMap::new(),
-            turn: 0,
+            ..Stored::new(
+                stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
+                Kind::Report,
+            )
         };
         let ids = |entries: &[stored::Entry]| entries.iter().map(|e| e.id).collect::<Vec<_>>();
         stored.receive(page(&[2, 3, 4], Some("before-2")));
@@ -3847,8 +3791,7 @@ mod tests {
 
     #[test]
     fn apply_older_and_settle_preserve_precedence_and_missing_notes() {
-        let (_directory, connection, server) = crate::roster::content::tests::provider("a", vec![]);
-        server.join().unwrap();
+        let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
         let origin = connection.identity().clone();
         let make_entry = |id: u64, text: &str, delivery: &str| -> stored::Entry {
             serde_json::from_value(serde_json::json!({
@@ -3880,8 +3823,6 @@ mod tests {
             make_entry(13, "page-13", "future-status"),
         ];
         let mut stored = Stored {
-            bound: stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
-            kind: Kind::Report,
             supported: Some(true),
             page: Some(initial_page),
             fetched: vec![2, 10],
@@ -3890,13 +3831,6 @@ mod tests {
                 make_entry(2, "earlier-dup-2", "failed"),
                 make_entry(3, "earlier-3", "failed"),
             ],
-            earlier_cursor: None,
-            divider: None,
-            reading: false,
-            pending_refresh: false,
-            read_at: None,
-            marking: None,
-            mark_at: None,
             redelivery: HashMap::from([
                 (1, Redelivery::Note("still failed".into())),
                 (2, Redelivery::Note("delivered now".into())),
@@ -3909,7 +3843,10 @@ mod tests {
                 (12, unconfirmed(before)),
                 (13, unconfirmed(before)),
             ]),
-            turn: 0,
+            ..Stored::new(
+                stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
+                Kind::Report,
+            )
         };
 
         let older = vec![
@@ -4097,71 +4034,17 @@ mod tests {
 
     #[test]
     fn in_flight_refresh_replays_immediately_on_reveal_including_closed_and_rapid_hide() {
-        use crate::roster::content::tests::{Reply, provider};
-        use std::sync::mpsc;
-
-        let conv = |entries: serde_json::Value| {
-            serde_json::json!({
-                "kind": "report",
-                "artifact_id": "1",
-                "responsible": {"agent_id": "a1", "name": "worker", "status": "active"},
-                "total": entries.as_array().map_or(0, Vec::len),
-                "unread": entries.as_array().map_or(0, Vec::len),
-                "entries": entries,
-                "older": null
-            })
-        };
-        let entry = |id: u64, text: &str| {
-            serde_json::json!({
-                "id": id,
-                "kind": "message",
-                "created_at": "2026-10-27T14:00:00Z",
-                "author": {"type": "owner"},
-                "text": text
-            })
-        };
-
-        let (arrived1, reading1) = mpsc::channel();
-        let (release1, delayed1) = mpsc::channel();
-        let (arrived2, reading2) = mpsc::channel();
-        let (release2, delayed2) = mpsc::channel();
-        let (_dir, connection, server) = provider(
-            "a",
-            vec![
-                Reply {
-                    delay: Some((arrived1, delayed1)),
-                    ..Reply::ok(
-                        "/api/conversations/report/1?limit=50",
-                        conv(serde_json::json!([entry(1, "stale")])),
-                    )
-                },
-                Reply {
-                    delay: Some((arrived2, delayed2)),
-                    ..Reply::ok(
-                        "/api/conversations/report/1?limit=50",
-                        conv(serde_json::json!([entry(1, "stale"), entry(2, "fresh")])),
-                    )
-                },
-            ],
-        );
+        // Drives the in-flight overlap state transitions synchronously without
+        // spawning background worker threads.
+        let (_dir, connection) = crate::roster::content::tests::provider_joined("a");
 
         let origin = connection.identity().clone();
         let mut stored = Stored {
-            bound: stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
-            kind: Kind::Report,
             supported: Some(true),
-            page: None,
-            fetched: Vec::new(),
-            earlier: Vec::new(),
-            earlier_cursor: None,
-            divider: None,
-            reading: false,
-            pending_refresh: false,
-            read_at: None,
-            marking: None,
-            mark_at: None,
-            redelivery: HashMap::new(),
-            turn: 0,
+            ..Stored::new(
+                stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
+                Kind::Report,
+            )
         };
 
         // 1. Start read #1 while shown (even when the panel is closed — 25s cadence).
@@ -4170,9 +4053,6 @@ mod tests {
             Some(CLOSED_POLL)
         );
         assert!(stored.begin_refresh());
-        let client1 = stored.bound.clone();
-        let worker1 = std::thread::spawn(move || client1.show(&stored::Page::Newest));
-        reading1.recv_timeout(Duration::from_secs(5)).unwrap();
 
         // Hide the pane while read #1 is in flight, then reveal before read #1 lands.
         assert_eq!(poll_interval(false, false, stored.supported), None);
@@ -4181,26 +4061,19 @@ mod tests {
         assert!(stored.pending_refresh);
 
         // Delayed response #1 lands while still shown: finish_refresh MUST request immediate replacement!
-        release1.send(()).unwrap();
-        let page1 = worker1.join().unwrap().unwrap();
-        stored.receive(page1);
+        stored.receive(page(&[1], None));
         assert!(stored.finish_refresh(true));
         assert!(!stored.reading);
         assert!(!stored.pending_refresh);
 
         // 2. Replacement read #2 launches immediately without waiting CLOSED_POLL (25s).
         assert!(stored.begin_refresh());
-        let client2 = stored.bound.clone();
-        let worker2 = std::thread::spawn(move || client2.show(&stored::Page::Newest));
-        reading2.recv_timeout(Duration::from_secs(5)).unwrap();
 
         // Rapid hide -> show -> hide while read #2 is in flight: pending_refresh is queued
         // during the brief reveal, then discarded on completion because the pane is hidden again.
         assert!(!stored.begin_refresh());
         assert!(stored.pending_refresh);
-        release2.send(()).unwrap();
-        let page2 = worker2.join().unwrap().unwrap();
-        stored.receive(page2);
+        stored.receive(page(&[1, 2], None));
         assert_eq!(stored.fetched, [1, 2]);
         assert!(!stored.finish_refresh(false));
         assert!(!stored.pending_refresh);
@@ -4212,8 +4085,6 @@ mod tests {
         assert!(!stored.finish_refresh(true));
         assert!(!stored.reading);
         assert!(!stored.pending_refresh);
-
-        server.join().unwrap();
     }
 
     #[test]

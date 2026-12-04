@@ -2023,7 +2023,8 @@ mod tests {
             ])
             .unwrap();
         let pid = client.id();
-        let panes = Arc::new(Panes::start(client, &socket(&server), &layout, 100, || {}).unwrap());
+        let panes =
+            Arc::new(Panes::start(client, &server.socket().unwrap(), &layout, 100, || {}).unwrap());
         assert!(
             std::process::Command::new("kill")
                 .args(["-STOP", &pid.to_string()])
@@ -2057,16 +2058,7 @@ mod tests {
     fn a_timed_out_input_terminates_its_client_before_returning() {
         let server = TmuxServer::start().unwrap();
         let layout = layout(&server);
-        let client = server
-            .control(&[
-                "attach-session",
-                "-f",
-                "no-output,ignore-size,new-layouts",
-                "-t",
-                TmuxServer::SESSION,
-            ])
-            .unwrap();
-        let mut panes = Panes::start(client, &socket(&server), &layout, 100, || {}).unwrap();
+        let (mut panes, _woken) = start_panes(&server, &layout);
         // Hold the command before acknowledgement, independent of the OS
         // pipe capacity or the server resuming a stopped control client.
         let (commands, _pending) = mpsc::channel();
@@ -2364,8 +2356,14 @@ mod tests {
                 TmuxServer::SESSION,
             ])
             .unwrap();
-        let seed =
-            crate::seed::attach(&mut client, &socket(&server), layout.window, None, 100).unwrap();
+        let seed = crate::seed::attach(
+            &mut client,
+            &server.socket().unwrap(),
+            layout.window,
+            None,
+            100,
+        )
+        .unwrap();
         let snapshots = seed.snapshots.clone();
         let mut margin_snapshot = snapshots[0].clone();
         margin_snapshot.state.cursor.0 = margin_snapshot.state.width;
@@ -2479,20 +2477,7 @@ mod tests {
             .find(|p| p.id != initial.panes[0].id)
             .unwrap()
             .id;
-        let client = server
-            .control(&[
-                "attach-session",
-                "-f",
-                "no-output,ignore-size,new-layouts",
-                "-t",
-                TmuxServer::SESSION,
-            ])
-            .unwrap();
-        let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &initial, 100, move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+        let (panes, woken) = start_panes(&server, &initial);
         // No later layout change may be needed to discover the added pane.
         wait_for_row(&panes, &woken, added, "NEW");
         assert_eq!(panes.failure(), None);
@@ -2515,20 +2500,7 @@ mod tests {
         };
         let layout = layout(&server);
         let pane = layout.panes[0].id;
-        let client = server
-            .control(&[
-                "attach-session",
-                "-f",
-                "no-output,ignore-size,new-layouts",
-                "-t",
-                TmuxServer::SESSION,
-            ])
-            .unwrap();
-        let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+        let (panes, woken) = start_panes(&server, &layout);
         panes.set_colors(gpui::rgb(0x111111), gpui::rgb(0xf7f4ee));
         // Ask until the report has reached tmux, which otherwise answers black.
         // The answer clears the screen first: control mode streams no output
@@ -2562,20 +2534,7 @@ mod tests {
             .unwrap();
         let layout = layout(&server);
         let pane = layout.panes[0].id;
-        let client = server
-            .control(&[
-                "attach-session",
-                "-f",
-                "no-output,ignore-size,new-layouts",
-                "-t",
-                TmuxServer::SESSION,
-            ])
-            .unwrap();
-        let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+        let (panes, woken) = start_panes(&server, &layout);
         wait_for_row(&panes, &woken, pane, "");
         panes.set_visible(false);
         let before = panes.recoveries();
@@ -2647,20 +2606,7 @@ mod tests {
             .unwrap();
         let layout = layout(&server);
         let pane = layout.panes[0].id;
-        let client = server
-            .control(&[
-                "attach-session",
-                "-f",
-                "no-output,ignore-size,new-layouts",
-                "-t",
-                TmuxServer::SESSION,
-            ])
-            .unwrap();
-        let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+        let (panes, woken) = start_panes(&server, &layout);
         wait_for_row(&panes, &woken, pane, "");
         panes.set_visible(false);
         server
@@ -2725,7 +2671,7 @@ mod tests {
         let go = server.shell_command(&["wait-for", "go"]);
         let command = format!("exec sh -c 'stty -echo; read x; printf done; {go}'");
         let (server, panes, woken, pane) = hidden_after_resize_on(server, &command);
-        let socket = socket(&server);
+        let socket = server.socket().unwrap();
         let signal = server.shell_command(&["wait-for", "-S", "go"]);
         let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let gone = socket.clone();
@@ -2817,20 +2763,7 @@ mod tests {
             .unwrap();
         let initial = layout(&server);
         let first = initial.panes[0].id;
-        let client = server
-            .control(&[
-                "attach-session",
-                "-f",
-                "no-output,ignore-size,new-layouts",
-                "-t",
-                TmuxServer::SESSION,
-            ])
-            .unwrap();
-        let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &initial, 100, move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+        let (panes, woken) = start_panes(&server, &initial);
         wait_for_row(&panes, &woken, first, "FIRST");
         let content_layout = || {
             let mut visible = layout(&server);
@@ -2945,20 +2878,7 @@ mod tests {
         server.run(&["wait-for", "seed-ready"]).unwrap();
         let layout = layout(&server);
         let pane = layout.panes[0].id;
-        let client = server
-            .control(&[
-                "attach-session",
-                "-f",
-                "no-output,ignore-size,new-layouts",
-                "-t",
-                session,
-            ])
-            .unwrap();
-        let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+        let (panes, woken) = start_panes(&server, &layout);
         woken.recv_timeout(Duration::from_secs(10)).unwrap();
         let update = panes.take_update().unwrap();
         let (_, screen) = update.screens.iter().find(|(id, _)| *id == pane).unwrap();
@@ -2992,7 +2912,13 @@ mod tests {
                 TmuxServer::SESSION,
             ])
             .unwrap();
-        let result = Panes::start(client, &socket(&server), &layout(&server), 100, || {});
+        let result = Panes::start(
+            client,
+            &server.socket().unwrap(),
+            &layout(&server),
+            100,
+            || {},
+        );
         assert!(result.err().unwrap().to_string().contains("recovery hooks"));
         assert!(
             server
@@ -3050,20 +2976,7 @@ mod tests {
         server.run(&["wait-for", "seed-ready"]).unwrap();
         let layout = layout(&server);
         let pane = layout.panes[0].id;
-        let client = server
-            .control(&[
-                "attach-session",
-                "-f",
-                "no-output,ignore-size,new-layouts",
-                "-t",
-                session,
-            ])
-            .unwrap();
-        let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+        let (panes, woken) = start_panes(&server, &layout);
         if !initial {
             wait_for_row(&panes, &woken, pane, "");
             panes.send_input(pane, b"g").unwrap();
@@ -3106,22 +3019,8 @@ mod tests {
         server.run(&["wait-for", "seed-ready"]).unwrap();
         let layout = layout(&server);
         let pane = layout.panes[0].id;
-        let client = server
-            .control(&[
-                "attach-session",
-                "-f",
-                "no-output,ignore-size,new-layouts",
-                "-t",
-                session,
-            ])
-            .unwrap();
-        let (wake, woken) = mpsc::channel();
-        let panes = Arc::new(
-            Panes::start(client, &socket(&server), &layout, 100, move || {
-                let _ = wake.send(());
-            })
-            .unwrap(),
-        );
+        let (panes, woken) = start_panes(&server, &layout);
+        let panes = Arc::new(panes);
         wait_for_row(&panes, &woken, pane, "");
         note_captures(&server);
         panes.send_input(pane, b"g").unwrap();
@@ -3190,20 +3089,7 @@ mod tests {
         server.run(&["set-buffer", "-b", "mine", "keep"]).unwrap();
         let initial = layout(&server);
         let pane = initial.panes[0].id;
-        let client = server
-            .control(&[
-                "attach-session",
-                "-f",
-                "no-output,ignore-size,new-layouts",
-                "-t",
-                TmuxServer::SESSION,
-            ])
-            .unwrap();
-        let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &initial, 100, move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+        let (panes, woken) = start_panes(&server, &initial);
         // Waits for a screen of `cols` columns that shows every line as text.
         let shows_lines = |cols: u16| {
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -3271,20 +3157,7 @@ mod tests {
             .unwrap();
         let layout = layout(&server);
         let pane = layout.panes[0].id;
-        let client = server
-            .control(&[
-                "attach-session",
-                "-f",
-                "no-output,ignore-size,new-layouts",
-                "-t",
-                session,
-            ])
-            .unwrap();
-        let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+        let (panes, woken) = start_panes(&server, &layout);
         wait_for_row(&panes, &woken, pane, "");
         // Change only this private fixture after the startup hook check.
         // The hook's guard is ignored, but its wait stalls the capture line;
@@ -3336,20 +3209,7 @@ mod tests {
             .unwrap();
         let layout = layout(&server);
         let pane = layout.panes[0].id;
-        let client = server
-            .control(&[
-                "attach-session",
-                "-f",
-                "no-output,ignore-size,new-layouts",
-                "-t",
-                TmuxServer::SESSION,
-            ])
-            .unwrap();
-        let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+        let (panes, woken) = start_panes(&server, &layout);
         wait_for_row(&panes, &woken, pane, "live-ready");
         panes
             .send_reserved_input(pane, Input::Scroll(Scroll::Top), None)
@@ -3429,20 +3289,7 @@ mod tests {
             .unwrap();
         let layout = layout(&server);
         let pane = layout.panes[0].id;
-        let client = server
-            .control(&[
-                "attach-session",
-                "-f",
-                "no-output,ignore-size,new-layouts",
-                "-t",
-                TmuxServer::SESSION,
-            ])
-            .unwrap();
-        let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+        let (panes, woken) = start_panes(&server, &layout);
         wait_for_row(&panes, &woken, pane, "arrow-ready");
         panes
             .send_reserved_input(
@@ -3546,20 +3393,7 @@ mod tests {
         let layout = layout(&server);
         let gone = layout.panes[0].id;
         let alive = layout.panes[1].id;
-        let client = server
-            .control(&[
-                "attach-session",
-                "-f",
-                "no-output,ignore-size,new-layouts",
-                "-t",
-                session,
-            ])
-            .unwrap();
-        let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+        let (panes, woken) = start_panes(&server, &layout);
         wait_for_row(&panes, &woken, gone, "");
         // Remove the private fixture pane precisely between pause and capture.
         server
@@ -3670,20 +3504,7 @@ mod tests {
             .unwrap();
         let pane = PaneId(id.trim().trim_start_matches('%').parse().unwrap());
         let layout = layout(&server);
-        let client = server
-            .control(&[
-                "attach-session",
-                "-f",
-                "no-output,ignore-size,new-layouts",
-                "-t",
-                session,
-            ])
-            .unwrap();
-        let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+        let (panes, woken) = start_panes(&server, &layout);
 
         wait_for_row(&panes, &woken, pane, "");
         // The first update waits, untaken, while more output arrives and the
@@ -3711,15 +3532,27 @@ mod tests {
         assert_eq!(panes.failure(), None);
     }
 
-    /// Returns the visible panes of the server's session.
-    fn socket(server: &TmuxServer) -> std::path::PathBuf {
-        server
-            .run(&["display-message", "-p", "#{socket_path}"])
-            .unwrap()
-            .trim()
-            .into()
+    /// Attaches a control-mode client to [`TmuxServer::SESSION`] and starts
+    /// [`Panes`] with a wake channel.
+    fn start_panes(server: &TmuxServer, initial: &layout::Change) -> (Panes, mpsc::Receiver<()>) {
+        let client = server
+            .control(&[
+                "attach-session",
+                "-f",
+                "no-output,ignore-size,new-layouts",
+                "-t",
+                TmuxServer::SESSION,
+            ])
+            .unwrap();
+        let (wake, woken) = mpsc::channel();
+        let panes = Panes::start(client, &server.socket().unwrap(), initial, 100, move || {
+            let _ = wake.send(());
+        })
+        .unwrap();
+        (panes, woken)
     }
 
+    /// Returns the visible panes of the server's session.
     fn layout(server: &TmuxServer) -> layout::Change {
         let fields = server
             .run(&[
@@ -3783,20 +3616,7 @@ mod tests {
             .unwrap();
         let layout = layout(&server);
         let quiet = layout.panes[0].id;
-        let client = server
-            .control(&[
-                "attach-session",
-                "-f",
-                "no-output,ignore-size,new-layouts",
-                "-t",
-                session,
-            ])
-            .unwrap();
-        let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+        let (panes, woken) = start_panes(&server, &layout);
 
         wait_for_row(&panes, &woken, quiet, "");
         // An update holding the streaming pane waits, untaken, when the quiet
@@ -3842,20 +3662,7 @@ mod tests {
             .unwrap();
         let layout = layout(&server);
         let quiet = layout.panes[0].id;
-        let client = server
-            .control(&[
-                "attach-session",
-                "-f",
-                "no-output,ignore-size,new-layouts",
-                "-t",
-                session,
-            ])
-            .unwrap();
-        let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+        let (panes, woken) = start_panes(&server, &layout);
         wait_for_row(&panes, &woken, quiet, "");
         // Consume the full line's echo before holding the old rectangle. The
         // erase echoed at the margin must trigger recovery, without an
@@ -3963,20 +3770,7 @@ mod tests {
             .unwrap();
         let pane = PaneId(id.trim().trim_start_matches('%').parse().unwrap());
         let layout = layout(&server);
-        let client = server
-            .control(&[
-                "attach-session",
-                "-f",
-                "no-output,ignore-size,new-layouts",
-                "-t",
-                session,
-            ])
-            .unwrap();
-        let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &layout, 100, move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+        let (panes, woken) = start_panes(&server, &layout);
 
         panes.send_input(pane, b"hello").unwrap();
         wait_for_row(&panes, &woken, pane, "hello");
@@ -4078,20 +3872,7 @@ mod tests {
             .unwrap();
         let pane = PaneId(id.trim().trim_start_matches('%').parse().unwrap());
         let initial = layout(&server);
-        let client = server
-            .control(&[
-                "attach-session",
-                "-f",
-                "no-output,ignore-size,new-layouts",
-                "-t",
-                session,
-            ])
-            .unwrap();
-        let (wake, woken) = mpsc::channel();
-        let panes = Panes::start(client, &socket(&server), &initial, 100, move || {
-            let _ = wake.send(());
-        })
-        .unwrap();
+        let (panes, woken) = start_panes(&server, &initial);
         wait_for_row(&panes, &woken, pane, "");
         let prunes_before = panes.prunes();
         for i in 0..20 {
