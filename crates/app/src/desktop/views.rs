@@ -716,18 +716,19 @@ impl ViewPane {
                             pane.documents.pending_reveal_validation = false;
                         }
                         let authors = pane.reports.agents.clone();
-                        let mut changed = apply_read(
-                            &mut pane.data,
-                            &mut pane.error,
-                            &mut pane.read_at,
-                            &mut pane.reports,
-                            update,
-                        );
-                        changed |= keep_history_error(
-                            &mut pane.error,
-                            pane.documents.history_error,
-                            pane.reports.open.is_some(),
-                        );
+                        let kept = pane
+                            .documents
+                            .history_error
+                            .filter(|_| pane.reports.open.is_some());
+                        let changed = read_keeping(&mut pane.error, kept, |error| {
+                            apply_read(
+                                &mut pane.data,
+                                error,
+                                &mut pane.read_at,
+                                &mut pane.reports,
+                                update,
+                            )
+                        });
                         // Plans, interactions and sheets draw over a Reports
                         // pane's feed, which is kept and drawn on return; only
                         // its agent filter, in the section bar, shows over plans.
@@ -1741,21 +1742,25 @@ fn apply_read(
     }
 }
 
-/// A Document too large to open keeps the feed read under it, so a good feed
-/// read must not hide what the Document's own history check found, such as
-/// the Document being gone. Whether `error` changed.
-fn keep_history_error(
+/// Applies a feed read with `read` while keeping `kept`, what an open
+/// Document's own history check found, such as the Document being gone: a
+/// Document too large to open keeps the feed read under it, and a good feed
+/// read must not hide that. A failed feed read shows its own error. Whether
+/// the data or the error shown changed.
+fn read_keeping(
     error: &mut Option<&'static str>,
-    history: Option<&'static str>,
-    open: bool,
+    kept: Option<&'static str>,
+    read: impl FnOnce(&mut Option<&'static str>) -> bool,
 ) -> bool {
-    match history {
-        Some(found) if open && error.is_none() => {
-            *error = Some(found);
-            true
-        }
-        _ => false,
-    }
+    let Some(kept) = kept else {
+        return read(error);
+    };
+    let before = *error;
+    // Read as if the kept error were not shown, so only the read decides.
+    let mut shown = before.filter(|&shown| shown != kept);
+    let changed = read(&mut shown);
+    *error = shown.or(Some(kept));
+    changed || *error != before
 }
 
 thread_local! {
@@ -2056,21 +2061,24 @@ mod tests {
         let missing = Some(views::DOCUMENT_NOT_FOUND);
         // The history check found the open Document gone.
         let mut error = missing;
-        assert!(apply_read(
-            &mut data,
-            &mut error,
-            &mut read_at,
-            &mut reports,
-            Ok(Data::Agent(Box::default())),
-        ));
-        assert!(keep_history_error(&mut error, missing, true));
+        let mut read = |error: &mut Option<&'static str>, kept, update| {
+            read_keeping(error, kept, |error| {
+                apply_read(&mut data, error, &mut read_at, &mut reports, update)
+            })
+        };
+        let page = || Ok(Data::Agent(Box::default()));
+        assert!(read(&mut error, missing, page()));
         assert_eq!(error, missing);
-        // A feed failure shows its own error; with nothing open, nothing is kept.
-        error = Some(views::UNAVAILABLE);
-        assert!(!keep_history_error(&mut error, missing, true));
+        // The same read again changes nothing shown.
+        assert!(!read(&mut error, missing, page()));
+        assert_eq!(error, missing);
+        // A feed failure shows its own error, and a good read brings the kept one back.
+        assert!(read(&mut error, missing, Err(views::UNAVAILABLE)));
         assert_eq!(error, Some(views::UNAVAILABLE));
-        error = None;
-        assert!(!keep_history_error(&mut error, missing, false));
+        assert!(read(&mut error, missing, page()));
+        assert_eq!(error, missing);
+        // With nothing kept, a good read clears it.
+        assert!(read(&mut error, None, page()));
         assert_eq!(error, None);
     }
 

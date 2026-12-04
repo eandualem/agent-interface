@@ -121,7 +121,7 @@ fi
 # Make folders no other account can change, as Backbone's installer requires
 # of ~/Applications and ~/.local/bin, keeping what a stricter umask withholds.
 make_folder() {
-    (umask "$(printf '%03o' "$(( $(umask) | 022 ))")" && mkdir -p "$1")
+    mkdir -p -m "$(printf '%03o' "$(( 0755 & ~$(umask) ))")" "$1"
 }
 make_folder "$parent"
 lock=$parent/.agent-interface-install.lock

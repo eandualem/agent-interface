@@ -125,6 +125,8 @@ pub struct Served {
     /// Newest, highest ID, first.
     pub revisions: Vec<Revision>,
     pub workload: Workload,
+    /// Each agent's role, by index.
+    roles: Vec<&'static str>,
     pub seed: u64,
     poll_tick: AtomicU64,
 }
@@ -168,6 +170,12 @@ impl Served {
                 document::SERVED_LIMIT
             ));
         }
+        // Each swarm takes six agents of its own, so no agent is in two.
+        if workload.swarms * SWARM_SPAN > workload.agents {
+            return Err(format!(
+                "--swarms: at most one for every {SWARM_SPAN} --agents"
+            ));
+        }
         let workers = thread::available_parallelism().map_or(4, usize::from);
         let ids: Vec<u64> = (1..=count).collect();
         let mut revisions = Vec::new();
@@ -205,10 +213,12 @@ impl Served {
             }
         }
         revisions.sort_by_key(|revision| std::cmp::Reverse(revision.id));
+        let roles = roles(&workload);
         Ok(Self {
             profile,
             revisions,
             workload,
+            roles,
             seed,
             poll_tick: AtomicU64::new(0),
         })
@@ -492,7 +502,7 @@ fn agent_record(served: &Served, index: usize, tick: u64) -> Value {
         "queued": queued,
         "background": {"running": running, "queued": queued},
         "machine": {"id": machine_id, "name": machine_name},
-        "role": role(served, index),
+        "role": served.roles[index],
         "mode": "sandboxed",
         "grants": [],
         "ceilings": [],
@@ -545,34 +555,38 @@ fn agent_instructions(served: &Served, segments: &[&str], _: &Query) -> (u16, Va
     )
 }
 
-/// Swarm `idx` among `agents`: its initiator and its members, the first of
-/// them its coordinator.
-fn swarm(agents: usize, idx: usize) -> (usize, Vec<usize>) {
-    let initiator = (idx * 6) % agents;
-    let members = (1..=4)
-        .map(|offset| (initiator + offset) % agents)
-        .filter(|&member| member != initiator)
-        .collect();
-    (initiator, members)
+/// Agents each swarm takes: its initiator and four members after it.
+const SWARM_SPAN: usize = 6;
+
+/// Swarm `idx`: its initiator and its members, the first of them its
+/// coordinator.
+fn swarm(idx: usize) -> (usize, Vec<usize>) {
+    let initiator = idx * SWARM_SPAN;
+    (initiator, (initiator + 1..=initiator + 4).collect())
 }
 
-/// Agent `index`'s role, from the swarms [`swarms_list`] serves.
-fn role(served: &Served, index: usize) -> &'static str {
-    let workload = &served.workload;
+/// Each agent's role, from the swarms [`swarms_list`] serves.
+fn roles(workload: &Workload) -> Vec<&'static str> {
+    let mut roles: Vec<_> = (0..workload.agents)
+        .map(|index| {
+            if index.is_multiple_of(12) {
+                "coordinator"
+            } else {
+                "main"
+            }
+        })
+        .collect();
     for idx in 0..workload.swarms {
-        let (_, members) = swarm(workload.agents, idx);
-        if members.first() == Some(&index) {
-            return "swarm_coordinator";
-        }
-        if members.contains(&index) {
-            return "swarm_member";
+        let (_, members) = swarm(idx);
+        for (at, member) in members.into_iter().enumerate() {
+            roles[member] = if at == 0 {
+                "swarm_coordinator"
+            } else {
+                "swarm_member"
+            };
         }
     }
-    if index.is_multiple_of(12) {
-        "coordinator"
-    } else {
-        "main"
-    }
+    roles
 }
 
 fn swarms_list(served: &Served, _: &[&str], _: &Query) -> (u16, Value) {
@@ -590,7 +604,7 @@ fn swarms_list(served: &Served, _: &[&str], _: &Query) -> (u16, Value) {
     let tick = served.poll_tick.load(Ordering::Relaxed);
     let mut items = Vec::with_capacity(served.workload.swarms);
     for idx in 0..served.workload.swarms {
-        let (initiator_idx, member_indices) = swarm(served.workload.agents, idx);
+        let (initiator_idx, member_indices) = swarm(idx);
         let initiator = agent_name(initiator_idx);
         let members: Vec<String> = member_indices.into_iter().map(agent_name).collect();
         let coordinator = members
