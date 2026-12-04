@@ -12,85 +12,42 @@ import json
 import os
 import re
 from pathlib import Path
-import shlex
-import socketserver
-import sqlite3
 import subprocess
 import tempfile
 import threading
 import time
 import tomllib
 
-from accepted_terms import accepted_terms
+from linux_smoke import (
+    ROOT,
+    prepare_output,
+    prepare_profile_env,
+    run_command,
+    send_json,
+    start_unix_server,
+    wait_for as wait_until,
+    write_library,
+)
 
-ROOT = Path(__file__).resolve().parents[1]
 SCALE = int(os.environ.get("DOCUMENT_TEST_SCALE", "100"))
 DPI = int(os.environ.get("DOCUMENT_TEST_DPI", "96"))
 assert SCALE in (100, 150) and DPI in (96, 144, 192)
-OUTPUT = ROOT / "target/linux-documents-smoke" / f"{SCALE}-{DPI}"
+OUTPUT = prepare_output(ROOT / "target/linux-documents-smoke" / f"{SCALE}-{DPI}", clear_pngs=False)
 TOKENS = tomllib.loads((ROOT / "crates/app/assets/design/tokens.toml").read_text())
-OUTPUT.mkdir(parents=True, exist_ok=True)
 
 
 def wait_for(check, label):
-    deadline = time.monotonic() + 40
-    while time.monotonic() < deadline:
-        result = check()
-        if result:
-            return result
-        time.sleep(0.3)
-    raise AssertionError(f"Timed out: {label}")
+    return wait_until(check, label, seconds=40)
 
 
 with tempfile.TemporaryDirectory(prefix="document-smoke-") as directory:
     root = Path(directory)
-    env = {k: v for k, v in os.environ.items()
-           if k != "TMUX" and not k.startswith(("BACKBONE_", "AGENT_INTERFACE_"))}
-    env.pop("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", None)
-    # The app's interactive login shell reads a file ENV or BASH_ENV names
-    # after .profile, which could put another `backbone` first again.
-    env.pop("ENV", None)
-    env.pop("BASH_ENV", None)
-    env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / "config"),
-               XDG_DATA_HOME=str(root / "data"), XDG_STATE_HOME=str(root / "state"),
-               TMUX_TMPDIR=str(root / "tmux"), LIBGL_ALWAYS_SOFTWARE="1")
-    (root / "tmux").mkdir(mode=0o700)
-    settings = root / "config/agent-interface"
-    settings.mkdir(parents=True)
-    (settings / "settings.toml").write_text(f'interface_size = {SCALE}\n[setup]\nintro_seen = true\ndone = true\n' + accepted_terms())
-    # A stand-in for the Rust service: a `backbone` command that lists one
-    # served profile, whose private socket below answers the reads.
-    provider = root / "backbone"
-    profile = provider / "profiles/0a1b2c3d4e5f"
-    profile.mkdir(mode=0o700, parents=True)
-    served = dict(protocol_version=2, profile_id="0a1b2c3d4e5f",
-                  instance_id="0190c3a2c1107a3b8c9d0e1f2a3b4c5d", machine=dict(id="5f2c9e0d1b7a4e38"))
-    entry = dict(served, state="serving", display_name="Work", home=True,
-                 socket=str(profile / "api.sock"), tmux_socket=str(root / "tmux/profile.sock"),
-                 credential_reference=dict(type="socket"))
-    commands = root / ".local/bin"
-    commands.mkdir(parents=True)
-    # It answers only the exact commands the app runs. The replies hold
-    # temporary paths, so each is quoted as one shell word.
-    listed = shlex.quote(json.dumps(dict(profiles=[entry])))
-    shown = shlex.quote(json.dumps(entry))
-    # Each argument is checked on its own, so one argument holding spaces
-    # does not pass for several.
-    (commands / "backbone").write_text(
-        '#!/bin/sh\n'
-        'if [ "$#" -eq 3 ] && [ "$1" = profiles ] && [ "$2" = list ] && [ "$3" = --json ]; then\n'
-        f"    printf '%s' {listed}; exit 0\n"
-        'fi\n'
-        'if [ "$#" -eq 5 ] && [ "$1" = profiles ] && [ "$2" = show ] && [ "$3" = --json ] '
-        f'&& [ "$4" = -- ] && [ "$5" = {served["profile_id"]} ]; then\n'
-        f"    printf '%s' {shown}; exit 0\n"
-        'fi\n'
-        'exit 2\n')
-    (commands / "backbone").chmod(0o755)
-    # The app asks a login shell, then PATH, for `backbone`: this fixture must
-    # come first in both, whatever the runner has installed.
-    env.update(SHELL="/bin/sh", PATH=f"{commands}:{env.get('PATH', '')}")
-    (root / ".profile").write_text(f'PATH={shlex.quote(str(commands))}:"$PATH"\nexport PATH\n')
+    env, served, socket_path = prepare_profile_env(
+        root,
+        extra_pop_keys=("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS",),
+        settings_prefix=f"interface_size = {SCALE}\n",
+        include_xdg_cache=False,
+    )
     leaks = []
 
     class Trap(http.server.BaseHTTPRequestHandler):
@@ -169,23 +126,11 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 status, body = 404, {}
             else:
                 body = dict(items=[], has_more=False, next_cursor=None)
-            encoded = json.dumps(body).encode()
-            self.send_response(status)
-            self.send_header('Content-Type', 'application/json')
-            self.send_header('Content-Length', str(len(encoded)))
-            self.end_headers()
-            self.wfile.write(encoded)
+            send_json(self, status, body)
         def log_message(self, *_):
             pass
 
-    class Server(socketserver.ThreadingUnixStreamServer):
-        daemon_threads = True
-
-    server = Server(str(profile / 'api.sock'), Provider)
-    os.chmod(profile / 'api.sock', 0o600)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    library = root / 'library'
-    library.mkdir()
+    server = start_unix_server(socket_path, Provider)
     leaf = dict(id="000000000003", agent=None, view="reports")
     model = dict(version=2, focus=False, selected="000000000001", workspaces=[
         dict(id="000000000001", name="Fixture", profile_id=served["profile_id"], selected="000000000002", tabs=[
@@ -195,16 +140,12 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
         dict(id="000000000006", name="Other workspace", profile_id=served["profile_id"], selected="000000000007", tabs=[
             dict(id="000000000007", name="Other workspace tab", focus="000000000008",
                  tree=dict(id="000000000008", agent=None, view="reports"))])])
-    with sqlite3.connect(library / 'layouts.db') as db:
-        db.execute('CREATE TABLE terminal_layout (id INTEGER PRIMARY KEY, value TEXT)')
-        db.execute('INSERT INTO terminal_layout VALUES (1, ?)', (json.dumps(model),))
+    library = write_library(root, model)
 
     def command(*args, check=True):
         # Match onboarding's bounded OCR worker count on constrained runners.
         # Leave the app, window manager, timeouts and assertions unchanged.
-        command_env = {**env, "OMP_THREAD_LIMIT": "1"} if args[0] == "tesseract" else env
-        return subprocess.run(args, env=command_env, text=True, capture_output=True,
-                              timeout=15, check=check).stdout.strip()
+        return run_command(env, *args, check=check, ocr_timeout=15)
 
     app = wm = window = None
     with (OUTPUT / 'app.txt').open('w') as app_log, (OUTPUT / 'wm.txt').open('w') as wm_log:
