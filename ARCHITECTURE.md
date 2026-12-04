@@ -1695,12 +1695,15 @@ runs it there with `--version` and refuses it unless it reports the release's
 version, then renames that same file over `~/.local/bin/backbone`, so nothing
 partial, and no program that cannot run, is ever in place. Before anything is
 made in it, `~/.local/bin` must belong to this account and not be writable by
-other accounts; the same rule holds for `~/.local/bin` and `~/Applications`
-on macOS. Group write is refused on macOS and accepted on Linux, by design:
-Linux's default per-account groups and umask 002 leave `~/.local/bin` group
-writable, as `install.sh` itself creates it. That is safe because a new
-program is always staged and run in a folder the installer creates with mode
-0700. Linux has no unpacking folder to sweep: the new folder is removed when
+other accounts; the same rule holds for `~/.local/bin`, `~/Applications`
+and the launcher layout's `<Backbone folder>/bin` on macOS. Group write is
+refused on macOS and accepted on Linux, by design: Linux's default
+per-account groups and umask 002 leave `~/.local/bin` group writable when
+another tool creates it. That is safe because a new program is always staged
+and run in a folder the installer creates with mode 0700. Each folder the
+installer makes, and each folder `install.sh` makes for it (`~/Applications`
+and `~/.local/bin`), gets mode 0755, which a umask can only narrow, so the
+next run accepts it whatever the umask. Linux has no unpacking folder to sweep: the new folder is removed when
 the command ends, and one a killed run leaves stays as a hidden `.backbone.*`
 folder.
 
@@ -1727,7 +1730,8 @@ the bundle or a `.agent-backbone.*` folder in `~/Applications`, or on a path
 with a line break is refused by the first check, before anything changes; the
 places are compared as the file system resolves them, through links and `..`,
 and without regard to case. Files keep the archive's permission bits, without
-setuid, setgid or sticky bits, so the program stays executable and the
+setuid, setgid or sticky bits or group and other write, and folders get mode
+0755, so the program stays executable and the
 bundle's signature holds; the installer never writes inside a placed
 bundle and never signs it. In order, `install`:
 
@@ -1754,9 +1758,9 @@ bundle and never signs it. In order, `install`:
    sweep, and nothing is removed by its path from the folder now there;
 3. copies the launcher layout's program to a temporary file beside its
    destination, with mode 0755, after making that folder, if missing,
-   with mode 0755 subject to the umask, and refusing it when another
-   account owns it or its group or other write bits are set (access control
-   lists are not checked), runs it there with `--version` and refuses it
+   with mode 0755, and refusing it, before anything is made in it, when
+   another account owns it or its group or other write bits are set (access
+   control lists are not checked), runs it there with `--version` and refuses it
    unless it reports the release's version, then opens the folders it will
    sync, so one that cannot be synced changes nothing;
 4. checks again that `~/Applications` is still the folder it locked, as it
@@ -1766,8 +1770,10 @@ bundle and never signs it. In order, `install`:
 5. writes the marker, and syncs its folder;
 6. renames the launcher layout's program to `<Backbone folder>/bin/backbone`;
 7. renames a bundle already in place into that folder, and the new bundle to
-   `~/Applications/Agent Backbone.app`; on a first install whose bundle cannot
-   be renamed into place, it removes the program it placed, then the marker;
+   `~/Applications/Agent Backbone.app`; when the new bundle cannot be renamed
+   into place, the one set aside goes back, but only into the folder it
+   locked, and on a first install it removes the program it placed, then the
+   marker;
 8. renames a new symbolic link to the program over `~/.local/bin/backbone`;
 9. removes the other folders named `.agent-backbone.*` in `~/Applications`,
    which interrupted runs left, with a previous bundle one of them set aside;
@@ -1780,6 +1786,11 @@ bundle and never signs it. In order, `install`:
    still names that program, which step 7 removed. If it fails, `install`
    fails, and a rerun runs it again;
 11. removes its own folder, and the previous bundle with it.
+
+On every outcome, the run removes its own `.agent-backbone.*` folder only
+while `~/Applications` is still the folder it locked. Otherwise the folder
+stays where it was moved, for a later run's sweep, and nothing is removed by
+its path from the folder now there.
 
 The release key's signature of the manifest is the root of trust. The archive
 is trusted only through the digest the signed manifest names, and nothing in
@@ -1818,8 +1829,9 @@ link missing, the program inside the bundle; a
 program the installer does not own is never run. Nor is one in a folder
 other accounts can change: before the marker is read or a program run,
 `check`, `verify-manifest` and `install` refuse `~/.local/bin`, and on macOS
-`~/Applications`, under the rule for staging above, including group write on
-macOS. An owned program that
+`~/Applications` and, before the launcher layout's program runs,
+`<Backbone folder>/bin`, under the rule for staging above, including group
+write on macOS. An owned program that
 cannot report its version, as one an earlier installer placed without
 running it, has the version its marker records, the lowest it can be, so a
 rerun can replace it with a release that is not older. That is the one way

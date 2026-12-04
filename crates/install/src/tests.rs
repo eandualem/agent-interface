@@ -207,6 +207,15 @@ fn names(directory: &Path) -> Vec<String> {
     names
 }
 
+/// Makes `path` and any missing folder above it as the installer does, mode
+/// 0755, so a test passes under any umask.
+fn make_dir(path: impl AsRef<Path>) -> io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o755)
+        .create(path)
+}
+
 /// A program that reports `version`, as Backbone's does.
 fn program(version: &str) -> Vec<u8> {
     format!("#!/bin/sh\necho 'backbone {version}'\n").into_bytes()
@@ -743,7 +752,7 @@ fn a_release_older_than_the_app_s_minimum_is_refused() {
 #[test]
 fn an_earlier_installation_is_left_in_place() {
     let fixture = Fixture::new();
-    fs::create_dir_all(&fixture.places.bin).unwrap();
+    make_dir(&fixture.places.bin).unwrap();
     fs::write(fixture.places.program(), b"someone else's").unwrap();
     let release = fixture.release("0.2.0", &good(&program("0.2.0")));
     // The release is verified, archive and all, while the earlier one
@@ -774,7 +783,7 @@ fn an_earlier_installation_is_left_in_place() {
 
     let fixture = Fixture::new();
     for service in &fixture.places.earlier_services {
-        fs::create_dir_all(service.parent().unwrap()).unwrap();
+        make_dir(service.parent().unwrap()).unwrap();
         fs::write(service, b"").unwrap();
         assert_eq!(fixture.run(&check(TARGET)), Err(Failure::Earlier));
         fs::remove_file(service).unwrap();
@@ -785,7 +794,7 @@ fn an_earlier_installation_is_left_in_place() {
 #[test]
 fn a_marker_is_not_read_without_a_program() {
     let fixture = Fixture::new();
-    fs::create_dir_all(&fixture.places.bin).unwrap();
+    make_dir(&fixture.places.bin).unwrap();
     fs::write(fixture.places.marker(), MARKER_HEADER).unwrap();
     fs::set_permissions(fixture.places.marker(), fs::Permissions::from_mode(0o000)).unwrap();
     assert_eq!(fixture.run(&check(TARGET)), Ok(String::new()));
@@ -817,10 +826,10 @@ fn a_marker_without_its_header_owns_nothing() {
     for (case, marker) in markers {
         for target in [TARGET, APPLE] {
             let fixture = Fixture::new();
-            fs::create_dir_all(&fixture.places.bin).unwrap();
+            make_dir(&fixture.places.bin).unwrap();
             if target == APPLE {
                 let program = fixture.places.bundle_program();
-                fs::create_dir_all(program.parent().unwrap()).unwrap();
+                make_dir(program.parent().unwrap()).unwrap();
                 fs::write(&program, ran).unwrap();
                 fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
                 symlink(&program, fixture.places.program()).unwrap();
@@ -908,7 +917,7 @@ fn the_bundle_s_version_is_read_through_the_link() {
     fixture.install_bundle("0.2.0");
     let program_path = fixture.places.bundle_program();
     fs::remove_dir_all(fixture.places.bundle()).unwrap();
-    fs::create_dir_all(program_path.parent().unwrap()).unwrap();
+    make_dir(program_path.parent().unwrap()).unwrap();
     fs::write(&program_path, program("0.4.0")).unwrap();
     fs::set_permissions(&program_path, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(
@@ -1034,7 +1043,7 @@ fn the_texts_replace_their_earlier_copies_and_nothing_else() {
     let fixture = Fixture::new();
     let share = &fixture.places.share;
     // The earlier Backbone kept its data in this folder.
-    fs::create_dir_all(share).unwrap();
+    make_dir(share).unwrap();
     fs::write(share.join("backbone.db"), b"data").unwrap();
     for name in TEXTS {
         fs::write(share.join(name), b"old").unwrap();
@@ -1059,7 +1068,7 @@ fn a_text_that_cannot_be_written_places_nothing() {
         let fixture = Fixture::new();
         // A folder where LICENSE goes: the rename over it fails.
         let folder = fixture.places.share.join("LICENSE");
-        fs::create_dir_all(&folder).unwrap();
+        make_dir(&folder).unwrap();
         fs::write(folder.join("kept"), b"kept").unwrap();
         let release = match target {
             TARGET => fixture.release("0.2.0", &good(&program("0.2.0"))),
@@ -1079,7 +1088,7 @@ fn a_share_folder_that_cannot_be_synced_keeps_its_texts() {
     for target in [TARGET, APPLE] {
         let fixture = Fixture::new();
         let share = &fixture.places.share;
-        fs::create_dir_all(share).unwrap();
+        make_dir(share).unwrap();
         for name in TEXTS {
             fs::write(share.join(name), b"old").unwrap();
         }
@@ -1112,21 +1121,21 @@ fn a_folder_s_entry_is_synced_in_the_folder_that_holds_it() {
     type Setup = fn(&Fixture) -> PathBuf;
     let cases: [(&str, Setup); 4] = [
         ("a ~/Applications the shell installer made", |fixture| {
-            fs::create_dir_all(&fixture.places.applications).unwrap();
+            make_dir(&fixture.places.applications).unwrap();
             fixture.places.home.clone()
         }),
         ("a new share folder", |fixture| {
             let data = fixture.places.share.parent().unwrap().to_path_buf();
-            fs::create_dir_all(&data).unwrap();
+            make_dir(&data).unwrap();
             data
         }),
         ("a new ~/.local/bin", |fixture| {
             let local = fixture.places.bin.parent().unwrap().to_path_buf();
-            fs::create_dir_all(&local).unwrap();
+            make_dir(&local).unwrap();
             local
         }),
         ("a ~/.local/bin the shell installer made", |fixture| {
-            fs::create_dir_all(&fixture.places.bin).unwrap();
+            make_dir(&fixture.places.bin).unwrap();
             fixture.places.bin.parent().unwrap().to_path_buf()
         }),
     ];
@@ -1188,7 +1197,7 @@ fn the_share_folder_follows_xdg_data_home() {
 fn an_interrupted_bundle_install_is_completed_by_a_rerun() {
     // Marked, before the first bundle was renamed into place.
     let fixture = Fixture::new();
-    fs::create_dir_all(&fixture.places.bin).unwrap();
+    make_dir(&fixture.places.bin).unwrap();
     write_marker(&fixture.places, &Version::new(0, 2, 0), Layout::Bundle).unwrap();
     assert_eq!(installed(&fixture.places, Layout::Bundle), Ok(None));
     fixture.install_bundle("0.2.0");
@@ -1237,15 +1246,15 @@ fn only_the_installer_s_own_folders_are_swept() {
     let fixture = Fixture::new();
     let applications = &fixture.places.applications;
     let elsewhere = fixture.root.path().join("elsewhere");
-    fs::create_dir_all(elsewhere.join("kept")).unwrap();
-    fs::create_dir_all(applications.join("Other.app/Contents")).unwrap();
-    fs::create_dir_all(applications.join(".agent-backbone")).unwrap();
-    fs::create_dir_all(applications.join(".agent-backbone.left/previous")).unwrap();
+    make_dir(elsewhere.join("kept")).unwrap();
+    make_dir(applications.join("Other.app/Contents")).unwrap();
+    make_dir(applications.join(".agent-backbone")).unwrap();
+    make_dir(applications.join(".agent-backbone.left/previous")).unwrap();
     fs::write(applications.join(".agent-backbone.file"), b"").unwrap();
     symlink(&elsewhere, applications.join(".agent-backbone.link")).unwrap();
 
     // Nothing is swept while an earlier Backbone is in the way.
-    fs::create_dir_all(&fixture.places.bin).unwrap();
+    make_dir(&fixture.places.bin).unwrap();
     fs::write(fixture.places.program(), b"someone else's").unwrap();
     let before = fixture.applications();
     let release = fixture.bundle_release("0.2.0");
@@ -1272,11 +1281,11 @@ fn only_the_installer_s_own_folders_are_swept() {
 fn an_earlier_bundle_or_link_is_left_in_place() {
     type Setup = fn(&Fixture);
     fn marked(fixture: &Fixture, layout: Layout) {
-        fs::create_dir_all(&fixture.places.bin).unwrap();
+        make_dir(&fixture.places.bin).unwrap();
         write_marker(&fixture.places, &Version::new(0, 2, 0), layout).unwrap();
     }
     fn bundle(fixture: &Fixture) {
-        fs::create_dir_all(fixture.places.bundle_program().parent().unwrap()).unwrap();
+        make_dir(fixture.places.bundle_program().parent().unwrap()).unwrap();
         fs::write(fixture.places.bundle_program(), program("0.2.0")).unwrap();
         fs::set_permissions(
             fixture.places.bundle_program(),
@@ -1285,12 +1294,12 @@ fn an_earlier_bundle_or_link_is_left_in_place() {
         .unwrap();
     }
     fn link(fixture: &Fixture, to: &Path) {
-        fs::create_dir_all(&fixture.places.bin).unwrap();
+        make_dir(&fixture.places.bin).unwrap();
         symlink(to, fixture.places.program()).unwrap();
     }
     let cases: [(&str, Setup); 11] = [
         ("a program, no marker", |fixture| {
-            fs::create_dir_all(&fixture.places.bin).unwrap();
+            make_dir(&fixture.places.bin).unwrap();
             fs::write(fixture.places.program(), program("0.2.0")).unwrap();
         }),
         ("a bundle, no marker", bundle),
@@ -1321,19 +1330,19 @@ fn an_earlier_bundle_or_link_is_left_in_place() {
         }),
         ("a bundle that is a file", |fixture| {
             marked(fixture, Layout::Bundle);
-            fs::create_dir_all(&fixture.places.applications).unwrap();
+            make_dir(&fixture.places.applications).unwrap();
             fs::write(fixture.places.bundle(), b"").unwrap();
         }),
         ("a bundle that is a link", |fixture| {
             marked(fixture, Layout::Bundle);
-            fs::create_dir_all(&fixture.places.applications).unwrap();
+            make_dir(&fixture.places.applications).unwrap();
             symlink(fixture.root.path(), fixture.places.bundle()).unwrap();
         }),
         ("the program layout's marker", |fixture| {
             marked(fixture, Layout::Program);
         }),
         ("a marker naming other places", |fixture| {
-            fs::create_dir_all(&fixture.places.bin).unwrap();
+            make_dir(&fixture.places.bin).unwrap();
             let marker = format!(
                 "{MARKER_HEADER}\nversion 0.2.0\nlink /elsewhere/backbone\nbundle /elsewhere/{BUNDLE}\n"
             );
@@ -1409,7 +1418,7 @@ fn a_launcher_bundle_replaces_a_bundle_that_held_the_program() {
     let fixture = Fixture::new();
     fixture.install_bundle("0.2.0");
     let service = &fixture.places.service;
-    fs::create_dir_all(service.parent().unwrap()).unwrap();
+    make_dir(service.parent().unwrap()).unwrap();
     fs::write(service, b"<plist/>").unwrap();
 
     // The service runs the program that was inside the bundle, so the
@@ -1460,7 +1469,7 @@ fn a_running_installation_s_folders_are_not_swept() {
     let fixture = Fixture::new();
     fixture.install_bundle("0.2.0");
     let applications = &fixture.places.applications;
-    fs::create_dir_all(applications.join(".agent-backbone.busy/previous")).unwrap();
+    make_dir(applications.join(".agent-backbone.busy/previous")).unwrap();
     let release = fixture.bundle_release("0.3.0");
     // Another run holds the folder.
     let held = File::open(applications).unwrap();
@@ -1489,8 +1498,8 @@ fn a_running_installation_s_folders_are_not_swept() {
 fn a_linked_applications_folder_is_refused() {
     let fixture = Fixture::new();
     let elsewhere = fixture.root.path().join("elsewhere");
-    fs::create_dir_all(elsewhere.join(".agent-backbone.kept")).unwrap();
-    fs::create_dir_all(fixture.places.applications.parent().unwrap()).unwrap();
+    make_dir(elsewhere.join(".agent-backbone.kept")).unwrap();
+    make_dir(fixture.places.applications.parent().unwrap()).unwrap();
     symlink(&elsewhere, &fixture.places.applications).unwrap();
     let release = fixture.bundle_release("0.2.0");
     for command in [verify_only(&release), release] {
@@ -1511,7 +1520,7 @@ fn a_linked_applications_folder_is_refused() {
     ];
     for (case, setup) in cases {
         let fixture = Fixture::new();
-        fs::create_dir_all(fixture.places.applications.parent().unwrap()).unwrap();
+        make_dir(fixture.places.applications.parent().unwrap()).unwrap();
         setup(&fixture.places.applications);
         let release = fixture.bundle_release("0.2.0");
         for command in [
@@ -1536,10 +1545,10 @@ fn a_linked_applications_folder_is_refused() {
     let elsewhere = fixture.root.path().join("elsewhere");
     let ran = fixture.root.path().join("ran");
     let program = elsewhere.join(BUNDLE).join(BUNDLE_PROGRAM);
-    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    make_dir(program.parent().unwrap()).unwrap();
     fs::write(&program, sentinel(&ran, "0.2.0")).unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-    fs::create_dir_all(&fixture.places.bin).unwrap();
+    make_dir(&fixture.places.bin).unwrap();
     write_marker(&fixture.places, &Version::new(0, 2, 0), Layout::Bundle).unwrap();
     symlink(&elsewhere, &fixture.places.applications).unwrap();
     symlink(fixture.places.bundle_program(), fixture.places.program()).unwrap();
@@ -1579,7 +1588,7 @@ fn a_folder_others_can_write_is_refused_before_a_program_runs_there() {
             TARGET => &fixture.places.bin,
             _ => &fixture.places.applications,
         };
-        fs::create_dir_all(folder).unwrap();
+        make_dir(folder).unwrap();
         fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
         let ran = fixture.root.path().join("ran");
         let program = sentinel(&ran, "0.2.0");
@@ -1621,32 +1630,46 @@ fn a_folder_others_can_write_is_refused_before_a_program_runs_there() {
 #[test]
 fn an_installed_program_in_a_folder_others_can_write_is_not_run() {
     // Group write is refused on macOS only, as for staging.
-    for (target, applications, mode) in [
-        (TARGET, false, 0o757),
-        (TARGET, false, 0o777),
-        (APPLE, true, 0o775),
-        (APPLE, true, 0o757),
-        (APPLE, false, 0o775),
-        (APPLE, false, 0o777),
+    #[derive(PartialEq)]
+    enum Folder {
+        Bin,
+        Applications,
+        Programs,
+    }
+    for (target, which, mode) in [
+        (TARGET, Folder::Bin, 0o757),
+        (TARGET, Folder::Bin, 0o777),
+        (APPLE, Folder::Applications, 0o775),
+        (APPLE, Folder::Applications, 0o757),
+        (APPLE, Folder::Bin, 0o775),
+        (APPLE, Folder::Bin, 0o777),
+        (APPLE, Folder::Programs, 0o775),
+        (APPLE, Folder::Programs, 0o757),
     ] {
         let fixture = Fixture::new();
         let ran = fixture.root.path().join("ran");
         // An owned install whose program would run for its version: with
-        // the bundle, the one in it, with the link missing.
+        // the bundle, the one in it, with the link missing; with the
+        // launcher layout, the program in Backbone's folder.
         let release = if target == TARGET {
             fixture.installed("0.2.0");
             fs::write(fixture.places.program(), sentinel(&ran, "0.2.0")).unwrap();
             fixture.release("0.3.0", &good(&program("0.3.0")))
+        } else if which == Folder::Programs {
+            let release = fixture.launcher_release("0.2.1", &program("0.2.1"));
+            assert_eq!(fixture.run(&release), Ok("0.2.1\n".into()));
+            fs::write(fixture.places.launcher_program(), sentinel(&ran, "0.2.1")).unwrap();
+            fixture.launcher_release("0.3.0", &program("0.3.0"))
         } else {
             fixture.install_bundle("0.2.0");
             fs::remove_file(fixture.places.program()).unwrap();
             fs::write(fixture.places.bundle_program(), sentinel(&ran, "0.2.0")).unwrap();
             fixture.bundle_release("0.3.0")
         };
-        let folder = if applications {
-            &fixture.places.applications
-        } else {
-            &fixture.places.bin
+        let folder = match which {
+            Folder::Bin => &fixture.places.bin,
+            Folder::Applications => &fixture.places.applications,
+            Folder::Programs => &fixture.places.programs,
         };
         fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
         for command in [
@@ -1668,6 +1691,44 @@ fn an_installed_program_in_a_folder_others_can_write_is_not_run() {
             );
         }
         assert!(!ran.exists(), "{target} {} {mode:o}", folder.display());
+    }
+}
+
+#[test]
+fn the_folders_an_install_makes_pass_its_own_check() {
+    // Run under umask 002 too: what the installer makes, its next run
+    // accepts, whatever the umask.
+    for layout in [Layout::Program, Layout::Bundle, Layout::Launcher] {
+        let fixture = Fixture::new();
+        let places = &fixture.places;
+        let (target, release, made) = match layout {
+            Layout::Program => (
+                TARGET,
+                fixture.release("0.2.0", &good(&program("0.2.0"))),
+                vec![places.bin.clone(), places.share.clone()],
+            ),
+            Layout::Bundle => (
+                APPLE,
+                fixture.bundle_release("0.2.0"),
+                vec![
+                    places.bin.clone(),
+                    places.applications.clone(),
+                    places.bundle(),
+                    places.bundle().join("Contents/MacOS"),
+                ],
+            ),
+            Layout::Launcher => (
+                APPLE,
+                fixture.launcher_release("0.2.1", &program("0.2.1")),
+                vec![places.programs.clone(), places.bundle().join("Contents")],
+            ),
+        };
+        assert!(fixture.run(&release).is_ok(), "{layout:?}");
+        for folder in made {
+            let mode = fs::metadata(&folder).unwrap().mode() & 0o777;
+            assert_eq!(mode, 0o755, "{layout:?} {}", folder.display());
+        }
+        assert_eq!(fixture.run(&check(target)), Ok(String::new()), "{layout:?}");
     }
 }
 
@@ -1702,7 +1763,7 @@ fn a_link_inside_the_bundle_is_not_followed() {
                 "Contents" => outside.join("MacOS"),
                 _ => outside.clone(),
             };
-            fs::create_dir_all(&folder).unwrap();
+            make_dir(&folder).unwrap();
             let ran = fixture.root.path().join("ran");
             fs::write(folder.join("backbone"), sentinel(&ran, "0.9.0")).unwrap();
             fs::set_permissions(folder.join("backbone"), fs::Permissions::from_mode(0o755))
@@ -1728,45 +1789,70 @@ fn a_link_inside_the_bundle_is_not_followed() {
 
 #[test]
 fn an_applications_folder_replaced_during_the_install_changes_nothing() {
-    for verify in [true, false] {
+    for (verify, answers) in [(true, true), (false, true), (true, false), (false, false)] {
         let fixture = Fixture::new();
         fixture.install_bundle("0.2.0");
         let applications = &fixture.places.applications;
-        fs::create_dir_all(applications.join(".agent-backbone.left/previous")).unwrap();
+        make_dir(applications.join(".agent-backbone.left/previous")).unwrap();
         let marker = fs::read(fixture.places.marker()).unwrap();
         // Run in its unpacking folder, the new program moves ~/Applications
-        // aside and makes another before it answers.
-        let moving = b"#!/bin/sh\na=\"${0%/*/*/*/*/*}\"\n[ -d \"$a.moved\" ] || { mv \"$a\" \"$a.moved\" && mkdir \"$a\"; }\necho 'backbone 0.3.0'\n";
-        let release = fixture.release_for(APPLE, "0.3.0", &raw_archive(&bundle_entries(moving)));
+        // aside and makes another, with a folder of its own under the
+        // unpacking folder's name, then answers or fails.
+        let moving = format!(
+            "#!/bin/sh\ns=\"${{0%/*/*/*/*}}\"\na=\"${{s%/*}}\"\n[ -d \"$a.moved\" ] || {{ mv \"$a\" \"$a.moved\" && mkdir -p \"$a/${{s##*/}}\" && touch \"$a/${{s##*/}}/kept\"; }}\n{}\n",
+            if answers {
+                "echo 'backbone 0.3.0'"
+            } else {
+                "exit 1"
+            }
+        );
+        let release = fixture.release_for(
+            APPLE,
+            "0.3.0",
+            &raw_archive(&bundle_entries(moving.as_bytes())),
+        );
         let command = if verify {
             verify_only(&release)
         } else {
             release
         };
+        let case = format!("verify {verify}, answers {answers}");
         let failure = fixture.run(&command).unwrap_err();
-        assert_eq!(failure.status(), status::FAILED, "{failure}");
-        assert!(
-            failure.to_string().contains("moved or replaced"),
-            "{failure}"
-        );
+        if answers {
+            assert_eq!(failure.status(), status::FAILED, "{case}: {failure}");
+            assert!(
+                failure.to_string().contains("moved or replaced"),
+                "{case}: {failure}"
+            );
+        } else {
+            assert_eq!(failure.status(), status::REFUSED, "{case}: {failure}");
+        }
         // The unpacking folder stays in the folder moved, for a later sweep.
         let moved = applications.with_extension("moved");
         let left = names(&moved);
-        assert_eq!(left.len(), 3, "{left:?}");
+        assert_eq!(left.len(), 3, "{case}: {left:?}");
+        let ours = left
+            .iter()
+            .find(|name| name.starts_with(STAGING) && *name != ".agent-backbone.left")
+            .unwrap();
         assert!(
-            left.iter()
-                .all(|name| name == BUNDLE || name.starts_with(STAGING))
+            moved.join(".agent-backbone.left/previous").is_dir(),
+            "{case}"
         );
-        assert!(moved.join(".agent-backbone.left/previous").is_dir());
         assert_eq!(
             fs::read(moved.join(BUNDLE).join(BUNDLE_PROGRAM)).unwrap(),
-            program("0.2.0")
+            program("0.2.0"),
+            "{case}"
         );
-        assert_eq!(fixture.applications(), Vec::<String>::new());
-        assert_eq!(fs::read(fixture.places.marker()).unwrap(), marker);
+        // The folder now there is not touched by its path: what it holds
+        // under the same name stays, and no bundle went into it.
+        assert_eq!(fixture.applications(), [ours.as_str()], "{case}");
+        assert_eq!(names(&applications.join(ours)), ["kept"], "{case}");
+        assert_eq!(fs::read(fixture.places.marker()).unwrap(), marker, "{case}");
         assert_eq!(
             fs::read_link(fixture.places.program()).unwrap(),
-            fixture.places.bundle_program()
+            fixture.places.bundle_program(),
+            "{case}"
         );
     }
 }
@@ -1835,7 +1921,7 @@ fn an_interrupted_launcher_install_is_completed_by_a_rerun() {
     let fixture = Fixture::new();
     fixture.install_bundle("0.2.0");
     write_marker(&fixture.places, &Version::new(0, 2, 1), Layout::Launcher).unwrap();
-    fs::create_dir_all(&fixture.places.programs).unwrap();
+    make_dir(&fixture.places.programs).unwrap();
     fs::write(
         fixture.places.launcher_program(),
         service_program("0.2.1", 0),
@@ -1860,7 +1946,7 @@ fn an_interrupted_launcher_install_is_completed_by_a_rerun() {
     let fixture = Fixture::new();
     fixture.install_bundle("0.2.0");
     write_marker(&fixture.places, &Version::new(0, 3, 0), Layout::Launcher).unwrap();
-    fs::create_dir_all(&fixture.places.programs).unwrap();
+    make_dir(&fixture.places.programs).unwrap();
     fs::write(
         fixture.places.launcher_program(),
         service_program("0.3.0", 0),
@@ -1971,7 +2057,7 @@ fn the_program_folder_follows_backbone_s_own() {
 #[test]
 fn a_program_the_installer_did_not_place_is_left_in_place() {
     let foreign = |fixture: &Fixture| {
-        fs::create_dir_all(&fixture.places.programs).unwrap();
+        make_dir(&fixture.places.programs).unwrap();
         fs::write(fixture.places.launcher_program(), b"someone else's").unwrap();
     };
     // On a fresh computer, and beside a bundle that held the program.
@@ -2021,7 +2107,7 @@ fn a_program_folder_on_the_link_or_in_the_bundle_is_refused() {
     ] {
         let mut fixture = Fixture::new();
         let home = fixture.root.path().join("home");
-        fs::create_dir_all(home.join(".local/share")).unwrap();
+        make_dir(home.join(".local/share")).unwrap();
         // A link to ~/.local.
         symlink(home.join(".local"), home.join("alias")).unwrap();
         fixture.places.programs = home.join(programs);
@@ -2147,7 +2233,7 @@ fn a_link_into_a_folder_is_not_the_installer_s() {
     let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
     assert_eq!(fixture.run(&release), Ok("0.2.1\n".into()));
     // The old layout's program path is now a folder, and the link leads there.
-    fs::create_dir_all(fixture.places.bundle_program()).unwrap();
+    make_dir(fixture.places.bundle_program()).unwrap();
     fs::remove_file(fixture.places.program()).unwrap();
     symlink(fixture.places.bundle_program(), fixture.places.program()).unwrap();
     assert_eq!(fixture.run(&check(APPLE)), Err(Failure::Earlier));
@@ -2157,7 +2243,7 @@ fn a_link_into_a_folder_is_not_the_installer_s() {
 fn a_program_folder_others_can_write_is_refused() {
     let fixture = Fixture::new();
     fixture.install_bundle("0.2.0");
-    fs::create_dir_all(&fixture.places.programs).unwrap();
+    make_dir(&fixture.places.programs).unwrap();
     fs::set_permissions(&fixture.places.programs, fs::Permissions::from_mode(0o777)).unwrap();
     let release = fixture.launcher_release("0.2.1", &service_program("0.2.1", 0));
     for command in [verify_only(&release), release] {
@@ -2179,7 +2265,7 @@ fn a_folder_that_cannot_take_it_is_refused_before_replacing() {
         if folder.exists() {
             fs::rename(folder, &kept).unwrap();
         }
-        fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        make_dir(folder.parent().unwrap()).unwrap();
         fs::write(folder, b"").unwrap();
         let failure = fixture.run(&verify_only(&release)).unwrap_err();
         assert_eq!(failure.status(), status::FAILED, "{failure}");
@@ -2217,7 +2303,7 @@ fn a_folder_that_cannot_take_it_is_refused_before_replacing() {
 fn a_folder_that_cannot_be_used_is_refused_before_an_earlier_service() {
     let mut fixture = Fixture::new();
     let service = &fixture.places.earlier_services[0];
-    fs::create_dir_all(service.parent().unwrap()).unwrap();
+    make_dir(service.parent().unwrap()).unwrap();
     fs::write(service, b"").unwrap();
     assert_eq!(fixture.run(&check(APPLE)), Err(Failure::Earlier));
     fixture.places.programs = fixture.places.bin.clone();

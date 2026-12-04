@@ -476,8 +476,7 @@ fn hold(places: &Places, layout: Layout) -> Result<Option<File>, Failure> {
     }
     let folder = &places.applications;
     applications(places)?;
-    // Made, when missing, as [`yours`] needs it, whatever the umask.
-    create_synced(places, folder, 0o755)?;
+    create_synced(places, folder)?;
     let found = fs::symlink_metadata(folder).map_err(|error| unreadable(folder, &error))?;
     if !found.is_dir() {
         return Err(not_a_folder(places));
@@ -520,6 +519,45 @@ fn own() -> Result<u32, Failure> {
     Ok(file.metadata().map_err(Failure::failed)?.uid())
 }
 
+/// The run's unpacking folder in `~/Applications`. It is removed with the
+/// guard only while `~/Applications` is still the folder `held` locks:
+/// otherwise it stays in the folder that was moved, with the name a later
+/// run sweeps, and nothing is removed by its path from the folder now there.
+struct Staging<'a> {
+    places: &'a Places,
+    held: &'a File,
+    folder: Option<tempfile::TempDir>,
+}
+
+impl<'a> Staging<'a> {
+    fn new(places: &'a Places, held: &'a File) -> Result<Staging<'a>, Failure> {
+        let folder = tempfile::Builder::new()
+            .prefix(STAGING)
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(&places.applications)
+            .map_err(Failure::failed)?;
+        Ok(Staging {
+            places,
+            held,
+            folder: Some(folder),
+        })
+    }
+
+    fn path(&self) -> &Path {
+        self.folder.as_ref().expect("until dropped").path()
+    }
+}
+
+impl Drop for Staging<'_> {
+    fn drop(&mut self) {
+        if let Some(folder) = self.folder.take()
+            && unmoved(self.places, self.held).is_err()
+        {
+            let _ = folder.keep();
+        }
+    }
+}
+
 /// Refuses when `~/Applications` is no longer the folder `held` locks: moved,
 /// replaced or made a link since [`hold`] took it.
 fn unmoved(places: &Places, held: &File) -> Result<(), Failure> {
@@ -554,9 +592,9 @@ fn unpacks(
 ) -> Result<(), Failure> {
     let own = own()?;
     for folder in [&places.bin, &places.share] {
-        create_synced(places, folder, 0o777)?;
+        create_synced(places, folder)?;
         // Checked before anything is made in it.
-        if layout == Layout::Program && folder == &places.bin {
+        if folder == &places.bin {
             yours(folder, own, layout)?;
         }
         File::open(folder)
@@ -582,14 +620,11 @@ fn unpacks(
             stage(places, archive, release)?;
         }
         Layout::Bundle | Layout::Launcher => {
-            unmoved(places, held.expect("held with the bundle's layouts"))?;
+            let held = held.expect("held with the bundle's layouts");
+            unmoved(places, held)?;
             yours(&places.applications, own, layout)?;
             fs::read_dir(&places.applications).map_err(Failure::failed)?;
-            let staging = tempfile::Builder::new()
-                .prefix(STAGING)
-                .permissions(fs::Permissions::from_mode(0o700))
-                .tempdir_in(&places.applications)
-                .map_err(Failure::failed)?;
+            let staging = Staging::new(places, held)?;
             if unpack_bundle(archive, staging.path())?.1 == Layout::Launcher {
                 stage_program(places, &staging.path().join("backbone"), release)?;
                 File::open(&places.programs).map_err(Failure::failed)?;
@@ -598,13 +633,7 @@ fn unpacks(
             }
             // The program staged may have run while `~/Applications` was
             // replaced: what was checked is then not where `install` goes.
-            // The unpacking folder stays in the folder moved, with the name
-            // a later run sweeps, and nothing is removed by its path from
-            // the folder now there.
-            if let Err(failure) = unmoved(places, held.expect("held with the bundle's layouts")) {
-                let _ = staging.keep();
-                return Err(failure);
-            }
+            unmoved(places, held)?;
         }
     }
     Ok(())
@@ -713,6 +742,9 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
                 Some(_) => places.launcher_program(),
                 None => target.unwrap_or_else(|| places.bundle_program()),
             };
+            if target == places.launcher_program() && places.programs.exists() {
+                programs_yours(places, own)?;
+            }
             let Some(metadata) = program_at(places, &target)? else {
                 return Ok(None);
             };
@@ -766,13 +798,14 @@ fn marked(places: &Places) -> Result<Marked, Failure> {
 }
 
 /// Makes `folder`, if missing, with any missing folder above it, each with
-/// `mode` subject to the umask, and syncs the folder that holds `folder` and
+/// mode 0755, which a umask can only narrow, so a folder it makes passes
+/// [`yours`] whatever the umask; and syncs the folder that holds `folder` and
 /// each one it made, so their entries are on disk before anything in them
 /// is. `folder` itself may have been made by an earlier run that stopped.
 /// Under the home folder it syncs every folder up to the home folder, made
 /// now or not: the shell installer makes `~/Applications` and `~/.local/bin`
 /// before these commands run.
-fn create_synced(places: &Places, folder: &Path, mode: u32) -> Result<(), Failure> {
+fn create_synced(places: &Places, folder: &Path) -> Result<(), Failure> {
     let mut made = Vec::new();
     let mut missing = Some(folder);
     while let Some(path) = missing
@@ -783,7 +816,7 @@ fn create_synced(places: &Places, folder: &Path, mode: u32) -> Result<(), Failur
     }
     fs::DirBuilder::new()
         .recursive(true)
-        .mode(mode)
+        .mode(0o755)
         .create(folder)
         .map_err(Failure::failed)?;
     for path in folder.ancestors() {
@@ -982,7 +1015,7 @@ fn refused(refusal: Refusal) -> Failure {
 /// leaves either no program, or one this installer owns: the one it
 /// replaced, which the marker already covered, or the new one.
 fn place(places: &Places, archive: &[u8], version: &Version) -> Result<(), Failure> {
-    create_synced(places, &places.bin, 0o777)?;
+    create_synced(places, &places.bin)?;
     let (staged, texts) = stage(places, archive, version)?;
     write_texts(places, &texts)?;
     let first = !places.program().exists();
@@ -1112,15 +1145,13 @@ fn place_bundle(
     version: &Version,
 ) -> Result<(), Failure> {
     // `~/Applications` is [`hold`]'s to make.
-    create_synced(places, &places.bin, 0o777)?;
+    create_synced(places, &places.bin)?;
     separate(places)?;
     unmoved(places, held)?;
-    yours(&places.applications, own()?, Layout::Bundle)?;
-    let staging = tempfile::Builder::new()
-        .prefix(STAGING)
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(&places.applications)
-        .map_err(Failure::failed)?;
+    let own = own()?;
+    yours(&places.bin, own, Layout::Bundle)?;
+    yours(&places.applications, own, Layout::Bundle)?;
+    let staging = Staging::new(places, held)?;
     let (texts, layout) = unpack_bundle(archive, staging.path())?;
     let program = match layout {
         Layout::Launcher => Some(stage_program(
@@ -1167,12 +1198,17 @@ fn place_bundle(
         unmoved(places, held)?;
         fs::rename(&bundle, &aside).map_err(Failure::failed)?;
     }
-    let renamed = unmoved(places, held)
-        .and_then(|()| fs::rename(staging.path().join(BUNDLE), &bundle).map_err(Failure::failed));
+    // The bundle set aside goes back only when `~/Applications` is still
+    // the folder held, so never into one that replaced it.
+    let renamed = unmoved(places, held).and_then(|()| {
+        fs::rename(staging.path().join(BUNDLE), &bundle).map_err(|error| {
+            if replaced {
+                let _ = fs::rename(&aside, &bundle);
+            }
+            Failure::failed(error)
+        })
+    });
     if let Err(failure) = renamed {
-        if replaced {
-            let _ = fs::rename(&aside, &bundle);
-        }
         // The marker goes only with the program it owns.
         if first
             && (layout != Layout::Launcher || fs::remove_file(places.launcher_program()).is_ok())
@@ -1281,23 +1317,13 @@ fn stage_program(
     unpacked: &Path,
     release: &Version,
 ) -> Result<tempfile::TempPath, Failure> {
-    // Requested mode 0755, still subject to the umask; the check below
-    // covers the owner and the group and other write bits, not ACLs.
-    create_synced(places, &places.programs, 0o755)?;
+    create_synced(places, &places.programs)?;
+    // Checked before anything is made in it.
+    programs_yours(places, own()?)?;
     let mut program = tempfile::Builder::new()
         .prefix(".backbone.")
         .tempfile_in(&places.programs)
         .map_err(Failure::failed)?;
-    // The folder must be this account's, without group or other write bits,
-    // so the program is not replaced between its check and its rename.
-    let folder = fs::metadata(&places.programs).map_err(Failure::failed)?;
-    let own = program.as_file().metadata().map_err(Failure::failed)?.uid();
-    if folder.uid() != own || folder.mode() & 0o022 != 0 {
-        return Err(Failure::failed(format_args!(
-            "other accounts can change {}; make it yours alone or set BACKBONE_DIR to another folder",
-            places.programs.display()
-        )));
-    }
     File::open(unpacked)
         .and_then(|mut unpacked| io::copy(&mut unpacked, program.as_file_mut()))
         .and_then(|_| {
@@ -1311,6 +1337,21 @@ fn stage_program(
     let program = program.into_temp_path();
     reports(&program, release)?;
     Ok(program)
+}
+
+/// Refuses the launcher layout's program folder unless this account, `own`,
+/// owns it and neither its group nor other accounts can write to it, so its
+/// program is not replaced between its check and its rename, or after.
+/// Access control lists are not checked.
+fn programs_yours(places: &Places, own: u32) -> Result<(), Failure> {
+    let folder = fs::metadata(&places.programs).map_err(Failure::failed)?;
+    if folder.uid() != own || folder.mode() & 0o022 != 0 {
+        return Err(Failure::failed(format_args!(
+            "other accounts can change {}; make it yours alone or set BACKBONE_DIR to another folder",
+            places.programs.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Refuses `program` unless it runs and reports `release` for `--version`.
@@ -1434,14 +1475,23 @@ fn unpack_bundle(archive: &[u8], directory: &Path) -> Result<(Texts, Layout), Fa
                 Failure::failed(error)
             }
         };
+        // Folders and files that only this account can change, whatever
+        // the umask or the archive says, as for the folders around them.
+        let folder = |path: &Path| {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o755)
+                .create(path)
+                .map_err(conflict)
+        };
         if kind.is_dir() {
-            fs::create_dir_all(&out).map_err(conflict)?;
+            folder(&out)?;
             continue;
         }
         if let Some(parent) = out.parent() {
-            fs::create_dir_all(parent).map_err(conflict)?;
+            folder(parent)?;
         }
-        let mode = entry.header().mode().map_err(unreadable)? & 0o777;
+        let mode = entry.header().mode().map_err(unreadable)? & 0o755;
         let mut file = File::options()
             .write(true)
             .create_new(true)
@@ -1492,7 +1542,7 @@ fn read_text(entry: &mut impl Read) -> Result<Vec<u8>, Failure> {
 /// rename over its earlier copy. Nothing else in the folder is touched: it
 /// can hold the earlier Backbone's data.
 fn write_texts(places: &Places, texts: &Texts) -> Result<(), Failure> {
-    create_synced(places, &places.share, 0o777)?;
+    create_synced(places, &places.share)?;
     // Opened first, so a folder that cannot be synced changes nothing.
     let folder = File::open(&places.share).map_err(Failure::failed)?;
     for (name, bytes) in TEXTS.iter().zip(texts) {
