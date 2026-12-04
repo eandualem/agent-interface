@@ -176,6 +176,17 @@ impl Served {
                 "--swarms: at most one for every {SWARM_SPAN} --agents"
             ));
         }
+        // Every other message is the owner's, each with up to four images.
+        if workload.conversation_images
+            > workload
+                .conversation_messages
+                .div_ceil(2)
+                .saturating_mul(OWNER_IMAGES)
+        {
+            return Err(format!(
+                "--conversation-images: at most {OWNER_IMAGES} for every two --conversation-messages"
+            ));
+        }
         let workers = thread::available_parallelism().map_or(4, usize::from);
         let ids: Vec<u64> = (1..=count).collect();
         let mut revisions = Vec::new();
@@ -802,6 +813,9 @@ fn synthetic_attachment(seed: u64, index: usize) -> (&'static str, Vec<u8>) {
     }
 }
 
+/// Images an owner's conversation message carries at most.
+const OWNER_IMAGES: usize = 4;
+
 fn attachment_id(index: usize) -> String {
     identity(0xc0, index as u64 + 1)
 }
@@ -833,7 +847,7 @@ fn conversation_entry(served: &Served, id: u64, images: usize) -> Value {
         let owner_total = served.workload.conversation_messages.div_ceil(2).max(1);
         let start = owner_slot * images / owner_total;
         let end = ((owner_slot + 1) * images / owner_total).min(images);
-        for att_idx in start..end.min(start + 4) {
+        for att_idx in start..end.min(start + OWNER_IMAGES) {
             let (media_type, bytes) = synthetic_attachment(served.seed, att_idx);
             attachments.push(json!({
                 "attachment_id": attachment_id(att_idx),
@@ -1249,6 +1263,21 @@ mod tests {
             };
             assert!(
                 Served::with_workload(profile.clone(), 1, 24_000, 7, crowded, &|| Ok(())).is_err()
+            );
+        }
+        // Three messages are two owner messages, with four images each at most.
+        for (images, fits) in [(8, true), (9, false)] {
+            let pictured = Workload {
+                doc_spec: workload.doc_spec,
+                agents: 0,
+                swarms: 0,
+                runs: 0,
+                conversation_messages: 3,
+                conversation_images: images,
+            };
+            assert_eq!(
+                Served::with_workload(profile.clone(), 1, 24_000, 7, pictured, &|| Ok(())).is_ok(),
+                fits
             );
         }
         let fixture = Served::with_workload(profile, 1, 24_000, 7, workload, &|| Ok(())).unwrap();

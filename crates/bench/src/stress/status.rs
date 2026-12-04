@@ -539,8 +539,8 @@ fn kill_server(server: &Registration, root: &Path) -> Value {
 }
 
 /// Stops every registered server and the app's shell servers, each on its
-/// own socket, then the app, and
-/// records why and what happened: appended to `teardowns.jsonl`, and in
+/// own socket, then the app, then any shell server the app started
+/// meanwhile, and records why and what happened: appended to `teardowns.jsonl`, and in
 /// `guard-teardown.json` if no teardown came first.
 pub fn tear_down(root: &Path, reason: &str) -> Value {
     // Published first, before any wait on tmux, so a launcher about to
@@ -560,6 +560,9 @@ pub fn tear_down(root: &Path, reason: &str) -> Value {
     } else {
         Value::Null
     };
+    // A shell starting or restarting while the app ran may have made its
+    // server after the first sweep; the app no longer makes any.
+    servers.extend(stop_app_shells(root));
     let record = json!({
         "monotonic_ns": host::monotonic_ns(),
         "reason": reason,

@@ -47,6 +47,9 @@ pub(super) struct State {
     /// `history_error.or(exact_error)` and automatically restores an underlying
     /// exact-read error once a transient or binding-refusal history error clears.
     pub history_error: Option<&'static str>,
+    /// Error from the last Reports feed read under an open Document too
+    /// large to read, whose feed still polls; a history check leaves it shown.
+    pub feed_error: Option<&'static str>,
     /// Whether a parked reveal still needs a healthy history check to confirm
     /// the open revision (retained across transient reveal-history failures so
     /// the next healthy poll still triggers exact validation on older revisions).
@@ -83,6 +86,7 @@ impl State {
         self.error = None;
         self.exact_error = None;
         self.history_error = None;
+        self.feed_error = None;
         self.pending_reveal_validation = false;
         self.newest = None;
         self.watching = None;
@@ -237,7 +241,10 @@ fn apply_history_outcome(
                     changed = true;
                 }
             }
-            let next_error = state.history_error.or(state.exact_error);
+            let next_error = state
+                .history_error
+                .or(state.exact_error)
+                .or(state.feed_error);
             if *pane_error != next_error {
                 *pane_error = next_error;
                 changed = true;
@@ -255,7 +262,10 @@ fn apply_history_outcome(
                 state.newest = newest;
                 changed = true;
             }
-            let next_error = state.history_error.or(state.exact_error);
+            let next_error = state
+                .history_error
+                .or(state.exact_error)
+                .or(state.feed_error);
             if *pane_error != next_error {
                 *pane_error = next_error;
                 changed = true;
@@ -264,7 +274,10 @@ fn apply_history_outcome(
         }
         HistoryOutcome::Failed(message) => {
             state.history_error = Some(message);
-            let next_error = state.history_error.or(state.exact_error);
+            let next_error = state
+                .history_error
+                .or(state.exact_error)
+                .or(state.feed_error);
             let changed = *pane_error != next_error;
             *pane_error = next_error;
             (changed, false)
@@ -1251,6 +1264,30 @@ mod tests {
                 author: None,
             }
         );
+    }
+
+    #[test]
+    fn a_good_history_check_keeps_a_feed_error_shown() {
+        use agent_interface_roster::views::UNAVAILABLE;
+
+        let mut large = document(7, "").metadata;
+        large.content_bytes = agent_interface_roster::views::DOCUMENT_HTML_LIMIT + 1;
+        let mut state = State {
+            feed_error: Some(UNAVAILABLE),
+            ..Default::default()
+        };
+        let (mut pane_error, mut read_at) = (Some(UNAVAILABLE), None);
+        let healthy = reconcile_history(&large, Ok(Some(head(7, "worker", None))), false);
+        let (changed, _) = apply_history_outcome(
+            &mut state,
+            &mut None,
+            &mut pane_error,
+            &mut read_at,
+            healthy,
+        );
+        assert!(!changed);
+        assert_eq!(pane_error, Some(UNAVAILABLE));
+        assert!(read_at.is_none());
     }
 
     #[test]
