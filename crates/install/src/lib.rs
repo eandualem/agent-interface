@@ -109,15 +109,22 @@ const TEXTS: [&str; 2] = ["LICENSE", "THIRD-PARTY-NOTICES"];
 type Texts = [Vec<u8>; 2];
 
 /// Runs the command `arguments` give, trusting the release key built into
-/// this build. The app binary calls this.
-pub fn main(arguments: impl IntoIterator<Item = OsString>) -> ExitCode {
-    run(arguments, RELEASE_KEY)
+/// this build. The app binary calls this with `minimum`, the lowest Agent
+/// Backbone it works with; an older release is refused.
+pub fn main(arguments: impl IntoIterator<Item = OsString>, minimum: &Version) -> ExitCode {
+    run(arguments, RELEASE_KEY, minimum)
 }
 
-/// Runs the command `arguments` give, trusting `key`. Only [`main`] passes
-/// the key of a shipped build; the installer tests' example passes theirs.
-pub fn run(arguments: impl IntoIterator<Item = OsString>, key: Option<&str>) -> ExitCode {
-    let result = parse(arguments).and_then(|command| execute(&command, key, &Places::from_env()?));
+/// Runs the command `arguments` give, trusting `key`, and refusing a
+/// release older than `minimum`. Only [`main`] passes the key of a shipped
+/// build; the installer tests' example passes theirs.
+pub fn run(
+    arguments: impl IntoIterator<Item = OsString>,
+    key: Option<&str>,
+    minimum: &Version,
+) -> ExitCode {
+    let result =
+        parse(arguments).and_then(|command| execute(&command, key, minimum, &Places::from_env()?));
     match result {
         Ok(output) => {
             print!("{output}");
@@ -372,7 +379,12 @@ impl Places {
     }
 }
 
-fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<String, Failure> {
+fn execute(
+    command: &Command,
+    key: Option<&str>,
+    minimum: &Version,
+    places: &Places,
+) -> Result<String, Failure> {
     match command {
         Command::Check { target } => {
             trusted(key)?;
@@ -393,7 +405,15 @@ fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<Stri
             // An earlier Backbone may still be in place: the installer
             // verifies the release before removing it, and `install` refuses
             // while it is there.
-            let manifest = verified(key, places, Layout::of(target), manifest, signature, true)?;
+            let manifest = verified(
+                key,
+                minimum,
+                places,
+                Layout::of(target),
+                manifest,
+                signature,
+                true,
+            )?;
             let name = manifest.artifact(target).map_err(refused)?;
             // The installer puts the name in a download URL.
             if name.starts_with('.')
@@ -420,7 +440,7 @@ fn execute(command: &Command, key: Option<&str>, places: &Places) -> Result<Stri
         } => {
             let layout = Layout::of(target);
             let _held = hold(places, layout)?;
-            let manifest = verified(key, places, layout, manifest, signature, false)?;
+            let manifest = verified(key, minimum, places, layout, manifest, signature, false)?;
             let archive = read_archive(archive)?;
             let release = manifest.check(target, &archive).map_err(refused)?;
             match layout {
@@ -752,10 +772,12 @@ fn finish(
 }
 
 /// The release the manifest and its signature name, checked against the
-/// installed version. With `earlier`, an earlier Backbone in the way counts
-/// as nothing installed.
+/// installed version and with `minimum`, the lowest Agent Backbone the app
+/// works with. With `earlier`, an earlier Backbone in the way counts as
+/// nothing installed.
 fn verified(
     key: Option<&str>,
+    minimum: &Version,
     places: &Places,
     layout: Layout,
     manifest: &Path,
@@ -776,7 +798,17 @@ fn verified(
     let signature =
         fs::read_to_string(signature).map_err(|error| unreadable("signature", error))?;
     let floor = installed.unwrap_or(Version::new(0, 0, 0));
-    backbone_release::verify_manifest(&manifest, &signature, &key, &floor).map_err(refused)
+    let manifest =
+        backbone_release::verify_manifest(&manifest, &signature, &key, &floor).map_err(refused)?;
+    // Full semantic precedence, as the app compares a running service's
+    // version: a pre-release of the minimum is older than it.
+    if manifest.version() < minimum {
+        return Err(Failure::Refused(format!(
+            "Agent Backbone's release was refused: it is {}, and this Agent Interface needs {minimum} or newer.",
+            manifest.version()
+        )));
+    }
+    Ok(manifest)
 }
 
 fn refused(refusal: Refusal) -> Failure {

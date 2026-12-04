@@ -1,5 +1,6 @@
 use std::{io::Seek, os::unix::fs::symlink};
 
+use agent_interface_roster::profiles::MINIMUM_BACKBONE;
 use minisign::KeyPair;
 use sha2::{Digest, Sha256};
 use tar::EntryType;
@@ -75,7 +76,7 @@ impl Fixture {
     }
 
     fn run(&self, command: &Command) -> Result<String, Failure> {
-        execute(command, Some(&self.key), &self.places)
+        execute(command, Some(&self.key), &MINIMUM_BACKBONE, &self.places)
     }
 
     /// The files of a release of `version` with the bundle.
@@ -447,7 +448,8 @@ fn the_built_in_key_is_unset_or_a_key() {
         None => {
             let command = fixture.release("0.2.0", &good(&program("0.2.0")));
             for command in [check(TARGET), manifest_only(&command), command] {
-                let failure = execute(&command, RELEASE_KEY, &fixture.places).unwrap_err();
+                let failure =
+                    execute(&command, RELEASE_KEY, &MINIMUM_BACKBONE, &fixture.places).unwrap_err();
                 assert_eq!(failure, Failure::NotPublished);
                 assert!(failure.to_string().contains("not published yet"));
             }
@@ -680,6 +682,39 @@ fn an_older_release_a_missing_target_and_a_wrong_digest_are_refused() {
         fs::read(fixture.places.program()).unwrap(),
         program("0.3.0")
     );
+}
+
+#[test]
+fn a_release_older_than_the_app_s_minimum_is_refused() {
+    // The app's own rule: full semantic precedence, so a pre-release of the
+    // minimum is older than it.
+    let pre = Version {
+        pre: semver::Prerelease::new("rc.1").unwrap(),
+        ..MINIMUM_BACKBONE
+    };
+    for version in ["0.1.9".to_owned(), pre.to_string()] {
+        for target in [TARGET, APPLE] {
+            let fixture = Fixture::new();
+            let release = match target {
+                TARGET => fixture.release(&version, &good(&program(&version))),
+                _ => fixture.bundle_release(&version),
+            };
+            for command in [manifest_only(&release), verify_only(&release), release] {
+                let failure = fixture.run(&command).unwrap_err();
+                assert_eq!(failure.status(), status::REFUSED, "{failure}");
+                assert!(
+                    failure
+                        .to_string()
+                        .contains(&format!("needs {MINIMUM_BACKBONE} or newer")),
+                    "{failure}"
+                );
+            }
+            assert_eq!(fixture.bin(), Vec::<String>::new(), "{version} {target}");
+            assert_eq!(fixture.share(), Vec::<String>::new(), "{version} {target}");
+        }
+    }
+    let fixture = Fixture::new();
+    fixture.installed(&MINIMUM_BACKBONE.to_string());
 }
 
 #[test]

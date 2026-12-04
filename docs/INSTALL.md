@@ -238,7 +238,8 @@ Backbone to its latest release.
 
 Running the installer again updates Agent Backbone to its latest release. It never
 installs a version older than the one installed, also after `backbone
-upgrade` updated it. If Agent Backbone's release is refused or can't be downloaded,
+upgrade` updated it, or older than the lowest version this Agent Interface
+works with. If Agent Backbone's release is refused or can't be downloaded,
 the app stays installed and the installer says what happened; run the
 installer again to retry. `--archive` installs only the app archive you give
 it; run the installer without `--archive` to install Agent Backbone.

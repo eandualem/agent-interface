@@ -20,6 +20,9 @@ flate2 = "=1.1.10"
 tar = { version = "=0.4.46", default-features = false }
 
 [dev-dependencies]
+# The lowest Agent Backbone the app works with, which the app passes to the
+# commands, for the tests and the installer tests' example program.
+agent-interface-roster = { path = "../roster" }
 # Signs fixture releases with a key the tests make, in the tests and in the
 # installer tests' example program, never in a shipped build.
 minisign = "=0.10.0"

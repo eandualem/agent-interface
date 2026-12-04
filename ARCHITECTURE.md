@@ -1399,7 +1399,8 @@ build-time advisory exception are described below.
 - **`semver` 1.0.28:** MIT OR Apache-2.0, pinned exactly as above. The
   `roster` crate also uses it to compare the version a service reports with
   the lowest Backbone the app supports, and the `install` crate to read the
-  installed Backbone's version, the lowest a release may have.
+  installed Backbone's version, the lowest a release may have, and to refuse
+  a release below that same minimum.
 - **`tar` 0.4.46:** MIT OR Apache-2.0, pinned exactly with default features
   off, as Agent Backbone pins it; reads Backbone's release archive in the
   `install` crate. It adds `filetime` 0.2.30 (MIT OR Apache-2.0). The existing
@@ -1650,7 +1651,10 @@ its manifest changed.
    is in the way, before anything is downloaded. It takes the target, like the
    other two, because the target's archive decides the layout below.
 2. `verify-manifest` verifies the manifest's signature against the release key
-   built into the app, refuses a version older than the installed one, and
+   built into the app, refuses a version older than the installed one or
+   than `MINIMUM_BACKBONE`, the lowest Agent Backbone the app works with,
+   which the app passes to these commands (the same rule, by full
+   semantic-version precedence, that it applies to a running service), and
    prints the version and this target's archive name. Given the archive as
    well, it also checks the archive's SHA-256 and stages it where `install`
    would, with the checks `install` makes, then removes what it staged: in

@@ -10,6 +10,7 @@
 
 use std::{ffi::OsString, fs, path::PathBuf, process::ExitCode};
 
+use agent_interface_roster::profiles::MINIMUM_BACKBONE as MINIMUM;
 use minisign::{KeyPair, SecretKeyBox};
 
 fn main() -> ExitCode {
@@ -40,9 +41,11 @@ fn main() -> ExitCode {
         Some("backbone-install") => {
             // An empty key stands for a build that carries no release key.
             return match std::env::var("BACKBONE_FIXTURE_KEY") {
-                Ok(key) if key.is_empty() => agent_interface_install::run(arguments, None),
-                Ok(key) => agent_interface_install::run(arguments, Some(&key)),
-                Err(_) => agent_interface_install::main(arguments),
+                Ok(key) if key.is_empty() => {
+                    agent_interface_install::run(arguments, None, &MINIMUM)
+                }
+                Ok(key) => agent_interface_install::run(arguments, Some(&key), &MINIMUM),
+                Err(_) => agent_interface_install::main(arguments, &MINIMUM),
             };
         }
         _ => {
