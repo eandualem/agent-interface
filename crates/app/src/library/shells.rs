@@ -338,8 +338,14 @@ mod tests {
         );
         let relative = registry_in(Some("run".into()), 7).unwrap_err();
         assert!(relative.to_string().contains("not an absolute folder"));
-        let long = format!("/{}", "a".repeat(SOCKET_PATH_LIMIT));
-        let long = registry_in(Some(long.into()), 7).unwrap_err();
+        // The longest accepted folder fills the path to the limit, NUL aside.
+        let rest = "/agent-interface-7/".len() + 32 + "-terminals.sock".len();
+        let fits = format!("/{}", "a".repeat(SOCKET_PATH_LIMIT - 1 - rest - 1));
+        let socket = registry_in(Some(fits.clone().into()), 7)
+            .unwrap()
+            .join(format!("{}-terminals.sock", "0".repeat(32)));
+        assert_eq!(socket.as_os_str().len(), SOCKET_PATH_LIMIT - 1);
+        let long = registry_in(Some(format!("{fits}a").into()), 7).unwrap_err();
         assert!(long.to_string().contains("too long"));
     }
 
