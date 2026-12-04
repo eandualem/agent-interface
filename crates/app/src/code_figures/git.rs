@@ -181,7 +181,7 @@ pub fn has_commit(top: &Path, commit: &str, until: &Until) -> bool {
 
 /// Batch-check whether the checkout at `top` has each object in `commits` as a
 /// commit (not missing, tag, tree, or blob) in one `git cat-file --batch-check`
-/// invocation bounded by `until` and [`TIMEOUT`].
+/// invocation bounded by `until` and `TIMEOUT`.
 pub fn has_commits(top: &Path, commits: &[&str], until: &Until) -> Option<Vec<bool>> {
     if commits.is_empty() {
         return Some(Vec::new());
