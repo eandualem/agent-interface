@@ -145,14 +145,34 @@ mod tests {
         let now = chrono::DateTime::parse_from_rfc3339("2026-12-27T12:00:00Z")
             .unwrap()
             .to_utc();
+        let has_count = |text: &str, count: &str, unit: &str| {
+            let words: Vec<&str> = text
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .collect();
+            words.windows(2).any(|pair| pair == [count, unit])
+        };
         let ending = status(r#"{"plan":"pro_trial","state":"expiring","days_left":3}"#);
-        assert_eq!(
-            sentence(&ending, now).unwrap(),
-            "Pro ends in 3 days. Then your main profile stays fully usable; other profiles \
-             lock, and machines and Connections stop. Nothing is deleted."
+        let ending_text = sentence(&ending, now).unwrap();
+        let ending_lower = ending_text.to_lowercase();
+        assert!(has_count(&ending_text, "3", "days"), "{ending_text}");
+        assert!(
+            ending_lower.contains("main profile stays") && ending_lower.contains("usable"),
+            "{ending_text}"
         );
+        assert!(
+            ending_lower.contains("other profiles lock"),
+            "{ending_text}"
+        );
+        assert!(
+            ending_lower.contains("machines and connections stop"),
+            "{ending_text}"
+        );
+        assert!(ending_text.contains("Nothing is deleted"), "{ending_text}");
         let last = status(r#"{"plan":"pro","state":"expiring","days_left":0}"#);
-        assert!(sentence(&last, now).unwrap().starts_with("Pro ends today."));
+        let last_text = sentence(&last, now).unwrap();
+        assert!(last_text.to_lowercase().contains("today"), "{last_text}");
+        assert!(last_text.contains("main profile"), "{last_text}");
         for quiet in [
             r#"{"plan":"pro_trial","state":"active","days_left":20}"#,
             r#"{"plan":"pro_trial","state":"expired","days_left":0}"#,

@@ -4,8 +4,9 @@
 //!
 //! The HTML is a function of the seed and the size. Its default size is just
 //! under the 4 MiB of UTF-8 HTML, inline assets included, that the app
-//! accepts for a Document (`DOCUMENT_HTML_LIMIT` in the roster crate and
-//! `HTML_LIMIT` in the app's artifacts).
+//! accepts for a local artifact (`HTML_LIMIT` in the app's artifacts; served
+//! Documents accept up to 32 MiB via `DOCUMENT_HTML_LIMIT` in the roster
+//! crate).
 
 use std::fmt::Write as _;
 use std::fs;
@@ -15,7 +16,8 @@ use base64::Engine as _;
 use crate::options::Options;
 use crate::payload::{self, Rng};
 
-/// The largest Document the app accepts, in bytes of UTF-8 HTML.
+/// The stress fixture's 4 MiB ceiling per generated Document (matching
+/// `HTML_LIMIT` for local artifacts; served Documents accept up to 32 MiB).
 pub const LIMIT: usize = 4 * 1024 * 1024;
 /// The size written without `--bytes`.
 pub const DEFAULT_BYTES: usize = LIMIT - 1024;

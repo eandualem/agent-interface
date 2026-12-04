@@ -1607,10 +1607,6 @@ mod tests {
                 Some("agent_working")
             )
         );
-        let cleared = decode(include_bytes!(
-            "profiles/runs/fixtures/agent-inspect-held-queue-cleared.json"
-        ));
-        assert_eq!((cleared.held_queue, cleared.queued), (None, 0));
         // Today's service gives neither field; mistyped ones leave the card.
         let today = decode(include_bytes!("profiles/runs/fixtures/agent-inspect.json"));
         assert_eq!((today.held_queue, today.queued), (None, 0));

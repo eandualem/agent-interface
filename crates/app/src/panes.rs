@@ -10,8 +10,10 @@
 //! joins it at once; the next update holds every other pane that changed
 //! meanwhile, so the user interface copies at most one update per frame.
 
+mod control_writer;
+
 use std::collections::VecDeque;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::Path;
 use std::process::Child;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
@@ -24,6 +26,9 @@ use agent_interface_tmux::recovery::{Recovery, Reply, Snapshot, Step};
 
 use crate::seed::Leftover;
 use agent_interface_tmux::{command, layout};
+use control_writer::{
+    Control, ReplyOwner, SIZE_COMPLETE, WriteRequest, release_agent_size, write_commands,
+};
 use gpui::Rgba;
 
 /// The most pane output the reader queues for the worker before it stops
@@ -167,140 +172,6 @@ struct ReadRequest {
     pane: PaneId,
     rows: std::ops::Range<usize>,
     reply: mpsc::Sender<Result<Screen, String>>,
-}
-
-#[derive(Clone, Copy)]
-enum ReplyOwner {
-    Input(PaneId),
-    Recovery,
-    GeometrySubscription,
-    SourceSubscription,
-    Size,
-    GuardedSize,
-    Colors,
-}
-
-struct Control {
-    commands: mpsc::Sender<WriteRequest>,
-    pending: Mutex<VecDeque<ReplyOwner>>,
-}
-
-enum WriteRequest {
-    Command {
-        line: String,
-        owner: ReplyOwner,
-        sent: Option<mpsc::Sender<io::Result<()>>>,
-    },
-    Close,
-}
-
-impl Control {
-    fn send(&self, line: &str, owner: ReplyOwner) -> io::Result<()> {
-        let (sent, received) = mpsc::channel();
-        let wait = matches!(owner, ReplyOwner::Input(_));
-        self.commands
-            .send(WriteRequest::Command {
-                line: line.into(),
-                owner,
-                sent: wait.then_some(sent),
-            })
-            .map_err(|_| io::Error::other("the client is detached"))?;
-        if wait {
-            received
-                .recv_timeout(crate::seed::TIMEOUT)
-                .map_err(|error| match error {
-                    mpsc::RecvTimeoutError::Timeout => io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "timed out writing to the control client",
-                    ),
-                    mpsc::RecvTimeoutError::Disconnected => {
-                        io::Error::other("the control writer exited")
-                    }
-                })??;
-        }
-        Ok(())
-    }
-}
-
-// Writes must not block the terminal worker: while a large input fills the
-// client's pipe, that worker still drains output and command replies.
-fn write_commands(
-    mut stdin: impl Write,
-    requests: mpsc::Receiver<WriteRequest>,
-    control: &Control,
-    shared: &Shared,
-    session: Option<u32>,
-) {
-    let mut sized = false;
-    while let Ok(WriteRequest::Command { line, owner, sent }) = requests.recv() {
-        if shared.lock().cancelled {
-            break;
-        }
-        control
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push_back(owner);
-        let result = stdin
-            .write_all(line.as_bytes())
-            .and_then(|()| {
-                if matches!(owner, ReplyOwner::GuardedSize) {
-                    // list-commands has no after hook. A user hook must not hold
-                    // the control queue behind our internal reply boundary.
-                    writeln!(stdin, "list-commands -F {SIZE_COMPLETE} list-commands")
-                } else {
-                    Ok(())
-                }
-            })
-            .and_then(|()| stdin.flush());
-        let failed = result.is_err();
-        if let Err(error) = &result {
-            shared
-                .lock()
-                .transport_failure
-                .get_or_insert_with(|| format!("writing to control client: {error}"));
-            shared.changed.notify_all();
-        }
-        if let Some(sent) = sent {
-            let _ = sent.send(result);
-        }
-        if !failed && matches!(owner, ReplyOwner::Size | ReplyOwner::GuardedSize) {
-            sized = true;
-        }
-        if failed {
-            // Closing stdin ends the reader. Let the worker drain its final
-            // output. The UI can also report the retained write error.
-            break;
-        }
-    }
-    // Keep stdin open until tmux processes the restore and the following detach.
-    // Shutdown already bounds how long the owned process can take to exit.
-    let default = shared.lock().agent_default;
-    if sized && let (Some(session), Some(size)) = (session, default) {
-        let line = release_agent_size(session, size);
-        if writeln!(stdin, "{line}detach-client")
-            .and_then(|()| stdin.flush())
-            .is_ok()
-        {
-            let _wait = shared
-                .changed
-                .wait_timeout_while(shared.lock(), Duration::from_secs(1), |state| {
-                    !state.detached
-                })
-                .unwrap_or_else(|e| e.into_inner());
-        }
-    }
-}
-
-/// Restore while still participating, then withdraw. A sizing client in an
-/// unrelated session can otherwise prevent tmux from recalculating this window.
-// if-shell and each command in its chosen branch produce separate control replies.
-const SIZE_COMPLETE: &str = "agent-interface-size-complete";
-
-fn release_agent_size(session: u32, (cols, rows): (u16, u16)) -> String {
-    format!(
-        "if-shell -F '#{{==:#{{session_id}},${session}}}' {{ refresh-client -C {cols}x{rows} ; refresh-client -f ignore-size -C {cols}x{rows} }}\n"
-    )
 }
 
 struct LivePane {
@@ -1967,6 +1838,7 @@ fn joining(state: &State, changed: &[PaneId]) -> Option<Vec<PaneId>> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 

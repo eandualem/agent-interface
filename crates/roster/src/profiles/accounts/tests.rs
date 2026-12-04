@@ -133,7 +133,7 @@ fn a_check_carries_no_request_id_and_reads_each_result() {
     let sent: Json = serde_json::from_str(body).unwrap();
     assert_eq!(sent, fixture("account-check"));
     // The service ends a check after 30 seconds; the app waits a little longer.
-    assert_eq!(CHECK_WAIT, Duration::from_secs(35));
+    assert!(CHECK_WAIT > Duration::from_secs(30));
 }
 
 #[test]

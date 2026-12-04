@@ -119,7 +119,6 @@ icons!(
     "refresh-cw",
     "history",
     "corner-down-right",
-    "panel-right-close",
     "sheet",
     "image-plus",
 );

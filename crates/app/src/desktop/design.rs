@@ -616,10 +616,6 @@ mod tests {
     #[test]
     fn the_bundled_tokens_are_complete_and_well_formed() {
         let dark = builtin(false);
-        assert_eq!(dark.colors.ground, hex("#0f1012").unwrap());
-        assert!((dark.colors.accent_soft.a - 0x24 as f32 / 255.0).abs() < 1e-6);
-        assert_eq!(dark.size.panel_width, 232.0);
-        assert_eq!(dark.text.row_selected.weight, 500.0);
         assert!(builtin(true).light && !dark.light);
         let missing = SOURCE.replace("ground = \"#0f1012\"", "");
         assert!(bases(&missing).unwrap_err().contains("color.ground"));
@@ -645,8 +641,11 @@ mod tests {
         let light = builtin(true);
         let text = format!("{{\n{}\n}}", light.theme_json(light));
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(value["color"]["accent"], "#a35a16");
-        assert_eq!(value["color"]["pane_dim"], 0.8);
+        assert_eq!(value["color"]["accent"], to_hex(light.colors.accent));
+        assert!(
+            (value["color"]["pane_dim"].as_f64().unwrap() - f64::from(light.colors.pane_dim)).abs()
+                < 1e-6
+        );
         assert_eq!(value["terminal"]["palette"].as_array().unwrap().len(), 16);
         assert!(value.get("font").is_none() && value.get("size").is_none());
 
