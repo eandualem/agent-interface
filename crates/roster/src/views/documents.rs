@@ -328,7 +328,8 @@ mod tests {
         let body = serde_json::to_vec(&value).unwrap();
         assert!(body.len() > super::super::VIEW_LIMIT);
         assert_eq!(&*decode(&body, 7).unwrap().html, html);
-        assert!(decode(&body, 8).is_err());
+        let small = serde_json::to_vec(&record("<p>ok</p>")).unwrap();
+        assert!(decode(&small, 8).is_err());
         let mut wrong = record("<p>changed</p>");
         wrong["content_sha256"] = serde_json::json!("0".repeat(64));
         assert!(decode(&serde_json::to_vec(&wrong).unwrap(), 7).is_err());
