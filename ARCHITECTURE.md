@@ -1743,7 +1743,10 @@ yet. The installer tests sign their fixture releases with a key they make,
 through an example program of the `install` crate that packaging never builds.
 
 The installer replaces `~/.local/bin/backbone` only while its marker
-`~/.local/bin/.agent-interface-backbone` exists. The marker lies outside the
+`~/.local/bin/.agent-interface-backbone` exists. A marker is the installer's
+only when it is a regular file that starts with its header line,
+`agent-interface backbone 1`, and the version it placed; any other file of
+that name owns nothing. The marker lies outside the
 app's installation, so app updates and rollbacks keep it, and `backbone
 upgrade` replacing the program or the bundle in place keeps it the
 installer's. On macOS the marker also names the link and the bundle, and with

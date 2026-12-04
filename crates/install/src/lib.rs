@@ -583,7 +583,8 @@ fn installed(places: &Places, layout: Layout) -> Result<Option<Version>, Failure
 
 /// The layout whose places the marker names, `Some(None)` when it names
 /// none of them, or `None` when there is no marker. A marker that is not a
-/// regular file names none.
+/// regular file, or does not start with [`MARKER_HEADER`] and the version
+/// placed, names none.
 fn marked(places: &Places) -> Result<Option<Option<Layout>>, Failure> {
     let path = places.marker();
     let Some(metadata) = exists(&path)? else {
@@ -593,8 +594,17 @@ fn marked(places: &Places) -> Result<Option<Option<Layout>>, Failure> {
         return Ok(Some(None));
     }
     let marker = fs::read(&path).map_err(|error| unreadable(&path, &error))?;
-    let lines: Vec<&[u8]> = marker
-        .split(|&byte| byte == b'\n')
+    let mut lines = marker.split(|&byte| byte == b'\n');
+    let headed = lines.next() == Some(MARKER_HEADER.as_bytes())
+        && lines
+            .next()
+            .and_then(|line| line.strip_prefix(b"version "))
+            .and_then(|version| std::str::from_utf8(version).ok())
+            .is_some_and(|version| Version::parse(version).is_ok());
+    if !headed {
+        return Ok(Some(None));
+    }
+    let lines: Vec<&[u8]> = lines
         .filter(|line| {
             [&b"link "[..], b"bundle ", b"program "]
                 .iter()

@@ -732,6 +732,73 @@ fn a_marker_is_not_read_without_a_program() {
 }
 
 #[test]
+fn a_marker_without_its_header_owns_nothing() {
+    // A program that leaves `backbone.ran` beside itself if it is run.
+    let ran = b"#!/bin/sh\ntouch \"$0.ran\"\necho 'backbone 0.2.0'\n";
+    fn places(fixture: &Fixture) -> String {
+        format!(
+            "link {}\nbundle {}\n",
+            fixture.places.program().display(),
+            fixture.places.bundle().display()
+        )
+    }
+    let markers: [(&str, fn(&Fixture) -> String); 5] = [
+        ("empty", |_| String::new()),
+        ("no header", |_| "version 0.2.0\n".into()),
+        ("no version", |_| format!("{MARKER_HEADER}\n")),
+        ("a version that is not one", |_| {
+            format!("{MARKER_HEADER}\nversion 0.2\n")
+        }),
+        ("the bundle's places, no header", |fixture| {
+            format!("version 0.2.0\n{}", places(fixture))
+        }),
+    ];
+    for (case, marker) in markers {
+        for target in [TARGET, APPLE] {
+            let fixture = Fixture::new();
+            fs::create_dir_all(&fixture.places.bin).unwrap();
+            if target == APPLE {
+                let program = fixture.places.bundle_program();
+                fs::create_dir_all(program.parent().unwrap()).unwrap();
+                fs::write(&program, ran).unwrap();
+                fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+                symlink(&program, fixture.places.program()).unwrap();
+            } else {
+                fs::write(fixture.places.program(), ran).unwrap();
+                fs::set_permissions(fixture.places.program(), fs::Permissions::from_mode(0o755))
+                    .unwrap();
+            }
+            fs::write(fixture.places.marker(), marker(&fixture)).unwrap();
+            let before = (fixture.bin(), fixture.applications());
+            let release = match target {
+                TARGET => fixture.release("0.3.0", &good(&program("0.3.0"))),
+                _ => fixture.bundle_release("0.3.0"),
+            };
+            for command in [check(target), release] {
+                assert_eq!(
+                    fixture.run(&command),
+                    Err(Failure::Earlier),
+                    "{case}, {target}"
+                );
+            }
+            assert_eq!(
+                (fixture.bin(), fixture.applications()),
+                before,
+                "{case}, {target}"
+            );
+            assert!(
+                !fixture
+                    .places
+                    .bundle_program()
+                    .with_extension("ran")
+                    .exists(),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_bundle_is_put_in_place_and_linked() {
     let fixture = Fixture::new();
     assert_eq!(fixture.run(&check(APPLE)), Ok(String::new()));
