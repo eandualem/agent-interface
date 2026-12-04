@@ -357,31 +357,15 @@ impl<'de> Deserialize<'de> for HtmlSlot {
 
             fn visit_map<A: serde::de::MapAccess<'de>>(
                 self,
-                mut map: A,
+                map: A,
             ) -> Result<Self::Value, A::Error> {
-                use serde::de::Error;
-                let Some(first_key) = map.next_key::<String>()? else {
-                    return Ok(HtmlSlot::NonString);
-                };
-                if first_key == SERDE_JSON_NUMBER_TOKEN {
-                    let raw: String = map.next_value()?;
-                    serde_json::from_str::<serde_json::Number>(&raw).map_err(A::Error::custom)?;
-                    if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
-                        return Err(A::Error::custom("trailing synthetic number entry"));
-                    }
-                    return Ok(HtmlSlot::NonString);
-                }
-                if first_key == SERDE_JSON_RAW_VALUE_TOKEN {
-                    let raw: String = map.next_value()?;
-                    serde_json::from_str::<serde_json::Value>(&raw).map_err(A::Error::custom)?;
-                    if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
-                        return Err(A::Error::custom("trailing synthetic raw value entry"));
-                    }
-                    return Ok(HtmlSlot::NonString);
-                }
-                let _: serde_json::Value = map.next_value()?;
-                while map.next_entry::<String, serde_json::Value>()?.is_some() {}
-                Ok(HtmlSlot::NonString)
+                let value = serde_json::Value::deserialize(
+                    serde::de::value::MapAccessDeserializer::new(map),
+                )?;
+                Ok(match value {
+                    serde_json::Value::String(s) => HtmlSlot::String(s),
+                    _ => HtmlSlot::NonString,
+                })
             }
         }
 
@@ -900,6 +884,15 @@ mod tests {
         let raw_later = format!(r#"{{{base_inner},"$serde_json::private::RawValue":"ok"}}"#);
         assert!(legacy_decode(raw_later.as_bytes(), 7).is_ok());
         check("reserved_raw_later", raw_later.as_bytes());
+
+        // RawValue-wrapped JSON string inside the "html" field normalizes to Value::String.
+        let mut raw_wrapped_html = record("ok");
+        raw_wrapped_html["html"] = serde_json::json!({
+            "$serde_json::private::RawValue": "\"ok\""
+        });
+        let raw_wrapped_html_bytes = serde_json::to_vec(&raw_wrapped_html).unwrap();
+        assert!(legacy_decode(&raw_wrapped_html_bytes, 7).is_ok());
+        check("reserved_raw_wrapped_html_string", &raw_wrapped_html_bytes);
 
         // 4. Depth boundary: serde_json's recursion limit + within_depth (127 passes, 128/129 fail).
         let open_126 = "[".repeat(126);
