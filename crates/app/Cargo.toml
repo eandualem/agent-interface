@@ -46,6 +46,8 @@ tungstenite = { version = "=0.30.0", default-features = false, features = ["hand
 base64.workspace = true
 # Also decode a conversation's images within limits, and convert others to PNG.
 image = { version = "=0.25.10", default-features = false, features = ["gif", "jpeg", "png", "tiff", "webp"] }
+# Stream that PNG, so one too large to send stops early: the version image uses (MIT OR Apache-2.0).
+png = "=0.18.1"
 agent-interface-core = { path = "../core" }
 agent-interface-store = { path = "../store" }
 agent-interface-roster = { path = "../roster" }

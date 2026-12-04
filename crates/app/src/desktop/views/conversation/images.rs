@@ -7,7 +7,7 @@
 //! opened and released when closed.
 
 use std::{
-    io::{Cursor, Read},
+    io::{Cursor, Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     sync::Arc,
@@ -167,7 +167,7 @@ fn prepare(bytes: Vec<u8>) -> Result<(&'static str, Vec<u8>), String> {
                 decode(&bytes).ok_or_else(|| UNSUPPORTED.to_owned())?;
             decoded.apply_orientation(orientation);
             let mut png = Bounded(Vec::new());
-            let written = decoded.write_with_encoder(image::codecs::png::PngEncoder::new(&mut png));
+            let written = encode(&decoded, &mut png);
             if png.0.len() > IMAGE_LIMIT {
                 return Err(TOO_LARGE.into());
             }
@@ -179,6 +179,50 @@ fn prepare(bytes: Vec<u8>) -> Result<(&'static str, Vec<u8>), String> {
         return Err(TOO_LARGE.into());
     }
     Ok((media_type, bytes))
+}
+
+/// `image` as a PNG, compressed a few kilobytes at a time into `png`, so
+/// one too large to send stops being encoded as soon as it is.
+fn encode(image: &image::DynamicImage, png: &mut Bounded) -> Result<(), png::EncodingError> {
+    use image::DynamicImage as Image;
+    use png::{BitDepth::*, ColorType::*};
+    /// Samples as stored: bytes, or 16-bit values PNG wants big-endian.
+    enum Samples<'a> {
+        Bytes(&'a [u8]),
+        Wide(&'a [u16]),
+    }
+    let converted;
+    let (color, depth, samples) = match image {
+        Image::ImageLuma8(image) => (Grayscale, Eight, Samples::Bytes(image.as_raw())),
+        Image::ImageLumaA8(image) => (GrayscaleAlpha, Eight, Samples::Bytes(image.as_raw())),
+        Image::ImageRgb8(image) => (Rgb, Eight, Samples::Bytes(image.as_raw())),
+        Image::ImageRgba8(image) => (Rgba, Eight, Samples::Bytes(image.as_raw())),
+        Image::ImageLuma16(image) => (Grayscale, Sixteen, Samples::Wide(image.as_raw())),
+        Image::ImageLumaA16(image) => (GrayscaleAlpha, Sixteen, Samples::Wide(image.as_raw())),
+        Image::ImageRgb16(image) => (Rgb, Sixteen, Samples::Wide(image.as_raw())),
+        Image::ImageRgba16(image) => (Rgba, Sixteen, Samples::Wide(image.as_raw())),
+        // Floating-point samples, which PNG cannot hold.
+        _ => {
+            converted = image.to_rgba8();
+            (Rgba, Eight, Samples::Bytes(converted.as_raw()))
+        }
+    };
+    let mut encoder = png::Encoder::new(png, image.width(), image.height());
+    encoder.set_color(color);
+    encoder.set_depth(depth);
+    let mut writer = encoder.write_header()?;
+    let mut stream = writer.stream_writer()?;
+    match samples {
+        Samples::Bytes(bytes) => stream.write_all(bytes)?,
+        Samples::Wide(samples) => {
+            for chunk in samples.chunks(4096) {
+                let bytes: Vec<u8> = chunk.iter().flat_map(|s| s.to_be_bytes()).collect();
+                stream.write_all(&bytes)?;
+            }
+        }
+    }
+    stream.finish()?;
+    writer.finish()
 }
 
 /// Bytes written up to one past [`IMAGE_LIMIT`]; writing more fails, so an
@@ -305,11 +349,25 @@ mod tests {
 
     #[test]
     fn a_conversion_stops_once_it_is_too_large_to_send() {
-        use std::io::Write;
-        let mut bounded = Bounded(vec![0; IMAGE_LIMIT]);
-        assert_eq!(bounded.write(&[1, 2, 3]).unwrap(), 1);
-        assert!(bounded.write(&[4]).is_err());
-        assert_eq!(bounded.0.len(), IMAGE_LIMIT + 1);
+        // Noise does not compress, so its PNG is larger than a message takes.
+        let mut seed = 1u32;
+        let noise = image::RgbaImage::from_fn(2048, 2048, |_, _| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            image::Rgba(seed.to_le_bytes())
+        });
+        let mut png = Bounded(Vec::new());
+        assert!(encode(&image::DynamicImage::ImageRgba8(noise), &mut png).is_err());
+        assert_eq!(png.0.len(), IMAGE_LIMIT + 1);
+    }
+
+    #[test]
+    fn a_wide_image_converts_without_losing_depth() {
+        let wide = image::DynamicImage::ImageLuma16(
+            image::ImageBuffer::from_raw(2, 1, vec![1, 0xfffe]).unwrap(),
+        );
+        let mut png = Bounded(Vec::new());
+        encode(&wide, &mut png).unwrap();
+        assert_eq!(image::load_from_memory(&png.0).unwrap(), wide);
     }
 
     #[test]

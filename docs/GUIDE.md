@@ -708,7 +708,8 @@ picture and choose it with the button instead. Each shows as a thumbnail in the 
 a button that removes it. PNG, JPEG, GIF and WebP images go as they are, up to
 10 MB each; another image the app can read, such as a TIFF, goes as PNG. A
 message still needs text, and **Send** waits while images are being added or
-an earlier message's images are still going up. Images go up first and the message then names them,
+an earlier message's images are still going up, in any pane showing that
+conversation. Images go up first and the message then names them,
 so a message whose images could not all go up shows **Not sent**, and nothing
 reaches the author. In the thread, a message shows its images as thumbnails;
 choose one to see it over the whole window, and click or press Esc to close it.
