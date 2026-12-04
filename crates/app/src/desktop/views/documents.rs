@@ -290,21 +290,24 @@ fn keep_too_large(
     reports.open = Some(item(document.metadata.clone()));
 }
 
-/// Make `item` the open record, dropping the last Document's page. A
-/// revision already read as too large to open takes the metadata it was
-/// read with, so its HTML is not read again.
+/// Make `open` the open record, dropping the last Document's page. A
+/// revision known to be too large to open is remembered, and opened again
+/// as it was last known, so its HTML is never read.
 pub(super) fn select(
     documents: &mut State,
     reports: &mut super::reports::State,
-    mut item: ReportItem,
+    mut open: ReportItem,
 ) {
     documents.clear();
-    if let ReportContent::Document(metadata) = &mut item.content
-        && let Some(known) = documents.too_large.get(&metadata.id)
-    {
-        *metadata = known.clone();
+    if let ReportContent::Document(metadata) = &open.content {
+        if !metadata.openable() {
+            documents.too_large.insert(metadata.id, metadata.clone());
+        } else if let Some(known) = documents.too_large.get(&metadata.id) {
+            // Its author and date too, not those of the revision stepped from.
+            open = item(known.clone());
+        }
     }
-    reports.open = Some(item);
+    reports.open = Some(open);
 }
 
 /// Watch the open Document for a newer revision when no read of its HTML
@@ -808,10 +811,29 @@ mod tests {
         super::super::leave(&mut documents, &mut reports);
         select(&mut documents, &mut reports, item(revision_of(&large, 5)));
         assert_ne!(super::super::reports_request(&reports), document);
-        assert_eq!(
-            reports.open.as_ref().map(|open| &open.content),
-            Some(&ReportContent::Document(large))
-        );
+        assert_eq!(reports.open, Some(item(large)));
+    }
+
+    #[test]
+    fn a_revision_listed_as_too_large_is_not_read_when_stepped_back_to() {
+        let mut large = document(5, "").metadata;
+        large.content_bytes = 40 * 1024 * 1024;
+        large.supersedes_id = Some(4);
+        let mut older = document(4, "<p>a</p>").metadata;
+        older.author_id = "c".repeat(32);
+        older.author_name = "earlier".into();
+        older.superseded_by = Some(5);
+        let (mut documents, mut reports) =
+            (State::default(), super::super::reports::State::default());
+        // Opened from the list or a pin that knows its size: never read.
+        select(&mut documents, &mut reports, item(large.clone()));
+        let document = agent_interface_roster::views::Request::Document(5);
+        assert_ne!(super::super::reports_request(&reports), document);
+        select(&mut documents, &mut reports, item(older.clone()));
+        // Forward from the older revision, whose author and date it carries.
+        select(&mut documents, &mut reports, item(revision_of(&older, 5)));
+        assert_ne!(super::super::reports_request(&reports), document);
+        assert_eq!(reports.open, Some(item(large)));
     }
 
     #[test]
