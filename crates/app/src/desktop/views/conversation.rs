@@ -292,6 +292,26 @@ struct Stored {
 }
 
 impl Stored {
+    fn new(bound: stored::Client, kind: Kind) -> Self {
+        Self {
+            bound,
+            kind,
+            supported: None,
+            page: None,
+            fetched: Vec::new(),
+            earlier: Vec::new(),
+            earlier_cursor: None,
+            divider: None,
+            reading: false,
+            pending_refresh: false,
+            read_at: None,
+            marking: None,
+            mark_at: None,
+            redelivery: HashMap::new(),
+            turn: 0,
+        }
+    }
+
     fn live(&self) -> bool {
         self.supported == Some(true)
     }
@@ -500,23 +520,7 @@ impl Conversation {
                     return conversation;
                 }
             };
-            conversation.stored = Some(Stored {
-                bound,
-                kind,
-                supported: None,
-                page: None,
-                fetched: Vec::new(),
-                earlier: Vec::new(),
-                earlier_cursor: None,
-                divider: None,
-                reading: false,
-                pending_refresh: false,
-                read_at: None,
-                marking: None,
-                mark_at: None,
-                redelivery: HashMap::new(),
-                turn: 0,
-            });
+            conversation.stored = Some(Stored::new(bound, kind));
             conversation.start_polling(cx);
         }
         conversation.record = Some((item, feedback));
@@ -545,23 +549,7 @@ impl Conversation {
                 return conversation;
             }
         };
-        conversation.stored = Some(Stored {
-            bound,
-            kind: Kind::Plan,
-            supported: None,
-            page: None,
-            fetched: Vec::new(),
-            earlier: Vec::new(),
-            earlier_cursor: None,
-            divider: None,
-            reading: false,
-            pending_refresh: false,
-            read_at: None,
-            marking: None,
-            mark_at: None,
-            redelivery: HashMap::new(),
-            turn: 0,
-        });
+        conversation.stored = Some(Stored::new(bound, Kind::Plan));
         conversation.start_polling(cx);
         conversation
     }
@@ -595,23 +583,7 @@ impl Conversation {
                 return conversation;
             }
         };
-        conversation.stored = Some(Stored {
-            bound,
-            kind: target.kind,
-            supported: None,
-            page: None,
-            fetched: vec![],
-            earlier: vec![],
-            earlier_cursor: None,
-            divider: None,
-            reading: false,
-            pending_refresh: false,
-            read_at: None,
-            marking: None,
-            mark_at: None,
-            redelivery: HashMap::new(),
-            turn: 0,
-        });
+        conversation.stored = Some(Stored::new(bound, target.kind));
         conversation.start_polling(cx);
         conversation
     }
@@ -695,23 +667,7 @@ impl Conversation {
                 return conversation;
             }
         };
-        conversation.stored = Some(Stored {
-            bound,
-            kind: Kind::Interaction,
-            supported: None,
-            page: None,
-            fetched: Vec::new(),
-            earlier: Vec::new(),
-            earlier_cursor: None,
-            divider: None,
-            reading: false,
-            pending_refresh: false,
-            read_at: None,
-            marking: None,
-            mark_at: None,
-            redelivery: HashMap::new(),
-            turn: 0,
-        });
+        conversation.stored = Some(Stored::new(bound, Kind::Interaction));
         conversation.start_polling(cx);
         conversation
     }
@@ -3782,21 +3738,11 @@ mod tests {
         server.join().unwrap();
         let origin = connection.identity().clone();
         let mut stored = Stored {
-            bound: stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
-            kind: Kind::Report,
             supported: Some(true),
-            page: None,
-            fetched: Vec::new(),
-            earlier: Vec::new(),
-            earlier_cursor: None,
-            divider: None,
-            reading: false,
-            pending_refresh: false,
-            read_at: None,
-            marking: None,
-            mark_at: None,
-            redelivery: HashMap::new(),
-            turn: 0,
+            ..Stored::new(
+                stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
+                Kind::Report,
+            )
         };
         let ids = |entries: &[stored::Entry]| entries.iter().map(|e| e.id).collect::<Vec<_>>();
         stored.receive(page(&[2, 3, 4], Some("before-2")));
@@ -3880,8 +3826,6 @@ mod tests {
             make_entry(13, "page-13", "future-status"),
         ];
         let mut stored = Stored {
-            bound: stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
-            kind: Kind::Report,
             supported: Some(true),
             page: Some(initial_page),
             fetched: vec![2, 10],
@@ -3890,13 +3834,6 @@ mod tests {
                 make_entry(2, "earlier-dup-2", "failed"),
                 make_entry(3, "earlier-3", "failed"),
             ],
-            earlier_cursor: None,
-            divider: None,
-            reading: false,
-            pending_refresh: false,
-            read_at: None,
-            marking: None,
-            mark_at: None,
             redelivery: HashMap::from([
                 (1, Redelivery::Note("still failed".into())),
                 (2, Redelivery::Note("delivered now".into())),
@@ -3909,7 +3846,10 @@ mod tests {
                 (12, unconfirmed(before)),
                 (13, unconfirmed(before)),
             ]),
-            turn: 0,
+            ..Stored::new(
+                stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
+                Kind::Report,
+            )
         };
 
         let older = vec![
@@ -4147,21 +4087,11 @@ mod tests {
 
         let origin = connection.identity().clone();
         let mut stored = Stored {
-            bound: stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
-            kind: Kind::Report,
             supported: Some(true),
-            page: None,
-            fetched: Vec::new(),
-            earlier: Vec::new(),
-            earlier_cursor: None,
-            divider: None,
-            reading: false,
-            pending_refresh: false,
-            read_at: None,
-            marking: None,
-            mark_at: None,
-            redelivery: HashMap::new(),
-            turn: 0,
+            ..Stored::new(
+                stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
+                Kind::Report,
+            )
         };
 
         // 1. Start read #1 while shown (even when the panel is closed — 25s cadence).
