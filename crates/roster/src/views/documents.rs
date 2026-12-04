@@ -285,8 +285,59 @@ fn fetch(
     }
 }
 
-/// Bounded JSON visitor for unknown metadata fields: enforces the shared
-/// [`METADATA_LIMIT`] and a recursion cap without constructing a `Value` tree.
+/// Exact byte length of `s` when serialized as a compact JSON string by
+/// `serde_json::to_vec` (including surrounding quotes and escapes).
+fn json_str_len(s: &str) -> usize {
+    let mut len = 2;
+    for &b in s.as_bytes() {
+        len += match b {
+            b'"' | b'\\' | 0x08 | 0x0c | b'\n' | b'\r' | b'\t' => 2,
+            0x00..=0x1f => 6,
+            _ => 1,
+        };
+    }
+    len
+}
+
+/// Exact byte length of `v` serialized as a JSON unsigned integer.
+fn json_u64_len(mut v: u64) -> usize {
+    let mut digits = 1;
+    while v >= 10 {
+        v /= 10;
+        digits += 1;
+    }
+    digits
+}
+
+/// Exact byte length of `v` serialized as a JSON signed integer.
+fn json_i64_len(v: i64) -> usize {
+    if v < 0 {
+        1 + json_u64_len(v.unsigned_abs())
+    } else {
+        json_u64_len(v as u64)
+    }
+}
+
+/// Exact byte length of `v` serialized as a JSON number by `serde_json`.
+fn json_f64_len(v: f64) -> usize {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    let _ = serde_json::to_writer(&mut counter, &v);
+    counter.0
+}
+
+/// Bounded JSON visitor for unknown metadata fields: enforces the exact
+/// serialized [`METADATA_LIMIT`] and a recursion cap without constructing a
+/// `Value` tree.
 struct BoundedSkip<'a> {
     used: &'a mut usize,
     depth: usize,
@@ -321,20 +372,20 @@ impl<'de> serde::de::Visitor<'de> for BoundedSkip<'_> {
         self.charge(if v { 4 } else { 5 })
     }
 
-    fn visit_i64<E: serde::de::Error>(mut self, _v: i64) -> Result<(), E> {
-        self.charge(20)
+    fn visit_i64<E: serde::de::Error>(mut self, v: i64) -> Result<(), E> {
+        self.charge(json_i64_len(v))
     }
 
-    fn visit_u64<E: serde::de::Error>(mut self, _v: u64) -> Result<(), E> {
-        self.charge(20)
+    fn visit_u64<E: serde::de::Error>(mut self, v: u64) -> Result<(), E> {
+        self.charge(json_u64_len(v))
     }
 
-    fn visit_f64<E: serde::de::Error>(mut self, _v: f64) -> Result<(), E> {
-        self.charge(24)
+    fn visit_f64<E: serde::de::Error>(mut self, v: f64) -> Result<(), E> {
+        self.charge(json_f64_len(v))
     }
 
     fn visit_str<E: serde::de::Error>(mut self, v: &str) -> Result<(), E> {
-        self.charge(v.len() + 2)
+        self.charge(json_str_len(v))
     }
 
     fn visit_unit<E: serde::de::Error>(mut self) -> Result<(), E> {
@@ -354,6 +405,7 @@ impl<'de> serde::de::Visitor<'de> for BoundedSkip<'_> {
             return Err(serde::de::Error::custom("nesting limit exceeded"));
         }
         self.charge(2)?;
+        let mut count = 0usize;
         while seq
             .next_element_seed(BoundedSkip {
                 used: self.used,
@@ -361,7 +413,10 @@ impl<'de> serde::de::Visitor<'de> for BoundedSkip<'_> {
             })?
             .is_some()
         {
-            self.charge(1)?;
+            if count > 0 {
+                self.charge(1)?;
+            }
+            count += 1;
         }
         Ok(())
     }
@@ -371,8 +426,10 @@ impl<'de> serde::de::Visitor<'de> for BoundedSkip<'_> {
             return Err(serde::de::Error::custom("nesting limit exceeded"));
         }
         self.charge(2)?;
+        let mut count = 0usize;
         while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
-            self.charge(key.len() + 4)?;
+            self.charge(usize::from(count > 0) + json_str_len(&key) + 1)?;
+            count += 1;
             map.next_value_seed(BoundedSkip {
                 used: self.used,
                 depth: self.depth + 1,
@@ -404,6 +461,7 @@ impl<'de> Deserialize<'de> for DecodedRevision {
             ) -> Result<DecodedRevision, A::Error> {
                 use serde::de::Error;
                 let mut used = 2usize; // `{}`
+                let mut entries = 0usize;
                 let charge = |used: &mut usize, bytes: usize| -> Result<(), A::Error> {
                     *used = used.saturating_add(bytes);
                     if *used > METADATA_LIMIT {
@@ -426,66 +484,68 @@ impl<'de> Deserialize<'de> for DecodedRevision {
                 let mut html: Option<String> = None;
 
                 while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
-                    charge(&mut used, key.len() + 4)?;
+                    charge(&mut used, usize::from(entries > 0) + json_str_len(&key) + 1)?;
+                    entries += 1;
                     match key.as_ref() {
                         "html" => {
-                            // Charge the empty placeholder just as metadata validation expects.
+                            // Charge the empty placeholder `""` just as compact
+                            // serialized metadata validation expects.
                             charge(&mut used, 2)?;
                             html = Some(map.next_value()?);
                         }
                         "id" => {
                             let v: u64 = map.next_value()?;
-                            charge(&mut used, 20)?;
+                            charge(&mut used, json_u64_len(v))?;
                             id = Some(v);
                         }
                         "document_id" => {
                             let v: String = map.next_value()?;
-                            charge(&mut used, v.len() + 2)?;
+                            charge(&mut used, json_str_len(&v))?;
                             document_id = Some(v);
                         }
                         "author_id" => {
                             let v: String = map.next_value()?;
-                            charge(&mut used, v.len() + 2)?;
+                            charge(&mut used, json_str_len(&v))?;
                             author_id = Some(v);
                         }
                         "author_name" => {
                             let v: String = map.next_value()?;
-                            charge(&mut used, v.len() + 2)?;
+                            charge(&mut used, json_str_len(&v))?;
                             author_name = Some(v);
                         }
                         "agent_name" => {
                             let v: Option<String> = map.next_value()?;
-                            charge(&mut used, v.as_ref().map_or(4, |s| s.len() + 2))?;
+                            charge(&mut used, v.as_deref().map_or(4, json_str_len))?;
                             agent_name = Some(v);
                         }
                         "title" => {
                             let v: String = map.next_value()?;
-                            charge(&mut used, v.len() + 2)?;
+                            charge(&mut used, json_str_len(&v))?;
                             title = Some(v);
                         }
                         "created_at" => {
                             let v: String = map.next_value()?;
-                            charge(&mut used, v.len() + 2)?;
+                            charge(&mut used, json_str_len(&v))?;
                             created_at = Some(v);
                         }
                         "content_bytes" => {
                             let v: usize = map.next_value()?;
-                            charge(&mut used, 20)?;
+                            charge(&mut used, json_u64_len(v as u64))?;
                             content_bytes = Some(v);
                         }
                         "content_sha256" => {
                             let v: String = map.next_value()?;
-                            charge(&mut used, v.len() + 2)?;
+                            charge(&mut used, json_str_len(&v))?;
                             content_sha256 = Some(v);
                         }
                         "supersedes_id" => {
                             let v: Option<u64> = map.next_value()?;
-                            charge(&mut used, if v.is_some() { 20 } else { 4 })?;
+                            charge(&mut used, v.map_or(4, json_u64_len))?;
                             supersedes_id = Some(v);
                         }
                         "superseded_by" => {
                             let v: Option<u64> = map.next_value()?;
-                            charge(&mut used, if v.is_some() { 20 } else { 4 })?;
+                            charge(&mut used, v.map_or(4, json_u64_len))?;
                             superseded_by = Some(v);
                         }
                         _ => {
@@ -721,5 +781,71 @@ mod tests {
         let page = serde_json::json!({"items":[item],"has_more":false,"next_before_id":null});
         let decoded = decode_list(&serde_json::to_vec(&page).unwrap(), None).unwrap();
         assert_eq!(decoded.items.len(), 1);
+    }
+
+    #[test]
+    fn metadata_limit_uses_exact_serialized_bytes_for_compact_integers_and_escapes() {
+        // Compact integers inside unknown arrays must not be overcharged at 20 bytes each.
+        let mut with_ints = record("ok");
+        with_ints["extra"] = serde_json::json!(vec![0u64; 1000]);
+        let mut meta_copy = with_ints.clone();
+        meta_copy["html"] = serde_json::json!("");
+        let exact_bytes = serde_json::to_vec(&meta_copy).unwrap().len();
+        assert!(exact_bytes < METADATA_LIMIT);
+        let pad_len = METADATA_LIMIT - exact_bytes - r#","p":"""#.len();
+        with_ints["p"] = serde_json::json!("a".repeat(pad_len));
+        meta_copy["p"] = serde_json::json!("a".repeat(pad_len));
+        assert_eq!(
+            serde_json::to_vec(&meta_copy).unwrap().len(),
+            METADATA_LIMIT
+        );
+        assert!(decode(&serde_json::to_vec(&with_ints).unwrap(), 7).is_ok());
+
+        with_ints["p"] = serde_json::json!("a".repeat(pad_len + 1));
+        assert!(decode(&serde_json::to_vec(&with_ints).unwrap(), 7).is_err());
+
+        // Escaped quotes/newlines/control chars must be charged by serialized JSON length.
+        let mut escaped = record("ok");
+        let mut escaped_meta = escaped.clone();
+        escaped_meta["html"] = serde_json::json!("");
+        let base_len = serde_json::to_vec(&escaped_meta).unwrap().len();
+        // Each `"` serializes as `\"` (2 bytes) and `\u{0001}` serializes as `\u0001` (6 bytes).
+        let target_payload_bytes = METADATA_LIMIT - base_len - r#","e":"""#.len();
+        let mut s = String::new();
+        // Fill with `"` (2 serialized bytes each) + optional single `'a'` to hit exact byte boundary.
+        let quotes = target_payload_bytes / 2;
+        for _ in 0..quotes {
+            s.push('"');
+        }
+        if target_payload_bytes % 2 == 1 {
+            s.push('a');
+        }
+        escaped["e"] = serde_json::json!(s);
+        escaped_meta["e"] = serde_json::json!(s);
+        assert_eq!(
+            serde_json::to_vec(&escaped_meta).unwrap().len(),
+            METADATA_LIMIT
+        );
+        assert!(decode(&serde_json::to_vec(&escaped).unwrap(), 7).is_ok());
+
+        // One extra escaped byte pushes serialized metadata to METADATA_LIMIT + 1 -> rejected.
+        let mut over = escaped.clone();
+        let mut s_over = s.clone();
+        s_over.push('b');
+        over["e"] = serde_json::json!(s_over);
+        assert!(decode(&serde_json::to_vec(&over).unwrap(), 7).is_err());
+
+        // Control char expansion (1 decoded byte -> 6 serialized bytes) must reject when over limit.
+        let mut ctrl = record("ok");
+        let mut ctrl_s = "a".repeat(target_payload_bytes.saturating_sub(5));
+        ctrl_s.push('\u{0001}'); // +6 serialized bytes -> METADATA_LIMIT + 1
+        ctrl["e"] = serde_json::json!(ctrl_s);
+        let mut ctrl_meta = ctrl.clone();
+        ctrl_meta["html"] = serde_json::json!("");
+        assert_eq!(
+            serde_json::to_vec(&ctrl_meta).unwrap().len(),
+            METADATA_LIMIT + 1
+        );
+        assert!(decode(&serde_json::to_vec(&ctrl).unwrap(), 7).is_err());
     }
 }
