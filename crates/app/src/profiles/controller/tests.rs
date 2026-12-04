@@ -1,48 +1,28 @@
 use super::*;
+use crate::profiles::tests::Stub;
 use agent_interface_roster::profiles::operations::Status;
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+use std::{fs, ops::Deref, os::unix::fs::PermissionsExt};
 
-struct Fixture {
-    root: tempfile::TempDir,
-    client: Client,
-    journal: PathBuf,
+struct Fixture(Stub);
+impl Deref for Fixture {
+    type Target = Stub;
+    fn deref(&self) -> &Stub {
+        &self.0
+    }
 }
 impl Fixture {
     /// A stand-in for the service's `profiles create`: it counts each call,
     /// runs `extra`, exits with `$ROOT/exit` when that is there and otherwise
     /// prints `$ROOT/reply`.
     fn new(extra: &str) -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let directory = root.path().canonicalize().unwrap();
-        let executable = directory.join("provider");
-        fs::write(
-            &executable,
-            format!(
-                r#"#!/bin/sh
-printf '%s\n' "$2" >> "$ROOT/calls"
+        let stub = Stub::new(&format!(
+            r#"printf '%s\n' "$2" >> "$ROOT/calls"
 printf '%s\n' "$*" >> "$ROOT/arguments"
 {extra}
 if [ -f "$ROOT/exit" ]; then exit "$(/bin/cat "$ROOT/exit")"; fi
-/bin/cat "$ROOT/reply"
-"#
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-        let client = Client {
-            executable,
-            directory: directory.clone(),
-            environment: vec![
-                ("PATH".into(), "/usr/bin:/bin".into()),
-                ("HOME".into(), directory.as_os_str().into()),
-                ("ROOT".into(), directory.as_os_str().into()),
-            ],
-        };
-        let fixture = Self {
-            root,
-            client,
-            journal: directory.join("journal"),
-        };
+/bin/cat "$ROOT/reply""#
+        ));
+        let fixture = Self(stub);
         fixture.made();
         fixture
     }
@@ -65,9 +45,6 @@ if [ -f "$ROOT/exit" ]; then exit "$(/bin/cat "$ROOT/exit")"; fi
     }
     fn exit(&self, code: u8) {
         fs::write(self.root.path().join("exit"), code.to_string()).unwrap();
-    }
-    fn calls(&self) -> String {
-        fs::read_to_string(self.root.path().join("calls")).unwrap_or_default()
     }
 }
 fn intent() -> Prepared {

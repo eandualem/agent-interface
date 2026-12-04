@@ -1,7 +1,8 @@
 use super::*;
+use crate::profiles::tests::stub;
 use profiles::operations::Status;
 use serde_json::Value;
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::fs;
 
 /// The service's answer to a create, as its `machine-profile-created`
 /// fixture has it.
@@ -18,20 +19,6 @@ fn entry(name: &str) -> Value {
 }
 fn create() -> Prepared {
     Prepared::create("operation-create-a", "Work").unwrap()
-}
-fn stub(script: &str) -> (tempfile::TempDir, Client) {
-    let dir = tempfile::tempdir().unwrap();
-    let executable = dir.path().join("provider");
-    fs::write(&executable, format!("#!/bin/sh\n{script}\n")).unwrap();
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-    let mut client = Client::new(executable, "/usr/bin:/bin".into()).unwrap();
-    client
-        .environment
-        .push(("CAPTURE".into(), dir.path().join("calls").into_os_string()));
-    client
-        .environment
-        .push(("HOME".into(), dir.path().as_os_str().to_owned()));
-    (dir, client)
 }
 
 #[test]

@@ -1,27 +1,13 @@
 use super::*;
-use crate::profiles::tests::{answer, cancelled, first_agent, ready, request, step};
+use crate::profiles::tests::{answer, cancelled, first_agent, ready, request, step, stub};
 use serde_json::Value;
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::fs;
 
 fn id() -> String {
     request(1)
 }
 fn prepared() -> Prepared {
     first_agent(&id(), "0a1b2c3d4e5f", "guide")
-}
-fn stub(script: &str) -> (tempfile::TempDir, Client) {
-    let dir = tempfile::tempdir().unwrap();
-    let executable = dir.path().join("provider");
-    fs::write(&executable, format!("#!/bin/sh\n{script}\n")).unwrap();
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-    let mut client = Client::new(executable, "/usr/bin:/bin".into()).unwrap();
-    client
-        .environment
-        .push(("CAPTURE".into(), dir.path().join("calls").into_os_string()));
-    client
-        .environment
-        .push(("HOME".into(), dir.path().as_os_str().to_owned()));
-    (dir, client)
 }
 
 #[test]
