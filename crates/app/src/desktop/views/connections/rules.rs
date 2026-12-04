@@ -412,12 +412,17 @@ mod tests {
         m.decided_at = Some(at.into());
         let line = state_line(&m, "worker").unwrap();
         assert!(line.text.contains("You"), "{}", line.text);
+        assert!(line.text.to_lowercase().contains("passed"), "{}", line.text);
         assert!(line.text.contains("worker"), "{}", line.text);
         assert!(line.text.contains(&decided_clock), "{}", line.text);
         let mut m = message(Direction::Outgoing, "declined", Receipt::Missing);
         m.decided_at = Some(at.into());
         let out_declined = says(&m).1;
         assert!(out_declined.contains("You"), "{out_declined}");
+        assert!(
+            out_declined.to_lowercase().contains("declined"),
+            "{out_declined}"
+        );
         assert!(out_declined.contains(&decided_clock), "{out_declined}");
         // An incoming decline carries a later receipt, but the decision time is shown.
         let receipt_at = "2026-11-21T12:09:00Z";
@@ -432,6 +437,10 @@ mod tests {
         m.decided_at = Some(at.into());
         let in_declined = says(&m).1;
         assert!(in_declined.contains("You"), "{in_declined}");
+        assert!(
+            in_declined.to_lowercase().contains("declined"),
+            "{in_declined}"
+        );
         assert!(in_declined.contains(&decided_clock), "{in_declined}");
         assert!(!in_declined.contains(&clock(receipt_at)), "{in_declined}");
     }
@@ -540,16 +549,23 @@ mod tests {
         );
         let uppercase = other.to_uppercase().replace("V1:", "v1:");
         let mut reasons = std::collections::BTreeSet::new();
-        for invalid in [
-            local.as_str(),
-            &other[3..],
-            &other[..40],
-            uppercase.as_str(),
+        for (invalid, expected_terms) in [
+            (local.as_str(), &["own"][..]),
+            (&other[3..], &["v1:", "starts"][..]),
+            (&other[..40], &["64"][..]),
+            (uppercase.as_str(), &["0", "f"][..]),
         ] {
             let IdCheck::Invalid(reason) = check_id(invalid, &local) else {
                 panic!("expected invalid id for {invalid:?}");
             };
             assert!(!reason.trim().is_empty());
+            let lower = reason.to_lowercase();
+            for term in expected_terms {
+                assert!(
+                    lower.contains(term),
+                    "expected {term:?} in invalid reason {reason:?} for {invalid:?}"
+                );
+            }
             assert!(
                 reasons.insert(reason),
                 "expected distinct invalid reasons, duplicate: {reason}"

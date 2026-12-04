@@ -16,8 +16,8 @@ use base64::Engine as _;
 use crate::options::Options;
 use crate::payload::{self, Rng};
 
-/// The 4 MiB benchmark ceiling (matching `HTML_LIMIT` for local artifacts;
-/// served Documents accept up to 32 MiB).
+/// The stress fixture's 4 MiB ceiling per generated Document (matching
+/// `HTML_LIMIT` for local artifacts; served Documents accept up to 32 MiB).
 pub const LIMIT: usize = 4 * 1024 * 1024;
 /// The size written without `--bytes`.
 pub const DEFAULT_BYTES: usize = LIMIT - 1024;

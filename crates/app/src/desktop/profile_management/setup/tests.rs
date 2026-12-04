@@ -319,22 +319,33 @@ fn every_answer_s_words_agree_with_its_status_and_buttons() {
         ("later", None),
     ] {
         let s = answered(false, "action_required", "outcome_unknown", retry);
-        assert_eq!(
-            main_button(None, Some(&s)).map(|(_, then)| then),
-            expected,
-            "{retry}"
-        );
+        let button = main_button(None, Some(&s));
+        assert_eq!(button.map(|(_, then)| then), expected, "{retry}");
+        match button {
+            Some((label, Then::Replay)) => {
+                assert!(
+                    label.to_lowercase().contains("try again"),
+                    "{retry}: {label}"
+                );
+            }
+            Some((label, Then::Fresh)) => {
+                assert!(label.to_lowercase().contains("new"), "{retry}: {label}");
+            }
+            Some((_, Then::Wait)) => panic!("Wait has no button label"),
+            None => {}
+        }
     }
     let mut saved = snapshot();
     saved.phase = Phase::Prepared;
-    assert_eq!(
-        main_button(None, Some(&saved)).map(|(_, then)| then),
-        Some(Then::Replay)
+    let (replay_label, replay_then) = main_button(None, Some(&saved)).unwrap();
+    assert_eq!(replay_then, Then::Replay);
+    assert!(
+        replay_label.to_lowercase().contains("try again"),
+        "{replay_label}"
     );
-    assert_eq!(
-        main_button(None, None).map(|(_, then)| then),
-        Some(Then::Fresh)
-    );
+    let (fresh_label, fresh_then) = main_button(None, None).unwrap();
+    assert_eq!(fresh_then, Then::Fresh);
+    assert!(fresh_label.to_lowercase().contains("new"), "{fresh_label}");
     // Add agent's: replay while what came of it isn't known, else a new start.
     for (answer, then) in [
         (Some(Answer::Unknown(None)), Then::Replay),
@@ -342,14 +353,16 @@ fn every_answer_s_words_agree_with_its_status_and_buttons() {
         (Some(Answer::Stopped("guide is taken".into())), Then::Fresh),
         (None, Then::Fresh),
     ] {
-        assert_eq!(
-            main_button(Some(&answer), None).map(|(_, action)| action),
-            Some(then)
-        );
+        let (label, action) = main_button(Some(&answer), None).unwrap();
+        assert_eq!(action, then);
+        assert!(!label.trim().is_empty());
     }
-    // Setup said nothing: the app supplies non-empty fallback text.
+    // Setup said nothing: `said` supplies non-empty fallback text before any
+    // appended next-step guidance.
     let s = answered(false, "failed", "new_code", "none");
-    assert!(!outcome(&s).unwrap().0.trim().is_empty());
+    let fallback = said(s.first_result.as_ref().unwrap()).unwrap();
+    assert!(!fallback.trim().is_empty());
+    assert!(outcome(&s).unwrap().0.starts_with(&fallback));
     // Started: its terminal is the next step.
     let mut s = answered(false, "completed", "agent_ready", "none");
     s.first_result.as_mut().unwrap().ready_agent = Some("worker".into());

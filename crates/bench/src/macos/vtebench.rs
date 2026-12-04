@@ -662,7 +662,13 @@ mod tests {
             "{}",
             judged[0].1
         );
-        assert_eq!(both(&[100], &[94])[0].0, Outcome::Fails);
+        let failed = both(&[100], &[94]);
+        assert_eq!(failed[0].0, Outcome::Fails);
+        assert!(
+            failed[0].1.contains("0.94") && failed[0].1.contains("needs 0.95"),
+            "{}",
+            failed[0].1
+        );
         assert_eq!(both(&[0], &[94])[0].0, Outcome::Undecided);
         let alone = judge(&[run(Target::App, 1, &[100])], 0.95);
         assert_eq!(alone[0].0, Outcome::Undecided);

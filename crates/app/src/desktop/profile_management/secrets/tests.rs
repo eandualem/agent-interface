@@ -44,7 +44,7 @@ fn githubs_token_comes_first_set_or_not() {
 
 #[test]
 fn each_system_names_only_the_restart_commands_that_apply_there() {
-    let (_, macos_commands) = MACOS_RESTART;
+    let (macos, macos_commands) = MACOS_RESTART;
     assert_eq!(
         macos_commands,
         [
@@ -60,7 +60,18 @@ fn each_system_names_only_the_restart_commands_that_apply_there() {
             assert!(paragraph.contains(&format!("\"{command}\"")), "{command}");
         }
     }
+    let macos_login = macos
+        .split('.')
+        .find(|sentence| sentence.contains("login service"))
+        .expect("macOS login-service sentence");
+    assert!(macos_login.contains("\"backbone service restart\""));
     assert!(!other.contains("service restart"));
+    let other_login = other
+        .split('.')
+        .find(|sentence| sentence.contains("login service"))
+        .expect("non-macOS login-service sentence");
+    assert!(other_login.contains("do not apply"));
+    assert!(other_login.contains("stop"));
     let chosen = if cfg!(target_os = "macos") {
         MACOS_RESTART
     } else {

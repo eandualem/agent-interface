@@ -4,6 +4,7 @@
 //! The snapshot conversion is shared with the app. Neither the tmux nor
 //! terminal crate depends on the other.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use agent_interface_term::Terminal;
@@ -33,7 +34,7 @@ pub struct Candidate {
     /// Every delivered byte after the original rebuild, in order.
     pub applied: Vec<u8>,
     /// The latest snapshot, retained for resize diagnostics.
-    pub seed: Snapshot,
+    pub seed: Arc<Snapshot>,
     /// Bytes fed after that snapshot, retained for exact replay.
     pub replayed: Vec<u8>,
     // The engine cannot express an off-grid column, and its pending-wrap
@@ -69,7 +70,7 @@ impl Candidate {
             pane,
             next,
             applied: output.to_vec(),
-            seed: snapshot,
+            seed: Arc::new(snapshot),
             replayed: output[..fed].to_vec(),
             captured,
             needs_capture,

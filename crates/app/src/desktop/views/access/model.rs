@@ -936,8 +936,15 @@ mod tests {
     fn waits_and_decisions_read_in_words() {
         let pending = requests("pending");
         let now = now();
+        let has_duration = |text: &str, count: &str, unit: &str| {
+            let words: Vec<&str> = text
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .collect();
+            words.windows(2).any(|pair| pair == [count, unit])
+        };
         let oldest_days = oldest_wait(&pending, &now).unwrap();
-        assert!(oldest_days.contains("8 days"), "{oldest_days}");
+        assert!(has_duration(&oldest_days, "8", "days"), "{oldest_days}");
         assert_eq!(oldest_wait(&[], &now), None);
         assert_eq!(asked(&pending[0], &now, false), "asked 12 minutes ago");
         assert_eq!(asked(&pending[2], &now, false), "asked 18 Nov, 8 days ago");
@@ -946,7 +953,7 @@ mod tests {
         hours.requested_at = "2026-11-26T07:30:00Z".into();
         assert_eq!(asked(&hours, &now, false), "asked 3 hours ago");
         let oldest_hours = oldest_wait(&[hours], &now).unwrap();
-        assert!(oldest_hours.contains("3 hours"), "{oldest_hours}");
+        assert!(has_duration(&oldest_hours, "3", "hours"), "{oldest_hours}");
         let all = requests("all");
         assert_eq!(decided_label(&all[3]), "approved by planner");
         assert_eq!(decided_label(&all[4]), "refused by you");

@@ -123,7 +123,7 @@ impl Served {
         }
         if bytes > document::LIMIT {
             return Err(format!(
-                "--document-bytes: at most the app's limit, {}",
+                "--document-bytes: at most the stress fixture's limit, {}",
                 document::LIMIT
             ));
         }

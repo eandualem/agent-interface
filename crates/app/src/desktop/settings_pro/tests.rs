@@ -14,7 +14,12 @@ fn each_sign_up_refusal_has_its_own_sentence() {
 
     let bad_email = say(r#"{"detail":{"code":"invalid_email"}}"#);
     let unavailable = say(r#"{"detail":{"code":"signup_unavailable"}}"#);
-    assert!(!bad_email.is_empty() && !unavailable.is_empty());
+    assert!(bad_email.to_lowercase().contains("email"), "{bad_email}");
+    assert!(
+        unavailable.to_lowercase().contains("connection")
+            && !unavailable.to_lowercase().contains("email"),
+        "{unavailable}"
+    );
     assert_ne!(bad_email, unavailable);
 
     let tries_3 = say(r#"{"detail":{"code":"invalid_code","tries_left":3}}"#);
@@ -36,11 +41,16 @@ fn each_sign_up_refusal_has_its_own_sentence() {
     assert!(wait_5.contains("1 minute"), "{wait_5}");
     assert!(!wait_5.contains("1 minutes"), "{wait_5}");
     assert!(!wait_none.contains("minute"), "{wait_none}");
+    assert!(
+        wait_none.to_lowercase().contains("try again")
+            && wait_none.to_lowercase().contains("later"),
+        "{wait_none}"
+    );
     assert_ne!(wait_none, wait_5);
 
     let closed =
         say(r#"{"detail":{"code":"signup_closed","message":"Pro sign-up isn't open yet: soon."}}"#);
-    assert!(!closed.is_empty());
+    assert!(closed.to_lowercase().contains("open"), "{closed}");
     assert!(!closed.contains("soon"), "{closed}");
 
     let connections = say(r#"{"detail":{"code":"pro_required","feature":"connections"}}"#);

@@ -48,30 +48,46 @@ fn a_number_is_confirmed_first_then_waits_for_the_owner() {
 
 #[test]
 fn every_ending_says_how_the_join_ended() {
-    let cases = [
-        (Outcome::Joined { served: true }, true),
-        (Outcome::Denied, false),
-        (Outcome::Expired, false),
-        (Outcome::Cancelled, false),
+    let cases: &[(Outcome, bool, &[&str])] = &[
+        (Outcome::Joined { served: true }, true, &["join", "team"]),
+        (Outcome::Denied, false, &["approv", "owner"]),
+        (Outcome::Expired, false, &["lapsed"]),
+        (Outcome::Cancelled, false, &["cancel"]),
         (
             Outcome::ProRequired {
                 feature: "machines".into(),
             },
             false,
+            &["pro"],
         ),
         (
             Outcome::Failed {
                 reason: "home_unreachable".into(),
             },
             false,
+            &["reach"],
         ),
     ];
     let mut titles = std::collections::BTreeSet::new();
-    for (outcome, expected_joined) in cases {
-        let (title, joined) = ended(after(event(Some(outcome), None), "Team", false));
-        assert_eq!(joined, expected_joined);
+    for (outcome, expected_joined, expected_terms) in cases {
+        let Ok(Stage::Ended {
+            title,
+            note,
+            joined,
+        }) = after(event(Some(outcome.clone()), None), "Team", false)
+        else {
+            panic!("not an ending");
+        };
+        assert_eq!(joined, *expected_joined);
         assert!(!title.trim().is_empty());
-        assert!(titles.insert(title), "duplicate ending title");
+        assert!(titles.insert(title.to_string()), "duplicate ending title");
+        let combined = format!("{title} {note}").to_lowercase();
+        for term in *expected_terms {
+            assert!(
+                combined.contains(term),
+                "expected {term:?} in ending text {combined:?}"
+            );
+        }
     }
 }
 

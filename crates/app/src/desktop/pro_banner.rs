@@ -148,7 +148,17 @@ mod tests {
         let ending = status(r#"{"plan":"pro_trial","state":"expiring","days_left":3}"#);
         let ending_text = sentence(&ending, now).unwrap();
         assert!(ending_text.contains("3 days"), "{ending_text}");
-        assert!(ending_text.contains("main profile"), "{ending_text}");
+        assert!(
+            ending_text.contains("main profile") && ending_text.contains("usable"),
+            "{ending_text}"
+        );
+        assert!(ending_text.contains("lock"), "{ending_text}");
+        assert!(
+            ending_text.contains("machines")
+                && ending_text.contains("Connections")
+                && ending_text.contains("stop"),
+            "{ending_text}"
+        );
         assert!(ending_text.contains("Nothing is deleted"), "{ending_text}");
         let last = status(r#"{"plan":"pro","state":"expiring","days_left":0}"#);
         let last_text = sentence(&last, now).unwrap();

@@ -266,12 +266,13 @@ pub fn flow(version: (u32, u32), seconds: f64) -> Result<(Vec<Check>, [Compariso
     // is followed by enough output to check.
     while start.elapsed().as_secs_f64() < seconds - 1.0 {
         let (rebuilt, next) = pause_and_rebuild(&connection, pane, Some(STALL))?;
-        let mut rebuilt_pane = Candidate::rebuilt(rebuilt.snapshot.clone(), &rebuilt.output, next)?;
+        let mut rebuilt_pane = Candidate::rebuilt(rebuilt.snapshot, &rebuilt.output, next)?;
+        let initial = std::sync::Arc::clone(&rebuilt_pane.seed);
         std::thread::sleep(Duration::from_millis(200));
         rebuilt_pane.catch_up(&connection)?;
         checks.push(Check {
             name: format!("rebuild {} continues the count", checks.len() + 1),
-            result: continuity(&rebuilt.snapshot, &rebuilt_pane.applied),
+            result: continuity(&initial, &rebuilt_pane.applied),
         });
         candidate = Some(rebuilt_pane);
     }
@@ -417,7 +418,7 @@ fn rebuild_paused(
     connection: &Connection,
     pane: PaneId,
     at: usize,
-) -> Result<(Snapshot, Candidate), String> {
+) -> Result<(std::sync::Arc<Snapshot>, Candidate), String> {
     let (recovery, line) = Recovery::paused(pane, candidate::SCROLLBACK, None);
     // Every earlier command has had its replies: the rebuild's start here.
     let replies_from = connection.mark();
@@ -431,8 +432,9 @@ fn rebuild_paused(
         Instant::now() + TIMEOUT,
     )?
     .ok_or("a command failed")?;
-    let candidate = Candidate::rebuilt(rebuilt.snapshot.clone(), &rebuilt.output, next)?;
-    Ok((rebuilt.snapshot, candidate))
+    let candidate = Candidate::rebuilt(rebuilt.snapshot, &rebuilt.output, next)?;
+    let snapshot = std::sync::Arc::clone(&candidate.seed);
+    Ok((snapshot, candidate))
 }
 
 /// The pane exits between the pause and the capture: the rebuild must fail
