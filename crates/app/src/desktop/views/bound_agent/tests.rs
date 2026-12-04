@@ -48,10 +48,10 @@ fn native_cards_retain_registration_and_delayed_profile_origin() {
     let snapshot_b = reader(b).read(AgentSection::Overview).unwrap();
     release.send(()).unwrap();
     let (mut reader_a, snapshot_a) = worker.join().unwrap();
-    assert_eq!(snapshot_a.agent.repo, "sentinel-a");
-    assert_eq!(snapshot_b.agent.repo, "sentinel-b");
+    assert_eq!(snapshot_a.repo, "sentinel-a");
+    assert_eq!(snapshot_b.repo, "sentinel-b");
     assert_eq!(
-        reader_a.read(AgentSection::Overview).unwrap().agent.repo,
+        reader_a.read(AgentSection::Overview).unwrap().repo,
         "sentinel-a"
     );
     assert!(matches!(
@@ -108,8 +108,8 @@ fn a_section_reads_on_the_card_connection_and_missing_parts_keep_the_card() {
     );
     let mut reader = reader(a);
     let snapshot = reader.read(AgentSection::Skills).unwrap();
-    assert_eq!(snapshot.agent.repo, "sentinel-a");
-    assert!(matches!(snapshot.agent.skills, Some(Err(_))));
+    assert_eq!(snapshot.repo, "sentinel-a");
+    assert!(matches!(snapshot.skills, Some(Err(_))));
     server.join().unwrap();
 }
 
@@ -171,7 +171,7 @@ fn skill_rows_take_their_catalog_identity_by_name() {
         ],
     );
     let snapshot = reader(a).read(AgentSection::Skills).unwrap();
-    let Some(Ok(loadout)) = &snapshot.agent.skills else {
+    let Some(Ok(loadout)) = &snapshot.skills else {
         panic!("skills were not read");
     };
     let rows: Vec<_> = loadout
@@ -200,7 +200,7 @@ fn the_overview_read_carries_the_wait_counts_and_processes_from_the_services_fix
     let inspect_path =
         format!("/api/agents/builder/inspect?expected_registration_id={registration}");
     let (_a, a, server) = provider("a", vec![Reply::ok(&inspect_path, inspected)]);
-    let snapshot = Reader {
+    let agent = Reader {
         connection: a,
         name: "builder".into(),
         registration: registration.into(),
@@ -208,7 +208,6 @@ fn the_overview_read_carries_the_wait_counts_and_processes_from_the_services_fix
     }
     .read(AgentSection::Overview)
     .unwrap();
-    let agent = snapshot.agent;
     assert_eq!(agent.model_source.as_deref(), Some("runtime_default"));
     assert_eq!(agent.waiting, None);
     assert_eq!(agent.background.map(|counts| counts.running), Some(1));
@@ -285,7 +284,7 @@ fn in_flight_same_section_reveal_replays_immediately_on_completion() {
     // Delayed response #1 arrives while still visible: finish_refresh triggers immediate replay!
     release1.send(()).unwrap();
     let (r1, res1) = worker1.join().unwrap();
-    let Some(Ok(loadout1)) = &res1.unwrap().agent.skills else {
+    let Some(Ok(loadout1)) = &res1.unwrap().skills else {
         panic!("expected skills loadout 1");
     };
     assert_eq!(loadout1.skills[0].name, "old-skill");
@@ -306,7 +305,7 @@ fn in_flight_same_section_reveal_replays_immediately_on_completion() {
     assert!(pending_refresh);
     release2.send(()).unwrap();
     let (r2, res2) = worker2.join().unwrap();
-    let Some(Ok(loadout2)) = &res2.unwrap().agent.skills else {
+    let Some(Ok(loadout2)) = &res2.unwrap().skills else {
         panic!("expected skills loadout 2");
     };
     assert_eq!(loadout2.skills[0].name, "new-skill");

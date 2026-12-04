@@ -24,13 +24,8 @@ struct Reader {
     target: Option<Target>,
 }
 
-#[derive(PartialEq)]
-struct Snapshot {
-    agent: Agent,
-}
-
 impl Reader {
-    fn read(&mut self, section: AgentSection) -> Result<Snapshot, runtime_context::Error> {
+    fn read(&mut self, section: AgentSection) -> Result<Agent, runtime_context::Error> {
         let mut agent = if let Some(target) = &self.target {
             target.refresh()?
         } else {
@@ -55,7 +50,7 @@ impl Reader {
         {
             attach_skill_artifacts(&self.connection, &mut loadout.skills);
         }
-        Ok(Snapshot { agent })
+        Ok(agent)
     }
 }
 
@@ -153,7 +148,7 @@ pub(super) struct Card {
     action_in_flight: bool,
     action_notice: Option<String>,
     reader: Option<Reader>,
-    snapshot: Option<Snapshot>,
+    snapshot: Option<Agent>,
     section: AgentSection,
     name: String,
     error: Option<&'static str>,
@@ -298,10 +293,10 @@ impl Card {
     }
 
     fn open_row(&mut self, target: Row, cx: &mut Context<Self>) {
-        if let Some(snapshot) = &self.snapshot {
+        if let Some(agent) = &self.snapshot {
             cx.emit(Opened {
                 target,
-                agent: snapshot.agent.clone(),
+                agent: agent.clone(),
                 section: self.section,
             });
         }
@@ -454,10 +449,9 @@ impl Card {
                     return;
                 }
                 let (snapshot, error) = match result {
-                    Ok(mut snapshot) => {
-                        let previous = card.snapshot.as_ref().map(|previous| &previous.agent);
-                        super::settle_agent(&mut snapshot.agent, previous);
-                        (Some(snapshot), None)
+                    Ok(mut agent) => {
+                        super::settle_agent(&mut agent, card.snapshot.as_ref());
+                        (Some(agent), None)
                     }
                     // A refused/replaced registration must not leave a card
                     // looking current under a different agent's live state.
@@ -553,24 +547,20 @@ impl Card {
             body = body.child(ui::text(div().text_color(c.muted), &t.text.row).child(done));
         } else if let Some(message) = self.error {
             body = body.child(ui::text(div().text_color(c.muted), &t.text.row).child(message));
-        } else if let Some(snapshot) = self.snapshot.as_ref().filter(|_| {
+        } else if let Some(agent) = self.snapshot.as_ref().filter(|_| {
             !matches!(
                 self.section,
                 AgentSection::Overview | AgentSection::Permissions
             )
         }) {
             let section = match self.section {
-                AgentSection::Connections => agent::connections(&snapshot.agent),
-                AgentSection::Skills => {
-                    agent::skills_section(&snapshot.agent, cx, Some(Self::open_row))
-                }
-                AgentSection::Policies => {
-                    agent::policies_section(&snapshot.agent, cx, Some(Self::open_row))
-                }
-                _ => agent::usage_section(&snapshot.agent),
+                AgentSection::Connections => agent::connections(agent),
+                AgentSection::Skills => agent::skills_section(agent, cx, Some(Self::open_row)),
+                AgentSection::Policies => agent::policies_section(agent, cx, Some(Self::open_row)),
+                _ => agent::usage_section(agent),
             };
             body = body.child(section);
-        } else if let Some(snapshot) = &self.snapshot
+        } else if let Some(agent) = &self.snapshot
             && self.section == AgentSection::Overview
         {
             // The card reads the agent itself, so its details are its state's.
@@ -579,12 +569,11 @@ impl Card {
             let local_id = self.connection.identity().installation_id.as_str();
             let (machines, machines_read) = self.agents.machines();
             let multi_machine = self.agents.is_multi_machine(&[])
-                || snapshot
-                    .agent
+                || agent
                     .machine
                     .as_ref()
                     .is_some_and(|machine| machine.id != local_id);
-            let machine_label = multi_machine.then(|| match &snapshot.agent.machine {
+            let machine_label = multi_machine.then(|| match &agent.machine {
                 Some(machine) if machine.id == local_id => {
                     let name = self.agents.machine_display_name(machine);
                     format!("{name} · this machine")
@@ -601,14 +590,13 @@ impl Card {
                 None => "Never started".into(),
             });
             // A run's view is on the tmux server of its agent's machine.
-            let here = snapshot
-                .agent
+            let here = agent
                 .machine
                 .as_ref()
                 .is_none_or(|machine| machine.id == local_id);
             body = body.child(agent::overview(
-                &snapshot.agent,
-                state(&snapshot.agent),
+                agent,
+                state(agent),
                 &runs,
                 machine_label,
                 cx,
@@ -656,21 +644,21 @@ impl Card {
                     .children(
                         self.snapshot
                             .as_ref()
-                            .map(|snapshot| ui::badge(snapshot.agent.runtime.clone())),
+                            .map(|agent| ui::badge(agent.runtime.clone())),
                     )
-                    .children(self.snapshot.as_ref().map(|snapshot| {
+                    .children(self.snapshot.as_ref().map(|agent| {
                         ui::agent_status(&Status::from_stale(
-                            state(&snapshot.agent),
-                            snapshot.agent.state_source.as_deref(),
-                            &snapshot.agent.evidence,
+                            state(agent),
+                            agent.state_source.as_deref(),
+                            &agent.evidence,
                         ))
                     }))
                     .when_some(
                         self.snapshot
                             .as_ref()
                             .filter(|_| self.removal == Removal::None),
-                        |header, snapshot| {
-                            let agent_state = state(&snapshot.agent);
+                        |header, agent| {
+                            let agent_state = state(agent);
                             if agent_state == AgentState::Offline {
                                 header
                                     .child(
