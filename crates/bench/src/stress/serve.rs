@@ -171,7 +171,7 @@ impl Served {
             ));
         }
         // Each swarm takes six agents of its own, so no agent is in two.
-        if workload.swarms * SWARM_SPAN > workload.agents {
+        if workload.swarms > workload.agents / SWARM_SPAN {
             return Err(format!(
                 "--swarms: at most one for every {SWARM_SPAN} --agents"
             ));
@@ -555,7 +555,8 @@ fn agent_instructions(served: &Served, segments: &[&str], _: &Query) -> (u16, Va
     )
 }
 
-/// Agents each swarm takes: its initiator and four members after it.
+/// Agents each swarm takes: its initiator, the four members after it, and
+/// one agent outside any swarm before the next.
 const SWARM_SPAN: usize = 6;
 
 /// Swarm `idx`: its initiator and its members, the first of them its
@@ -1236,6 +1237,20 @@ mod tests {
             conversation_messages: 60,
             conversation_images: 12,
         };
+        // Every swarm needs six agents of its own.
+        for swarms in [41, usize::MAX] {
+            let crowded = Workload {
+                doc_spec: workload.doc_spec,
+                agents: 240,
+                swarms,
+                runs: 0,
+                conversation_messages: 0,
+                conversation_images: 0,
+            };
+            assert!(
+                Served::with_workload(profile.clone(), 1, 24_000, 7, crowded, &|| Ok(())).is_err()
+            );
+        }
         let fixture = Served::with_workload(profile, 1, 24_000, 7, workload, &|| Ok(())).unwrap();
         let (status, agents) = get(&fixture, "/api/agents");
         assert_eq!(status, 200);

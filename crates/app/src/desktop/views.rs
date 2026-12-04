@@ -720,15 +720,16 @@ impl ViewPane {
                             .documents
                             .history_error
                             .filter(|_| pane.reports.open.is_some());
-                        let changed = read_keeping(&mut pane.error, kept, |error| {
-                            apply_read(
-                                &mut pane.data,
-                                error,
-                                &mut pane.read_at,
-                                &mut pane.reports,
-                                update,
-                            )
-                        });
+                        let changed =
+                            read_keeping(&mut pane.error, kept, update, |error, update| {
+                                apply_read(
+                                    &mut pane.data,
+                                    error,
+                                    &mut pane.read_at,
+                                    &mut pane.reports,
+                                    update,
+                                )
+                            });
                         // Plans, interactions and sheets draw over a Reports
                         // pane's feed, which is kept and drawn on return; only
                         // its agent filter, in the section bar, shows over plans.
@@ -1742,7 +1743,7 @@ fn apply_read(
     }
 }
 
-/// Applies a feed read with `read` while keeping `kept`, what an open
+/// Applies a feed `update` with `read` while keeping `kept`, what an open
 /// Document's own history check found, such as the Document being gone: a
 /// Document too large to open keeps the feed read under it, and a good feed
 /// read must not hide that. A failed feed read shows its own error. Whether
@@ -1750,17 +1751,17 @@ fn apply_read(
 fn read_keeping(
     error: &mut Option<&'static str>,
     kept: Option<&'static str>,
-    read: impl FnOnce(&mut Option<&'static str>) -> bool,
+    update: Result<Data, &'static str>,
+    read: impl FnOnce(&mut Option<&'static str>, Result<Data, &'static str>) -> bool,
 ) -> bool {
-    let Some(kept) = kept else {
-        return read(error);
-    };
-    let before = *error;
-    // Read as if the kept error were not shown, so only the read decides.
-    let mut shown = before.filter(|&shown| shown != kept);
-    let changed = read(&mut shown);
-    *error = shown.or(Some(kept));
-    changed || *error != before
+    match (kept, update) {
+        (Some(kept), Ok(data)) => {
+            // Read with no error shown, so only the data decides.
+            let changed = read(&mut None, Ok(data));
+            changed || error.replace(kept) != Some(kept)
+        }
+        (_, update) => read(error, update),
+    }
 }
 
 thread_local! {
@@ -2062,7 +2063,7 @@ mod tests {
         // The history check found the open Document gone.
         let mut error = missing;
         let mut read = |error: &mut Option<&'static str>, kept, update| {
-            read_keeping(error, kept, |error| {
+            read_keeping(error, kept, update, |error, update| {
                 apply_read(&mut data, error, &mut read_at, &mut reports, update)
             })
         };
@@ -2072,6 +2073,8 @@ mod tests {
         // The same read again changes nothing shown.
         assert!(!read(&mut error, missing, page()));
         assert_eq!(error, missing);
+        // The feed failing the same way changes nothing shown either.
+        assert!(!read(&mut error, missing, Err(views::DOCUMENT_NOT_FOUND)));
         // A feed failure shows its own error, and a good read brings the kept one back.
         assert!(read(&mut error, missing, Err(views::UNAVAILABLE)));
         assert_eq!(error, Some(views::UNAVAILABLE));

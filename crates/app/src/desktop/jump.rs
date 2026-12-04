@@ -185,9 +185,7 @@ impl Browser {
                                 meta: format!("{} · {}", tab.name, space.name),
                                 agent: self.attachment_state_in(space, attachment),
                                 target: Target::Pane {
-                                    origin: self
-                                        .navigation_origin(&space.id)
-                                        .expect("saved workspace"),
+                                    origin: self.origin_of(space),
                                     tab: tab.id.clone(),
                                     pane: leaf.id.clone(),
                                 },
