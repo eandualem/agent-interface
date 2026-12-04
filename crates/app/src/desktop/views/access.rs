@@ -1237,6 +1237,14 @@ fn should_start_initial_read(visible: bool, reading: bool, has_result: bool) -> 
 }
 
 #[cfg(test)]
+pub(crate) fn bench_access_grouping(
+    overview: &agent_interface_roster::profiles::access::Overview,
+) -> (usize, usize) {
+    let grouped = model::groups(overview, model::Filter::All);
+    (grouped.swarms.len(), grouped.swarm_agents())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use agent_interface_roster::profiles::access::Agent;

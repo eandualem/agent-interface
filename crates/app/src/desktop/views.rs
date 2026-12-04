@@ -19,6 +19,8 @@ use std::{
 };
 
 mod bound_agent;
+#[cfg(test)]
+pub(crate) use access::bench_access_grouping;
 
 use agent_interface_core::{AgentSection, View, ViewKind};
 use agent_interface_roster::views::{self, Data, Range, Request};

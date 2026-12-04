@@ -5399,3 +5399,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "desktop/perf_r2_load5.rs"]
+mod perf_r2_load5;

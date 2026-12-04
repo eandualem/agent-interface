@@ -308,6 +308,11 @@ fn decode(body: &[u8], id: u64) -> Result<DocumentRevision, &'static str> {
 }
 
 #[cfg(test)]
+pub(crate) fn decode_for_bench(body: &[u8], id: u64) -> Result<DocumentRevision, &'static str> {
+    decode(body, id)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

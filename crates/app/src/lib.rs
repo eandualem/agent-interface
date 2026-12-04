@@ -21,3 +21,8 @@ mod seed;
 pub mod sessions;
 mod stream;
 pub mod view;
+
+#[cfg(test)]
+mod perf_r2_common;
+#[cfg(test)]
+mod perf_r2_load4;

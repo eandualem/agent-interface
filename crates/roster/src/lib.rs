@@ -1215,3 +1215,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod perf_r2;

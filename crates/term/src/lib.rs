@@ -987,3 +987,6 @@ mod tests {
         assert_eq!(screen.cell(4, 2).unwrap().1.width, Width::Spacer);
     }
 }
+
+#[cfg(test)]
+mod perf_r2;

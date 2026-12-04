@@ -983,3 +983,7 @@ mod tests {
         server.join().unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "perf_r2_load2.rs"]
+mod perf_r2_load2;
