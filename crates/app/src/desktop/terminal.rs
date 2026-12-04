@@ -1297,8 +1297,28 @@ mod tests {
     use agent_interface_test_support::TmuxServer;
     use std::{
         collections::HashMap,
+        path::Path,
         time::{Duration, Instant},
     };
+
+    fn saved_target(id: &str, session: &str, socket: &Path) -> Target {
+        Target {
+            connection: None,
+            leaf: Leaf {
+                id: id.into(),
+                cwd: None,
+                empty: false,
+                view: None,
+                attachment: Some(Attachment {
+                    remote_profile: None,
+                    session: session.into(),
+                    source_socket: Some(socket.to_string_lossy().into_owned()),
+                }),
+            },
+            directory: None,
+            source: Err("use saved socket".into()),
+        }
+    }
 
     #[test]
     fn bound_attachment_ignores_the_window_source_and_refuses_foreign_targets() {
@@ -1504,22 +1524,7 @@ mod tests {
     fn retry_waits_for_the_exact_saved_session_without_creating_it() {
         let server = TmuxServer::start().unwrap();
         let socket = server.socket().unwrap();
-        let target = Target {
-            connection: None,
-            leaf: Leaf {
-                id: "123456abcdef".into(),
-                cwd: None,
-                empty: false,
-                view: None,
-                attachment: Some(Attachment {
-                    remote_profile: None,
-                    session: "returning".into(),
-                    source_socket: Some(socket.to_string_lossy().into_owned()),
-                }),
-            },
-            directory: None,
-            source: Err("use the saved source".into()),
-        };
+        let target = saved_target("123456abcdef", "returning", &socket);
         server
             .run(&["new-session", "-d", "-s", "returning-extra", "cat"])
             .unwrap();
@@ -1625,22 +1630,7 @@ mod tests {
                 .unwrap()
         };
         let original = current();
-        let target = Target {
-            connection: None,
-            leaf: Leaf {
-                id: "123456abcdef".into(),
-                cwd: None,
-                empty: false,
-                view: None,
-                attachment: Some(Attachment {
-                    remote_profile: None,
-                    session: "window-source".into(),
-                    source_socket: Some(socket.to_string_lossy().into_owned()),
-                }),
-            },
-            directory: None,
-            source: Err("use explicit source".into()),
-        };
+        let target = saved_target("123456abcdef", "window-source", &socket);
         let mut refreshed = target.clone();
         refreshed.leaf.cwd = Some("/updated/saved/directory".into());
         assert!(target.same_session(&refreshed));
@@ -1758,25 +1748,7 @@ mod tests {
                 .unwrap();
         }
         let socket = server.socket().unwrap();
-        let open = |session: &str| {
-            connect(Target {
-                connection: None,
-                leaf: Leaf {
-                    id: "abcdef123456".into(),
-                    cwd: None,
-                    empty: false,
-                    view: None,
-                    attachment: Some(Attachment {
-                        session: session.into(),
-                        source_socket: Some(socket.to_string_lossy().into_owned()),
-                        remote_profile: None,
-                    }),
-                },
-                directory: None,
-                source: Err("use fixture socket".into()),
-            })
-            .unwrap()
-        };
+        let open = |session: &str| connect(saved_target("abcdef123456", session, &socket)).unwrap();
         let wait = |session: &str, expected: &str| {
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
@@ -1895,22 +1867,7 @@ mod tests {
                 ])
                 .unwrap()
         };
-        let target = Target {
-            connection: None,
-            leaf: Leaf {
-                id: "abcdef123456".into(),
-                cwd: None,
-                empty: false,
-                view: None,
-                attachment: Some(Attachment {
-                    remote_profile: None,
-                    session: "sized".into(),
-                    source_socket: Some(socket.to_string_lossy().into_owned()),
-                }),
-            },
-            directory: None,
-            source: Err("use explicit source".into()),
-        };
+        let target = saved_target("abcdef123456", "sized", &socket);
         let ready = connect(target.clone()).unwrap();
         // Connecting alone leaves the session's geometry alone.
         assert_eq!(sizes().trim(), "100x30\n100x30");
@@ -2047,22 +2004,7 @@ mod tests {
         let environment = server
             .run(&["show-environment", "-t", &target_name])
             .unwrap();
-        let mut target = Target {
-            connection: None,
-            leaf: Leaf {
-                id: "123456abcdef".into(),
-                cwd: None,
-                empty: false,
-                view: None,
-                attachment: Some(Attachment {
-                    remote_profile: None,
-                    session: session.into(),
-                    source_socket: Some(socket.to_str().unwrap().into()),
-                }),
-            },
-            directory: None,
-            source: Err("must use saved explicit socket".into()),
-        };
+        let mut target = saved_target("123456abcdef", session, &socket);
         let ready = connect(target.clone()).unwrap();
         let panes = ready.panes.as_ref().unwrap();
         let mut screens = HashMap::new();
