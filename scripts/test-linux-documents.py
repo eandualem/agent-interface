@@ -120,6 +120,19 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                 body = served
             elif path == '/api/documents/1':
                 body = dict(metadata, html=html)
+            elif path == f'/api/documents/{metadata["document_id"]}/revisions':
+                body = dict(
+                    items=[dict(
+                        revision_id=str(metadata['id']),
+                        label='rev 1',
+                        created_at=metadata['created_at'],
+                        author_id=metadata['author_id'],
+                        author_name=metadata['author_name'],
+                        agent_name=metadata['agent_name'],
+                    )],
+                    has_more=False,
+                    next_before_id=None,
+                )
             elif path == '/api/documents':
                 body = dict(items=[metadata], has_more=False, next_before_id=None)
             elif path.startswith('/api/conversations'):
