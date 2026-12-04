@@ -602,12 +602,10 @@ reply as Backbone returns it and reads again; it never changes anything ahead
 of Backbone's answer. Its main agents list puts agents with waiting requests first,
 then those the workspace's live roster shows running, so neither is folded
 away. Jump opens it in the workspace's Access pane, a visible empty pane, or a
-new tab; unlike Connections it never splits beside a pane. Local Unix requests
-reuse a per-thread single-threaded Tokio runtime with deterministic HTTP/1
-connection-task abort and teardown on completion or timeout, so timeouts still
-cancel all associated work without per-request runtime churn; long-lived SSE
-streams use cooperative cancellation (`StreamCancel`) instead of periodic idle
-polling.
+new tab; unlike Connections it never splits beside a pane. Each Unix request
+owns a short-lived runtime and connection so timeouts cancel all associated
+work; long-lived SSE streams use cooperative cancellation (`StreamCancel`)
+instead of periodic idle polling.
 Selection changes coalesce and cancel obsolete request chains. Views and
 empty-pane choosers hidden by an expanded pane pause their polling (including
 Sheets, Current plans, Interactions, and local Artifacts). So do they,
@@ -1069,11 +1067,11 @@ not be read is never remembered.
   bypass `html5ever` completely. When a marker is present, the `html5ever`
   tokenizer reads the page as a browser does, so markup in comments, attribute
   values, scripts, styles, text areas, titles, `noscript`, SVG and MathML is
-  not a pointer. Outside oversized start tags, chunks are batched across
-  `>` tag boundaries via `memchr`, placing the end of every tag at an exact
-  byte offset while preserving the duplicate-attribute guard: only the figure's
-  content is replaced, and every other byte, the figure's own tags included, is
-  served as stored. For Git pointers, eligible checkouts are probed lazily with
+  not a pointer. Outside oversized start tags, `memchr` scans to each `>` so
+  every tag ends at an exact byte offset while deadline checks are batched
+  every 64 KiB and oversized start tags keep their 1 KiB duplicate-attribute
+  guard: only the figure's content is replaced, and every other byte, the
+  figure's own tags included, is served as stored. For Git pointers, eligible checkouts are probed lazily with
   one `git cat-file --batch-check` per checkout per document transform rather
   than spawning one probe per figure, and tagged JSON blocks are rendered in a
   single streaming pass with linear patch assembly. A figure with another
@@ -1306,9 +1304,7 @@ visible documents still consume WebKit CPU and memory according to their code.
 Browser render reconciliation tracks separate structural and selection revisions
 on `WindowLayout` alongside `workspace_profiles::Registry` revisions so steady
 and tab-switch frames perform zero `LeafIndex` rebuilds and zero full-library
-walks, sharing one `LeafIndex` on structural mutations. The sidebar `#agents`
-panel caches its summary counts and flattened `agent_groups::Row` tree keyed by
-workspace, profile, roster, fold, and browser revisions, and `turning_arc`
+walks, sharing one `LeafIndex` on structural mutations. `turning_arc`
 registers its spinner timer only when its laid-out rectangle intersects the
 active content clip mask. `LiveAgents` diffs roster polls incrementally to
 reuse unchanged `Rc<Status>` entries and caches swarm stage labels until the

@@ -1092,7 +1092,7 @@ fn perf_r2_load5_browser_reconcile() {
             let mut c = 0usize;
             for reg in &card_regs {
                 let subset = black_box(runs_data.of(reg));
-                c += subset.active.len() + subset.finished.len();
+                c += subset.active().len() + subset.finished().len();
             }
             matched_runs = black_box(c);
         }
@@ -1105,10 +1105,11 @@ fn perf_r2_load5_browser_reconcile() {
         .iter()
         .flat_map(|reg| {
             let s = runs_data.of(reg);
-            s.active
-                .into_iter()
-                .chain(s.finished)
+            s.active()
+                .iter()
+                .chain(s.finished().iter())
                 .map(move |r| format!("{reg}:{}:{}", r.run_id, r.state))
+                .collect::<Vec<_>>()
         })
         .collect();
     assert_eq!(runs_ids.len(), matched_runs);

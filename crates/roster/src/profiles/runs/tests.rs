@@ -808,6 +808,13 @@ fn indexed_runs_of_matches_linear_order_and_respects_stale() {
     runs.stale = true;
     let stale_r2 = runs.of("reg-2");
     assert!(stale_r2.stale);
-    assert!(stale_r2.active.is_empty());
-    assert_eq!(stale_r2.finished.len(), 2);
+    assert!(stale_r2.active().is_empty());
+    assert_eq!(stale_r2.finished().len(), 2);
+    // Index-invalidating mutators keep subsequent `of()` lookups coherent.
+    runs.stale = false;
+    runs.push_active(make_run(999, Some("reg-2"), "running"));
+    assert_eq!(runs.of("reg-2").active().len(), 9);
+    runs.clear_active();
+    assert!(runs.of("reg-2").active().is_empty());
+    assert_eq!(runs.of("reg-2").finished().len(), 2);
 }

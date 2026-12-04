@@ -16,7 +16,11 @@ pub const DOCUMENT_WAIT: std::time::Duration = std::time::Duration::from_secs(95
 const LIST_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 const METADATA_LIMIT: usize = 8192;
 const WIRE_LIMIT: usize = 6 * DOCUMENT_HTML_LIMIT + METADATA_LIMIT;
-const NOT_FOUND: &str = "This document revision is no longer available from Agent Backbone.";
+/// Error wording shown when a document revision or its history is no longer
+/// available from Agent Backbone (HTTP 404 or empty revision list).
+pub const DOCUMENT_NOT_FOUND: &str =
+    "This document revision is no longer available from Agent Backbone.";
+const NOT_FOUND: &str = DOCUMENT_NOT_FOUND;
 
 /// Server-owned identity and immutable publication metadata.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

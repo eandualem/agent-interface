@@ -792,11 +792,11 @@ fn process(process: &Process, now: f64) -> Work {
 /// The Background section's rows: active runs, the latest finished ones, then
 /// processes.
 fn background_rows(agent: &Agent, runs: &Runs, now: f64) -> Vec<Work> {
-    runs.active
+    runs.active()
         .iter()
         .map(|run| active(run, now))
         .chain(
-            runs.finished
+            runs.finished()
                 .iter()
                 .take(FINISHED_SHOWN)
                 .map(|run| ended(run, now)),
@@ -854,7 +854,7 @@ fn background<V: 'static>(
         .gap(px(t.space.s4))
         .child(ui::view_heading("BACKGROUND", "finished ones since this app opened").px(px(0.0)));
     let rows = background_rows(agent, runs, now() as f64);
-    if let Some(said) = reported(counts, rows.len(), runs.active.len()) {
+    if let Some(said) = reported(counts, rows.len(), runs.active().len()) {
         section = section.child(ui::text(div().text_color(c.muted), &t.text.status).child(said));
     }
     for row in rows {

@@ -1,7 +1,6 @@
 //! HTTP over an authenticated local Unix connection. No TCP fallback.
 
 use std::{
-    cell::OnceCell,
     fs,
     future::Future,
     os::unix::fs::{FileTypeExt, MetadataExt},
@@ -19,31 +18,6 @@ use http_body_util::{BodyExt, Full};
 use hyper::{Request, body::Bytes};
 use hyper_util::rt::TokioIo;
 use tokio::net::UnixStream;
-
-thread_local! {
-    /// Reusable single-threaded Tokio runtime per I/O worker thread so short
-    /// local UDS requests avoid creating and tearing down a kqueue reactor on
-    /// every call. Every spawned HTTP/1 driver task is explicitly aborted and
-    /// awaited before `block_on` returns.
-    static LOCAL_RUNTIME: OnceCell<Result<tokio::runtime::Runtime, ()>> = const { OnceCell::new() };
-}
-
-fn with_runtime<T>(
-    f: impl FnOnce(&tokio::runtime::Runtime) -> Result<T, Option<u16>>,
-) -> Result<T, Option<u16>> {
-    LOCAL_RUNTIME.with(|cell| {
-        let runtime = cell
-            .get_or_init(|| {
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|_| ())
-            })
-            .as_ref()
-            .map_err(|()| None)?;
-        f(runtime)
-    })
-}
 
 /// Cooperative cancellation signal for long-lived local SSE streams.
 /// Calling [`Self::stop`] wakes any awaiting stream immediately without
@@ -369,93 +343,84 @@ fn exchange_if(
 ) -> Result<Response, Option<u16>> {
     let socket = Path::new(socket);
     let uid = owned(socket)?;
-    with_runtime(|runtime| {
-        runtime.block_on(async {
-            let mut conn_handle: Option<tokio::task::JoinHandle<()>> = None;
-            let result = {
-                let conn_slot = &mut conn_handle;
-                let exchange = async move {
-                    let stream = UnixStream::connect(socket).await.map_err(|error| {
-                        tracing::debug!(event = "provider_socket_connect_failed", error_kind = ?error.kind(), os_error = error.raw_os_error(), "Provider socket connection failed");
-                        None
-                    })?;
-                    if stream.peer_cred().map_err(|_| None)?.uid() != uid {
-                        tracing::debug!(event = "provider_peer_rejected", "Provider peer identity rejected");
-                        return Err(None);
-                    }
-                    // Check the connected peer before sending anything.
-                    let mut request = Request::builder()
-                        .method(method)
-                        .uri(path)
-                        .header("Host", "localhost")
-                        .header("Connection", "close");
-                    if body.is_some() {
-                        request = request.header("Content-Type", content_type);
-                    }
-                    if let Some(id) = auth.profile_id {
-                        request = request.header("X-Backbone-Profile-ID", id);
-                    }
-                    if let Some(id) = auth.request_id {
-                        request = request.header("X-Backbone-Request-ID", id);
-                    }
-                    let request = request
-                        .body(Full::new(Bytes::from(body.unwrap_or_default())))
-                        .map_err(|_| None)?;
-                    let (mut sender, connection) =
-                        hyper::client::conn::http1::handshake(TokioIo::new(stream))
-                            .await
-                            .map_err(|_| None)?;
-                    *conn_slot = Some(tokio::spawn(async move {
-                        let _ = connection.await;
-                    }));
-                    if !go() {
-                        return Err(None);
-                    }
-                    let response = sender.send_request(request).await.map_err(|_| None)?;
-                    let status = response.status().as_u16();
-                    let sheet_warnings = match response.headers().get("X-Backbone-Sheet-Warnings") {
-                        Some(header) if header.as_bytes().len() <= 4096 => {
-                            Some(header.as_bytes().to_vec())
-                        }
-                        Some(_) => return Err(None),
-                        None => None,
-                    };
-                    let mut body = response.into_body();
-                    let mut bytes = Vec::new();
-                    while let Some(frame) = body.frame().await {
-                        if let Ok(data) = frame.map_err(|_| None)?.into_data() {
-                            let remaining = limit.saturating_add(1).saturating_sub(bytes.len());
-                            bytes.extend_from_slice(&data[..data.len().min(remaining)]);
-                            if bytes.len() > limit {
-                                break;
-                            }
-                        }
-                    }
-                    Ok(Response {
-                        status,
-                        body: bytes,
-                        sheet_warnings,
-                    })
-                };
-                // Wait in steps, as a stream does, so a read nobody wants any more
-                // stops within one step instead of at its deadline.
-                let mut exchange = std::pin::pin!(exchange);
-                let deadline = tokio::time::Instant::now() + timeout;
-                loop {
-                    let step = deadline.min(tokio::time::Instant::now() + STEP);
-                    match tokio::time::timeout_at(step, &mut exchange).await {
-                        Ok(result) => break result,
-                        Err(_) if step == deadline || !live() => break Err(None),
-                        Err(_) => {}
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| None)?;
+    runtime.block_on(async {
+        let exchange = async {
+            let stream = UnixStream::connect(socket).await.map_err(|error| {
+                tracing::debug!(event = "provider_socket_connect_failed", error_kind = ?error.kind(), os_error = error.raw_os_error(), "Provider socket connection failed");
+                None
+            })?;
+            if stream.peer_cred().map_err(|_| None)?.uid() != uid {
+                tracing::debug!(event = "provider_peer_rejected", "Provider peer identity rejected");
+                return Err(None);
+            }
+            // Check the connected peer before sending anything.
+            let mut request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("Host", "localhost")
+                .header("Connection", "close");
+            if body.is_some() {
+                request = request.header("Content-Type", content_type);
+            }
+            if let Some(id) = auth.profile_id {
+                request = request.header("X-Backbone-Profile-ID", id);
+            }
+            if let Some(id) = auth.request_id {
+                request = request.header("X-Backbone-Request-ID", id);
+            }
+            let request = request
+                .body(Full::new(Bytes::from(body.unwrap_or_default())))
+                .map_err(|_| None)?;
+            let (mut sender, connection) =
+                hyper::client::conn::http1::handshake(TokioIo::new(stream))
+                    .await
+                    .map_err(|_| None)?;
+            tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            if !go() {
+                return Err(None);
+            }
+            let response = sender.send_request(request).await.map_err(|_| None)?;
+            let status = response.status().as_u16();
+            let sheet_warnings = match response.headers().get("X-Backbone-Sheet-Warnings") {
+                Some(header) if header.as_bytes().len() <= 4096 => Some(header.as_bytes().to_vec()),
+                Some(_) => return Err(None),
+                None => None,
+            };
+            let mut body = response.into_body();
+            let mut bytes = Vec::new();
+            while let Some(frame) = body.frame().await {
+                if let Ok(data) = frame.map_err(|_| None)?.into_data() {
+                    let remaining = limit.saturating_add(1).saturating_sub(bytes.len());
+                    bytes.extend_from_slice(&data[..data.len().min(remaining)]);
+                    if bytes.len() > limit {
+                        break;
                     }
                 }
-            };
-            if let Some(handle) = conn_handle {
-                handle.abort();
-                let _ = handle.await;
             }
-            result
-        })
+            Ok(Response {
+                status,
+                body: bytes,
+                sheet_warnings,
+            })
+        };
+        // Wait in steps, as a stream does, so a read nobody wants any more
+        // stops within one step instead of at its deadline.
+        let mut exchange = std::pin::pin!(exchange);
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let step = deadline.min(tokio::time::Instant::now() + STEP);
+            match tokio::time::timeout_at(step, &mut exchange).await {
+                Ok(result) => break result,
+                Err(_) if step == deadline || !live() => break Err(None),
+                Err(_) => {}
+            }
+        }
     })
 }
 
@@ -478,91 +443,81 @@ pub(crate) fn stream(
 ) -> Result<(), Option<u16>> {
     let socket = Path::new(socket);
     let uid = owned(socket)?;
-    with_runtime(|runtime| {
-        runtime.block_on(async {
-            let mut conn_handle: Option<tokio::task::JoinHandle<()>> = None;
-            let result = {
-                let conn_slot = &mut conn_handle;
-                async move {
-                    let open = async {
-                        let stream = UnixStream::connect(socket).await.map_err(|_| None)?;
-                        if stream.peer_cred().map_err(|_| None)?.uid() != uid {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| None)?;
+    runtime.block_on(async {
+        let open = async {
+            let stream = UnixStream::connect(socket).await.map_err(|_| None)?;
+            if stream.peer_cred().map_err(|_| None)?.uid() != uid {
+                return Err(None);
+            }
+            let mut request = Request::builder()
+                .method("GET")
+                .uri(path)
+                .header("Host", "localhost")
+                .header("Accept", "text/event-stream");
+            if let Some(id) = profile_id {
+                request = request.header("X-Backbone-Profile-ID", id);
+            }
+            let request = if let Some(cursor) = cursor {
+                request.header("Last-Event-ID", cursor)
+            } else {
+                request
+            };
+            let request = request.body(Full::new(Bytes::new())).map_err(|_| None)?;
+            let (mut sender, connection) =
+                hyper::client::conn::http1::handshake(TokioIo::new(stream))
+                    .await
+                    .map_err(|_| None)?;
+            tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            let response = sender.send_request(request).await.map_err(|_| None)?;
+            Ok((sender, response))
+        };
+        // A peer that accepts and then says nothing must not hold a stopped
+        // reader for the whole deadline.
+        let mut open = std::pin::pin!(open);
+        let mut waited = Duration::ZERO;
+        let (_sender, response) = loop {
+            match tokio::time::timeout(STEP, &mut open).await {
+                Ok(opened) => break opened?,
+                Err(_) if !live() => return Ok(()),
+                Err(_) => {
+                    waited += STEP;
+                    if waited >= Duration::from_secs(15) {
+                        return Err(None);
+                    }
+                }
+            }
+        };
+        if !response.status().is_success() {
+            return Err(Some(response.status().as_u16()));
+        }
+        let mut body = response.into_body();
+        let mut silent = Duration::ZERO;
+        while live() {
+            match tokio::time::timeout(STEP, body.frame()).await {
+                Err(_) => {
+                    silent += STEP;
+                    if silent >= quiet {
+                        return Err(None);
+                    }
+                }
+                Ok(None) => return Err(None),
+                Ok(Some(frame)) => {
+                    if let Ok(data) = frame.map_err(|_| None)?.into_data() {
+                        silent = Duration::ZERO;
+                        if !chunk(&data) {
                             return Err(None);
                         }
-                        let mut request = Request::builder()
-                            .method("GET")
-                            .uri(path)
-                            .header("Host", "localhost")
-                            .header("Accept", "text/event-stream");
-                        if let Some(id) = profile_id {
-                            request = request.header("X-Backbone-Profile-ID", id);
-                        }
-                        let request = if let Some(cursor) = cursor {
-                            request.header("Last-Event-ID", cursor)
-                        } else {
-                            request
-                        };
-                        let request = request.body(Full::new(Bytes::new())).map_err(|_| None)?;
-                        let (mut sender, connection) =
-                            hyper::client::conn::http1::handshake(TokioIo::new(stream))
-                                .await
-                                .map_err(|_| None)?;
-                        *conn_slot = Some(tokio::spawn(async move {
-                            let _ = connection.await;
-                        }));
-                        let response = sender.send_request(request).await.map_err(|_| None)?;
-                        Ok((sender, response))
-                    };
-                    // A peer that accepts and then says nothing must not hold a stopped
-                    // reader for the whole deadline.
-                    let mut open = std::pin::pin!(open);
-                    let mut waited = Duration::ZERO;
-                    let (_sender, response) = loop {
-                        match tokio::time::timeout(STEP, &mut open).await {
-                            Ok(opened) => break opened?,
-                            Err(_) if !live() => return Ok(()),
-                            Err(_) => {
-                                waited += STEP;
-                                if waited >= Duration::from_secs(15) {
-                                    return Err(None);
-                                }
-                            }
-                        }
-                    };
-                    if !response.status().is_success() {
-                        return Err(Some(response.status().as_u16()));
                     }
-                    let mut body = response.into_body();
-                    let mut silent = Duration::ZERO;
-                    while live() {
-                        match tokio::time::timeout(STEP, body.frame()).await {
-                            Err(_) => {
-                                silent += STEP;
-                                if silent >= quiet {
-                                    return Err(None);
-                                }
-                            }
-                            Ok(None) => return Err(None),
-                            Ok(Some(frame)) => {
-                                if let Ok(data) = frame.map_err(|_| None)?.into_data() {
-                                    silent = Duration::ZERO;
-                                    if !chunk(&data) {
-                                        return Err(None);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Ok(())
                 }
-                .await
-            };
-            if let Some(handle) = conn_handle {
-                handle.abort();
-                let _ = handle.await;
             }
-            result
-        })
+        }
+        Ok(())
     })
 }
 
@@ -582,78 +537,64 @@ pub(crate) fn stream_with_cancel(
     }
     let socket = Path::new(socket);
     let uid = owned(socket)?;
-    with_runtime(|runtime| {
-        runtime.block_on(async {
-            let mut conn_handle: Option<tokio::task::JoinHandle<()>> = None;
-            let result = {
-                let conn_slot = &mut conn_handle;
-                async move {
-                    let open = async {
-                        let stream = UnixStream::connect(socket).await.map_err(|_| None)?;
-                        if stream.peer_cred().map_err(|_| None)?.uid() != uid {
-                            return Err(None);
-                        }
-                        let mut request = Request::builder()
-                            .method("GET")
-                            .uri(path)
-                            .header("Host", "localhost")
-                            .header("Accept", "text/event-stream");
-                        if let Some(id) = profile_id {
-                            request = request.header("X-Backbone-Profile-ID", id);
-                        }
-                        let request = if let Some(cursor) = cursor {
-                            request.header("Last-Event-ID", cursor)
-                        } else {
-                            request
-                        };
-                        let request = request.body(Full::new(Bytes::new())).map_err(|_| None)?;
-                        let (mut sender, connection) =
-                            hyper::client::conn::http1::handshake(TokioIo::new(stream))
-                                .await
-                                .map_err(|_| None)?;
-                        *conn_slot = Some(tokio::spawn(async move {
-                            let _ = connection.await;
-                        }));
-                        let response = sender.send_request(request).await.map_err(|_| None)?;
-                        Ok((sender, response))
-                    };
-                    let (_sender, response) = match or_cancel(
-                        cancel,
-                        tokio::time::timeout(Duration::from_secs(15), open),
-                    )
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| None)?;
+    runtime.block_on(async {
+        let open = async {
+            let stream = UnixStream::connect(socket).await.map_err(|_| None)?;
+            if stream.peer_cred().map_err(|_| None)?.uid() != uid {
+                return Err(None);
+            }
+            let mut request = Request::builder()
+                .method("GET")
+                .uri(path)
+                .header("Host", "localhost")
+                .header("Accept", "text/event-stream");
+            if let Some(id) = profile_id {
+                request = request.header("X-Backbone-Profile-ID", id);
+            }
+            let request = if let Some(cursor) = cursor {
+                request.header("Last-Event-ID", cursor)
+            } else {
+                request
+            };
+            let request = request.body(Full::new(Bytes::new())).map_err(|_| None)?;
+            let (mut sender, connection) =
+                hyper::client::conn::http1::handshake(TokioIo::new(stream))
                     .await
+                    .map_err(|_| None)?;
+            tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            let response = sender.send_request(request).await.map_err(|_| None)?;
+            Ok((sender, response))
+        };
+        let (_sender, response) =
+            match or_cancel(cancel, tokio::time::timeout(Duration::from_secs(15), open)).await {
+                Select::Cancelled => return Ok(()),
+                Select::Done(Err(_)) => return Err(None),
+                Select::Done(Ok(opened)) => opened?,
+            };
+        if !response.status().is_success() {
+            return Err(Some(response.status().as_u16()));
+        }
+        let mut body = response.into_body();
+        loop {
+            match or_cancel(cancel, tokio::time::timeout(quiet, body.frame())).await {
+                Select::Cancelled => return Ok(()),
+                Select::Done(Err(_)) => return Err(None),
+                Select::Done(Ok(None)) => return Err(None),
+                Select::Done(Ok(Some(frame))) => {
+                    if let Ok(data) = frame.map_err(|_| None)?.into_data()
+                        && !chunk(&data)
                     {
-                        Select::Cancelled => return Ok(()),
-                        Select::Done(Err(_)) => return Err(None),
-                        Select::Done(Ok(opened)) => opened?,
-                    };
-                    if !response.status().is_success() {
-                        return Err(Some(response.status().as_u16()));
-                    }
-                    let mut body = response.into_body();
-                    loop {
-                        match or_cancel(cancel, tokio::time::timeout(quiet, body.frame())).await {
-                            Select::Cancelled => return Ok(()),
-                            Select::Done(Err(_)) => return Err(None),
-                            Select::Done(Ok(None)) => return Err(None),
-                            Select::Done(Ok(Some(frame))) => {
-                                if let Ok(data) = frame.map_err(|_| None)?.into_data()
-                                    && !chunk(&data)
-                                {
-                                    return Err(None);
-                                }
-                            }
-                        }
+                        return Err(None);
                     }
                 }
-                .await
-            };
-            if let Some(handle) = conn_handle {
-                handle.abort();
-                let _ = handle.await;
             }
-            result
-        })
+        }
     })
 }
 

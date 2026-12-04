@@ -120,10 +120,10 @@ type RegistrationIndex = HashMap<String, (Vec<usize>, Vec<usize>)>;
 #[derive(Default)]
 pub struct Runs {
     /// Queued and running runs, as the last read listed them.
-    pub active: Vec<Run>,
+    active: Vec<Run>,
     /// Runs that ended while the worker watched them, newest first, and
     /// those an earlier start of the app kept, once read back by their IDs.
-    pub finished: Vec<Run>,
+    finished: Vec<Run>,
     /// The list has failed to read for a while, so `active` may no longer be
     /// what runs and isn't shown.
     pub stale: bool,
@@ -174,6 +174,40 @@ impl Runs {
             stale,
             by_registration: OnceLock::new(),
         }
+    }
+
+    /// Queued and running runs, as the last read listed them.
+    pub fn active(&self) -> &[Run] {
+        &self.active
+    }
+
+    /// Ended runs kept newest-first.
+    pub fn finished(&self) -> &[Run] {
+        &self.finished
+    }
+
+    /// Clear active runs and invalidate the lazy registration index.
+    pub fn clear_active(&mut self) {
+        self.active.clear();
+        self.invalidate_index();
+    }
+
+    /// Replace active runs and invalidate the lazy registration index.
+    pub fn set_active(&mut self, active: Vec<Run>) {
+        self.active = active;
+        self.invalidate_index();
+    }
+
+    /// Append one active run and invalidate the lazy registration index.
+    pub fn push_active(&mut self, run: Run) {
+        self.active.push(run);
+        self.invalidate_index();
+    }
+
+    /// Replace finished runs and invalidate the lazy registration index.
+    pub fn set_finished(&mut self, finished: Vec<Run>) {
+        self.finished = finished;
+        self.invalidate_index();
     }
 
     fn invalidate_index(&mut self) {

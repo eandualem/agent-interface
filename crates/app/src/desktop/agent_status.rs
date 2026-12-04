@@ -200,6 +200,10 @@ struct Current {
     said: Option<String>,
     /// Monotonic revision bumped whenever observable state changes.
     revision: u64,
+    /// Monotonic counter bumped on every applied roster observation, even when
+    /// visually identical, so hidden terminals still observe newer `observed_at`
+    /// timestamps for restart reconciliation.
+    observed_seq: u64,
 }
 
 impl Current {
@@ -229,6 +233,7 @@ impl Default for Current {
             not_answering: false,
             said: None,
             revision: 1,
+            observed_seq: 0,
         }
     }
 }
@@ -325,7 +330,7 @@ fn review(run: &Run) -> super::agent_groups::Review {
 fn activity(runs: &Runs) -> HashMap<String, Rc<Activity>> {
     let mut started: HashMap<&str, Vec<&Run>> = HashMap::new();
     // A stale list is no longer what runs.
-    for run in runs.active.iter().filter(|_| !runs.stale) {
+    for run in runs.active().iter().filter(|_| !runs.stale) {
         if let Some(agent) = run.agent.as_deref() {
             started.entry(agent).or_default().push(run);
         }
@@ -416,6 +421,12 @@ impl LiveAgents {
     /// Monotonic revision bumped whenever observable roster state changes.
     pub fn revision(&self) -> u64 {
         self.0.current.borrow().revision
+    }
+
+    /// Monotonic observation counter bumped on every applied roster poll,
+    /// including unchanged offline polls with a newer `observed_at`.
+    pub fn observed_seq(&self) -> u64 {
+        self.0.current.borrow().observed_seq
     }
     /// A missing observation cannot establish that a saved attachment is an ordinary session.
     pub fn registered(&self, name: &str) -> Option<bool> {
@@ -614,7 +625,7 @@ impl LiveAgents {
         let current = self.0.current.borrow();
         let mut runs = current.runs.of(registration);
         if current.reported_unavailable() {
-            runs.active.clear();
+            runs.clear_active();
         }
         runs
     }
@@ -873,6 +884,7 @@ impl LiveAgents {
         if any_change {
             current.revision = current.revision.wrapping_add(1);
         }
+        current.observed_seq = current.observed_seq.wrapping_add(1);
         current.snapshot = Some(snapshot);
         any_change
     }
@@ -1688,18 +1700,18 @@ mod tests {
             ..Source::default()
         }));
         let mut update = observation(&profile, "offline");
-        update.runs.active = runs.clone();
+        update.runs.set_active(runs.clone());
         // A review the offline worker started, which keeps its row.
         let mut review = runs[0].clone();
         review.run_id = "0193a1b2c3d47e5f8a9b0c1d2e3f4a6f".into();
         review.agent = Some("worker".into());
-        update.runs.active.push(review);
-        update.runs.finished = vec![runs[1].clone()];
+        update.runs.push_active(review);
+        update.runs.set_finished(vec![runs[1].clone()]);
         agents.update_bound(update.clone());
         let worker = "1234567890abcdef1234567890abcdef";
         assert!(agents.activity("worker").is_some());
         assert_eq!(agents.offline_with_reviews(), ["worker"]);
-        assert_eq!(agents.runs_of(worker).active.len(), 1);
+        assert_eq!(agents.runs_of(worker).active().len(), 1);
         // A refused read reports the roster unavailable: its runs aren't
         // current any more, while those that ended stay.
         let mut refused = update.clone();
@@ -1708,8 +1720,8 @@ mod tests {
         assert!(agents.activity("worker").is_none());
         assert!(agents.offline_with_reviews().is_empty());
         let card = agents.runs_of(worker);
-        assert!(card.active.is_empty());
-        assert_eq!(card.finished.len(), 1);
+        assert!(card.active().is_empty());
+        assert_eq!(card.finished().len(), 1);
         agents.update_bound(update.clone());
         assert!(agents.activity("worker").is_some());
         // A list that has failed for a while shows no active run either.
@@ -1717,8 +1729,8 @@ mod tests {
         agents.update_bound(update);
         assert!(agents.activity("worker").is_none());
         assert!(agents.offline_with_reviews().is_empty());
-        assert!(agents.runs_of(worker).active.is_empty());
-        assert_eq!(agents.runs_of(worker).finished.len(), 1);
+        assert!(agents.runs_of(worker).active().is_empty());
+        assert_eq!(agents.runs_of(worker).finished().len(), 1);
     }
 
     #[test]
@@ -1781,10 +1793,10 @@ mod tests {
             ..Source::default()
         }));
         let mut update = observation(&profile, "busy");
-        update.runs.active = runs.clone();
+        update.runs.set_active(runs.clone());
         assert!(agents.update_bound(update.clone()));
         // An unchanged roster with changed runs still redraws.
-        update.runs.active.push(test);
+        update.runs.push_active(test);
         assert!(agents.update_bound(update.clone()));
         assert!(!agents.update_bound(update));
         let builder = agents.activity("builder").unwrap();
@@ -1813,10 +1825,10 @@ mod tests {
         assert!(agents.activity("reviewer").is_none());
         // The card finds its agent's runs by registration.
         let card = agents.runs_of("1234567890abcdef1234567890abcdef");
-        assert_eq!(card.active.len(), 2);
-        assert!(card.finished.is_empty());
+        assert_eq!(card.active().len(), 2);
+        assert!(card.finished().is_empty());
         let mut update = observation(&profile, "busy");
-        update.runs.active = vec![runs[1].clone()];
+        update.runs.set_active(vec![runs[1].clone()]);
         agents.update_bound(update);
         assert!(agents.activity("worker").unwrap().reviews.is_empty());
         assert!(agents.activity("builder").is_none());
@@ -1825,13 +1837,13 @@ mod tests {
         // show under it; one with a review is named. One the roster doesn't
         // know is not.
         let mut update = observation(&profile, "offline");
-        update.runs.active = runs.clone();
+        update.runs.set_active(runs.clone());
         agents.update_bound(update.clone());
         assert!(agents.offline_with_reviews().is_empty());
         let mut review = runs[0].clone();
         review.run_id = "0193a1b2c3d47e5f8a9b0c1d2e3f4a6f".into();
         review.agent = Some("worker".into());
-        update.runs.active.push(review);
+        update.runs.push_active(review);
         agents.update_bound(update);
         assert_eq!(agents.offline_with_reviews(), ["worker"]);
     }
@@ -1853,7 +1865,7 @@ mod tests {
             ..Source::default()
         }));
         let mut update = observation(&profile, "busy");
-        update.runs.active = vec![runs[1].clone(), research];
+        update.runs.set_active(vec![runs[1].clone(), research]);
         agents.update_bound(update);
         assert_eq!(
             agents.activity("worker").unwrap().reviews,

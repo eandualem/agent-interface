@@ -122,7 +122,7 @@ impl Source {
 }
 
 /// What a pane says for a read that failed with `error`.
-fn message(error: content::Error) -> &'static str {
+pub(super) fn message(error: content::Error) -> &'static str {
     match error {
         content::Error::Content(message) => message,
         content::Error::Connection(

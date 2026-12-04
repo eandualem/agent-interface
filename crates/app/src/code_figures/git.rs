@@ -227,20 +227,31 @@ pub fn has_commits(top: &Path, commits: &[&str], until: &Until) -> Option<Vec<bo
         input.push_str(commit);
         input.push('\n');
     }
-    let wrote = stdin.write_all(input.as_bytes());
-    drop(stdin);
-    if wrote.is_err() {
+    // Write stdin on a dedicated thread so a stalled child with a full pipe
+    // buffer cannot block the deadline/cancellation loop below.
+    let writer = thread::Builder::new()
+        .name("git batch-check in".into())
+        .spawn(move || {
+            let ok = stdin.write_all(input.as_bytes()).is_ok();
+            drop(stdin);
+            ok
+        });
+    let Ok(writer) = writer else {
         stop(&mut child);
         return None;
-    }
+    };
     let deadline = until.at().min(Instant::now() + TIMEOUT);
     let over = || Instant::now() >= deadline || until.passed();
-    while !reader.is_finished() {
+    while !reader.is_finished() || !writer.is_finished() {
         if over() {
             stop(&mut child);
             return None;
         }
         thread::sleep(Duration::from_millis(2));
+    }
+    if !writer.join().ok().unwrap_or(false) {
+        stop(&mut child);
+        return None;
     }
     let Some(out) = reader.join().ok().flatten() else {
         stop(&mut child);

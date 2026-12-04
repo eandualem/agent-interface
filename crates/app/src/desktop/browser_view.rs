@@ -1523,7 +1523,6 @@ impl super::Browser {
             });
         }
         self.agent_browsers = found;
-        self.agent_browsers_rev = self.agent_browsers_rev.wrapping_add(1);
         cx.notify();
     }
 

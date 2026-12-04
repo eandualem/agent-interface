@@ -270,6 +270,9 @@ fn answer(
     commit_probes: &mut HashMap<PathBuf, HashMap<String, bool>>,
     until: &Until,
 ) -> Option<Arc<Read>> {
+    if until.passed() {
+        return None;
+    }
     let commits: [&str; 2] = match pointer {
         Pointer::Diff { base, head, .. } => [base.as_str(), head.as_str()],
         Pointer::Code { commit, .. } => [commit.as_str(), commit.as_str()],
@@ -324,6 +327,9 @@ fn answer(
             .all(|commit| known.get(*commit).copied().unwrap_or(false))
         {
             continue;
+        }
+        if until.passed() {
+            return None;
         }
         let key = (checkout.common().to_owned(), Question::of(pointer));
         if let Some(read) = cache().0.get(&key).cloned() {

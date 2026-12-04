@@ -588,6 +588,42 @@ fn a_documents_newest_revision_is_read_without_its_html() {
 }
 
 #[test]
+fn document_history_surfaces_binding_refusal_and_forbidden() {
+    let document_id = "a".repeat(32);
+    let history = format!("/api/documents/{document_id}/revisions?limit=1");
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply {
+                status: 403,
+                ..Reply::ok(&history, json!({"detail": {"code": "forbidden"}}))
+            },
+            Reply::refusal(&history, "binding_mismatch"),
+            Reply::refusal(&history, "binding_required"),
+        ],
+    );
+    assert_eq!(
+        content::newest_document_revision(&connection, &document_id),
+        Err(content::Error::Content(
+            agent_interface_roster::views::UNAVAILABLE
+        ))
+    );
+    assert_eq!(
+        content::newest_document_revision(&connection, &document_id),
+        Err(content::Error::Connection(
+            agent_interface_roster::profiles::Error::BindingMismatch
+        ))
+    );
+    assert_eq!(
+        content::newest_document_revision(&connection, &document_id),
+        Err(content::Error::Connection(
+            agent_interface_roster::profiles::Error::BindingRequired
+        ))
+    );
+    server.join().unwrap();
+}
+
+#[test]
 fn a_loaded_document_stays_parked_across_hide_reveal_until_explicit_refresh() {
     let (_dir, connection, server) = provider(
         "a",

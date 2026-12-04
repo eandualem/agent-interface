@@ -353,7 +353,7 @@ fn pushed_state_and_run_changes_read_the_roster_and_runs_at_once() {
         let Some(update) = source.take_update() else {
             continue;
         };
-        if update.snapshot.states["worker"] != "working" || update.runs.active.len() != 2 {
+        if update.snapshot.states["worker"] != "working" || update.runs.active().len() != 2 {
             continue;
         }
         let restart = update.snapshot.details["worker"].restart.clone();

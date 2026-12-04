@@ -121,6 +121,42 @@ fn next_revision(metadata: &DocumentMetadata, newest: Option<u64>) -> Option<u64
         .or(newest.filter(|newest| *newest > metadata.id))
 }
 
+/// Outcome of reconciling a lightweight document history check against an open
+/// Document revision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HistoryOutcome {
+    /// Current revision (or a periodic check on an older/too-large revision) is
+    /// confirmed alive: clear any stale banner and update `newest`.
+    Confirmed { newest: Option<u64> },
+    /// On reveal of an older openable revision, `revisions?limit=1` returned a
+    /// different revision ID and therefore cannot prove this pinned older
+    /// revision still exists; re-validate via the exact revision endpoint.
+    NeedsExactValidation { newest: Option<u64> },
+    /// Document is gone (404 / empty history) or the connection/access check
+    /// failed (binding refusal, 403 forbidden, unavailable): surface the typed
+    /// banner error.
+    Failed(&'static str),
+}
+
+fn reconcile_history(
+    shown: &DocumentMetadata,
+    read: Result<Option<u64>, content::Error>,
+    validating_reveal: bool,
+) -> HistoryOutcome {
+    match read {
+        Ok(Some(newest)) => {
+            let newer = (newest > shown.id).then_some(newest);
+            if validating_reveal && shown.openable() && newest != shown.id {
+                HistoryOutcome::NeedsExactValidation { newest: newer }
+            } else {
+                HistoryOutcome::Confirmed { newest: newer }
+            }
+        }
+        Ok(None) => HistoryOutcome::Failed(agent_interface_roster::views::DOCUMENT_NOT_FOUND),
+        Err(error) => HistoryOutcome::Failed(super::source::message(error)),
+    }
+}
+
 /// While `document_id` is open, check its metadata-only history for a newer
 /// revision every [`NEWER_EVERY`] the pane can be seen. Its HTML is read
 /// only when the person opens that revision. Hidden panes pause their watch
@@ -148,6 +184,7 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
             if !first {
                 cx.background_executor().timer(NEWER_EVERY).await;
             }
+            let validating_reveal = first;
             first = false;
             let Ok(visible) = pane.update(cx, |pane, _| {
                 if !pane.visible.get() {
@@ -166,23 +203,50 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
                 .background_executor()
                 .spawn(async move { content::newest_document_revision(&c, &id) })
                 .await;
-            // A failed check changes nothing shown; the next one tries again.
-            let Ok(Some(newest)) = read else {
-                continue;
-            };
             let updated = pane.update(cx, |pane, cx| {
                 // One too large to open is shown from its record, unread.
-                let Some(shown) = pane.documents.loaded.as_ref().or_else(|| selected(pane)) else {
+                let Some(shown) = pane
+                    .documents
+                    .loaded
+                    .as_ref()
+                    .or_else(|| selected(pane))
+                    .cloned()
+                else {
                     return;
                 };
                 if shown.document_id != watched {
                     return;
                 }
-                let newer = (newest > shown.id).then_some(newest);
-                if pane.documents.newest != newer {
-                    pane.documents.newest = newer;
-                    if pane.visible.get() {
-                        cx.notify();
+                match reconcile_history(&shown, read, validating_reveal) {
+                    HistoryOutcome::Confirmed { newest } => {
+                        let mut changed = false;
+                        if pane.documents.newest != newest {
+                            pane.documents.newest = newest;
+                            changed = true;
+                        }
+                        if pane.error.take().is_some() {
+                            changed = true;
+                        }
+                        pane.read_at = Some(Instant::now());
+                        if changed && pane.visible.get() {
+                            cx.notify();
+                        }
+                    }
+                    HistoryOutcome::NeedsExactValidation { newest } => {
+                        let mut changed = false;
+                        if pane.documents.newest != newest {
+                            pane.documents.newest = newest;
+                            changed = true;
+                        }
+                        pane.refetch(false, cx);
+                        if changed && pane.visible.get() {
+                            cx.notify();
+                        }
+                    }
+                    HistoryOutcome::Failed(message) => {
+                        if pane.error.replace(message) != Some(message) && pane.visible.get() {
+                            cx.notify();
+                        }
                     }
                 }
             });
@@ -969,6 +1033,67 @@ mod tests {
         assert!(!pin_check_again);
 
         server.join().unwrap();
+    }
+
+    #[test]
+    fn reconcile_history_surfaces_refusal_forbidden_missing_and_validates_older_revisions() {
+        use agent_interface_roster::profiles::Error as ProfileError;
+        use agent_interface_roster::views::{DOCUMENT_NOT_FOUND, UNAVAILABLE};
+
+        let shown = document(7, "<p>ok</p>").metadata;
+        // 1. Healthy reveal of the current revision confirms without detail refetch.
+        assert_eq!(
+            reconcile_history(&shown, Ok(Some(7)), true),
+            HistoryOutcome::Confirmed { newest: None }
+        );
+        // 2. Binding refusal surfaces the exact refusal banner wording.
+        assert_eq!(
+            reconcile_history(
+                &shown,
+                Err(content::Error::Connection(ProfileError::BindingMismatch)),
+                true,
+            ),
+            HistoryOutcome::Failed(
+                "The original profile binding was refused. Reconnect to that profile."
+            )
+        );
+        assert_eq!(
+            reconcile_history(
+                &shown,
+                Err(content::Error::Connection(ProfileError::BindingRequired)),
+                true,
+            ),
+            HistoryOutcome::Failed(
+                "The original profile binding was refused. Reconnect to that profile."
+            )
+        );
+        // 3. Forbidden / unreadable response surfaces the typed content error banner.
+        assert_eq!(
+            reconcile_history(&shown, Err(content::Error::Content(UNAVAILABLE)), true),
+            HistoryOutcome::Failed(UNAVAILABLE)
+        );
+        // 4. Missing/deleted document (404 / empty history) surfaces DOCUMENT_NOT_FOUND.
+        assert_eq!(
+            reconcile_history(&shown, Ok(None), true),
+            HistoryOutcome::Failed(DOCUMENT_NOT_FOUND)
+        );
+        // 5. Older revision on reveal triggers exact-revision validation while recording newer sibling.
+        assert_eq!(
+            reconcile_history(&shown, Ok(Some(9)), true),
+            HistoryOutcome::NeedsExactValidation { newest: Some(9) }
+        );
+        // Periodic 3s poll while already visible only updates the newer-revision notice.
+        assert_eq!(
+            reconcile_history(&shown, Ok(Some(9)), false),
+            HistoryOutcome::Confirmed { newest: Some(9) }
+        );
+        // A too-large revision never triggers an HTML refetch even on reveal.
+        let mut too_large = document(7, "").metadata;
+        too_large.content_bytes = agent_interface_roster::views::DOCUMENT_HTML_LIMIT + 1;
+        assert_eq!(
+            reconcile_history(&too_large, Ok(Some(9)), true),
+            HistoryOutcome::Confirmed { newest: Some(9) }
+        );
     }
 }
 

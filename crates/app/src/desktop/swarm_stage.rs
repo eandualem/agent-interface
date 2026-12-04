@@ -90,28 +90,30 @@ pub(super) fn next_change(integration: &Integration, now: DateTime<Utc>) -> Opti
         .signed_duration_since(since)
         .to_std()
         .unwrap_or_default();
+    let add_secs = |secs: u64| -> Option<DateTime<Utc>> {
+        let secs = i64::try_from(secs).ok()?;
+        let delta = chrono::Duration::try_seconds(secs)?;
+        since.checked_add_signed(delta)
+    };
     let next_elapsed_secs = (elapsed.as_secs() / 60)
         .saturating_add(1)
         .saturating_mul(60);
-    let next_elapsed =
-        since + chrono::Duration::seconds(next_elapsed_secs.min(i64::MAX as u64) as i64);
-    let next_overdue = limit.map(|limit| {
+    let next_elapsed = add_secs(next_elapsed_secs);
+    let next_overdue = limit.and_then(|limit| {
         let limit_dur = std::time::Duration::from_secs(limit);
         if elapsed <= limit_dur {
-            since
-                + chrono::Duration::seconds(limit.min(i64::MAX as u64) as i64)
-                + chrono::Duration::nanoseconds(1)
+            add_secs(limit)?.checked_add_signed(chrono::Duration::nanoseconds(1))
         } else {
             let overdue_secs = elapsed.saturating_sub(limit_dur).as_secs();
             let next_overdue_secs =
                 limit.saturating_add((overdue_secs / 60).saturating_add(1).saturating_mul(60));
-            since + chrono::Duration::seconds(next_overdue_secs.min(i64::MAX as u64) as i64)
+            add_secs(next_overdue_secs)
         }
     });
-    Some(match next_overdue {
-        Some(overdue) => next_elapsed.min(overdue),
-        None => next_elapsed,
-    })
+    match (next_elapsed, next_overdue) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 fn elapsed_label(seconds: u64) -> String {
@@ -202,5 +204,18 @@ mod tests {
         assert!(label(&integration, roll).contains("overdue"));
         let merged: Integration = serde_json::from_value(json!({"stage": "merged"})).unwrap();
         assert_eq!(next_change(&merged, at("2026-11-30T08:00:00Z")), None);
+
+        // Huge limit_seconds (u64::MAX) must not panic in Chrono TimeDelta conversion,
+        // while still scheduling the normal elapsed-minute wake.
+        let huge_limit: Integration = serde_json::from_value(json!({
+            "stage": "developing",
+            "since": "2026-11-30T08:00:00Z",
+            "limit_seconds": u64::MAX
+        }))
+        .unwrap();
+        assert_eq!(
+            next_change(&huge_limit, at("2026-11-30T08:00:15Z")),
+            Some(at("2026-11-30T08:01:00Z"))
+        );
     }
 }

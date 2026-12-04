@@ -918,171 +918,76 @@ impl Browser {
             .layout
             .as_ref()
             .is_some_and(|layout| layout.model().show_agents);
-        let (roster_id, roster_rev, observed, not_answering) = {
-            let agents = self.active_agents()?;
-            if !show {
-                return None;
-            }
-            (
-                agents.source_id(),
-                agents.revision(),
-                agents.observed(),
-                agents.not_answering(),
-            )
-        };
-        let (t, c) = (tokens(), colors());
-        let workspace_id = self
-            .layout
-            .as_ref()
-            .and_then(|layout| layout.model().workspace())
-            .map(|space| space.id.clone())
-            .unwrap_or_default();
-        let browser_hosts_sig = {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            for session in &self.agent_browsers {
-                std::hash::Hash::hash(&session.name, &mut h);
-                let host = self.agent_browser_host(session, cx);
-                std::hash::Hash::hash(&host, &mut h);
-            }
-            std::hash::Hasher::finish(&h)
-        };
-        let cache_key = super::SidebarAgentsKey {
-            workspace_id,
-            profiles_rev: self.workspace_profiles.revision(),
-            roster_id,
-            roster_rev,
-            expanded_rev: self.expanded_agents_rev,
-            collapsed_swarms_rev: self.collapsed_swarms_rev,
-            browsers_rev: self.agent_browsers_rev,
-            browser_hosts_sig,
-        };
-        let cache_hit = self.sidebar_agents.as_ref().is_some_and(|cached| {
-            cached.key == cache_key
-                && (self.agents_collapsed || !cached.has_entries || cached.rows.is_some())
-        });
-        if !cache_hit {
-            let entries = self.agent_states().map(|states| {
-                let mut entries: Vec<_> = states
-                    .iter()
-                    .map(|(name, state)| (name.clone(), *state))
-                    .collect();
-                let mut swarms = Vec::new();
-                if let Some(agents) = self.active_agents() {
-                    // An offline agent whose reviews go on keeps a row to carry
-                    // them; other runs have nothing to show under it.
-                    let mut offline_added = std::collections::HashSet::new();
-                    for name in agents.offline_with_reviews() {
-                        if !states.contains_key(&name) && offline_added.insert(name.clone()) {
-                            entries.push((name, AgentState::Offline));
-                        }
-                    }
-                    swarms = agents.swarms();
-                    // Last, so a swarm whose listed members are only the agents
-                    // added above still keeps the agent that started it.
-                    let leads = agent_groups::offline_leads(&entries, &swarms, |name| {
-                        agents.get(name).state
-                    });
-                    entries.extend(leads.into_iter().map(|name| (name, AgentState::Offline)));
-                }
-                (entries, swarms)
-            });
-            let (has_entries, needing, working, stale_count, has_unknown, rows) = match entries {
-                None => (false, 0, 0, 0, false, None),
-                Some((entries, swarms)) => {
-                    let mut needing = 0usize;
-                    let mut working = 0usize;
-                    let mut stale_count = 0usize;
-                    let mut has_unknown = false;
-                    if let Some(agents) = self.active_agents() {
-                        for (name, state) in &entries {
-                            let stale = agents.get(name).stale;
-                            if stale {
-                                stale_count += 1;
-                            } else if state.needs_you() {
-                                needing += 1;
-                            } else if state.working() {
-                                working += 1;
-                            }
-                            if *state == AgentState::Unknown {
-                                has_unknown = true;
-                            }
-                        }
-                    }
-                    let rows = (!self.agents_collapsed).then(|| {
-                        let local_machine = self
-                            .active_agents()
-                            .and_then(|agents| agents.local_machine_id());
-                        let (machines, machines_read) = self
-                            .active_agents()
-                            .map(|agents| agents.machines())
-                            .unwrap_or_default();
-                        let machine_index = agent_groups::MachineIndex::new(&machines);
-                        // Each local agent's browser, a session named as it is.
-                        let browsers = crate::agent_browser::by_agent(
-                            &self.agent_browsers,
-                            entries
-                                .iter()
-                                .map(|(name, _)| name.as_str())
-                                .filter(|name| {
-                                    self.agent_target(name)
-                                        .is_some_and(|target| target.remote_profile.is_none())
-                                }),
-                        );
-                        std::rc::Rc::new(agent_groups::tree(
-                            &entries,
-                            &swarms,
-                            |name| agent_groups::Started {
-                                reviews: self
-                                    .active_agents()
-                                    .and_then(|agents| agents.activity(name))
-                                    .map(|activity| activity.reviews.clone())
-                                    .unwrap_or_default(),
-                                browser: browsers
-                                    .get(name)
-                                    .map(|session| self.agent_browser_host(session, cx)),
-                            },
-                            |name| {
-                                let machine = self.active_agents()?.machine(name);
-                                machine_index.tag(
-                                    local_machine.as_deref(),
-                                    machines_read,
-                                    machine.as_ref(),
-                                )
-                            },
-                            &self.expanded_agents,
-                            &self.collapsed_swarms,
-                        ))
-                    });
-                    (true, needing, working, stale_count, has_unknown, rows)
-                }
-            };
-            self.sidebar_agents = Some(super::SidebarAgentsModel {
-                key: cache_key,
-                has_entries,
-                needing,
-                working,
-                stale_count,
-                has_unknown,
-                rows,
-            });
+        if self.active_agents().is_none() || !show {
+            return None;
         }
-        let cached = self.sidebar_agents.as_ref().expect("populated above");
-        let has_entries = cached.has_entries;
-        let needing = cached.needing;
-        let working = cached.working;
-        let stale_count = cached.stale_count;
-        let has_unknown = cached.has_unknown;
-        let cached_rows = cached.rows.clone();
-        let (summary, summary_color) = match has_entries {
-            false if observed && not_answering => ("not answering".to_owned(), c.attention_text),
-            false if observed => ("unavailable".to_owned(), c.attention_text),
-            false => (String::new(), c.muted),
-            true if needing > 0 => (format!("{needing} need you"), c.attention_text),
-            true if working > 0 => (format!("{working} active"), c.accent_text),
-            true if stale_count > 0 => (format!("{stale_count} stale"), c.attention_text),
-            true if has_unknown => ("status unknown".to_owned(), c.muted),
+        let (t, c) = (tokens(), colors());
+        let entries = self.agent_states().map(|states| {
+            let mut entries: Vec<_> = states
+                .iter()
+                .map(|(name, state)| (name.clone(), *state))
+                .collect();
+            if let Some(agents) = self.active_agents() {
+                // An offline agent whose reviews go on keeps a row to carry
+                // them; other runs have nothing to show under it.
+                let active_count = entries.len();
+                for name in agents.offline_with_reviews() {
+                    if !states.contains_key(&name)
+                        && entries[active_count..]
+                            .iter()
+                            .all(|(listed, _)| *listed != name)
+                    {
+                        entries.push((name, AgentState::Offline));
+                    }
+                }
+                // Last, so a swarm whose listed members are only the agents
+                // added above still keeps the agent that started it.
+                let leads = agent_groups::offline_leads(&entries, &agents.swarms(), |name| {
+                    agents.get(name).state
+                });
+                entries.extend(leads.into_iter().map(|name| (name, AgentState::Offline)));
+            }
+            entries
+        });
+        let observed = self.active_agents().is_some_and(|roster| roster.observed());
+        let not_answering = self
+            .active_agents()
+            .is_some_and(|roster| roster.not_answering());
+        let is_stale = |name: &str| {
+            self.active_agents()
+                .is_some_and(|agents| agents.get(name).stale)
+        };
+        let needing = entries.as_ref().map_or(0, |entries| {
+            entries
+                .iter()
+                .filter(|(name, state)| !is_stale(name) && state.needs_you())
+                .count()
+        });
+        let working = entries.as_ref().map_or(0, |entries| {
+            entries
+                .iter()
+                .filter(|(name, state)| !is_stale(name) && state.working())
+                .count()
+        });
+        let stale_count = entries.as_ref().map_or(0, |entries| {
+            entries.iter().filter(|(name, _)| is_stale(name)).count()
+        });
+        let (summary, summary_color) = match &entries {
+            None if observed && not_answering => ("not answering".to_owned(), c.attention_text),
+            None if observed => ("unavailable".to_owned(), c.attention_text),
+            None => (String::new(), c.muted),
+            Some(_) if needing > 0 => (format!("{needing} need you"), c.attention_text),
+            Some(_) if working > 0 => (format!("{working} active"), c.accent_text),
+            Some(_) if stale_count > 0 => (format!("{stale_count} stale"), c.attention_text),
+            Some(entries)
+                if entries
+                    .iter()
+                    .any(|(_, state)| *state == AgentState::Unknown) =>
+            {
+                ("status unknown".to_owned(), c.muted)
+            }
             // Quiet agents can still have work running in the background.
-            true => (
+            Some(_) => (
                 self.active_agents()
                     .and_then(|agents| agents.background())
                     .map_or_else(|| "all quiet".to_owned(), |runs| runs.to_string()),
@@ -1123,7 +1028,7 @@ impl Browser {
                     .min(px(t.size.row * 9.0 + t.size.hairline * 8.0)),
             )
             .overflow_y_scroll();
-        match cached_rows {
+        match &entries {
             None if observed && not_answering => {
                 let read = self.active_agents().and_then(|agents| agents.observed_at());
                 rows = rows.child(quiet(
@@ -1135,7 +1040,50 @@ impl Browser {
                 rows = rows.child(quiet("Agent Backbone unavailable".into(), Some("unplug")))
             }
             None => rows = rows.child(quiet("Loading agents…".into(), None)),
-            Some(tree) => {
+            Some(entries) => {
+                let swarms = self
+                    .active_agents()
+                    .map(|agents| agents.swarms())
+                    .unwrap_or_default();
+                let local_machine = self
+                    .active_agents()
+                    .and_then(|agents| agents.local_machine_id());
+                let (machines, machines_read) = self
+                    .active_agents()
+                    .map(|agents| agents.machines())
+                    .unwrap_or_default();
+                let machine_index = agent_groups::MachineIndex::new(&machines);
+                // Each local agent's browser, a session named as it is.
+                let browsers = crate::agent_browser::by_agent(
+                    &self.agent_browsers,
+                    entries
+                        .iter()
+                        .map(|(name, _)| name.as_str())
+                        .filter(|name| {
+                            self.agent_target(name)
+                                .is_some_and(|target| target.remote_profile.is_none())
+                        }),
+                );
+                let tree = agent_groups::tree(
+                    entries,
+                    &swarms,
+                    |name| agent_groups::Started {
+                        reviews: self
+                            .active_agents()
+                            .and_then(|agents| agents.activity(name))
+                            .map(|activity| activity.reviews.clone())
+                            .unwrap_or_default(),
+                        browser: browsers
+                            .get(name)
+                            .map(|session| self.agent_browser_host(session, cx)),
+                    },
+                    |name| {
+                        let machine = self.active_agents()?.machine(name);
+                        machine_index.tag(local_machine.as_deref(), machines_read, machine.as_ref())
+                    },
+                    &self.expanded_agents,
+                    &self.collapsed_swarms,
+                );
                 if tree.is_empty() {
                     rows = rows.child(quiet("No active agents".into(), None));
                 } else {
@@ -1343,11 +1291,11 @@ impl Browser {
                     // The depth of the row above: a level's line goes on from it
                     // through the gap only while that row is at that level or deeper.
                     let mut above = 0;
-                    for row in tree.iter() {
+                    for row in tree {
                         let depth = row.depth();
                         // A review's, browser's or swarm's symbol, and its label
                         // taking the room left.
-                        let (symbol, label) = ui::tree_line(row)
+                        let (symbol, label) = ui::tree_line(&row)
                             .map(|(symbol, label)| {
                                 (
                                     symbol,
@@ -1366,30 +1314,18 @@ impl Browser {
                             } => {
                                 let toggled = name.clone();
                                 let fold = children.then(|| {
-                                    chevron(format!("agent-swarms/{name}"), *expanded)
+                                    chevron(format!("agent-swarms/{name}"), expanded)
                                         .on_click(cx.listener(move |browser, _, _, cx| {
                                             cx.stop_propagation();
                                             if !browser.expanded_agents.remove(&toggled) {
                                                 browser.expanded_agents.insert(toggled.clone());
                                             }
-                                            browser.expanded_agents_rev =
-                                                browser.expanded_agents_rev.wrapping_add(1);
                                             cx.notify();
                                         }))
                                         .into_any_element()
                                 });
-                                agent(
-                                    self,
-                                    cx,
-                                    name,
-                                    name,
-                                    *state,
-                                    None,
-                                    machine.clone(),
-                                    *counts,
-                                    fold,
-                                )
-                                .into_any_element()
+                                agent(self, cx, &name, &name, state, None, machine, counts, fold)
+                                    .into_any_element()
                             }
                             agent_groups::Row::Review {
                                 agent,
@@ -1400,7 +1336,7 @@ impl Browser {
                                 // A run's view is on the tmux server of its
                                 // agent's machine: only a local one opens here.
                                 let view = review.view.clone().filter(|_| {
-                                    self.agent_target(agent)
+                                    self.agent_target(&agent)
                                         .is_some_and(|target| target.remote_profile.is_none())
                                 });
                                 // A row that opens a view is its run's, so a
@@ -1445,39 +1381,37 @@ impl Browser {
                                     }),
                                 );
                                 match view.zip(self.selected_navigation_origin()) {
-                                    Some((session, origin)) => {
-                                        let agent = agent.clone();
-                                        let reviewer = review.reviewer.clone();
-                                        row.on_click(cx.listener(move |browser, _, window, cx| {
+                                    Some((session, origin)) => row
+                                        .on_click(cx.listener(move |browser, _, window, cx| {
                                             // Its agent may have moved since.
                                             if !browser.local_target_is_current(&origin, &agent) {
                                                 return;
                                             }
                                             browser.open_run_view(
-                                                &origin, &session, &reviewer, window, cx,
+                                                &origin,
+                                                &session,
+                                                &review.reviewer,
+                                                window,
+                                                cx,
                                             );
                                         }))
-                                        .into_any_element()
-                                    }
+                                        .into_any_element(),
                                     None => row.into_any_element(),
                                 }
                             }
-                            agent_groups::Row::Browser { agent, swarm, .. } => {
-                                let agent = agent.clone();
-                                ui::row(
-                                    SharedString::from(format!(
-                                        "browser-{}/{agent}",
-                                        swarm.as_deref().unwrap_or_default()
-                                    )),
-                                    false,
-                                )
-                                .children(symbol)
-                                .children(label)
-                                .on_click(cx.listener(move |browser, _, window, cx| {
-                                    browser.open_agent_browser(&agent, window, cx);
-                                }))
-                                .into_any_element()
-                            }
+                            agent_groups::Row::Browser { agent, swarm, .. } => ui::row(
+                                SharedString::from(format!(
+                                    "browser-{}/{agent}",
+                                    swarm.as_deref().unwrap_or_default()
+                                )),
+                                false,
+                            )
+                            .children(symbol)
+                            .children(label)
+                            .on_click(cx.listener(move |browser, _, window, cx| {
+                                browser.open_agent_browser(&agent, window, cx);
+                            }))
+                            .into_any_element(),
                             agent_groups::Row::Swarm {
                                 initiator,
                                 name,
@@ -1485,25 +1419,23 @@ impl Browser {
                                 listed,
                                 expanded,
                             } => {
-                                let key = agent_groups::swarm_key(initiator, name);
+                                let key = agent_groups::swarm_key(&initiator, &name);
                                 // With nobody listed under it there is nothing to
                                 // count or fold; the row still opens the swarm.
-                                let fold = (*listed > 0).then(|| {
-                                    chevron(format!("swarm-fold-{key}"), *expanded).on_click(
+                                let fold = (listed > 0).then(|| {
+                                    chevron(format!("swarm-fold-{key}"), expanded).on_click(
                                         cx.listener(move |browser, _, _, cx| {
                                             cx.stop_propagation();
                                             if !browser.collapsed_swarms.remove(&key) {
                                                 browser.collapsed_swarms.insert(key.clone());
                                             }
-                                            browser.collapsed_swarms_rev =
-                                                browser.collapsed_swarms_rev.wrapping_add(1);
                                             cx.notify();
                                         }),
                                     )
                                 });
                                 let stage = self
                                     .active_agents()
-                                    .and_then(|agents| agents.swarm_label(name));
+                                    .and_then(|agents| agents.swarm_label(&name));
                                 let row = ui::row(
                                     SharedString::from(format!("swarm-{initiator}/{name}")),
                                     false,
@@ -1538,10 +1470,7 @@ impl Browser {
                                     None => row.children(label),
                                 };
                                 let creation = creation.clone();
-                                let initiator = initiator.clone();
-                                let name = name.clone();
-                                let members = members.clone();
-                                row.children((*listed > 0).then(|| {
+                                row.children((listed > 0).then(|| {
                                     ui::text(
                                         div().flex_shrink_0().text_color(c.muted),
                                         &t.text.meta,
@@ -1568,11 +1497,11 @@ impl Browser {
                             } => agent(
                                 self,
                                 cx,
-                                name,
-                                short,
-                                *state,
-                                Some(swarm),
-                                machine.clone(),
+                                &name,
+                                &short,
+                                state,
+                                Some(&swarm),
+                                machine,
                                 agent_groups::Counts::default(),
                                 None,
                             )

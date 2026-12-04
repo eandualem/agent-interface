@@ -39,9 +39,12 @@ pub(super) struct ArtifactPane {
 }
 
 impl ArtifactPane {
-    pub fn new(directory: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
-        let visible = Rc::new(Cell::new(true));
-        let mut pane = Self {
+    pub fn new(
+        directory: Option<PathBuf>,
+        visible: Rc<Cell<bool>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let pane = Self {
             directory,
             catalog: Catalog::default(),
             catalog_error: None,
@@ -54,8 +57,17 @@ impl ArtifactPane {
             scanning: false,
             _poll: None,
         };
-        pane.rescan(cx);
-        pane.ensure_polling(cx);
+        // Defer the initial scan so a pane created inside a hidden window
+        // receives `set_visible(false, ...)` before any folder read starts.
+        cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, |pane, cx| {
+                if pane.visible.get() {
+                    pane.rescan(cx);
+                    pane.ensure_polling(cx);
+                }
+            });
+        })
+        .detach();
         pane
     }
 
@@ -342,7 +354,8 @@ impl ArtifactPane {
 
 pub(super) fn create(
     directory: Option<PathBuf>,
+    visible: Rc<Cell<bool>>,
     cx: &mut Context<super::ViewPane>,
 ) -> Entity<ArtifactPane> {
-    cx.new(|cx| ArtifactPane::new(directory, cx))
+    cx.new(|cx| ArtifactPane::new(directory, visible, cx))
 }

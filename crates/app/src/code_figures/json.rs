@@ -148,22 +148,8 @@ impl<'a> Parser<'a> {
                     }
                     b'u' => {
                         self.pos += 1;
-                        let code = parse_hex4(self.bytes.get(self.pos..)?)?;
+                        parse_hex4(self.bytes.get(self.pos..)?)?;
                         self.pos += 4;
-                        if (0xD800..=0xDBFF).contains(&code) {
-                            // High surrogate must be followed immediately by a low surrogate.
-                            if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
-                                return None;
-                            }
-                            self.pos += 2;
-                            let low = parse_hex4(self.bytes.get(self.pos..)?)?;
-                            if !(0xDC00..=0xDFFF).contains(&low) {
-                                return None;
-                            }
-                            self.pos += 4;
-                        } else if (0xDC00..=0xDFFF).contains(&code) {
-                            return None;
-                        }
                     }
                     _ => return None,
                 }
@@ -352,6 +338,20 @@ mod tests {
             r#"<details open><summary><span class="ai-json-key">&quot;nested&quot;</span>: [4]</summary>"#
         ));
 
+        // Unpaired UTF-16 surrogate escapes match serde_json 1.0.154 RawValue's
+        // ignore_escape behavior and preserve literal tokens verbatim.
+        for unpaired in [r#""\uD800""#, r#""\uDC00""#, r#""\uD800\u0041""#] {
+            let rendered = render(unpaired, VIEW_LIMIT, &later())
+                .expect("unpaired surrogate matches RawValue");
+            let inner = unpaired.trim_matches('"');
+            assert!(
+                rendered.contains(&format!(
+                    r#"<span class="ai-json-string">&quot;{inner}&quot;</span>"#
+                )),
+                "expected literal token {inner} in {rendered}"
+            );
+        }
+
         for bad in [
             "",
             "{",
@@ -364,9 +364,8 @@ mod tests {
             "true false",
             "\"unterminated",
             "\"raw\nnewline\"",
-            r#""\uD800""#,
-            r#""\uDC00""#,
-            r#""\uD800\u0041""#,
+            r#""\u123G""#,
+            r#""\u12""#,
             r#""\x41""#,
         ] {
             assert!(

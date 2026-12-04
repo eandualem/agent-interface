@@ -426,6 +426,10 @@ impl Browser {
 
     /// The panes the content area draws: the selected tab's, and a pane
     /// carried into it from another tab.
+    pub(super) fn drag_visitor(&self) -> Option<&str> {
+        self.pane_drag.as_ref().and_then(Drag::visitor)
+    }
+
     pub(super) fn drawn_leaves(&self) -> Vec<agent_interface_core::Leaf> {
         let mut leaves: Vec<_> = self
             .layout
@@ -480,7 +484,7 @@ impl Browser {
         if self.saving || self.save_failed || !drag.dragging || !drag.enter(layout.model(), tab) {
             return;
         }
-        layout.model_mut().choose_tab(tab);
+        layout.navigate_mut(|m| m.choose_tab(tab));
         cx.notify();
     }
 
@@ -521,7 +525,7 @@ impl Browser {
             && let Some(home) = drag.returns_to(layout.model())
         {
             // Not placed: back to the tab the pane never left.
-            layout.model_mut().choose_tab(home);
+            layout.navigate_mut(|m| m.choose_tab(home));
         }
         cx.notify();
     }

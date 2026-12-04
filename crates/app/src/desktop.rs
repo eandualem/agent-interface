@@ -794,8 +794,8 @@ struct ReconcileCache {
     retire_key: Option<(Option<u64>, u64)>,
     /// `(structure_rev, profiles_rev)` last reconciled with a `LeafIndex`.
     structure_key: Option<(u64, u64)>,
-    /// `selection_rev` last checked for dropping hidden `Access` views.
-    selection_key: Option<u64>,
+    /// `(selection_rev, drag_visitor)` last checked for dropping hidden `Access` views.
+    selection_key: Option<(u64, Option<String>)>,
     /// `(structure_rev, profiles_rev, roster_sig)` last used for hidden terminals.
     hidden_terms_key: Option<(u64, u64, u64)>,
     /// `(structure_rev, profiles_rev, library_generation)` last used to refresh
@@ -803,31 +803,6 @@ struct ReconcileCache {
     view_origins_key: Option<(u64, u64, u64)>,
     /// Maps each leaf ID in the current layout to its owning workspace ID.
     leaf_workspace: HashMap<String, String>,
-}
-
-/// Cache key for the sidebar `#agents` summary counts and flattened tree rows.
-#[derive(Clone, PartialEq, Eq)]
-struct SidebarAgentsKey {
-    workspace_id: String,
-    profiles_rev: u64,
-    roster_id: u64,
-    roster_rev: u64,
-    expanded_rev: u64,
-    collapsed_swarms_rev: u64,
-    browsers_rev: u64,
-    browser_hosts_sig: u64,
-}
-
-/// Cached sidebar `#agents` summary and flattened tree rows so steady frames
-/// skip cloning entries/swarms/machines and rebuilding `agent_groups::tree`.
-struct SidebarAgentsModel {
-    key: SidebarAgentsKey,
-    has_entries: bool,
-    needing: usize,
-    working: usize,
-    stale_count: usize,
-    has_unknown: bool,
-    rows: Option<Rc<Vec<agent_groups::Row>>>,
 }
 
 struct AgentMenu {
@@ -978,10 +953,8 @@ struct Browser {
     creation_from: Option<Selection>,
     /// Agents whose started work is listed under them in the navigation panel.
     expanded_agents: std::collections::HashSet<String>,
-    expanded_agents_rev: u64,
     /// Swarms, by initiator and name, folded under their open initiator.
     collapsed_swarms: std::collections::HashSet<String>,
-    collapsed_swarms_rev: u64,
     /// In-flight Start/Stop/Restart actions keyed by connection and agent name.
     agent_actions_in_flight:
         std::collections::HashSet<(agent_interface_roster::profiles::ConnectionKey, String)>,
@@ -1031,7 +1004,6 @@ struct Browser {
     new_panes: HashMap<String, (gpui::Entity<new_pane::NewPane>, gpui::Subscription)>,
     /// The agent-browser sessions running on this machine, read every two seconds.
     agent_browsers: Vec<crate::agent_browser::Session>,
-    agent_browsers_rev: u64,
     _agent_browsers: Option<Task<()>>,
     /// The agent whose browser each empty pane shows. Kept only in memory:
     /// the pane is saved as an empty pane.
@@ -1052,8 +1024,6 @@ struct Browser {
     section_saving: Option<String>,
     /// Revision-gated reconciliation cache for `Browser::render()`.
     reconcile: ReconcileCache,
-    /// Cached sidebar `#agents` summary and flattened rows.
-    sidebar_agents: Option<SidebarAgentsModel>,
 }
 
 impl Browser {
@@ -1393,11 +1363,8 @@ impl Browser {
         self.presence_menu = None;
         self.presence_notice = None;
         self.expanded_agents.clear();
-        self.expanded_agents_rev = self.expanded_agents_rev.wrapping_add(1);
         self.collapsed_swarms.clear();
-        self.collapsed_swarms_rev = self.collapsed_swarms_rev.wrapping_add(1);
         self.reconcile = ReconcileCache::default();
-        self.sidebar_agents = None;
         self.agent_actions_in_flight.clear();
         self.save_notice = None;
         self.stop_reader(cx);
@@ -1552,7 +1519,6 @@ impl Browser {
             } else {
                 self.layout = Some(WindowLayout::new(document));
                 self.reconcile = ReconcileCache::default();
-                self.sidebar_agents = None;
             }
         }
     }
@@ -3551,16 +3517,20 @@ impl Render for Browser {
                     .insert(id.clone(), (terminal.target.clone(), selected));
             }
         }
-        // Combined fingerprint of every workspace roster's identity & revision so
-        // hidden terminals refresh restart status only when a roster changes.
+        // Combined fingerprint of every workspace roster's identity, visual
+        // revision, and observation sequence so hidden terminals refresh
+        // restart state on new polls (including unchanged offline polls with
+        // a newer `observed_at`) while steady frames skip hidden-terminal work.
         let mut roster_sig = self.workspace_rosters.len() as u64;
         for (ws_id, (_, agents)) in &self.workspace_rosters {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             std::hash::Hash::hash(ws_id, &mut h);
             std::hash::Hash::hash(&agents.source_id(), &mut h);
             std::hash::Hash::hash(&agents.revision(), &mut h);
+            std::hash::Hash::hash(&agents.observed_seq(), &mut h);
             roster_sig ^= std::hash::Hasher::finish(&h);
         }
+        let drag_visitor = self.drag_visitor().map(str::to_owned);
         if let Some(layout) = &self.layout {
             let structure_rev = layout.structure_revision();
             let selection_rev = layout.selection_revision();
@@ -3621,10 +3591,16 @@ impl Render for Browser {
                     });
                 }
                 self.reconcile.structure_key = Some(structure_key);
-                self.reconcile.selection_key = Some(selection_rev);
+                self.reconcile.selection_key = Some((selection_rev, drag_visitor));
                 self.reconcile.hidden_terms_key = Some((structure_rev, profiles_rev, roster_sig));
             } else {
-                if self.reconcile.selection_key != Some(selection_rev) {
+                if self
+                    .reconcile
+                    .selection_key
+                    .as_ref()
+                    .map(|(rev, v)| (*rev, v.as_deref()))
+                    != Some((selection_rev, drag_visitor.as_deref()))
+                {
                     self.views.retain(|id, (pane, _)| {
                         let pane = pane.read(cx);
                         pane.view.kind != agent_interface_core::ViewKind::Access
@@ -3632,7 +3608,7 @@ impl Render for Browser {
                                 .iter()
                                 .any(|(leaf, view)| leaf == id && &pane.view == view)
                     });
-                    self.reconcile.selection_key = Some(selection_rev);
+                    self.reconcile.selection_key = Some((selection_rev, drag_visitor));
                 }
                 if self.reconcile.hidden_terms_key
                     != Some((structure_rev, profiles_rev, roster_sig))
