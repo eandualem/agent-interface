@@ -1734,7 +1734,11 @@ and the launcher layout's `<Backbone folder>/bin` on macOS. Group write is
 refused on macOS and accepted on Linux, by design: Linux's default
 per-account groups and umask 002 leave `~/.local/bin` group writable when
 another tool creates it. That is safe because a new program is always staged
-and run in a folder the installer creates with mode 0700. Each folder the
+and run in a folder the installer creates with mode 0700. An installed
+`~/.local/bin/backbone` is run for its version only when this account owns
+it and neither its group nor other accounts can write to it (the installer
+places it with mode 0755); otherwise every command refuses with the same
+message. Each folder the
 installer makes, and each folder `install.sh` makes for it (`~/Applications`
 and `~/.local/bin`), gets mode 0755, which a umask can only narrow, so the
 next run accepts it whatever the umask. Linux has no unpacking folder to sweep: the new folder is removed when
