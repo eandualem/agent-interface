@@ -150,7 +150,7 @@ fn flush(write: &mut impl FnMut(&[u8]), bytes: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::Rename;
-    use crate::{Color, Screen, Terminal};
+    use crate::Color;
 
     #[test]
     fn rename_sequences_cross_scan_chunks_and_write_boundaries() {
@@ -171,28 +171,7 @@ mod tests {
         }
     }
 
-    /// Writes `bytes` to one terminal whole and to another a byte at a time,
-    /// checks both draw the same screen, and returns it.
-    fn drawn(bytes: &[u8]) -> Screen {
-        let mut screens = [Screen::default(), Screen::default()];
-        let mut whole = Terminal::new(10, 2, 0).unwrap();
-        whole.write(bytes);
-        whole.read_screen(&mut screens[0]).unwrap();
-        let mut split = Terminal::new(10, 2, 0).unwrap();
-        for byte in bytes {
-            split.write(std::slice::from_ref(byte));
-        }
-        split.read_screen(&mut screens[1]).unwrap();
-        let [screen, other] = screens;
-        assert_eq!(screen, other, "{bytes:?}");
-        screen
-    }
-
-    fn text(screen: &Screen, row: u16) -> String {
-        (0..screen.cols())
-            .map(|col| screen.cell(row, col).unwrap().0)
-            .collect()
-    }
+    use crate::controls::tests::{drawn, text};
 
     #[test]
     fn a_rename_is_not_drawn() {
