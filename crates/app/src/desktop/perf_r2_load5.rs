@@ -130,6 +130,7 @@ fn build_large_layout() -> (Layout, Vec<String>, Vec<String>) {
                 tree: balanced_tree(leaves, &mut next_id, 0),
                 focus,
                 expanded: true,
+                pinned: false,
             });
         }
         next_id += 1;

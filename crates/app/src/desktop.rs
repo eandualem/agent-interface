@@ -497,7 +497,7 @@ fn open_browser_with_status(
             appears_transparent: true,
             traffic_light_position: Some(point(
                 px(design::tokens().size.window_controls_x),
-                px(design::tokens().size.window_controls_y),
+                px(design::tokens().size.controls_row_y),
             )),
         }),
         ..Default::default()
@@ -559,14 +559,11 @@ struct EditingName {
 #[derive(Clone)]
 enum TabAction {
     Rename,
-    Attach,
+    Pin(bool),
     ReturnToShell,
-    Detach,
     OpenTerminal,
-    Split(Direction),
-    Focus,
-    Move(isize),
     Transfer(String),
+    Close,
 }
 
 #[derive(Clone)]
@@ -703,10 +700,16 @@ fn close_tab_proposal(
     tab: &str,
 ) -> Option<(Document, Layout)> {
     let (base, mut proposed) = layout.save_snapshot();
-    if proposed.selected != workspace || proposed.tab()?.id != tab {
+    if proposed.selected != workspace
+        || proposed
+            .workspace()?
+            .tabs
+            .iter()
+            .any(|shown| shown.id == tab && shown.pinned)
+    {
         return None;
     }
-    proposed.close_tab().then_some((base, proposed))
+    proposed.close_tab_id(tab).then_some((base, proposed))
 }
 
 fn close_pane_proposal(
@@ -1181,6 +1184,12 @@ impl Browser {
     }
 
     fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_tab_id(None, window, cx);
+    }
+
+    /// Close the current workspace's tab `id`, else its selected tab. A
+    /// pinned tab is never closed.
+    fn close_tab_id(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving || self.save_failed || self.close_pending {
             return;
         }
@@ -1190,7 +1199,13 @@ impl Browser {
         let Some(model) = self.layout.as_ref().map(WindowLayout::model) else {
             return;
         };
-        let Some(tab) = model.tab() else {
+        let tab = match &id {
+            Some(id) => model
+                .workspace()
+                .and_then(|space| space.tabs.iter().find(|tab| &tab.id == id)),
+            None => model.tab(),
+        };
+        let Some(tab) = tab.filter(|tab| !tab.pinned) else {
             return;
         };
         let shells = self.own_shells(tab.tree.leaves());
@@ -1208,8 +1223,8 @@ impl Browser {
             let now = browser
                 .layout
                 .as_ref()
-                .and_then(|layout| layout.model().tab())
-                .filter(|shown| shown.id == tab)
+                .and_then(|layout| layout.model().workspace())
+                .and_then(|space| space.tabs.iter().find(|shown| shown.id == tab))
                 .and_then(|shown| browser.own_shells(shown.tree.leaves()))
                 .map(|(_, ids)| ids);
             if now != checked {
@@ -2449,30 +2464,13 @@ impl Browser {
         }
         match action {
             TabAction::ReturnToShell => unreachable!("handled before the whole-tab move guard"),
-            TabAction::Detach => {
-                self.detach_focused(window, cx);
-            }
             TabAction::Rename => self.begin_name(true, window, cx),
-            TabAction::Attach => {
-                if let Some(pane) = layout.model().pane().map(|pane| pane.id.clone()) {
-                    self.open_attach(&pane, window, cx);
-                }
-            }
+            TabAction::Pin(pinned) => self.set_tab_pinned(&menu.tab.id, pinned, cx),
+            TabAction::Close => self.close_tab_id(Some(menu.tab.id.clone()), window, cx),
             TabAction::OpenTerminal => {
                 if let Some(pane) = layout.model().pane().map(|pane| pane.id.clone()) {
                     self.open_terminal(&pane, None, window, cx);
                 }
-            }
-            TabAction::Split(direction) => {
-                self.create_from(Create::Split(direction), menu.creation.as_ref(), window, cx)
-            }
-            TabAction::Focus => {
-                let model = layout.model_mut();
-                model.set_focus_mode(!model.focus_mode());
-            }
-            TabAction::Move(offset) => {
-                layout.model_mut().move_tab(offset);
-                self.save(cx);
             }
             TabAction::Transfer(destination) => {
                 let allowed = layout
@@ -4602,13 +4600,12 @@ impl Render for Browser {
                             true
                         }
                         Some(shortcuts::Command::Jump) => {
-                            // Open under the panel's jump field.
+                            // Open under the panel's workspace block.
                             let t = design::tokens();
                             let below = browser.sidebar_top(window)
                                 + t.size.workspace_tile
                                 + t.size.workspace_block_padding * 2.0
-                                + t.space.s8
-                                + t.size.jump_field;
+                                + t.space.s8;
                             browser.open_jump(point(px(t.space.s12), px(below)), window, cx);
                             true
                         }

@@ -4,6 +4,7 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use agent_interface_core::{Direction, Leaf, Node};
+use agent_interface_roster::profiles::access::Mode;
 use gpui::{
     AnyElement, Bounds, BoxShadow, Context, Entity, Pixels, SharedString, div, point, prelude::*,
     px,
@@ -25,7 +26,6 @@ pub(super) struct Cards<'a> {
     pub focus: &'a str,
     pub focus_changed: bool,
     pub accessibility_active: bool,
-    pub numbers: &'a [String],
     pub terminals: &'a HashMap<String, Entity<LiveTerminal>>,
     pub views: &'a HashMap<String, (Entity<ViewPane>, super::navigation_origin::ViewEvents)>,
     pub new_panes: &'a HashMap<String, (Entity<NewPane>, gpui::Subscription)>,
@@ -35,6 +35,19 @@ pub(super) struct Cards<'a> {
     pub pane_bounds: &'a Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// The agent state shown in each pane, by leaf.
     pub leaf_states: HashMap<String, AgentState>,
+    /// The CLI and confinement of each pane's agent, by leaf.
+    pub leaf_agents: HashMap<String, (Option<String>, Option<Mode>)>,
+}
+
+/// A CLI by the name people know it by; one this list lacks, as reported.
+fn runtime_name(runtime: &str) -> &str {
+    match runtime {
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        "opencode" => "OpenCode",
+        "antigravity" => "Antigravity",
+        other => other,
+    }
 }
 
 impl Browser {
@@ -366,11 +379,6 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let (t, c) = (tokens(), colors());
-        let number = cards
-            .numbers
-            .iter()
-            .position(|id| id == &leaf.id)
-            .map_or(0, |n| n + 1);
         let terminal = cards.terminals.get(&leaf.id);
         let mut row = ui::text(
             div()
@@ -524,14 +532,41 @@ impl Browser {
                 }
             }
         }
-        row.child(
+        // At the right, what it runs on: an agent's CLI and confinement, a
+        // shell's name. An attachment that is not an agent shows neither.
+        let (runs_on, mode) = match (&leaf.attachment, cards.leaf_agents.get(&leaf.id)) {
+            (Some(_), Some((runtime, mode))) => (
+                runtime.as_deref().map(|r| runtime_name(r).to_owned()),
+                *mode,
+            ),
+            (None, _) if !leaf.empty => (shell_name(), None),
+            _ => (None, None),
+        };
+        let shield = match mode {
+            Some(Mode::Sandboxed) => Some(("shield-check", "Sandboxed")),
+            Some(Mode::Unsandboxed) => Some(("shield-x", "Unsandboxed")),
+            Some(Mode::Unknown) | None => None,
+        };
+        row.children(runs_on.map(|name| {
+            ui::text(
+                div()
+                    .flex_shrink_0()
+                    .px(px(t.space.s6))
+                    .rounded(px(t.radius.popover))
+                    .border(px(t.size.hairline))
+                    .border_color(c.line_strong)
+                    .text_color(c.text_2),
+                &t.text.meta,
+            )
+            .child(name)
+        }))
+        .children(shield.map(|(icon, label)| {
             div()
-                .w(px(t.size.pane_number_width))
+                .id(SharedString::from(format!("pane-mode-{}", leaf.id)))
                 .flex_shrink_0()
-                .font_family(t.font.mono.clone())
-                .text_size(t.text.key.size())
-                .child(number.to_string()),
-        )
+                .child(ui::icon(icon, t.size.icon, c.muted))
+                .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(label)).into())
+        }))
     }
 
     fn chip(label: &'static str, fill: gpui::Rgba, color: gpui::Rgba) -> gpui::Div {
@@ -548,6 +583,22 @@ impl Browser {
         )
         .child(label)
     }
+}
+
+/// The login shell's name, such as `zsh`, which a plain terminal runs.
+fn shell_name() -> Option<String> {
+    static SHELL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    SHELL
+        .get_or_init(|| {
+            let shell = std::env::var_os("SHELL")?;
+            Some(
+                std::path::Path::new(&shell)
+                    .file_name()?
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        })
+        .clone()
 }
 
 /// `path` with the home directory shown as `~`.

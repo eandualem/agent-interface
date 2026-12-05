@@ -53,6 +53,12 @@ pub struct AgentDetails {
     pub machine: Option<Machine>,
     /// Whether the provider observes an online agent, including unknown states.
     pub online: Option<bool>,
+    /// The CLI it runs in, as the service names it, such as `codex`.
+    #[serde(deserialize_with = "lenient")]
+    pub runtime: Option<String>,
+    /// How it is confined, when the service says.
+    #[serde(deserialize_with = "lenient")]
+    pub mode: Option<profiles::access::Mode>,
     /// The model reported by the service and where that value came from.
     pub model: Option<String>,
     /// Whether the runtime reported the model or the service used its configuration.
@@ -506,6 +512,8 @@ fn decode(response: &[u8]) -> Option<Decoded> {
                     .and_then(object::<Machine>)
                     .filter(Machine::valid),
                 online: field("online").and_then(|value| serde_json::from_str(value).ok()),
+                runtime: field("runtime").and_then(|value| serde_json::from_str(value).ok()),
+                mode: field("mode").and_then(|value| serde_json::from_str(value).ok()),
                 model: field("model").and_then(|value| serde_json::from_str(value).ok()),
                 model_source: field("model_source")
                     .and_then(|value| serde_json::from_str(value).ok()),
@@ -866,6 +874,8 @@ mod tests {
         let mut snapshot = Snapshot::default();
         snapshot.update(include_bytes!("profiles/runs/fixtures/agents.json"));
         let worker = &snapshot.details["worker"];
+        assert_eq!(worker.runtime.as_deref(), Some("codex"));
+        assert_eq!(worker.mode, Some(profiles::access::Mode::Sandboxed));
         assert_eq!(worker.model.as_deref(), Some("gpt-example"));
         assert_eq!(worker.model_source.as_deref(), Some("observed"));
         assert_eq!(

@@ -70,6 +70,8 @@ pub struct Tab {
     pub focus: String,
     /// Show only this tab's selected pane in the current window.
     pub expanded: bool,
+    /// Kept first in its workspace's list and never closed by Close Tab.
+    pub pinned: bool,
 }
 
 impl Tab {

@@ -396,9 +396,60 @@ pub fn agent_symbol(state: AgentState) -> Div {
     }
 }
 
-/// A review run's mark, the size of [`agent_symbol`]. Running, it turns as a
-/// working agent does, with a dot at its centre in place of the play mark;
-/// queued, it is a still faint ring and dot.
+/// An agent waiting on its own runs: a still ring with pause bars.
+pub fn waiting_symbol() -> Div {
+    let (t, c) = (tokens(), colors());
+    let size = t.size.agent_symbol;
+    let bar = || {
+        div()
+            .w(px(t.space.s2))
+            .h(px(t.space.s6))
+            .rounded(px(1.0))
+            .bg(c.accent)
+    };
+    div()
+        .flex_shrink_0()
+        .size(px(size))
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(t.space.s2))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded_full()
+                .border(px(t.size.minimap_stroke * 1.5))
+                .border_color(c.accent)
+                .opacity(0.55),
+        )
+        .child(bar())
+        .child(bar())
+}
+
+/// A script running under an agent: a prompt and a blinking cursor.
+pub fn script_symbol() -> Div {
+    let (t, c) = (tokens(), colors());
+    let on = ARC_STEP.load(Ordering::Relaxed) < ARC_STEPS / 2;
+    div()
+        .flex_shrink_0()
+        .size(px(t.size.agent_symbol))
+        .flex()
+        .items_center()
+        .child(icon("chevron-right", t.size.glance_icon, c.accent))
+        .child(
+            div()
+                .w(px(t.space.s4 + 1.0))
+                .h(px(t.size.glance_icon - t.space.s2))
+                .bg(c.accent)
+                .when(!on, |cursor| cursor.invisible()),
+        )
+        .child(ticking())
+}
+
+/// A review run's mark, the size of [`agent_symbol`]. Running, a dot pulses
+/// inside a faint ring; queued, it is a still faint ring and dot.
 pub fn review_symbol(running: bool) -> Div {
     let (t, c) = (tokens(), colors());
     let size = t.size.agent_symbol;
@@ -411,17 +462,27 @@ pub fn review_symbol(running: bool) -> Div {
         .justify_center();
     let centre = |color: Rgba| div().size(px(t.space.s4)).rounded_full().bg(color);
     if running {
+        // Full, half and back once a turn of the working arc's clock.
+        let phase = ARC_STEP.load(Ordering::Relaxed) as f32 / ARC_STEPS as f32;
+        let swell = 0.75 + 0.25 * (phase * std::f32::consts::TAU).cos();
+        let dot = t.space.s6 * swell;
         frame
             .child(
                 div()
                     .absolute()
-                    .inset_0()
+                    .inset(px(1.0))
                     .rounded_full()
                     .border(px(t.size.minimap_stroke * 1.5))
                     .border_color(c.accent_soft),
             )
-            .child(turning_arc(size))
-            .child(centre(c.accent))
+            .child(
+                div()
+                    .size(px(dot))
+                    .rounded_full()
+                    .bg(c.accent)
+                    .opacity(0.5 + 0.5 * (swell - 0.5) / 0.5),
+            )
+            .child(ticking())
     } else {
         frame
             .child(
@@ -554,43 +615,6 @@ pub fn glance_counts(
                 .children(number.map(|number| number.to_string()))
         })),
     )
-}
-
-/// A tab's layout thumbnail: one frame, split once or more.
-pub fn minimap(panes: usize, color: Rgba) -> Div {
-    let t = tokens();
-    let line = |vertical: bool| {
-        let el = div().flex_shrink_0().bg(color);
-        if vertical {
-            el.w(px(t.size.minimap_stroke)).h_full()
-        } else {
-            el.h(px(t.size.minimap_stroke)).w_full()
-        }
-    };
-    let frame = div()
-        .flex_shrink_0()
-        .w(px(t.size.minimap_width))
-        .h(px(t.size.minimap_height))
-        .rounded(px(t.radius.key / 2.0))
-        .border(px(t.size.minimap_stroke))
-        .border_color(color)
-        .flex();
-    match panes {
-        0 | 1 => frame,
-        2 => frame
-            .child(div().flex_1())
-            .child(line(true))
-            .child(div().flex_1()),
-        _ => frame.child(div().flex_1()).child(line(true)).child(
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .child(div().flex_1())
-                .child(line(false))
-                .child(div().flex_1()),
-        ),
-    }
 }
 
 /// An icon tile above an empty or error message.
@@ -755,7 +779,11 @@ pub fn tree_line(line: &super::agent_groups::Row) -> Option<(Div, Div)> {
     let label = |label: &str, color: Rgba| div().text_color(color).child(label.to_owned());
     match line {
         Row::Review { review, .. } => Some((
-            review_symbol(review.running),
+            if review.running && !review.review {
+                script_symbol()
+            } else {
+                review_symbol(review.running)
+            },
             label(
                 &review.reviewer,
                 if review.running { c.text } else { c.muted },
@@ -2119,14 +2147,19 @@ fn turning_arc(size: f32) -> Div {
             icon("agent-arc", size, colors().accent)
                 .with_transformation(Transformation::rotate(percentage(turn))),
         )
-        .child(gpui::canvas(
-            |_, window, cx| {
-                if window.visibility() == gpui::WindowVisibility::Visible && !cx.reduce_motion() {
-                    turn_arcs_in(window.current_view(), cx);
-                }
-            },
-            |_, _, _, _| (),
-        ))
+        .child(ticking())
+}
+
+/// Keeps the view it is drawn in moving with the working arc's clock.
+fn ticking() -> gpui::Canvas<()> {
+    gpui::canvas(
+        |_, window, cx| {
+            if window.visibility() == gpui::WindowVisibility::Visible && !cx.reduce_motion() {
+                turn_arcs_in(window.current_view(), cx);
+            }
+        },
+        |_, _, _, _| (),
+    )
 }
 
 /// Positions in one turn of the working-agent arc.

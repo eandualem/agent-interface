@@ -108,16 +108,21 @@ many; when Agent Backbone holds them, hovering the agent's row says why. Agent B
 reports a change within about a minute.
 
 The navigation panel on the left shows the current workspace (click it for the
-workspace menu), a **Jump** field (Command-K) that finds tabs, panes, agents and
-commands across every workspace, the tabs with a thumbnail of each layout, and,
-in a workspace with a profile, the **AGENTS** section: agents needing you first,
+workspace menu), its tabs, and, in a workspace with a profile, the **AGENTS**
+section. **Jump** (Command-K) finds tabs, panes, agents and commands across
+every workspace. Pinned tabs come first, above a line with **+** for a new tab;
+drag a tab above the line to pin it, or below to unpin it. Hover a tab below
+the line and click its **×** to close it; a pinned tab shows a pin that unpins
+it instead and is never closed. The **+** at the end of the workspace row starts
+a new workspace. The AGENTS section lists agents needing you first,
 each with a state symbol. Click an agent to show the tab holding its session,
 in this workspace or another one of the same profile;
 an agent on another machine without a pane opens in a new tab named after it,
 and clicking an offline agent opens its menu with **Resume** and **Start new**.
 Beside an agent or swarm member, a triangle counts running background runs
-and a clock counts queued runs. An idle ring with a dot means the agent has
-background work between turns. If the panel is too narrow for a count, hover
+and a clock counts queued runs. A ring with pause bars means the agent waits on
+its own runs between turns, and its row says how many. Under an agent, a running
+script shows a prompt with a blinking cursor and a running review a pulsing dot. If the panel is too narrow for a count, hover
 over the state symbol to read both counts. A stale state symbol can still
 have current run counts. Offline rows and agents with no runs show neither count.
 What an agent started sits under it: its reviews, running or queued, its
@@ -158,6 +163,9 @@ elsewhere, such as with `backbone presence`. The app never guesses your
 presence from what you do, and what each state changes is up to Agent
 Backbone. Without an Agent Backbone that supports presence, it is not shown.
 
+A pane's header shows who is in it on the left and what it runs on at the
+right: an agent's CLI and a shield, with a check when it is sandboxed and a
+cross when it is not; a plain terminal shows its shell.
 Double-click a pane header to expand it, then double-click again or press Escape
 to restore the split layout. Expansion belongs to that tab: switching tabs leaves
 their own layouts unchanged, and returning restores the tab's previous view.
@@ -630,9 +638,9 @@ them.
 
 Changes saved to the library elsewhere refresh automatically. Double-click the workspace
 name or the active tab's name to rename it. An inactive tab must first be selected.
-Command-R renames the active tab; Command-Shift-R renames the workspace. The tab's
-**⋯**, or right-clicking any tab, opens options to rename it, move it up/down or
-move its complete layout to another workspace. Workspace options also offer
+Command-R renames the active tab; Command-Shift-R renames the workspace.
+Right-clicking any tab opens options to rename it, pin or unpin it, move its
+complete layout to another workspace or close it; drag a tab to reorder it. Workspace options also offer
 **Rename**. A tab changed by another window must have its options
 opened again before editing it.
 

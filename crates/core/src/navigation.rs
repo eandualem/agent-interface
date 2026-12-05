@@ -270,6 +270,7 @@ mod tests {
             name: "Editor".into(),
             focus: "000000000005".into(),
             expanded: true,
+            pinned: false,
             tree: Node::Split {
                 id: "000000000003".into(),
                 direction: Direction::Right,

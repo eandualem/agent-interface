@@ -1,6 +1,5 @@
 //! Popover menus: tab options, the workspace menu and the icon picker.
 
-use agent_interface_core::Direction;
 use gpui::{Context, Div, SharedString, div, prelude::*, px};
 
 use super::{
@@ -13,7 +12,7 @@ use super::{
 };
 
 impl Browser {
-    /// A tab's options, opened from its ⋯ or a right-click.
+    /// A tab's options, opened from a right-click.
     pub(super) fn tab_options(&self, cx: &mut Context<Self>) -> Div {
         let mut menu = ui::menu();
         let Some(ticket) = self.tab_menu.as_ref().map(|menu| menu.ticket.clone()) else {
@@ -21,32 +20,23 @@ impl Browser {
         };
         let bindings = shortcuts::current();
         let key = |command| bindings.chord(command).map(shortcuts::Chord::label);
-        // Naming and pane actions, then reordering, then moving elsewhere.
-        let mut items: Vec<Option<(String, TabAction, Option<String>)>> = vec![
-            Some((
-                "Rename tab".into(),
-                TabAction::Rename,
-                key(Command::RenameTab),
-            )),
-            Some((
-                "Split right".into(),
-                TabAction::Split(Direction::Right),
-                key(Command::SplitRight),
-            )),
-            Some((
-                "Split below".into(),
-                TabAction::Split(Direction::Below),
-                key(Command::SplitBelow),
-            )),
-            Some((
-                "Attach session".into(),
-                TabAction::Attach,
-                key(Command::Attach),
-            )),
-        ];
+        // Naming and pinning; returning to a shell, which nothing else
+        // offers; then moving elsewhere and closing, last.
+        let mut items: Vec<Option<(String, TabAction, Option<String>)>> = vec![Some((
+            "Rename tab".into(),
+            TabAction::Rename,
+            key(Command::RenameTab),
+        ))];
         let mut destinations = Vec::new();
+        let mut pinned = false;
         if let (Some(tab_menu), Some(layout)) = (&self.tab_menu, &self.layout) {
             let model = layout.model();
+            pinned = tab_menu.tab.pinned;
+            items.push(Some(if pinned {
+                ("Unpin tab".into(), TabAction::Pin(false), None)
+            } else {
+                ("Pin tab".into(), TabAction::Pin(true), None)
+            }));
             if model
                 .workspace()
                 .is_some_and(|space| space.profile_id.is_none())
@@ -56,38 +46,6 @@ impl Browser {
                 } else {
                     ("Open terminal".into(), TabAction::OpenTerminal, None)
                 }));
-            }
-            if model.pane().is_some_and(|pane| !pane.empty) {
-                items.push(Some((
-                    "Detach".into(),
-                    TabAction::Detach,
-                    key(Command::Detach),
-                )));
-            }
-            let focus = if model.focus_mode() {
-                "Restore layout"
-            } else {
-                "Focus one pane"
-            };
-            items.push(Some((
-                focus.into(),
-                TabAction::Focus,
-                key(Command::FocusPane),
-            )));
-            if let Some(space) = model.workspace()
-                && let Some(index) = space.tabs.iter().position(|tab| tab.id == tab_menu.tab.id)
-            {
-                let up = index > 0;
-                let down = index + 1 < space.tabs.len();
-                if up || down {
-                    items.push(None);
-                }
-                if up {
-                    items.push(Some(("Move up".into(), TabAction::Move(-1), None)));
-                }
-                if down {
-                    items.push(Some(("Move down".into(), TabAction::Move(1), None)));
-                }
             }
             destinations = model
                 .workspaces
@@ -138,6 +96,20 @@ impl Browser {
                 );
             }
         }
+        // A pinned tab is not closed; unpin it first.
+        let close = ui::menu_item(
+            "tab-action-close",
+            None,
+            "Close tab",
+            key(Command::CloseTab),
+        );
+        menu = menu.child(ui::menu_rule()).child(if pinned {
+            close.text_color(colors().faint).cursor_default()
+        } else {
+            close.on_click(cx.listener(move |browser, _, window, cx| {
+                browser.tab_action(&ticket, TabAction::Close, window, cx)
+            }))
+        });
         menu
     }
 

@@ -130,6 +130,7 @@ pub fn plan(
                 tree: tree(leaves, &mut ids, 0),
                 focus,
                 expanded: true,
+                pinned: false,
             });
         }
         spaces.push(Workspace {
