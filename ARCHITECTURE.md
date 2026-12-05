@@ -525,9 +525,11 @@ oversized or invalid settings keep the defaults without waiting on a pipe.
 A save writes where a settings symlink leads, so the link stays, and creates
 the target when it is missing; a target whose folder is missing, a target
 that is not a file, or a chain of links the system refuses to follow fails
-the save. A save that replaces a settings file the last load could not
-read, but which is readable now, as a returning symlink target or a mended
-file is, keeps it as `settings.toml.unloaded-…`. A save that replaces a settings file it cannot
+the save. A save that replaces a settings file the settings in memory were
+not read from, as a returning symlink target, a mended file or a link
+pointed elsewhere gives, keeps it as `settings.toml.unloaded-…`; where no
+file was, it publishes without replacing one that appears meanwhile, then
+keeps that one. A save that replaces a settings file it cannot
 read, or that is not valid TOML, keeps it as
 `settings.toml.unreadable-…` beside it, so the defaults never take the
 person's file: it links the file there, or, where linking is refused, swaps
