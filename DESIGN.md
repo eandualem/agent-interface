@@ -52,7 +52,7 @@ a similar one in a view.
 
 ```text
 ┌───────────────────────┬──────────────────────────────────────────────────┐
-│ ● ● ●                  │ ╭──────────────────╮ ╭────────────────────────╮  │  titlebar 44
+│ ● ● ●                  │ ╭──────────────────╮ ╭────────────────────────╮  │  controls row 28
 │ ┌──┐ Workspace         │ │ ▸ zsh  ~/project  │ │ git  develop           │  │  pane header 28
 │ └──┘ 3 tabs            │ │                  │ ╰────────────────────────╯  │
 │ 1 native-app           │ │   focused pane   │ ╭────────────────────────╮  │  pane gap 6
@@ -63,7 +63,7 @@ a similar one in a view.
 │ ! reviewer      roster │                                                  │
 │ ◔ builder   native-app │                                                  │
 │ ─────────────────────  │                                                  │
-│ [◆][★][⌂] 4      [≡]   │                                                  │  switcher 52
+│ [◆][★][⌂][+]     [≡]   │                                                  │  switcher 52
 ├────────────────────────┴──────────────────────────────────────────────────┤
 │ Workspace › native-app › pane 1 of 3   ⌘D split  ⌘⇧D below   shown ● Saved │  status 26
 └────────────────────────────────────────────────────────────────────────────┘
@@ -125,8 +125,8 @@ All in `components.rs` (with conversation primitives in `components/conversation
 | `switch` | On and off: an `accent` track with the knob at its end when on, `line_strong` when off |
 | `profile_mark` | A profile's first letter on a neutral rounded square |
 | `menu`, `menu_item`, `menu_heading`, `menu_rule` | Popover frame on `field` with shadow; item with mark slot, label and key; uppercase heading; rule |
-| `agent_symbol` | Needs you: filled `attention` circle with "!". Working/starting: rotating `accent` arc with a play mark (`motion.spinner_ms` per turn). Idle, or stale, with runs of its own: `faint` ring with pause bars (`waiting_symbol`). Otherwise idle: `faint` ring. Unknown or stale: dashed `muted` ring with "?" |
-| `script_symbol`, `review_symbol` | Under an agent: a running script's prompt with a blinking cursor; a running review's pulsing dot |
+| `agent_symbol` | Needs you: filled `attention` circle with "!". Working/starting: rotating `accent` arc with a play mark (`motion.spinner_ms` per turn). Idle, or stale, with runs of its own: a softened `accent` ring with `accent` pause bars (`waiting_symbol`). Otherwise idle: `faint` ring. Unknown or stale: dashed `muted` ring with "?" |
+| `script_symbol`, `review_symbol` | Under an agent: a running script's prompt with a blinking cursor; a running review's pulsing dot, a queued one's still `faint` ring and dot |
 | `empty_tile`, `empty_state` | Icon tile, title, explanation and actions, centred |
 | `field_frame` | Text field frame, `accent` border when focused |
 | `view_heading`, `view_toolbar`, `view_footer` | A view's uppercase section label with a note; its control row; its bottom row of keys and a note |
@@ -135,7 +135,6 @@ All in `components.rs` (with conversation primitives in `components/conversation
 | `badge` | Small mono label, such as an agent's CLI |
 | `machine_tag` | Another machine an agent runs on: `server` icon and name on `field` with a `line_strong` border; `attention_text` and `name · offline` when that machine is offline or gone, with its last-seen time as the tooltip |
 | `glance_counts` | What an agent's row counts of everything under it, open or folded: running reviews (a still ring and dot), agents in its swarms (`users`), browsers (`globe`, no number for one). The sidebar appends the agent's own running (`agent-play`) and queued (`clock`) counts. These give way first as the panel narrows. `accent_text` while it runs, `attention_text` when it needs the person, `muted` otherwise; zero items are not drawn |
-| `review_symbol` | A review run: running turns like a working `agent_symbol` with a dot at its centre; queued is a still `faint` ring and dot |
 | `view_choice` | A row of the new-pane views list: icon tile, label, description, scope |
 | `fact` | A label and value, one line of an agent's card |
 | `tool_card` | An agent tool to pick, for a profile's first agent and for Add agent alike: a radio mark (a turning arc while it installs), the name in `row_selected` and its state in `meta` (for an agent, whether it starts signed in or asks to sign in), `attention` when it needs the person; selected, the accent tint and ring. Callers add the click and any Install or Update |
@@ -304,8 +303,8 @@ shows the same screens across the content area.
 
 ## Interaction patterns
 
-- Right-click opens options for a tab, the workspace block or a slot. A tab's
-  layout thumbnail turns into its ⋯ on hover.
+- Right-click opens options for a tab, the workspace block or a slot. On
+  hover a tab shows its close button, or on a pinned tab its unpin button.
 - Double-click renames the selected tab or the workspace in place; the status
   row shows the editing keys.
 - Command-K opens Jump: tabs, attached panes, agents and commands across every

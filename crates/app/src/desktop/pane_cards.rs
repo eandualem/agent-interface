@@ -443,7 +443,8 @@ impl Browser {
             .into_any_element()
     }
 
-    /// The 28 px header: what runs there, where, and the pane's number.
+    /// The 28 px header: what runs there and where, and for an agent its
+    /// CLI and confinement.
     fn pane_header(
         leaf: &Leaf,
         focused: bool,

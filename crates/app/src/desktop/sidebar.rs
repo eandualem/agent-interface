@@ -1,4 +1,4 @@
-//! The navigation panel: workspace block, jump field, tabs, agents and the
+//! The navigation panel: workspace block, tabs, agents and the
 //! workspace switcher. Layout and colours come from the design tokens.
 
 use std::collections::HashMap;
@@ -692,7 +692,7 @@ impl Browser {
     }
 
     /// The line under the pinned tabs, with the plus for a new tab at its
-    /// end. A tab dropped on it is pinned.
+    /// end. An unpinned tab dropped on it is pinned, a pinned one unpinned.
     fn pin_line(&self, workspace: &str, cx: &mut Context<Self>) -> AnyElement {
         let creation = self.creation_target();
         let (t, c) = (tokens(), colors());
@@ -2277,6 +2277,56 @@ mod tests {
         assert!(reorder_tab_proposal(&layout, &space.id, first, "removed", false).is_none());
         // Third is already just before First: dropping it there changes nothing.
         assert!(reorder_tab_proposal(&layout, &space.id, third, first, false).is_none());
+    }
+
+    #[test]
+    fn the_pin_line_and_the_pin_boundary_pin_and_unpin() {
+        let directory = tempfile::tempdir().unwrap();
+        drop(agent_interface_store::Store::open_or_create(directory.path()).unwrap());
+        let mut store =
+            agent_interface_store::Store::open_existing_writable(directory.path()).unwrap();
+        let mut base = store.load().unwrap();
+        let mut model = base.model().clone();
+        for name in ["First", "Second", "Third"] {
+            model.add_tab(Some(name.into()), "/work".into(), true);
+        }
+        let ids: Vec<String> = model
+            .workspace()
+            .unwrap()
+            .tabs
+            .iter()
+            .map(|tab| tab.id.clone())
+            .collect();
+        assert!(model.set_tab_pinned(&ids[0], true));
+        assert!(!store.save(&mut base, &model).unwrap().conflict);
+        let layout = crate::library::WindowLayout::new(store.load().unwrap());
+        let space = model.workspace().unwrap().id.clone();
+        let order = |model: &agent_interface_core::Layout| {
+            model
+                .workspace()
+                .unwrap()
+                .tabs
+                .iter()
+                .map(|tab| (tab.id.as_str().to_owned(), tab.pinned))
+                .collect::<Vec<_>>()
+        };
+        let tab = |index: usize, pinned: bool| (ids[index].clone(), pinned);
+        // On the line, an unpinned tab joins the pinned ones and a pinned one
+        // leaves them.
+        let (_, pinned) = super::pin_tab_proposal(&layout, &space, &ids[2]).unwrap();
+        assert_eq!(order(&pinned), [tab(0, true), tab(2, true), tab(1, false)]);
+        let (_, unpinned) = super::pin_tab_proposal(&layout, &space, &ids[0]).unwrap();
+        assert_eq!(
+            order(&unpinned),
+            [tab(0, false), tab(1, false), tab(2, false)]
+        );
+        // Dropped just after the last pinned tab, the first unpinned tab keeps
+        // its place and is pinned.
+        let (_, repinned) = reorder_tab_proposal(&layout, &space, &ids[1], &ids[0], true).unwrap();
+        assert_eq!(
+            order(&repinned),
+            [tab(0, true), tab(1, true), tab(2, false)]
+        );
     }
 
     use super::{

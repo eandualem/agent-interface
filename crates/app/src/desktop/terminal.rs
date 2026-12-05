@@ -1531,6 +1531,31 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_pane_empties_a_pinned_tab_instead_of_closing_it() {
+        let mut layout = agent_interface_core::Layout::initial("/".into());
+        layout.add_tab(Some("sign-in-codex".into()), "/".into(), true);
+        layout.attach(Some(Attachment {
+            remote_profile: None,
+            session: "sign-in-codex".into(),
+            source_socket: None,
+        }));
+        let tab = layout.tab().unwrap().id.clone();
+        assert!(layout.set_tab_pinned(&tab, true));
+        let target = Target {
+            connection: None,
+            leaf: (*layout.pane().unwrap()).clone(),
+            directory: None,
+            source: Err("unused".into()),
+        };
+
+        assert!(target.close_from(&mut layout));
+
+        assert_eq!(layout.tab().unwrap().id, tab);
+        let pane = layout.pane().unwrap();
+        assert!(pane.empty && pane.attachment.is_none());
+    }
+
+    #[test]
     fn retry_waits_for_the_exact_saved_session_without_creating_it() {
         let server = TmuxServer::start().unwrap();
         let socket = server.socket().unwrap();
