@@ -193,7 +193,9 @@ while you drive and measure the app. It has three parts:
    starts `stress guard`, which keeps the run within the host's limits, and
    once the load is ready it starts an app build against it.
 2. `stress run` builds the load in that directory and keeps it running.
-3. `stress stop` stops everything again.
+3. `stress stop` stops everything again. It acts only on a directory private
+   to your account, as `stress launch` makes it; `stress guard` and
+   `stress run` refuse any other.
 
 Build the app and the harness from the same commit, then start the
 supervisor and, once `guard-status.json` exists, the load:
@@ -201,7 +203,19 @@ supervisor and, once `guard-status.json` exists, the load:
 ```sh
 LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo build --release --locked -p agent-interface-app -p agent-interface-bench
 ./target/release/agent-interface-bench stress launch --root /tmp/stress-1 --app ./target/release/agent-interface --commit "$(git rev-parse HEAD)" &
-until [ -f /tmp/stress-1/guard-status.json ]; do sleep 0.2; done
+launch=$!
+# Give up after a minute, or at once if the supervisor has already exited.
+for _ in $(seq 300); do
+  [ -f /tmp/stress-1/guard-status.json ] && break
+  kill -0 "$launch" 2>/dev/null || exit 1
+  sleep 0.2
+done
+if [ ! -f /tmp/stress-1/guard-status.json ]; then
+  # Five seconds to stop, then forced.
+  kill "$launch"
+  for _ in $(seq 25); do kill -0 "$launch" 2>/dev/null || break; sleep 0.2; done
+  kill -KILL "$launch" 2>/dev/null; wait "$launch"; exit 1
+fi
 # A guard that refuses to start writes its reason with state "refused".
 grep -q '"state":"ok"' /tmp/stress-1/guard-status.json || exit 1
 ./target/release/agent-interface-bench stress run --root /tmp/stress-1 &

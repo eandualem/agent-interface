@@ -599,6 +599,24 @@ pub fn tear_down(root: &Path, reason: &str) -> Value {
     record
 }
 
+/// Refuses a `--root` that is not a directory private to this account, as
+/// `stress launch` and `stress guard` make it: a stop reads process records
+/// there and signals the processes they name.
+pub fn private_root(root: &Path) -> Result<(), String> {
+    // Without a trailing `/` or `/.`, which would have the check follow a
+    // link at the root to where it leads.
+    let bare: PathBuf = root.components().collect();
+    let info = fs::symlink_metadata(&bare)
+        .map_err(|error| format!("--root {}: {error}", root.display()))?;
+    if !info.is_dir() || info.uid() != host::uid() || info.mode() & 0o077 != 0 {
+        return Err(format!(
+            "--root {} is not a private directory of this account",
+            root.display()
+        ));
+    }
+    Ok(())
+}
+
 /// `stress guard --root DIR`: guards DIR, creating it if needed, until a
 /// `stop` file or the run's `stop.json` appears there, or a limit is crossed.
 pub fn guard(options: &Options) -> Result<(), String> {
@@ -623,6 +641,9 @@ pub fn guard(options: &Options) -> Result<(), String> {
         .mode(0o700)
         .create(&root)
         .map_err(|error| format!("--root {}: {error}", root.display()))?;
+    // `stress stop` acts only on such a directory, so a run is never
+    // guarded where it could not be stopped.
+    private_root(&root).map_err(|error| format!("{error}; not guarding"))?;
     // A refusal is written as a status too, so whoever waits for one
     // learns at once that this run will not start.
     if let Some(reason) = refusal {
@@ -730,6 +751,19 @@ pub fn watch(guard_exit: Option<bool>, status: Result<Value, String>, stop_asked
 mod tests {
     use super::*;
     use agent_interface_test_support::TmuxServer;
+
+    #[test]
+    fn a_guard_refuses_a_root_others_can_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("fixture");
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        let args = ["--root".to_owned(), root.to_string_lossy().into_owned()];
+        let refused = guard(&Options::parse(&args).unwrap()).unwrap_err();
+        assert!(refused.contains("not guarding"), "{refused}");
+        assert!(!root.join(FILE).exists());
+    }
 
     fn reading(used: u64) -> Host {
         Host {
