@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -628,6 +628,7 @@ pub fn gate(options: &Options) -> Result<(), String> {
 /// end.
 pub fn stop(options: &Options) -> Result<(), String> {
     let root = PathBuf::from(options.required("root")?);
+    fixture_root(&root)?;
     // The run, the guard and the supervisor all end on this file.
     fs::write(root.join(super::status::STOP), "").map_err(|error| error.to_string())?;
     let record = super::status::tear_down(&root, "stress stop");
@@ -638,6 +639,22 @@ pub fn stop(options: &Options) -> Result<(), String> {
         "{}",
         json!({"servers": record["servers"], "app": record["app"], "outside_changed": outside})
     );
+    Ok(())
+}
+
+/// Refuses a `--root` that is not a directory `stress launch` could have
+/// made for this account, private to it: a stop reads process records there
+/// and signals the processes they name.
+fn fixture_root(root: &Path) -> Result<(), String> {
+    let info = fs::symlink_metadata(root)
+        .map_err(|error| format!("--root {}: {error}; nothing stopped", root.display()))?;
+    if !info.is_dir() || info.uid() != host::uid() || info.mode() & 0o077 != 0 {
+        return Err(format!(
+            "--root {} is not a private directory of this account, as stress launch makes; \
+             nothing stopped",
+            root.display()
+        ));
+    }
     Ok(())
 }
 
@@ -860,6 +877,28 @@ mod tests {
         // A recorded app takes precedence.
         write_whole(&root.path().join("app.json"), "{\"pid\":7}").unwrap();
         assert_eq!(app_record(root.path()).unwrap().0["pid"], 7);
+    }
+
+    #[test]
+    fn a_stop_refuses_a_root_that_is_not_a_private_fixture() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("fixture");
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let stop_in = |root: &Path| {
+            let args = ["--root".to_owned(), root.to_string_lossy().into_owned()];
+            stop(&Options::parse(&args).unwrap())
+        };
+        // Missing, open to others, or reached through a link: nothing is
+        // written there and nothing stops.
+        let missing = parent.path().join("missing");
+        assert!(stop_in(&missing).unwrap_err().contains("nothing stopped"));
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(stop_in(&root).unwrap_err().contains("nothing stopped"));
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let link = parent.path().join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        assert!(stop_in(&link).unwrap_err().contains("nothing stopped"));
+        assert!(!root.join(super::super::status::STOP).exists());
     }
 
     #[test]
