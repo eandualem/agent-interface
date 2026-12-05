@@ -37,6 +37,9 @@ pub(super) struct Cards<'a> {
     pub leaf_states: HashMap<String, AgentState>,
     /// The CLI and confinement of each pane's agent, by leaf.
     pub leaf_agents: HashMap<String, (Option<String>, Option<Mode>)>,
+    /// The shell a plain terminal runs, in a workspace without a profile;
+    /// a profile's provider chooses its own.
+    pub shell: Option<String>,
 }
 
 /// A CLI by the name people know it by; one this list lacks, as reported.
@@ -389,8 +392,6 @@ impl Browser {
                 .h(px(t.size.pane_header))
                 .px(px(t.space.s12))
                 .bg(c.surface)
-                .border_b(px(t.size.hairline))
-                .border_color(c.line)
                 .text_color(c.muted)
                 .overflow_hidden()
                 .whitespace_nowrap(),
@@ -539,7 +540,7 @@ impl Browser {
                 runtime.as_deref().map(|r| runtime_name(r).to_owned()),
                 *mode,
             ),
-            (None, _) if !leaf.empty => (shell_name(), None),
+            (None, _) if !leaf.empty => (cards.shell.clone(), None),
             _ => (None, None),
         };
         let shield = match mode {
@@ -585,18 +586,17 @@ impl Browser {
     }
 }
 
-/// The login shell's name, such as `zsh`, which a plain terminal runs.
-fn shell_name() -> Option<String> {
+/// The name of the shell a new ordinary terminal runs, such as `zsh`: SHELL
+/// when it names a file, else `sh`, as the launcher chooses.
+pub(super) fn shell_name() -> Option<String> {
     static SHELL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     SHELL
         .get_or_init(|| {
-            let shell = std::env::var_os("SHELL")?;
-            Some(
-                std::path::Path::new(&shell)
-                    .file_name()?
-                    .to_string_lossy()
-                    .into_owned(),
-            )
+            let shell = std::env::var_os("SHELL")
+                .map(std::path::PathBuf::from)
+                .filter(|shell| shell.is_file())
+                .unwrap_or_else(|| "/bin/sh".into());
+            Some(shell.file_name()?.to_string_lossy().into_owned())
         })
         .clone()
 }

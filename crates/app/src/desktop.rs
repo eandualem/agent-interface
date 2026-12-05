@@ -2069,7 +2069,7 @@ impl Browser {
                                 browser.reset_focus = true;
                                 if let Some(space) = layout.model().workspace()
                                     && let Some(index) = space.tabs.iter().position(|tab| tab.id == space.selected)
-                                { browser.tabs_scroll.scroll_to_item(index); }
+                                { browser.tabs_scroll.scroll_to_item(sidebar::tab_row(&space.tabs, index)); }
                             }
                         }
                         browser.creation_from = None;

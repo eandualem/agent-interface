@@ -174,6 +174,10 @@ impl Browser {
             pane_bounds: &self.pane_bounds,
             leaf_states,
             leaf_agents,
+            shell: model
+                .workspace()
+                .filter(|space| space.profile_id.is_none())
+                .and_then(|_| super::pane_cards::shell_name()),
         };
         let node = tree
             .as_ref()

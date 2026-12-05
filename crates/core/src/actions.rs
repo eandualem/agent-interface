@@ -652,7 +652,9 @@ impl Layout {
         };
         let before = space.tabs.len();
         space.tabs.retain(|tab| {
-            tab.name != name
+            // A pinned tab was chosen to stay.
+            tab.pinned
+                || tab.name != name
                 || !tab.tree.leaves().iter().all(|leaf| {
                     leaf.attachment.as_ref().is_some_and(|attachment| {
                         // Session names are only unique within one server.
@@ -1056,6 +1058,12 @@ mod tests {
         assert_eq!(tabs, [first.clone(), kept]);
         // The closed tab was selected, so the first one is now.
         assert_eq!(space.selected, first);
+        // A pinned group tab stays when its group finishes.
+        let space = space.id.clone();
+        assert!(group(&mut model));
+        let pinned = model.tab().unwrap().id.clone();
+        assert!(model.set_tab_pinned(&pinned, true));
+        assert!(!model.close_group_tabs(&space, "fix", source, &sessions));
     }
 
     #[test]

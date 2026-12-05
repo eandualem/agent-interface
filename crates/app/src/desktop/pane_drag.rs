@@ -471,7 +471,7 @@ impl Browser {
                 space.tabs.iter().enumerate().find(|(index, _)| {
                     // Rows are measured before the list's scroll is applied.
                     self.tabs_scroll
-                        .bounds_for_item(*index)
+                        .bounds_for_item(super::sidebar::tab_row(&space.tabs, *index))
                         .is_some_and(|row| (row + self.tabs_scroll.offset()).contains(&position))
                 })
             })

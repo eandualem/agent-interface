@@ -251,5 +251,15 @@ mod tests {
         let stored = writer.load().unwrap();
         assert!(stored.model().workspaces[0].tabs[0].pinned);
         assert!(stored.raw_json().contains(r#""pinned":true"#));
+        // A pinned tab merged below an unpinned one reads back first.
+        let raw = r#"{"version":2,"selected":"000000000001","focus":false,"workspaces":[{"id":"000000000001","name":"Workspace","selected":"000000000002","tabs":[{"id":"000000000002","name":"A","focus":"000000000003","tree":{"id":"000000000003","agent":null,"cwd":"/tmp"}},{"id":"000000000004","name":"B","pinned":true,"focus":"000000000005","tree":{"id":"000000000005","agent":null,"cwd":"/tmp"}}]}]}"#;
+        let document =
+            crate::Document::parse(raw.into(), &directory.path().join("layouts.db")).unwrap();
+        let names: Vec<_> = document.model().workspaces[0]
+            .tabs
+            .iter()
+            .map(|tab| tab.name.as_str())
+            .collect();
+        assert_eq!(names, ["B", "A"]);
     }
 }

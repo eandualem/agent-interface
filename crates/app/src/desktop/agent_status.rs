@@ -138,7 +138,7 @@ impl Status {
     pub fn waiting_on_runs(&self) -> Option<u64> {
         (self.state == AgentState::Idle || self.stale)
             .then_some(self.sidebar_runs?)
-            .map(|runs| runs.running + runs.queued)
+            .map(|runs| runs.running.saturating_add(runs.queued))
     }
 
     pub fn rank(&self) -> u8 {

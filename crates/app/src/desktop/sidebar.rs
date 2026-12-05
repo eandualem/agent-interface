@@ -86,6 +86,12 @@ pub(super) enum Reorder {
 /// would land on it.
 const PIN_LINE: &str = "pin-line";
 
+/// Where tab `index` of `tabs` sits among the tab list's children: the line
+/// under the pinned tabs comes before the first tab that is not pinned.
+pub(super) fn tab_row(tabs: &[agent_interface_core::Tab], index: usize) -> usize {
+    index + usize::from(index >= tabs.iter().take_while(|tab| tab.pinned).count())
+}
+
 /// The line that shows where a dragged item will land: along the top or
 /// bottom edge of a row, or the left or right edge of a workspace slot.
 fn landing_line(vertical: bool, after: bool) -> gpui::Div {
