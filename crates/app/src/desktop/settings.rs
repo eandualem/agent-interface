@@ -705,7 +705,19 @@ fn save_to_temporary(
 
 /// Rename `temporary` over `path`, keeping the file at `path` as `kept`.
 fn replace_keeping(path: &Path, temporary: &Path, kept: &Path) -> io::Result<()> {
-    match std::fs::hard_link(path, kept) {
+    replace_keeping_with(path, temporary, kept, |path, kept| {
+        std::fs::hard_link(path, kept)
+    })
+}
+
+/// As [`replace_keeping`], linking `kept` with `link`.
+fn replace_keeping_with(
+    path: &Path,
+    temporary: &Path,
+    kept: &Path,
+    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    match link(path, kept) {
         Ok(()) => std::fs::rename(temporary, path).inspect_err(|_| {
             let _ = std::fs::remove_file(kept);
         }),
@@ -719,6 +731,10 @@ fn replace_keeping(path: &Path, temporary: &Path, kept: &Path) -> io::Result<()>
                 io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
             ) =>
         {
+            // A swap would move a directory too, which linking refuses.
+            if path.symlink_metadata().is_ok_and(|info| info.is_dir()) {
+                return Err(error);
+            }
             let cwd = rustix::fs::CWD;
             rustix::fs::renameat_with(
                 cwd,
@@ -809,6 +825,33 @@ mod tests {
         assert!(save(&Settings::default(), &path).is_err());
         assert!(path.is_dir());
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_settings_file_that_cannot_be_linked_is_swapped_out_and_kept() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        let temporary = directory.path().join("temporary");
+        let kept = directory.path().join("kept");
+        let refused = |_: &Path, _: &Path| Err(io::ErrorKind::PermissionDenied.into());
+        std::fs::write(&path, "original").unwrap();
+        std::fs::write(&temporary, "new").unwrap();
+        replace_keeping_with(&path, &temporary, &kept, refused).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "original");
+        assert!(!temporary.exists());
+        // A link whose rename then fails is removed again.
+        std::fs::remove_file(&kept).unwrap();
+        let missing = directory.path().join("missing");
+        assert!(replace_keeping(&path, &missing, &kept).is_err());
+        assert!(!kept.exists());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        // A directory is never swapped out.
+        let folder = directory.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(&temporary, "new").unwrap();
+        assert!(replace_keeping_with(&folder, &temporary, &kept, refused).is_err());
+        assert!(folder.is_dir() && !kept.exists());
     }
 
     #[test]
