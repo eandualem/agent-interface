@@ -167,7 +167,8 @@ fn bar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
         )
         .on_click(cx.listener(move |pane, _, _, cx| pane.show_records(make(), cx)))
     };
-    let place = if pane.shown == Shown::Interactions {
+    // A record opened from Interactions is still within it.
+    let place = if pane.shown == Shown::Interactions || pane.from_interactions {
         ui::text(div().text_color(c.text), &t.text.row_selected)
             .child("Interactions")
             .into_any_element()
@@ -455,12 +456,15 @@ fn reader_toolbar(
     let alone = alone(pane, at.is_some());
     ui::view_toolbar()
         .child(
-            ui::back_button("reports-back", section_name(&pane.reports.query)).on_click(
-                cx.listener(|pane, _, _, cx| {
-                    pane.reports.open = None;
-                    pane.refetch(true, cx);
-                }),
-            ),
+            ui::back_button(
+                "reports-back",
+                if pane.from_interactions {
+                    "Interactions"
+                } else {
+                    section_name(&pane.reports.query)
+                },
+            )
+            .on_click(cx.listener(|pane, _, window, cx| pane.close_record(window, cx))),
         )
         .children(at.map(|at| super::mono(format!("{} of {}", at + 1, listed.len()))))
         .child(div().flex_1())

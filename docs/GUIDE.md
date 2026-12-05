@@ -670,7 +670,9 @@ In a workspace with a profile, choose **Workspace** in an empty pane to read
 what Agent Backbone keeps for you. A bar at the top of every workspace view
 switches between **Waiting on You**, **Responses**, **Plans**, **Documents**
 and **Sheets**; the grid button at its left, or Escape at a view's top level,
-returns the pane to the new-pane chooser. **Responses** shows questions,
+returns the pane to the new-pane chooser. When a conversation in the view has a draft or
+a message not yet delivered, the pane says so first; leave again to discard
+it. **Responses** shows questions,
 answers and their next actions. **Waiting on You** shows owner blockers from
 each agent's latest report. A report's age does
 not resolve its blocker, and an answer's action text is not a pending approval.

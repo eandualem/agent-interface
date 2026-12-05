@@ -96,6 +96,10 @@ pub(super) fn about(kind: ViewKind) -> About {
     About { icon, label }
 }
 
+/// What the pane says when leaving would lose a conversation's work.
+const LEAVE_WARNING: &str = "A conversation here has a draft or a message not yet delivered. \
+Open it to finish, or leave again to discard it.";
+
 /// A view drawn by its own entity, such as Access or an agent's card, asks
 /// its pane to leave for the new-pane chooser.
 pub(super) struct Leave;
@@ -286,6 +290,11 @@ pub(super) struct ViewPane {
     plans: Option<Entity<plans::Plans>>,
     interactions: Option<Entity<interactions::Interactions>>,
     bound_agent: Option<Entity<bound_agent::Card>>,
+    /// The open record was opened from Interactions, where Back returns.
+    pub(super) from_interactions: bool,
+    /// Leaving was asked for while a conversation had unfinished work, and
+    /// the pane said so; asking again leaves anyway.
+    leave_warned: bool,
     /// The Reports & updates section shown when it is not a record feed.
     pub(super) shown: Shown,
     /// Whether a record list was read, bringing the agent filter's choices.
@@ -568,6 +577,8 @@ impl ViewPane {
             interactions: None,
             bound_agent: None,
             shown: Shown::Records,
+            from_interactions: false,
+            leave_warned: false,
             feed_read: false,
             _updates: None,
             _search: Vec::new(),
@@ -683,8 +694,12 @@ impl ViewPane {
                             pane.query = query.clone();
                             cx.notify();
                         }
-                        // Escape in Find agent closes the agent list.
-                        NameEvent::Cancel if pane.reports.dismiss_agents() => cx.notify(),
+                        // Escape in Find agent closes the agent list and
+                        // gives the keys back to the pane.
+                        NameEvent::Cancel if pane.reports.dismiss_agents() => {
+                            cx.emit(ViewEvent::Focus);
+                            cx.notify();
+                        }
                         _ => {}
                     }
                 }));
@@ -874,6 +889,8 @@ impl ViewPane {
     fn leave_reader(&mut self, cx: &mut Context<Self>) {
         leave(&mut self.documents, &mut self.reports);
         self.reports.dismiss_agents();
+        self.from_interactions = false;
+        self.leave_warned = false;
         self.refetch(true, cx);
     }
 
@@ -1030,6 +1047,7 @@ impl ViewPane {
                                     cx,
                                 );
                                 pane.reports.open = Some(item.clone());
+                                pane.from_interactions = true;
                                 pane.data = Some(Data::Reports(page));
                                 pane.read_at = Some(std::time::Instant::now());
                                 // Follow the opened record so its updates are kept.
@@ -1254,6 +1272,18 @@ impl ViewPane {
     /// Leave the view for the new-pane chooser, as its bar's grid button does.
     /// Workbook feedback not yet sent keeps the pane, on Sheets, saying why.
     fn leave(&mut self, cx: &mut Context<Self>) {
+        // A conversation's draft or undelivered message is lost with the
+        // pane: say so once, and leave when asked again.
+        if !std::mem::take(&mut self.leave_warned)
+            && self
+                .conversations
+                .values()
+                .any(|conversation| conversation.read(cx).unfinished(cx))
+        {
+            self.leave_warned = true;
+            cx.notify();
+            return;
+        }
         if let Some(sheets) = self.sheets.clone()
             && !sheets.update(cx, |sheets, cx| sheets.can_leave(cx))
         {
@@ -1267,6 +1297,18 @@ impl ViewPane {
             return;
         }
         cx.emit(ViewEvent::Leave);
+    }
+
+    /// Close the open record, back to the list it came from, or to
+    /// Interactions when it was opened from there.
+    pub(super) fn close_record(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.documents.clear();
+        self.reports.open = None;
+        if std::mem::take(&mut self.from_interactions) {
+            self.show_interactions(window, cx);
+        } else {
+            self.refetch(true, cx);
+        }
     }
 
     /// Escape at a view's top level leaves it; returns whether `key` did.
@@ -1324,10 +1366,9 @@ impl ViewPane {
             pane.update(cx, |pane, cx| pane.focus_entry(window, cx));
             return true;
         }
-        // Connections keeps its own Escape, for its forms and previews; its
-        // header's grid button leaves it.
-        if self.connections.is_some() {
-            return false;
+        // Connections keeps its own Escape for what it has open over its list.
+        if let Some(pane) = self.connections.clone() {
+            return pane.read(cx).at_top() && self.leave_on(key, cx);
         }
         if key.key == "escape" && !key.modifiers.modified() {
             if let Some(artifacts) = self.artifacts.clone() {
@@ -1397,9 +1438,7 @@ impl ViewPane {
             }
         }
         if self.reports.open.is_some() && key.key == "escape" {
-            self.documents.clear();
-            self.reports.open = None;
-            self.refetch(true, cx);
+            self.close_record(window, cx);
             return true;
         }
         if self.open.is_none() {
@@ -1500,7 +1539,28 @@ impl Render for ViewPane {
         Clock::begin();
         let drawn = self.draw(window, cx).into_any_element();
         self.clock.end(self.visible.clone(), cx);
-        drawn
+        if !self.leave_warned {
+            return drawn;
+        }
+        let (t, c) = (tokens(), colors());
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().flex().flex_col().child(drawn))
+            .child(
+                ui::text(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(t.space.s14))
+                        .py(px(t.space.s4))
+                        .bg(c.attention_soft)
+                        .text_color(c.attention_text),
+                    &t.text.meta,
+                )
+                .child(LEAVE_WARNING),
+            )
+            .into_any_element()
     }
 }
 

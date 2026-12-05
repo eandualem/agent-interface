@@ -715,13 +715,18 @@ fn close_tab_proposal(
 
 /// The edit returning `shown`, a view's pane as displayed in `workspace`
 /// bound to `profile_id`, to the new-pane chooser. None when the workspace
-/// or that pane has changed since, such as a view another window replaced.
+/// or that pane has changed since, such as a view another window replaced,
+/// or when the pane no longer holds `view`, the view that asked to leave.
 fn leave_view_proposal(
     layout: &WindowLayout,
     workspace: &str,
     profile_id: &Option<String>,
     shown: &Leaf,
+    view: &View,
 ) -> Option<(Document, Layout)> {
+    if shown.view.as_ref() != Some(view) {
+        return None;
+    }
     let (base, mut proposed) = layout.save_snapshot();
     let space = proposed.workspace()?;
     if space.id != workspace || &space.profile_id != profile_id {
@@ -1221,7 +1226,7 @@ impl Browser {
     /// Return the view in `leaf` to the new-pane chooser, as Detach does for
     /// the focused pane. Only the pane as displayed leaves: a change to it,
     /// or to its workspace, saved meanwhile elsewhere refuses the edit.
-    fn leave_view(&mut self, leaf: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn leave_view(&mut self, leaf: &str, view: &View, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving || self.save_failed {
             return;
         }
@@ -1245,7 +1250,7 @@ impl Browser {
         let Some(proposal) = self
             .layout
             .as_ref()
-            .and_then(|layout| leave_view_proposal(layout, &workspace, &profile_id, &shown))
+            .and_then(|layout| leave_view_proposal(layout, &workspace, &profile_id, &shown, view))
         else {
             return;
         };
@@ -4132,7 +4137,10 @@ impl Render for Browser {
                                 views::ViewEvent::WatchBrowser(watch) => {
                                     browser.watch_browser(watch, window, cx)
                                 }
-                                views::ViewEvent::Leave => browser.leave_view(&leaf, window, cx),
+                                views::ViewEvent::Leave => {
+                                    let view = sender.read(cx).view.clone();
+                                    browser.leave_view(&leaf, &view, window, cx)
+                                }
                                 views::ViewEvent::Focus => {
                                     // Page IPC is asynchronous: a click notification can
                                     // arrive after a native overlay has taken focus.
@@ -5024,11 +5032,8 @@ mod tests {
         model.split(Direction::Right, "/work".into(), true);
         let tab = model.tab().unwrap().id.clone();
         let viewing = model.pane().unwrap().id.clone();
-        assert!(model.show_view(
-            &tab,
-            &viewing,
-            View::of(agent_interface_core::ViewKind::Reports)
-        ));
+        let reports = View::of(agent_interface_core::ViewKind::Reports);
+        assert!(model.show_view(&tab, &viewing, reports.clone()));
         assert!(model.choose_pane(&first));
         assert!(!store.save(&mut base, &model).unwrap().conflict);
         let layout = WindowLayout::new(store.load().unwrap());
@@ -5045,13 +5050,20 @@ mod tests {
             .unwrap()
             .clone();
         // Another workspace, or another profile, refuses the edit.
-        assert!(leave_view_proposal(&layout, "elsewhere", &profile, &shown).is_none());
-        assert!(leave_view_proposal(&layout, &workspace, &Some("other".into()), &shown).is_none());
+        assert!(leave_view_proposal(&layout, "elsewhere", &profile, &shown, &reports).is_none());
+        assert!(
+            leave_view_proposal(&layout, &workspace, &Some("other".into()), &shown, &reports)
+                .is_none()
+        );
         // A pane changed since it was drawn refuses it too.
         let mut replaced = shown.clone();
         replaced.view = None;
-        assert!(leave_view_proposal(&layout, &workspace, &profile, &replaced).is_none());
-        let (_, proposed) = leave_view_proposal(&layout, &workspace, &profile, &shown).unwrap();
+        assert!(leave_view_proposal(&layout, &workspace, &profile, &replaced, &reports).is_none());
+        // A view that is no longer the one shown cannot leave.
+        let skills = View::of(agent_interface_core::ViewKind::Skills);
+        assert!(leave_view_proposal(&layout, &workspace, &profile, &shown, &skills).is_none());
+        let (_, proposed) =
+            leave_view_proposal(&layout, &workspace, &profile, &shown, &reports).unwrap();
         let left = proposed
             .tab()
             .unwrap()

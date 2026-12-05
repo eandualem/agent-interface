@@ -698,6 +698,12 @@ impl Conversation {
         self.plan_anchor.is_some() && (!self.draft(cx).is_empty() || !self.disposable())
     }
 
+    /// A draft, or a message still sending or awaiting a retry: closing
+    /// the view that keeps this conversation would lose it.
+    pub fn unfinished(&self, cx: &App) -> bool {
+        !self.draft(cx).is_empty() || !self.disposable()
+    }
+
     /// No message is still sending or awaiting a retry.
     fn disposable(&self) -> bool {
         self.messages.iter().all(|message| {

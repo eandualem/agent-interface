@@ -480,6 +480,14 @@ pub(in crate::desktop) fn hinted(
 
 impl gpui::EventEmitter<super::Leave> for Pane {}
 
+impl Pane {
+    /// Nothing open over the list, such as a menu or sample data: Escape
+    /// leaves the view.
+    pub(super) fn at_top(&self) -> bool {
+        self.preview.is_none() && matches!(self.menu, Menu::None)
+    }
+}
+
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.read_hidden_change(window, cx);

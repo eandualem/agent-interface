@@ -188,7 +188,7 @@ const SECTIONS: [SectionChoice; 5] = [
     SectionChoice {
         glyph: "!",
         label: "Waiting on You",
-        description: "Decisions your agents need from you, answered in one pass",
+        description: "Owner blockers from each agent's latest report",
         scope: "needs you first",
         section: Section::Waiting,
     },
