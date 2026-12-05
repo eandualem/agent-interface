@@ -1274,12 +1274,7 @@ impl ViewPane {
     fn leave(&mut self, cx: &mut Context<Self>) {
         // A conversation's draft or undelivered message is lost with the
         // pane: say so once, and leave when asked again.
-        if !std::mem::take(&mut self.leave_warned)
-            && self
-                .conversations
-                .values()
-                .any(|conversation| conversation.read(cx).unfinished(cx))
-        {
+        if !std::mem::take(&mut self.leave_warned) && self.unfinished(cx) {
             self.leave_warned = true;
             cx.notify();
             return;
@@ -1299,9 +1294,22 @@ impl ViewPane {
         cx.emit(ViewEvent::Leave);
     }
 
+    /// Whether a conversation kept by this pane, or by its Interactions, has
+    /// a draft or a message not yet delivered.
+    fn unfinished(&self, cx: &gpui::App) -> bool {
+        self.conversations
+            .values()
+            .any(|conversation| conversation.read(cx).unfinished(cx))
+            || self
+                .interactions
+                .as_ref()
+                .is_some_and(|view| view.read(cx).unfinished(cx))
+    }
+
     /// Close the open record, back to the list it came from, or to
     /// Interactions when it was opened from there.
     pub(super) fn close_record(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_warned = false;
         self.documents.clear();
         self.reports.open = None;
         if std::mem::take(&mut self.from_interactions) {
@@ -1322,6 +1330,7 @@ impl ViewPane {
 
     /// Back from the reader, or from a tag's agents, to the list.
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.leave_warned = false;
         self.open = None;
         self.carriers_of = None;
         cx.notify();
@@ -1420,7 +1429,10 @@ impl ViewPane {
             conversation.update(cx, |conversation, cx| conversation.request_toggle(cx));
             return true;
         }
-        if self.reports.open.is_some() && documents::selected(self).is_none() {
+        if self.reports.open.is_some()
+            && documents::selected(self).is_none()
+            && !self.from_interactions
+        {
             match key.key.as_str() {
                 "[" => {
                     return {
@@ -1539,6 +1551,10 @@ impl Render for ViewPane {
         Clock::begin();
         let drawn = self.draw(window, cx).into_any_element();
         self.clock.end(self.visible.clone(), cx);
+        // The warning lasts only while there is still something to lose.
+        if self.leave_warned && !self.unfinished(cx) {
+            self.leave_warned = false;
+        }
         if !self.leave_warned {
             return drawn;
         }
@@ -1622,6 +1638,11 @@ impl ViewPane {
             return div().size_full().bg(colors().surface).child(frame);
         }
         if let Some(plans) = plans {
+            // An opened plan hides the agent filter; it does not come back
+            // open behind it.
+            if plans.read(cx).is_open() {
+                self.reports.dismiss_agents();
+            }
             let previous = self.conversation.take();
             self.conversation = plans.read(cx).conversation().map(|target| {
                 let key = target.key();

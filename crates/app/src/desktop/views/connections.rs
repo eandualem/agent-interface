@@ -484,7 +484,7 @@ impl Pane {
     /// Nothing open over the list, such as a menu or sample data: Escape
     /// leaves the view.
     pub(super) fn at_top(&self) -> bool {
-        self.preview.is_none() && matches!(self.menu, Menu::None)
+        self.preview.is_none() && matches!(self.menu, Menu::None) && self.live.form.is_none()
     }
 }
 
@@ -562,6 +562,17 @@ impl Render for Pane {
         let frame = div()
             .track_focus(&self.root_focus)
             .tab_group()
+            // Escape not taken by a menu or form inside leaves the view,
+            // unless it was typed in a field.
+            .on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                let typing = pane.filter.read(cx).focus.is_focused(window)
+                    || pane.input.read(cx).focus.is_focused(window);
+                if key.key == "escape" && !key.modifiers.modified() && !typing && pane.at_top() {
+                    cx.stop_propagation();
+                    cx.emit(super::Leave);
+                }
+            }))
             .capture_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
                 if Self::is_tab(&event.keystroke) {
                     if event.keystroke.modifiers.shift {

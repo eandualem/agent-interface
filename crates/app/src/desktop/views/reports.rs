@@ -168,7 +168,8 @@ fn bar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
         .on_click(cx.listener(move |pane, _, _, cx| pane.show_records(make(), cx)))
     };
     // A record opened from Interactions is still within it.
-    let place = if pane.shown == Shown::Interactions || pane.from_interactions {
+    let within = pane.from_interactions && pane.reports.open.is_some();
+    let place = if pane.shown == Shown::Interactions || within {
         ui::text(div().text_color(c.text), &t.text.row_selected)
             .child("Interactions")
             .into_any_element()
@@ -466,7 +467,10 @@ fn reader_toolbar(
             )
             .on_click(cx.listener(|pane, _, window, cx| pane.close_record(window, cx))),
         )
-        .children(at.map(|at| super::mono(format!("{} of {}", at + 1, listed.len()))))
+        .children(
+            at.filter(|_| !alone)
+                .map(|at| super::mono(format!("{} of {}", at + 1, listed.len()))),
+        )
         .child(div().flex_1())
         .when(!alone, |toolbar| {
             toolbar
@@ -521,11 +525,12 @@ fn web(url: &str) -> bool {
 }
 
 /// An open report or answer, read-only, with its conversation beside it.
-/// Whether the open record was opened by link over Waiting on You without
-/// being in it, `listed` saying whether it is: it has no list to move
-/// through, and none of its author's reports to show.
+/// Whether the open record stands alone, `listed` saying whether it is in
+/// the list read for it: one opened from Interactions, or by link over
+/// Waiting on You without being in it. It has no list to move through, and
+/// none of its author's records to show.
 fn alone(pane: &ViewPane, listed: bool) -> bool {
-    !listed && matches!(pane.reports.query, ReportQuery::Latest(_))
+    pane.from_interactions || (!listed && matches!(pane.reports.query, ReportQuery::Latest(_)))
 }
 
 fn reader(

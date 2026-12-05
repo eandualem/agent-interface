@@ -379,6 +379,14 @@ impl Interactions {
         self.agent.is_some()
     }
 
+    /// Whether one of its conversations has a draft or a message not yet
+    /// delivered.
+    pub(super) fn unfinished(&self, cx: &gpui::App) -> bool {
+        self.conversations
+            .values()
+            .any(|conversation| conversation.read(cx).unfinished(cx))
+    }
+
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         self.link_generation += 1;
