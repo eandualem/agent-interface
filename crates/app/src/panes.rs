@@ -270,6 +270,9 @@ struct WindowState {
     settle_at: Option<Instant>,
     /// Geometry alone made the view stale. New output or input needs the engine current.
     idle_resize: bool,
+    /// A pane has been drawn at the current layout since it changed, from a
+    /// snapshot or from held output.
+    drawn_since_layout: bool,
     /// The desktop tile is hidden, so a read of a stale pane can wait for
     /// its snapshot. A shown tile's selection came from the current engine.
     hidden: bool,
@@ -440,9 +443,8 @@ impl WindowState {
     /// to tmux's but not verified, which is better than the previous size's
     /// frame without that output. With `every`, the other stale panes are
     /// drawn at their new size too, with the contents they have; otherwise
-    /// they are left as they were. Returns whether any held output was drawn.
-    fn draw_held(&mut self, changed: &mut Vec<PaneId>, every: bool) -> Result<bool, String> {
-        let mut drew = false;
+    /// they are left as they were.
+    fn draw_held(&mut self, changed: &mut Vec<PaneId>, every: bool) -> Result<(), String> {
         for (id, terminal) in &mut self.terminals {
             let Some(rect) = self.layout.panes.iter().find(|pane| pane.id == *id) else {
                 continue;
@@ -460,7 +462,7 @@ impl WindowState {
                 .map_err(|e| e.to_string())?;
             if let Some(held) = held {
                 terminal.terminal.write(&held);
-                drew |= !held.is_empty();
+                self.drawn_since_layout |= !held.is_empty();
             }
             terminal.size = (rect.cols, rect.rows);
             terminal.offset = (rect.left, rect.top);
@@ -469,7 +471,7 @@ impl WindowState {
                 changed.push(*id);
             }
         }
-        Ok(drew)
+        Ok(())
     }
 
     fn change_layout(&mut self, change: layout::Change, scrollback: usize) -> Result<(), String> {
@@ -503,6 +505,7 @@ impl WindowState {
         self.layout = change;
         self.generation += 1;
         self.geometry_changed = true;
+        self.drawn_since_layout = false;
         self.settle_at = Some(Instant::now() + SETTLE);
         Ok(())
     }
@@ -1220,6 +1223,7 @@ fn work(
         geometry_changed: false,
         settle_at: None,
         idle_resize: false,
+        drawn_since_layout: false,
         hidden: false,
         generation: 0,
         inputs: Vec::new(),
@@ -1229,8 +1233,6 @@ fn work(
     let _ = ready.send(Ok(()));
     let mut recovering: Option<(Recovery, Instant, u64, Leftover)> = None;
     let mut capture_unavailable = false;
-    // Whether held output has been drawn as a final frame.
-    let mut drew_held = false;
     let mut changed: Vec<PaneId> = layout.panes.iter().map(|pane| pane.id).collect();
     let mut state = shared.lock();
     let mut hidden = state.hidden;
@@ -1276,14 +1278,12 @@ fn work(
         }
         if state.closed && state.queue.is_empty() && recovering.is_none() && !window.ready() {
             let mut drawn = window.draw_held(&mut changed, false);
-            if let Ok(drew) = drawn {
-                drew_held |= drew;
-                if capture_unavailable && drew_held && !window.ready() {
-                    // A pane's final output is drawn at the new size. Draw
-                    // the panes no capture can redraw there too, with the
-                    // contents they have, so that output is shown.
-                    drawn = window.draw_held(&mut changed, true);
-                }
+            if drawn.is_ok() && capture_unavailable && window.drawn_since_layout && !window.ready()
+            {
+                // A pane is drawn at the new size from its snapshot or its
+                // final output. Draw the panes no capture can redraw there
+                // too, with the contents they have, so that frame is shown.
+                drawn = window.draw_held(&mut changed, true);
             }
             if let Err(error) = drawn {
                 state.failure = Some(error);
@@ -1793,8 +1793,11 @@ fn apply(
                             }
                             if terminal.needs_capture {
                                 changed.retain(|id| *id != pane);
-                            } else if !changed.contains(&pane) {
-                                changed.push(pane);
+                            } else {
+                                window.drawn_since_layout = true;
+                                if !changed.contains(&pane) {
+                                    changed.push(pane);
+                                }
                             }
                             *recovering = None;
                         }
@@ -1913,6 +1916,7 @@ mod tests {
             geometry_changed: false,
             settle_at: None,
             idle_resize: false,
+            drawn_since_layout: false,
             hidden: false,
             generation: 0,
             inputs: vec![],
@@ -1960,6 +1964,7 @@ mod tests {
             geometry_changed: true,
             settle_at: None,
             idle_resize: false,
+            drawn_since_layout: false,
             hidden: false,
             generation: 0,
             inputs: vec![],
@@ -1967,7 +1972,8 @@ mod tests {
             reported: None,
         };
         let mut changed = vec![];
-        assert!(window.draw_held(&mut changed, false).unwrap());
+        window.draw_held(&mut changed, false).unwrap();
+        assert!(window.drawn_since_layout);
         assert_eq!(changed, [PaneId(1)]);
         let (_, drawn) = &window.terminals[0];
         assert_eq!((drawn.size, drawn.needs_capture), ((20, 3), false));
@@ -2010,6 +2016,7 @@ mod tests {
             geometry_changed: false,
             settle_at: None,
             idle_resize: false,
+            drawn_since_layout: false,
             hidden: false,
             generation: 0,
             inputs: vec![],
@@ -2818,6 +2825,82 @@ mod tests {
     }
 
     #[test]
+    fn a_recovered_pane_is_shown_when_its_neighbors_capture_cannot_be_read() {
+        let server = TmuxServer::start().unwrap();
+        server
+            .run(&["split-window", "-h", "-t", TmuxServer::SESSION])
+            .unwrap();
+        // The right pane fills its line, so its cursor waits in the margin and
+        // its engine copy is only a capture: only a snapshot redraws it.
+        let cols = layout(&server).panes[1].cols;
+        let ready = server.shell_command(&["wait-for", "-S", "filled"]);
+        let command = format!(
+            "exec sh -c 'head -c {cols} /dev/zero | tr \"\\\\0\" x; {ready}; exec sleep 60'"
+        );
+        let right = format!("{}:0.1", TmuxServer::SESSION);
+        server
+            .run(&["respawn-pane", "-k", "-t", &right, &command])
+            .unwrap();
+        server.run(&["wait-for", "filled"]).unwrap();
+        let layout = layout(&server);
+        let (panes, woken) = start_panes(&server, &layout);
+        // The left pane's snapshot is read; the server stops just before the
+        // right pane's is.
+        let socket = server.socket().unwrap();
+        let stop = server.shell_command(&["kill-server"]);
+        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (hook_socket, hook_stopped) = (socket.clone(), stopped.clone());
+        crate::seed::BEFORE_READ.lock().unwrap().push((
+            socket.clone(),
+            Box::new(move || {
+                let gone = hook_socket.clone();
+                crate::seed::BEFORE_READ.lock().unwrap().push((
+                    hook_socket,
+                    Box::new(move || {
+                        hook_stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+                        let _ = std::process::Command::new("/bin/sh")
+                            .args(["-c", &stop])
+                            .status();
+                        let deadline = Instant::now() + Duration::from_secs(5);
+                        while gone.exists() && Instant::now() < deadline {
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                    }),
+                ));
+            }),
+        ));
+        server
+            .run(&[
+                "resize-window",
+                "-t",
+                TmuxServer::SESSION,
+                "-x",
+                "107",
+                "-y",
+                "28",
+            ])
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut resized = false;
+        while !resized && !panes.is_finished() {
+            let _ = woken.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+            assert!(Instant::now() < deadline, "no frame at the new size");
+            resized = panes
+                .take_update()
+                .is_some_and(|update| update.layout.iter().all(|pane| pane.rows == 28));
+        }
+        resized |= panes
+            .take_update()
+            .is_some_and(|update| update.layout.iter().all(|pane| pane.rows == 28));
+        assert!(stopped.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(resized, "the recovered pane's frame was not shown");
+        crate::seed::BEFORE_READ
+            .lock()
+            .unwrap()
+            .retain(|(ours, _)| *ours != socket);
+    }
+
+    #[test]
     fn a_capture_only_pane_holds_no_output_through_a_resize() {
         let pane = LivePane {
             terminal: Terminal::new(10, 2, 0).unwrap(),
@@ -2838,6 +2921,7 @@ mod tests {
             geometry_changed: false,
             settle_at: None,
             idle_resize: false,
+            drawn_since_layout: false,
             hidden: false,
             generation: 0,
             inputs: vec![],
@@ -3953,6 +4037,7 @@ mod tests {
             generation: 0,
             geometry_changed: false,
             idle_resize: false,
+            drawn_since_layout: false,
             hidden: false,
             settle_at: None,
             inputs: Vec::new(),
@@ -4093,6 +4178,7 @@ mod tests {
             generation: 0,
             geometry_changed: false,
             idle_resize: false,
+            drawn_since_layout: false,
             hidden: false,
             settle_at: None,
             inputs: Vec::new(),

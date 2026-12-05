@@ -189,9 +189,10 @@ snapshot arrives or its final frame is drawn, and that pane is captured before
 other stale panes. A shown tile's reads answer from the rows it displays. Output arriving
 during the wait is held, up to 1 MB. A client that has exited answers no
 snapshot, so the held output is then drawn at the new size as the best final
-frame available. A pane that held no output, such as one whose engine copy
-is only a capture, keeps its last contents and is drawn at the new size with
-its neighbours, so their final output is shown. When no pane held output, the
+frame available. A pane that holds nothing, such as one whose engine copy is
+only a capture, keeps its last contents. Once another pane has been drawn at
+the new size, from its snapshot or from output it held, that pane is drawn at
+the new size beside it, so the other pane's frame is shown; otherwise the
 previous frame stays.
 In-flight recovery and disconnect handling still run while hidden. Recovery uses the state tmux
 can report; it cannot reconstruct every historical parser or input mode.
