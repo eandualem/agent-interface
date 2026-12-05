@@ -217,6 +217,11 @@ once its **attest** job has finished. Do not publish a separately built
 archive, such as a local `dist/` build: it has no provenance attestation, and
 its digest differs, so `gh attestation verify` rejects it.
 
+The installer downloads the app from the repository's latest release, the one
+`releases/latest` points to. Mark each app release as the latest, and never
+an Agent Backbone release (`backbone-vX.Y.Z` or `backbone-latest`): the
+installer would then look for the app's archives in it and fail.
+
 Installer regression checks use inert payloads and temporary home directories:
 
 ```sh

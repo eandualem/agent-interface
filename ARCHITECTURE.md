@@ -522,7 +522,11 @@ Native appearance and shortcuts are saved separately in `settings.toml` under
 spacing and components are described in [Design](DESIGN.md). The settings reader
 accepts regular files up to 64 KiB, including symlinks to them; unreadable,
 oversized or invalid settings keep the defaults without waiting on a pipe.
-Saves replace the destination atomically and clean up only temporaries they
+A save that replaces a settings file it cannot read keeps it as
+`settings.toml.unreadable-…` beside it, so the defaults never take the
+person's file: it links the file there, or, where linking is refused, swaps
+it with the new file in one step. Where neither works, and for a directory at
+that path, the save fails and leaves it alone. Saves replace the destination atomically and clean up only temporaries they
 created. Failure to start a save worker follows the normal save-error callback
 and releases its pending-write accounting.
 Application shutdown waits up to ten seconds for accepted layout writes and
@@ -564,7 +568,9 @@ A profile served under another protocol version is refused as unsupported.
 Conversation messages, redelivery, sheet feedback and Document publication
 send a UUIDv7 here. Adding the same document again within six days reuses the
 ID of a recent publication that Backbone took or did not answer, so a lost
-reply cannot publish it twice. When Backbone answers `409 request_conflict`,
+reply cannot publish it twice. While one pane is adding a document, adding
+the same one from another pane is refused, since its ID is kept only once
+the first reply is in. When Backbone answers `409 request_conflict`,
 the ID was already used for a different request and nothing changed: a
 conversation message shows as not sent and takes a new ID for its next send,
 and a document addition starts a new request. A failed entry keeps the service's
@@ -1603,6 +1609,18 @@ checksum invalidates the cache, and range rejection or checksum failure starts a
 fresh transfer. Verification still precedes extraction and execution. WSL runtime
 installation and its sudo prompt occur after the archive is verified, so a long
 download does not consume the authorization window.
+
+The installer trusts GitHub for the app archive itself. The archive and its
+checksum come from the same GitHub release, and the installer
+checks no signature of its own over them, so it trusts the GitHub account,
+the release and the HTTPS connection for the app itself: the checksum detects
+corruption, not a replaced archive. The macOS `codesign --verify` check covers
+only the bundle's ad-hoc signature, which anyone can make. A person can check
+an archive's build provenance by hand with `gh attestation verify`, as
+`SECURITY.md` describes; the installer does not. Agent Backbone, by contrast,
+is trusted only through the release key's signature, as described below, but
+that check is made by the app binary just downloaded, with the key built into
+it: it is only as authentic as that app archive.
 
 The shell installer verifies the archive checksum and target, stages a
 per-user replacement, and preserves the data directories. Linux desktop and

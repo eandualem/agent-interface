@@ -647,15 +647,38 @@ pub fn save(settings: &Settings, path: &Path) -> io::Result<()> {
     // Each save writes its own new file, so concurrent saves from other
     // processes never share or truncate one another's temporary file.
     static SAVES: AtomicU32 = AtomicU32::new(0);
-    let temporary = directory.join(format!(
-        ".settings.toml.{}.{}.new",
-        std::process::id(),
-        SAVES.fetch_add(1, Ordering::Relaxed)
-    ));
-    save_to_temporary(settings, path, &temporary)
+    let save = SAVES.fetch_add(1, Ordering::Relaxed);
+    let temporary = directory.join(format!(".settings.toml.{}.{save}.new", std::process::id()));
+    // A file that is there but can't be read was never loaded: the settings
+    // being saved are the defaults, not the person's. Keep it under another
+    // name as well; a directory there is left alone, and the save fails.
+    let kept = match load_from(path) {
+        Err(error)
+            if error.kind() != io::ErrorKind::NotFound
+                && !path.symlink_metadata().is_ok_and(|info| info.is_dir()) =>
+        {
+            let seconds = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs());
+            Some(directory.join(format!(
+                "settings.toml.unreadable-{seconds}-{}-{save}",
+                std::process::id()
+            )))
+        }
+        _ => None,
+    };
+    save_to_temporary(settings, path, &temporary, kept.as_deref())
 }
 
-fn save_to_temporary(settings: &Settings, path: &Path, temporary: &Path) -> io::Result<()> {
+/// Write `temporary`, link the file at `path` as `kept` when it is to be
+/// kept, then rename `temporary` over `path`: the file at `path` stays in
+/// place until its replacement is ready.
+fn save_to_temporary(
+    settings: &Settings,
+    path: &Path,
+    temporary: &Path,
+    kept: Option<&Path>,
+) -> io::Result<()> {
     // Owner-only: it can hold a Git name and email typed during setup.
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -665,11 +688,70 @@ fn save_to_temporary(settings: &Settings, path: &Path, temporary: &Path) -> io::
     let written = file
         .write_all(settings.to_toml().as_bytes())
         .and_then(|()| file.sync_all())
-        .and_then(|()| std::fs::rename(temporary, path));
+        .and_then(|()| match kept {
+            None => std::fs::rename(temporary, path),
+            Some(kept) => replace_keeping(path, temporary, kept),
+        });
     if written.is_err() {
         let _ = std::fs::remove_file(temporary);
+    } else if kept.is_some() {
+        tracing::warn!(
+            event = "settings_unreadable_kept",
+            "Unreadable settings kept beside the new ones"
+        );
     }
     written
+}
+
+/// Rename `temporary` over `path`, keeping the file at `path` as `kept`.
+fn replace_keeping(path: &Path, temporary: &Path, kept: &Path) -> io::Result<()> {
+    replace_keeping_with(path, temporary, kept, |path, kept| {
+        std::fs::hard_link(path, kept)
+    })
+}
+
+/// As [`replace_keeping`], linking `kept` with `link`.
+fn replace_keeping_with(
+    path: &Path,
+    temporary: &Path,
+    kept: &Path,
+    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    match link(path, kept) {
+        Ok(()) => std::fs::rename(temporary, path).inspect_err(|_| {
+            let _ = std::fs::remove_file(kept);
+        }),
+        // Linux refuses to link a file this account can neither read nor
+        // write, and some filesystems have no hard links: swap the two in one
+        // step instead, so the settings path is never empty. Where swapping
+        // isn't supported either, the save fails and the file stays.
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
+            ) =>
+        {
+            // A swap would move a directory too, which linking refuses.
+            if path.symlink_metadata().is_ok_and(|info| info.is_dir()) {
+                return Err(error);
+            }
+            let cwd = rustix::fs::CWD;
+            rustix::fs::renameat_with(
+                cwd,
+                temporary,
+                cwd,
+                path,
+                rustix::fs::RenameFlags::EXCHANGE,
+            )?;
+            // `temporary` now holds the original. Should naming it fail, it
+            // stays under that name: nothing may remove it now.
+            if let Err(error) = std::fs::rename(temporary, kept) {
+                tracing::warn!(event = "settings_unreadable_not_renamed", error_kind = ?error.kind(), "Unreadable settings kept under the save's temporary name");
+            }
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]
@@ -711,21 +793,83 @@ mod tests {
     }
 
     #[test]
+    fn save_keeps_a_settings_file_it_could_not_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        let unreadable = "#".repeat(MAX_SETTINGS_BYTES + 1);
+        std::fs::write(&path, &unreadable).unwrap();
+        save(&Settings::default(), &path).unwrap();
+        assert_eq!(load_from(&path).unwrap(), Settings::default());
+        let kept: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|entry| entry != &path)
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), unreadable);
+        // A readable file is replaced as before, with nothing kept beside it.
+        save(&Settings::default(), &path).unwrap();
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
+        // A failed save leaves the unreadable file where it was.
+        std::fs::write(&path, &unreadable).unwrap();
+        let temporary = directory.path().join("temporary");
+        std::fs::write(&temporary, "other save").unwrap();
+        let kept = directory.path().join("kept");
+        assert!(save_to_temporary(&Settings::default(), &path, &temporary, Some(&kept)).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), unreadable);
+        assert!(!kept.exists());
+        // A directory at the settings path is neither kept nor replaced.
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.toml");
+        std::fs::create_dir(&path).unwrap();
+        assert!(save(&Settings::default(), &path).is_err());
+        assert!(path.is_dir());
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_settings_file_that_cannot_be_linked_is_swapped_out_and_kept() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        let temporary = directory.path().join("temporary");
+        let kept = directory.path().join("kept");
+        let refused = |_: &Path, _: &Path| Err(io::ErrorKind::PermissionDenied.into());
+        std::fs::write(&path, "original").unwrap();
+        std::fs::write(&temporary, "new").unwrap();
+        replace_keeping_with(&path, &temporary, &kept, refused).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "original");
+        assert!(!temporary.exists());
+        // A link whose rename then fails is removed again.
+        std::fs::remove_file(&kept).unwrap();
+        let missing = directory.path().join("missing");
+        assert!(replace_keeping(&path, &missing, &kept).is_err());
+        assert!(!kept.exists());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        // A directory is never swapped out.
+        let folder = directory.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(&temporary, "new").unwrap();
+        assert!(replace_keeping_with(&folder, &temporary, &kept, refused).is_err());
+        assert!(folder.is_dir() && !kept.exists());
+    }
+
+    #[test]
     fn save_cleanup_only_removes_its_own_temporary() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.toml");
         let temporary = directory.path().join("temporary");
         std::fs::write(&path, "original").unwrap();
         std::fs::write(&temporary, "other save").unwrap();
-        assert!(save_to_temporary(&Settings::default(), &path, &temporary).is_err());
+        assert!(save_to_temporary(&Settings::default(), &path, &temporary, None).is_err());
         assert_eq!(std::fs::read_to_string(&temporary).unwrap(), "other save");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
         std::fs::remove_file(&temporary).unwrap();
         let destination = directory.path().join("directory");
         std::fs::create_dir(&destination).unwrap();
-        assert!(save_to_temporary(&Settings::default(), &destination, &temporary).is_err());
+        assert!(save_to_temporary(&Settings::default(), &destination, &temporary, None).is_err());
         assert!(!temporary.exists());
-        save_to_temporary(&Settings::default(), &path, &temporary).unwrap();
+        save_to_temporary(&Settings::default(), &path, &temporary, None).unwrap();
         assert_eq!(load_from(&path).unwrap(), Settings::default());
     }
 

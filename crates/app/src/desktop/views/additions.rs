@@ -59,6 +59,34 @@ const REUSE: Duration = Duration::from_secs(6 * 24 * 60 * 60);
 /// How many recent publications keep their request IDs.
 const RECENT: usize = 32;
 
+/// The documents being added now, by content. A publication's request ID is
+/// kept only once its reply is in, so a second pane adding the same document
+/// meanwhile would publish it under another ID: it is refused instead.
+static ADDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// A document being added; it is no longer once this is dropped.
+struct Adding(String);
+
+impl Adding {
+    fn start(content: &str) -> Option<Self> {
+        let mut adding = ADDING.lock().unwrap_or_else(|e| e.into_inner());
+        if adding.iter().any(|other| other == content) {
+            return None;
+        }
+        adding.push(content.to_owned());
+        Some(Self(content.to_owned()))
+    }
+}
+
+impl Drop for Adding {
+    fn drop(&mut self) {
+        ADDING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|other| other != &self.0);
+    }
+}
+
 /// Shown only on a profile connection, whose provider accepts these additions.
 pub(super) fn button(
     pane: &ViewPane,
@@ -181,6 +209,9 @@ fn add_document(connection: &Connection, path: &Path) -> Result<String, String> 
             .chain_update(&html)
             .finalize()
     );
+    let Some(_adding) = Adding::start(&content) else {
+        return Err("This document is already being added.".to_owned());
+    };
     let recent = || RECENT_DOCUMENTS.lock().unwrap_or_else(|e| e.into_inner());
     let (publication, retried) = publication(&mut recent(), content, SystemTime::now());
     let result = connection.add_document(&title, &html, &publication.request_id);
@@ -315,6 +346,16 @@ mod tests {
         recent.push(again);
         let (late, _) = publication(&mut recent, "a".into(), now + REUSE);
         assert_ne!(late.request_id, first);
+    }
+
+    #[test]
+    fn the_same_document_is_added_once_at_a_time() {
+        let first = Adding::start("same").unwrap();
+        assert!(Adding::start("same").is_none());
+        let other = Adding::start("other").unwrap();
+        drop(first);
+        assert!(Adding::start("same").is_some());
+        drop(other);
     }
 
     #[test]
