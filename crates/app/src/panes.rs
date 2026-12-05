@@ -460,7 +460,7 @@ impl WindowState {
                 .map_err(|e| e.to_string())?;
             if let Some(held) = held {
                 terminal.terminal.write(&held);
-                drew = true;
+                drew |= !held.is_empty();
             }
             terminal.size = (rect.cols, rect.rows);
             terminal.offset = (rect.left, rect.top);
@@ -2476,6 +2476,15 @@ mod tests {
 
     #[test]
     fn final_output_survives_a_neighbor_that_cannot_be_recovered() {
+        final_frame_beside_an_unrecoverable_pane(true);
+    }
+
+    #[test]
+    fn without_final_output_an_unrecoverable_resize_keeps_the_previous_frame() {
+        final_frame_beside_an_unrecoverable_pane(false);
+    }
+
+    fn final_frame_beside_an_unrecoverable_pane(output: bool) {
         let server = TmuxServer::start().unwrap();
         server
             .run(&["split-window", "-h", "-t", TmuxServer::SESSION])
@@ -2513,10 +2522,10 @@ mod tests {
             pane.rows += 4;
         }
         let last = layout.panes[1].id;
-        let queue = VecDeque::from([
-            Event::Layout(resized.clone()),
-            Event::Output(last, b"\x1b[2J\x1b[HFINAL".to_vec()),
-        ]);
+        let mut queue = VecDeque::from([Event::Layout(resized.clone())]);
+        if output {
+            queue.push_back(Event::Output(last, b"\x1b[2J\x1b[HFINAL".to_vec()));
+        }
         // A hidden tile whose client has exited and can take no snapshot.
         let shared = Shared {
             state: Mutex::new(State {
@@ -2546,10 +2555,15 @@ mod tests {
         );
         let seen = seen.lock().unwrap();
         let update = seen.last().unwrap();
-        assert_eq!(update.layout, resized.panes);
-        let (_, screen) = update.screens.iter().find(|(id, _)| *id == last).unwrap();
-        let text: String = (0..5).map(|col| screen.cell(0, col).unwrap().0).collect();
-        assert_eq!(text, "FINAL");
+        if output {
+            assert_eq!(update.layout, resized.panes);
+            let (_, screen) = update.screens.iter().find(|(id, _)| *id == last).unwrap();
+            let text: String = (0..5).map(|col| screen.cell(0, col).unwrap().0).collect();
+            assert_eq!(text, "FINAL");
+        } else {
+            // Nothing new to show: the last verified frame stays.
+            assert_eq!(update.layout, layout.panes);
+        }
         let state = shared.lock();
         assert!(state.finished);
         assert!(state.failure.is_none());
