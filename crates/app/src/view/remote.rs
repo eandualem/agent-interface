@@ -4,7 +4,7 @@
 use super::{Input, InputReservation, PaneId, PaneLayout, Rgba, Screen, backend::Backend};
 use crate::panes::Update;
 use agent_interface_roster::profiles::terminal::{Access, Close, Event, Stream, Writer};
-use agent_interface_term::Terminal;
+use agent_interface_term::{Terminal, input::Scroll};
 use std::{
     io,
     ops::Range,
@@ -128,6 +128,7 @@ impl Drop for Remote {
 fn publish(
     terminal: &mut Terminal,
     size: (u16, u16),
+    access: Access,
     state: &Mutex<State>,
     wake: &dyn Fn(),
 ) -> io::Result<()> {
@@ -135,6 +136,11 @@ fn publish(
     terminal
         .read_screen(&mut screen)
         .map_err(io::Error::other)?;
+    // A watcher's clicks reach no program, so a drag selects and the wheel
+    // scrolls, even when the program tracks the mouse.
+    if access == Access::Watch {
+        screen.keep_mouse_local();
+    }
     let mut shared = state.lock().unwrap();
     let old = shared.latest.replace(Update {
         layout: vec![layout(size)],
@@ -209,7 +215,7 @@ fn run(
             ));
         }
         if dirty && !repaint && now >= last + interval {
-            publish(&mut terminal, size, state, wake)?;
+            publish(&mut terminal, size, access, state, wake)?;
             dirty = false;
             last = now;
         }
@@ -258,7 +264,7 @@ fn run(
             }
             Work::Wire(end) => {
                 if dirty && !repaint {
-                    publish(&mut terminal, size, state, wake)?;
+                    publish(&mut terminal, size, access, state, wake)?;
                 }
                 return match end? {
                     Event::Ended(reason) => Ok(match reason.as_str() {
@@ -279,13 +285,23 @@ fn run(
                 let _ = reply.send(result);
             }
             Work::Input(input, reply) => {
+                // A watcher's wheel scrolls its own view of the history.
+                let input = match input {
+                    Input::Wheel(_, rows) if access == Access::Watch => {
+                        Input::Scroll(Scroll::Lines(rows))
+                    }
+                    input => input,
+                };
                 let result = if write_failure.is_some() {
                     Err(io::Error::other("Remote terminal stopped accepting input"))
                 } else if repaint {
                     Err(io::Error::other("Waiting for terminal repaint"))
                 } else if access == Access::Watch
-                    && !matches!(input, Input::Scroll(_) | Input::Wheel(..))
+                    && matches!(input, Input::Mouse(..) | Input::Click(..))
                 {
+                    // It selects in the view instead.
+                    Ok(())
+                } else if access == Access::Watch && !matches!(input, Input::Scroll(_)) {
                     Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
                         "Watch-only terminal",
