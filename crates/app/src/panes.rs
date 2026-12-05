@@ -438,8 +438,11 @@ impl WindowState {
     /// Once no snapshot can be taken, draw each pane that only a resize made
     /// stale at its new size, with the output it held. The result is close
     /// to tmux's but not verified, which is better than the previous size's
-    /// frame without that output. Other stale panes are left as they were.
-    fn draw_held(&mut self, changed: &mut Vec<PaneId>) -> Result<(), String> {
+    /// frame without that output. With `every`, the other stale panes are
+    /// drawn at their new size too, with the contents they have; otherwise
+    /// they are left as they were. Returns whether any held output was drawn.
+    fn draw_held(&mut self, changed: &mut Vec<PaneId>, every: bool) -> Result<bool, String> {
+        let mut drew = false;
         for (id, terminal) in &mut self.terminals {
             let Some(rect) = self.layout.panes.iter().find(|pane| pane.id == *id) else {
                 continue;
@@ -447,14 +450,18 @@ impl WindowState {
             if !terminal.needs_capture {
                 continue;
             }
-            let Some(held) = terminal.held.take() else {
+            let held = terminal.held.take();
+            if held.is_none() && !every {
                 continue;
-            };
+            }
             terminal
                 .terminal
                 .resize(rect.cols, rect.rows)
                 .map_err(|e| e.to_string())?;
-            terminal.terminal.write(&held);
+            if let Some(held) = held {
+                terminal.terminal.write(&held);
+                drew = true;
+            }
             terminal.size = (rect.cols, rect.rows);
             terminal.offset = (rect.left, rect.top);
             terminal.needs_capture = false;
@@ -462,7 +469,7 @@ impl WindowState {
                 changed.push(*id);
             }
         }
-        Ok(())
+        Ok(drew)
     }
 
     fn change_layout(&mut self, change: layout::Change, scrollback: usize) -> Result<(), String> {
@@ -1222,6 +1229,8 @@ fn work(
     let _ = ready.send(Ok(()));
     let mut recovering: Option<(Recovery, Instant, u64, Leftover)> = None;
     let mut capture_unavailable = false;
+    // Whether held output has been drawn as a final frame.
+    let mut drew_held = false;
     let mut changed: Vec<PaneId> = layout.panes.iter().map(|pane| pane.id).collect();
     let mut state = shared.lock();
     let mut hidden = state.hidden;
@@ -1266,7 +1275,17 @@ fn work(
             }
         }
         if state.closed && state.queue.is_empty() && recovering.is_none() && !window.ready() {
-            if let Err(error) = window.draw_held(&mut changed) {
+            let mut drawn = window.draw_held(&mut changed, false);
+            if let Ok(drew) = drawn {
+                drew_held |= drew;
+                if capture_unavailable && drew_held && !window.ready() {
+                    // A pane's final output is drawn at the new size. Draw
+                    // the panes no capture can redraw there too, with the
+                    // contents they have, so that output is shown.
+                    drawn = window.draw_held(&mut changed, true);
+                }
+            }
+            if let Err(error) = drawn {
                 state.failure = Some(error);
                 break;
             }
@@ -1948,7 +1967,7 @@ mod tests {
             reported: None,
         };
         let mut changed = vec![];
-        window.draw_held(&mut changed).unwrap();
+        assert!(window.draw_held(&mut changed, false).unwrap());
         assert_eq!(changed, [PaneId(1)]);
         let (_, drawn) = &window.terminals[0];
         assert_eq!((drawn.size, drawn.needs_capture), ((20, 3), false));
@@ -2452,6 +2471,87 @@ mod tests {
                 .unwrap()
                 .contains("Broken pipe")
         );
+        assert!(state.failure.is_none());
+    }
+
+    #[test]
+    fn final_output_survives_a_neighbor_that_cannot_be_recovered() {
+        let server = TmuxServer::start().unwrap();
+        server
+            .run(&["split-window", "-h", "-t", TmuxServer::SESSION])
+            .unwrap();
+        let layout = layout(&server);
+        let mut client = server
+            .control(&[
+                "attach-session",
+                "-f",
+                "no-output,ignore-size,new-layouts",
+                "-t",
+                TmuxServer::SESSION,
+            ])
+            .unwrap();
+        let seed = crate::seed::attach(
+            &mut client,
+            &server.socket().unwrap(),
+            layout.window,
+            None,
+            100,
+        )
+        .unwrap();
+        let mut snapshots = seed.snapshots.clone();
+        drop(seed);
+        client.kill().unwrap();
+        client.wait().unwrap();
+        // The first pane's cursor is in the margin, so it is capture-only and
+        // holds no output through a resize: only a snapshot can redraw it.
+        let margin = (snapshots.iter_mut())
+            .find(|snapshot| snapshot.pane == layout.panes[0].id)
+            .unwrap();
+        margin.state.cursor.0 = margin.state.width;
+        let mut resized = layout.clone();
+        for pane in &mut resized.panes {
+            pane.rows += 4;
+        }
+        let last = layout.panes[1].id;
+        let queue = VecDeque::from([
+            Event::Layout(resized.clone()),
+            Event::Output(last, b"\x1b[2J\x1b[HFINAL".to_vec()),
+        ]);
+        // A hidden tile whose client has exited and can take no snapshot.
+        let shared = Shared {
+            state: Mutex::new(State {
+                queued: queue.iter().map(Event::size).sum(),
+                queue,
+                closed: true,
+                hidden: true,
+                transport_failure: Some("writing to control client: Broken pipe".into()),
+                ..State::default()
+            }),
+            changed: Condvar::new(),
+        };
+        let (commands, _) = mpsc::channel();
+        let control = Control {
+            commands,
+            pending: Mutex::new(VecDeque::new()),
+        };
+        let seen = Mutex::new(Vec::new());
+        let wake = || {
+            if let Some(update) = shared.lock().update.take() {
+                seen.lock().unwrap().push(update);
+            }
+        };
+        let (ready, _) = mpsc::channel();
+        work(
+            &shared, &control, &layout, snapshots, 100, None, &wake, ready,
+        );
+        let seen = seen.lock().unwrap();
+        let update = seen.last().unwrap();
+        assert_eq!(update.layout, resized.panes);
+        let (_, screen) = update.screens.iter().find(|(id, _)| *id == last).unwrap();
+        let text: String = (0..5).map(|col| screen.cell(0, col).unwrap().0).collect();
+        assert_eq!(text, "FINAL");
+        let state = shared.lock();
+        assert!(state.finished);
         assert!(state.failure.is_none());
     }
 
