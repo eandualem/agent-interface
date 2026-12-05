@@ -253,7 +253,11 @@ impl Sheets {
         if !self.focus.is_focused(window) {
             return;
         } else if key.key == "escape" && !key.modifiers.modified() {
-            // Up one level; on the shelf, the view itself is left.
+            // Up one level; on the shelf, the view itself is left, but
+            // never by a held key's repeats.
+            if event.is_held {
+                return;
+            }
             if !self.escape(cx) {
                 cx.emit(super::Leave);
             }

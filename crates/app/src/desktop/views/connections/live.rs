@@ -387,6 +387,12 @@ pub(super) struct Live {
 }
 
 impl Live {
+    /// An action still sending, or one whose answer was lost and waits for
+    /// its exact retry: closing the pane would lose it.
+    pub(super) fn holds_action(&self) -> bool {
+        self.sending || self.retry.is_some()
+    }
+
     pub(super) fn new(
         connection: Connection,
         visible: Rc<Cell<bool>>,

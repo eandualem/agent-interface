@@ -4739,6 +4739,9 @@ impl Render for Browser {
                             .is_some_and(|focus| focus.is_focused(window))
                         && let Some(pane) = browser.keyboard_pane().map(|leaf| leaf.id.clone())
                         && let Some((view, _)) = browser.views.get(&pane)
+                        // A held Escape's repeats never step out of a view
+                        // or confirm leaving it.
+                        && !(event.is_held && key.key == "escape")
                         && view.update(cx, |view, cx| view.key(key, window, cx))
                     {
                         cx.stop_propagation();

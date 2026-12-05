@@ -96,6 +96,10 @@ pub(super) fn about(kind: ViewKind) -> About {
     About { icon, label }
 }
 
+/// What the pane says when a connection action keeps it open.
+const CONNECTION_HELD: &str = "A connection action is still waiting for its answer. \
+Wait for it, or retry it, before leaving.";
+
 /// What the pane says when leaving would lose a conversation's work.
 const LEAVE_WARNING: &str = "A conversation here has a draft or a message not yet delivered. \
 Open it to finish, or leave again to discard it.";
@@ -292,6 +296,8 @@ pub(super) struct ViewPane {
     bound_agent: Option<Entity<bound_agent::Card>>,
     /// The open record was opened from Interactions, where Back returns.
     pub(super) from_interactions: bool,
+    /// Leaving was refused while a Connections action waited for its answer.
+    held: bool,
     /// Leaving was asked for while a conversation had unfinished work, and
     /// the pane said so; asking again leaves anyway.
     leave_warned: bool,
@@ -579,6 +585,7 @@ impl ViewPane {
             shown: Shown::Records,
             from_interactions: false,
             leave_warned: false,
+            held: false,
             feed_read: false,
             _updates: None,
             _search: Vec::new(),
@@ -668,6 +675,12 @@ impl ViewPane {
             let connections = cx.new(|cx| connections::Pane::new(connection, visible, window, cx));
             pane._search
                 .push(cx.subscribe(&connections, |pane, _, _: &Leave, cx| pane.leave(cx)));
+            // A refusal to leave clears once its action has its answer.
+            pane._search.push(cx.observe(&connections, |pane, _, cx| {
+                if pane.held {
+                    cx.notify();
+                }
+            }));
             pane.connections = Some(connections);
             return pane;
         }
@@ -1272,6 +1285,16 @@ impl ViewPane {
     /// Leave the view for the new-pane chooser, as its bar's grid button does.
     /// Workbook feedback not yet sent keeps the pane, on Sheets, saying why.
     fn leave(&mut self, cx: &mut Context<Self>) {
+        // A connection action still waiting for its answer keeps the pane.
+        if self
+            .connections
+            .as_ref()
+            .is_some_and(|pane| !pane.read(cx).can_leave())
+        {
+            self.held = true;
+            cx.notify();
+            return;
+        }
         // A conversation's draft or undelivered message is lost with the
         // pane: say so once, and leave when asked again.
         if !std::mem::take(&mut self.leave_warned) && self.unfinished(cx) {
@@ -1555,9 +1578,21 @@ impl Render for ViewPane {
         if self.leave_warned && !self.unfinished(cx) {
             self.leave_warned = false;
         }
-        if !self.leave_warned {
-            return drawn;
+        if self.held
+            && self
+                .connections
+                .as_ref()
+                .is_none_or(|pane| pane.read(cx).can_leave())
+        {
+            self.held = false;
         }
+        let message = if self.held {
+            CONNECTION_HELD
+        } else if self.leave_warned {
+            LEAVE_WARNING
+        } else {
+            return drawn;
+        };
         let (t, c) = (tokens(), colors());
         div()
             .size_full()
@@ -1574,7 +1609,7 @@ impl Render for ViewPane {
                         .text_color(c.attention_text),
                     &t.text.meta,
                 )
-                .child(LEAVE_WARNING),
+                .child(message),
             )
             .into_any_element()
     }

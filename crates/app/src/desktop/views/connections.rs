@@ -483,6 +483,11 @@ impl gpui::EventEmitter<super::Leave> for Pane {}
 impl Pane {
     /// Nothing open over the list, such as a menu or sample data: Escape
     /// leaves the view.
+    /// Whether the pane may close: no action still waiting for its answer.
+    pub(super) fn can_leave(&self) -> bool {
+        !self.live.holds_action()
+    }
+
     pub(super) fn at_top(&self) -> bool {
         self.preview.is_none() && matches!(self.menu, Menu::None) && self.live.form.is_none()
     }
@@ -568,7 +573,12 @@ impl Render for Pane {
                 let key = &event.keystroke;
                 let typing = pane.filter.read(cx).focus.is_focused(window)
                     || pane.input.read(cx).focus.is_focused(window);
-                if key.key == "escape" && !key.modifiers.modified() && !typing && pane.at_top() {
+                if key.key == "escape"
+                    && !key.modifiers.modified()
+                    && !event.is_held
+                    && !typing
+                    && pane.at_top()
+                {
                     cx.stop_propagation();
                     cx.emit(super::Leave);
                 }
