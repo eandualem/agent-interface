@@ -542,7 +542,10 @@ pub fn load() -> Settings {
 }
 
 pub(super) fn load_preferences(path: &Path) -> Settings {
-    let mut settings = load_from(path).unwrap_or_default();
+    let loaded = load_from(path);
+    let missing = matches!(&loaded, Err(error) if error.kind() == io::ErrorKind::NotFound);
+    set_missing(path, missing);
+    let mut settings = loaded.unwrap_or_default();
     if !super::terms::accepted(&settings)
         && let Some(receipt) = super::earlier_folders::acceptance(path)
         && receipt.0 == super::terms::VERSION
@@ -553,6 +556,26 @@ pub(super) fn load_preferences(path: &Path) -> Settings {
 }
 
 const MAX_SETTINGS_BYTES: usize = 64 * 1024;
+
+/// Settings paths where the last load found no file, as a settings symlink
+/// whose target is missing gives.
+static MISSING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn set_missing(path: &Path, missing: bool) {
+    let mut paths = MISSING.lock().unwrap_or_else(|error| error.into_inner());
+    paths.retain(|known| known != path);
+    if missing {
+        paths.push(path.to_owned());
+    }
+}
+
+fn was_missing(path: &Path) -> bool {
+    MISSING
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .iter()
+        .any(|known| known == path)
+}
 
 fn load_from(path: &Path) -> io::Result<Settings> {
     // Check the opened handle so a special file or a replaced symlink cannot
@@ -648,14 +671,26 @@ pub fn finish_saves(limit: std::time::Duration) {
 
 /// Save atomically: write a sibling file, then rename it over the old one.
 pub fn save(settings: &Settings, path: &Path) -> io::Result<()> {
+    let original = path;
     let directory = path
         .parent()
         .ok_or_else(|| io::Error::other("settings path has no directory"))?;
     std::fs::create_dir_all(directory)?;
     // A symlinked settings file, as dotfile managers make, is saved where the
     // link leads, so the link stays, even while its target is missing. A
-    // target whose folder is missing fails the save.
+    // chain of links the system will not open, a target whose folder is
+    // missing, or one that is not a file, fails the save.
+    if let Err(error) = std::fs::metadata(path)
+        && error.raw_os_error() == Some(libc::ELOOP)
+    {
+        return Err(error);
+    }
     let path = &link_target(path)?;
+    if path != original && path.symlink_metadata().is_ok_and(|info| !info.is_file()) {
+        return Err(io::Error::other(
+            "the settings symlink leads to something other than a file",
+        ));
+    }
     let directory = path
         .parent()
         .ok_or_else(|| io::Error::other("settings path has no directory"))?;
@@ -667,29 +702,41 @@ pub fn save(settings: &Settings, path: &Path) -> io::Result<()> {
     // A file that is there but can't be read was never loaded: the settings
     // being saved are the defaults, not the person's. Keep it under another
     // name as well; a directory there is left alone, and the save fails.
+    let kept_as = |why: &str| {
+        let seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        Some(directory.join(format!(
+            "settings.toml.{why}-{seconds}-{}-{save}",
+            std::process::id()
+        )))
+    };
     let kept = match load_from(path) {
         Err(error)
             if error.kind() != io::ErrorKind::NotFound
                 && !path.symlink_metadata().is_ok_and(|info| info.is_dir()) =>
         {
-            let seconds = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_secs());
-            Some(directory.join(format!(
-                "settings.toml.unreadable-{seconds}-{}-{save}",
-                std::process::id()
-            )))
+            kept_as("unreadable")
         }
+        // A file that appeared after a load found none, as when a missing
+        // symlink target returns, was never loaded either.
+        Ok(_) if was_missing(original) => kept_as("appeared"),
         _ => None,
     };
-    save_to_temporary(settings, path, &temporary, kept.as_deref())
+    let saved = save_to_temporary(settings, path, &temporary, kept.as_deref());
+    if saved.is_ok() {
+        set_missing(original, false);
+    }
+    saved
 }
 
 /// The path a chain of symlinks at `path` leads to, whether or not anything
 /// is there; `path` itself when it is not a symlink.
 fn link_target(path: &Path) -> io::Result<PathBuf> {
     let mut path = path.to_path_buf();
-    for _ in 0..40 {
+    // The caller has checked that the system follows the chain, which
+    // leaves fewer links than this.
+    for _ in 0..64 {
         match std::fs::read_link(&path) {
             // A relative target is relative to the link's own folder.
             Ok(target) => path = path.parent().unwrap_or(Path::new("")).join(target),
@@ -733,8 +780,8 @@ fn save_to_temporary(
         let _ = std::fs::remove_file(temporary);
     } else if kept.is_some() {
         tracing::warn!(
-            event = "settings_unreadable_kept",
-            "Unreadable settings kept beside the new ones"
+            event = "settings_kept",
+            "Settings that were never loaded kept beside the new ones"
         );
     }
     written
@@ -911,6 +958,51 @@ mod tests {
         assert!(save(&settings, &path).is_err());
         assert!(path.symlink_metadata().unwrap().is_symlink());
         assert!(!dotfiles.exists());
+        // A target that is not a file is left alone.
+        std::fs::create_dir(&dotfiles).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&target)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(save(&settings, &path).is_err());
+        assert!(!target.symlink_metadata().unwrap().is_file());
+        assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count(), 1);
+        // A loop of links is refused, as the system refuses to open it.
+        let looped = directory.path().join("looped.toml");
+        std::os::unix::fs::symlink("looped.toml", &looped).unwrap();
+        assert_eq!(
+            save(&settings, &looped).unwrap_err().raw_os_error(),
+            Some(libc::ELOOP)
+        );
+    }
+
+    #[test]
+    fn save_keeps_a_settings_file_that_appeared_after_loading() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("target.toml");
+        let path = directory.path().join("settings.toml");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        // Loaded while the link's target was missing, so these are defaults.
+        assert_eq!(load_preferences(&path), Settings::default());
+        std::fs::write(&target, "theme = 'light'\n").unwrap();
+        save(&Settings::default(), &path).unwrap();
+        assert_eq!(load_from(&target).unwrap(), Settings::default());
+        let kept: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|entry| entry != &path && entry != &target)
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&kept[0]).unwrap(),
+            "theme = 'light'\n"
+        );
+        // Once saved, the file is the app's own and is replaced as before.
+        save(&Settings::default(), &path).unwrap();
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 3);
     }
 
     #[test]
