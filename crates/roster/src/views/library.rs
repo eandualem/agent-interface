@@ -113,8 +113,14 @@ impl Reason {
         if let Some(tag) = skill_tags.iter().find(|tag| tags.contains(tag)) {
             return Some(Self::Tag(tag.clone()));
         }
+        // Backbone matches the name without regard to case: `agent:worker`
+        // reaches an agent named `Worker`.
         skill_tags
-            .contains(&format!("agent:{agent}"))
+            .iter()
+            .any(|tag| {
+                tag.strip_prefix("agent:")
+                    .is_some_and(|name| name.eq_ignore_ascii_case(agent))
+            })
             .then_some(Self::Direct)
     }
 
@@ -768,6 +774,10 @@ mod tests {
         );
         assert_eq!(
             Reason::of(&tags(&["agent:worker"]), "worker", &mine),
+            Some(Reason::Direct)
+        );
+        assert_eq!(
+            Reason::of(&tags(&["agent:worker"]), "Worker", &mine),
             Some(Reason::Direct)
         );
         assert_eq!(Reason::of(&tags(&["agent:other"]), "worker", &mine), None);
