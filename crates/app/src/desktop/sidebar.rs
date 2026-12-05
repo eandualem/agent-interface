@@ -74,7 +74,8 @@ pub(super) enum Reorder {
         destination: String,
         after: bool,
     },
-    /// A tab dropped on the line under the pinned tabs: pin it.
+    /// A tab dropped on the line under the pinned tabs: pin it, or unpin a
+    /// pinned one.
     Pin {
         origin: Option<super::navigation_origin::Origin>,
         workspace: String,
@@ -161,7 +162,17 @@ fn pin_tab_proposal(
     agent_interface_core::Layout,
 )> {
     let (base, mut proposed) = layout.save_snapshot();
-    (proposed.selected == workspace && proposed.set_tab_pinned(tab, true))
+    // Onto the line, an unpinned tab joins the pinned ones above it and a
+    // pinned tab leaves them for the first place below it.
+    let pinned = proposed
+        .workspace()
+        .filter(|space| space.id == workspace)?
+        .tabs
+        .iter()
+        .find(|candidate| candidate.id == tab)?
+        .pinned;
+    proposed
+        .set_tab_pinned(tab, !pinned)
         .then_some((base, proposed))
 }
 
@@ -709,10 +720,8 @@ impl Browser {
             .on_drag_move(cx.listener(
                 move |browser, event: &gpui::DragMoveEvent<TabDrag>, _, cx| {
                     let drag = event.drag(cx);
-                    // Only a drop that pins something shows where it lands.
                     if drag.browser == cx.entity_id()
                         && !browser.save_failed
-                        && !browser.tab_pinned(&drag.tab)
                         && browser.tab_drag_lands_here(
                             drag.origin.as_ref(),
                             &drag.workspace,
@@ -738,14 +747,6 @@ impl Browser {
                 );
             }))
             .into_any_element()
-    }
-
-    /// Whether the current workspace's tab `id` is pinned.
-    fn tab_pinned(&self, id: &str) -> bool {
-        self.layout
-            .as_ref()
-            .and_then(|layout| layout.model().workspace())
-            .is_some_and(|space| space.tabs.iter().any(|tab| tab.id == id && tab.pinned))
     }
 
     /// Pin or unpin a tab of the current workspace and save it.

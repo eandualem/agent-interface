@@ -111,7 +111,8 @@ The navigation panel on the left shows the current workspace (click it for the
 workspace menu), its tabs, and, in a workspace with a profile, the **AGENTS**
 section. **Jump** (Command-K) finds tabs, panes, agents and commands across
 every workspace. Pinned tabs come first, above a line with **+** for a new tab;
-drag a tab above the line to pin it, or below to unpin it. Hover a tab below
+drag a tab above the line to pin it, or below to unpin it; dropping a tab on
+the line itself pins it, or unpins a pinned one. Hover a tab below
 the line and click its **×** to close it; a pinned tab shows a pin that unpins
 it instead and is never closed. The **+** at the end of the workspace row starts
 a new workspace. The AGENTS section lists agents needing you first,

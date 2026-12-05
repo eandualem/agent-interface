@@ -39,10 +39,15 @@ pub(super) struct Cards<'a> {
     pub leaf_agents: HashMap<String, (Option<String>, Option<Mode>)>,
 }
 
+/// A cell's colour by its character; `None` is the theme's text colour.
+type CellColour = fn(char) -> Option<u32>;
+
 /// The pixel mark a CLI shows in its own terminal, in its own colours, one
-/// string per row and one character per cell (a space is empty).
+/// string per row and one character per cell (a space is empty). A mark its
+/// terminal draws in the foreground colour takes the theme's text colour, so
+/// it reads on light themes too.
 fn cli_mark(runtime: &str) -> Option<gpui::Div> {
-    let (rows, colour): (&[&str], fn(char) -> u32) = match runtime {
+    let (rows, colour): (&[&str], CellColour) = match runtime {
         "claude" => (
             &[
                 " ####### ",
@@ -51,7 +56,7 @@ fn cli_mark(runtime: &str) -> Option<gpui::Div> {
                 " ####### ",
                 " # # # # ",
             ],
-            |_| 0xd97757,
+            |_| Some(0xd97757),
         ),
         "antigravity" => (
             &[
@@ -65,14 +70,14 @@ fn cli_mark(runtime: &str) -> Option<gpui::Div> {
                 "bb      bb",
             ],
             |cell| match cell {
-                'o' => 0xf09a3e,
-                'r' => 0xe8665a,
-                'y' => 0xc9a24a,
-                'g' => 0x86b45a,
-                'm' => 0xc46c9c,
-                'p' => 0x8e6fe0,
-                't' => 0x4fb59b,
-                _ => 0x5b8def,
+                'o' => Some(0xf09a3e),
+                'r' => Some(0xe8665a),
+                'y' => Some(0xc9a24a),
+                'g' => Some(0x86b45a),
+                'm' => Some(0xc46c9c),
+                'p' => Some(0x8e6fe0),
+                't' => Some(0x4fb59b),
+                _ => Some(0x5b8def),
             },
         ),
         "opencode" => (
@@ -80,7 +85,7 @@ fn cli_mark(runtime: &str) -> Option<gpui::Div> {
                 "########", "########", "##    ##", "##    ##", "##    ##", "##    ##", "##    ##",
                 "##    ##", "########", "########",
             ],
-            |_| 0xe6e6e6,
+            |_| None,
         ),
         "codex" => (
             &[
@@ -90,7 +95,7 @@ fn cli_mark(runtime: &str) -> Option<gpui::Div> {
                 " #        ",
                 "#   ######",
             ],
-            |_| 0xd4d4d4,
+            |_| None,
         ),
         _ => return None,
     };
@@ -101,7 +106,7 @@ fn cli_mark(runtime: &str) -> Option<gpui::Div> {
             if ch == ' ' {
                 pixel
             } else {
-                pixel.bg(gpui::rgb(colour(ch)))
+                pixel.bg(colour(ch).map_or(colors().text, gpui::rgb))
             }
         }))
     })))
@@ -525,7 +530,12 @@ impl Browser {
                             icon_color,
                         ))
                         .child(
+                            // A long name gives way, so the marks at the
+                            // right stay in view.
                             div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
                                 .text_color(title_color)
                                 .font_weight(t.text.row_selected.weight())
                                 .child(attachment.session.clone()),
@@ -556,6 +566,9 @@ impl Browser {
                         ))
                         .child(
                             div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
                                 .text_color(title_color)
                                 .child(attachment.session.clone()),
                         );

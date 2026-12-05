@@ -146,13 +146,30 @@ impl Browser {
                 ))
             })
             .collect::<HashMap<_, _>>();
-        // The CLI and confinement of each pane's agent, for its header.
+        // The CLI and confinement of each pane's agent, for its header; a
+        // pane kept from another profile names none.
+        let profile =
+            model
+                .workspace()
+                .and_then(|space| match self.workspace_profiles.route(space) {
+                    super::workspace_profiles::Route::Bound(connection) => {
+                        Some(connection.identity().profile_id.clone())
+                    }
+                    _ => None,
+                });
         let leaf_agents = leaves
             .iter()
             .filter(|leaf| leaf_states.contains_key(&leaf.id))
             .filter_map(|leaf| {
-                let session = &leaf.attachment.as_ref()?.session;
-                let status = self.active_agents()?.get(session);
+                let attachment = leaf.attachment.as_ref()?;
+                if attachment
+                    .remote_profile
+                    .as_deref()
+                    .is_some_and(|remote| Some(remote) != profile.as_deref())
+                {
+                    return None;
+                }
+                let status = self.active_agents()?.get(&attachment.session);
                 Some((leaf.id.clone(), (status.runtime.clone(), status.mode)))
             })
             .collect();
