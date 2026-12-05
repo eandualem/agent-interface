@@ -270,9 +270,9 @@ struct WindowState {
     settle_at: Option<Instant>,
     /// Geometry alone made the view stale. New output or input needs the engine current.
     idle_resize: bool,
-    /// A pane has been drawn at the layout's current rectangles since they
-    /// changed, from a snapshot or from held output. A repeated geometry
-    /// report keeps the rectangles, so it keeps this too.
+    /// While a geometry change waits to be published, a pane has been drawn
+    /// at it, from a snapshot or from held output. A repeated geometry report
+    /// keeps the rectangles, so it keeps this too.
     drawn_since_layout: bool,
     /// The desktop tile is hidden, so a read of a stale pane can wait for
     /// its snapshot. A shown tile's selection came from the current engine.
@@ -1403,6 +1403,7 @@ fn work(
                 screens: update,
             });
             window.geometry_changed = false;
+            window.drawn_since_layout = false;
             drop(state);
             wake();
             state = shared.lock();
@@ -1795,7 +1796,7 @@ fn apply(
                             if terminal.needs_capture {
                                 changed.retain(|id| *id != pane);
                             } else {
-                                window.drawn_since_layout = true;
+                                window.drawn_since_layout |= window.geometry_changed;
                                 if !changed.contains(&pane) {
                                     changed.push(pane);
                                 }
@@ -2903,32 +2904,35 @@ mod tests {
 
     #[test]
     fn a_repeated_geometry_report_keeps_a_pane_drawn_at_the_new_layout() {
-        let rect = layout::Pane {
-            id: PaneId(1),
-            left: 0,
+        let rect = |id, left| layout::Pane {
+            id: PaneId(id),
+            left,
             top: 0,
             cols: 10,
-            rows: 2,
+            rows: 3,
         };
+        let pane = |size, needs_capture| LivePane {
+            terminal: Terminal::new(10, 2, 0).unwrap(),
+            size,
+            offset: (0, 0),
+            captured: false,
+            needs_capture,
+            recovery_deadline: None,
+            expects_character_start: false,
+            held: None,
+        };
+        // Resized from two rows to three: the first pane's snapshot is drawn
+        // at the new size, the second still waits for its own.
+        let first = pane((10, 3), false);
+        let mut second = pane((10, 2), true);
+        second.offset = (11, 0);
         let mut window = WindowState {
             layout: layout::Change {
                 window: 0,
-                panes: vec![rect],
+                panes: vec![rect(1, 0), rect(2, 11)],
             },
-            terminals: vec![(
-                PaneId(1),
-                LivePane {
-                    terminal: Terminal::new(10, 2, 0).unwrap(),
-                    size: (10, 2),
-                    offset: (0, 0),
-                    captured: false,
-                    needs_capture: false,
-                    recovery_deadline: None,
-                    expects_character_start: false,
-                    held: None,
-                },
-            )],
-            geometry_changed: false,
+            terminals: vec![(PaneId(1), first), (PaneId(2), second)],
+            geometry_changed: true,
             settle_at: None,
             idle_resize: false,
             drawn_since_layout: true,
@@ -2946,12 +2950,16 @@ mod tests {
         let apply_event = |window: &mut WindowState, event| {
             apply(event, window, &mut None, &control, 0, &mut vec![]).unwrap();
         };
-        // tmux repeats a report the panes do not hold yet: same rectangles.
-        apply_event(&mut window, Event::Geometry(b"%1/0/1/10/2;/".to_vec()));
+        // tmux repeats the layout's report, which the second pane does not
+        // hold yet: same rectangles.
+        apply_event(
+            &mut window,
+            Event::Geometry(b"%1/0/0/10/3;%2/11/0/10/3;/".to_vec()),
+        );
         assert!(window.terminals[0].1.needs_capture);
         assert!(window.drawn_since_layout);
         let mut resized = window.layout.clone();
-        resized.panes[0].rows = 3;
+        resized.panes[0].rows = 4;
         apply_event(&mut window, Event::Layout(resized));
         assert!(!window.drawn_since_layout);
     }
