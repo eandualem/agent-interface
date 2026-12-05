@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -628,7 +628,7 @@ pub fn gate(options: &Options) -> Result<(), String> {
 /// end.
 pub fn stop(options: &Options) -> Result<(), String> {
     let root = PathBuf::from(options.required("root")?);
-    fixture_root(&root)?;
+    super::status::private_root(&root).map_err(|error| format!("{error}; nothing stopped"))?;
     // The run, the guard and the supervisor all end on this file.
     fs::write(root.join(super::status::STOP), "").map_err(|error| error.to_string())?;
     let record = super::status::tear_down(&root, "stress stop");
@@ -639,22 +639,6 @@ pub fn stop(options: &Options) -> Result<(), String> {
         "{}",
         json!({"servers": record["servers"], "app": record["app"], "outside_changed": outside})
     );
-    Ok(())
-}
-
-/// Refuses a `--root` that is not a directory `stress launch` could have
-/// made for this account, private to it: a stop reads process records there
-/// and signals the processes they name.
-fn fixture_root(root: &Path) -> Result<(), String> {
-    let info = fs::symlink_metadata(root)
-        .map_err(|error| format!("--root {}: {error}; nothing stopped", root.display()))?;
-    if !info.is_dir() || info.uid() != host::uid() || info.mode() & 0o077 != 0 {
-        return Err(format!(
-            "--root {} is not a private directory of this account, as stress launch makes; \
-             nothing stopped",
-            root.display()
-        ));
-    }
     Ok(())
 }
 
