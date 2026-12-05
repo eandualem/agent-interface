@@ -80,8 +80,8 @@ a similar one in a view.
   have an `edge` border and their content dimmed to `pane_dim`. A pane whose
   agent needs you has an `attention` border.
 - **Pane header**: what runs there and where; for an agent, at the right, the
-  pixel mark its CLI draws in its own terminal (`cli_mark`) and a sandbox
-  shield. Settings can
+  pixel mark its CLI draws in its own terminal (`cli_mark`) and a shield for
+  whether it starts sandboxed. Settings can
   show it always, only on hover (overlaid), or never.
 - **Status row** (`status.rs`): breadcrumb on the left, then the profile's
   presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a

@@ -622,8 +622,10 @@ impl Browser {
             _ => (None, None),
         };
         let shield = match mode {
-            Some(Mode::Sandboxed) => Some(("shield-check", "Sandboxed")),
-            Some(Mode::Unsandboxed) => Some(("shield-x", "Unsandboxed")),
+            // Agent Backbone's setting applies from the agent's next start;
+            // a session already running keeps how it started.
+            Some(Mode::Sandboxed) => Some(("shield-check", "Starts sandboxed")),
+            Some(Mode::Unsandboxed) => Some(("shield-x", "Starts unsandboxed")),
             Some(Mode::Unknown) | None => None,
         };
         // An agent's CLI by the mark it shows in its own terminal, named on

@@ -562,6 +562,7 @@ enum TabAction {
     Pin(bool),
     ReturnToShell,
     OpenTerminal,
+    Detach,
     Transfer(String),
     Close,
 }
@@ -1835,10 +1836,21 @@ impl Browser {
         else {
             return;
         };
+        // A tab kept from an earlier swarm of the same name, pinned for
+        // example, is not this swarm's unless it shows its members.
         let existing = space
             .tabs
             .iter()
-            .find(|tab| tab.name == name)
+            .find(|tab| {
+                tab.name == name
+                    && members.iter().all(|member| {
+                        tab.tree.any_leaf(&mut |leaf| {
+                            leaf.attachment
+                                .as_ref()
+                                .is_some_and(|attachment| attachment.session == *member)
+                        })
+                    })
+            })
             .map(|tab| tab.id.clone());
         let key = (space.id.clone(), name.to_owned());
         let source = self.swarm_source(space);
@@ -2474,6 +2486,7 @@ impl Browser {
             TabAction::ReturnToShell => unreachable!("handled before the whole-tab move guard"),
             TabAction::Rename => self.begin_name(true, window, cx),
             TabAction::Pin(pinned) => self.set_tab_pinned(&menu.tab.id, pinned, cx),
+            TabAction::Detach => self.detach_focused(window, cx),
             TabAction::Close => self.close_tab_id(Some(menu.tab.id.clone()), window, cx),
             TabAction::OpenTerminal => {
                 if let Some(pane) = layout.model().pane().map(|pane| pane.id.clone()) {

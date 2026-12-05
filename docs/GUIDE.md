@@ -165,7 +165,8 @@ Backbone. Without an Agent Backbone that supports presence, it is not shown.
 
 A pane's header shows who is in it on the left and what it runs on at the
 right: the mark the agent's CLI shows in its own terminal, named on hover, and
-a shield, with a check when it is sandboxed and a cross when it is not.
+a shield, with a check when the agent is set to start sandboxed and a cross when
+it is not. A change to that setting applies from the agent's next start.
 Double-click a pane header to expand it, then double-click again or press Escape
 to restore the split layout. Expansion belongs to that tab: switching tabs leaves
 their own layouts unchanged, and returning restores the tab's previous view.
@@ -432,7 +433,7 @@ as after a restart, starts a new shell in its saved directory once, automaticall
 If that fails, **Open terminal** tries again. Starting a new shell does not
 restore a lost shell's process state.
 Command-Shift-X
-(Ctrl+Shift+X on Linux), works with attached sessions, ordinary terminals and
+(Ctrl+Shift+X on Linux; with no shortcut set, **Detach** in tab options) works with attached sessions, ordinary terminals and
 native views such as skills and reports. Detaching keeps the pane and its saved
 directory, so you can choose new content or reopen the existing terminal. The
 change takes effect after saving; it sends no session-termination command.

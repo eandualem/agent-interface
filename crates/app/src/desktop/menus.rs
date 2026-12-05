@@ -47,6 +47,11 @@ impl Browser {
                     ("Open terminal".into(), TabAction::OpenTerminal, None)
                 }));
             }
+            // Detach has a shortcut and an application menu item; with no
+            // shortcut, where no application menu is drawn, it is offered here.
+            if key(Command::Detach).is_none() && model.pane().is_some_and(|pane| !pane.empty) {
+                items.push(Some(("Detach".into(), TabAction::Detach, None)));
+            }
             destinations = model
                 .workspaces
                 .iter()
