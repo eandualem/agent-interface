@@ -709,7 +709,10 @@ impl Browser {
             .on_drag_move(cx.listener(
                 move |browser, event: &gpui::DragMoveEvent<TabDrag>, _, cx| {
                     let drag = event.drag(cx);
+                    // Only a drop that pins something shows where it lands.
                     if drag.browser == cx.entity_id()
+                        && !browser.save_failed
+                        && !browser.tab_pinned(&drag.tab)
                         && browser.tab_drag_lands_here(
                             drag.origin.as_ref(),
                             &drag.workspace,
@@ -735,6 +738,14 @@ impl Browser {
                 );
             }))
             .into_any_element()
+    }
+
+    /// Whether the current workspace's tab `id` is pinned.
+    fn tab_pinned(&self, id: &str) -> bool {
+        self.layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+            .is_some_and(|space| space.tabs.iter().any(|tab| tab.id == id && tab.pinned))
     }
 
     /// Pin or unpin a tab of the current workspace and save it.
@@ -1289,8 +1300,7 @@ impl Browser {
                                 )
                         });
                         // On hover the row's options cover the end of what is
-                        // left of the chevron, as a tab's take its thumbnail's
-                        // place, so they reserve no width.
+                        // left of the chevron, so they reserve no width.
                         let options_right = t.space.s10
                             + if chevron.is_some() {
                                 t.size.icon_button + t.space.s10
@@ -2144,7 +2154,34 @@ pub(super) fn tab_needs_you_in(
 
 #[cfg(test)]
 mod tests {
-    use super::{reorder_tab_proposal, tab_needs_you_in};
+    use super::{reorder_tab_proposal, tab_needs_you_in, tab_row};
+
+    #[test]
+    fn a_tab_row_counts_the_line_under_the_pinned_tabs() {
+        let mut model = agent_interface_core::Layout::initial("/tmp".into());
+        for _ in 0..2 {
+            model.add_tab(None, "/tmp".into(), true);
+        }
+        let rows = |model: &agent_interface_core::Layout| {
+            let tabs = &model.workspace().unwrap().tabs;
+            (0..tabs.len())
+                .map(|index| tab_row(tabs, index))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&model), [1, 2, 3]);
+        let ids: Vec<String> = model
+            .workspace()
+            .unwrap()
+            .tabs
+            .iter()
+            .map(|tab| tab.id.clone())
+            .collect();
+        assert!(model.set_tab_pinned(&ids[0], true));
+        assert_eq!(rows(&model), [0, 2, 3]);
+        assert!(model.set_tab_pinned(&ids[1], true));
+        assert!(model.set_tab_pinned(&ids[2], true));
+        assert_eq!(rows(&model), [0, 1, 2]);
+    }
 
     #[test]
     fn tab_needs_you_in_respects_socket_and_agent_state() {

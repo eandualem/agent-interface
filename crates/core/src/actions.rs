@@ -1613,5 +1613,15 @@ mod tests {
         assert!(model.close_tab_id(&d));
         assert_eq!(model.workspace().unwrap().selected, c);
         assert!(!model.close_tab_id(&a));
+        // A tab moved to another workspace arrives unpinned.
+        assert!(model.set_tab_pinned(&b, true));
+        assert!(model.choose_tab(&b));
+        let first = model.selected.clone();
+        model.add_workspace("Second".into());
+        let second = model.selected.clone();
+        assert!(model.choose_workspace(&first));
+        assert!(model.transfer_tab(&second));
+        assert_eq!(model.tab().unwrap().id, b);
+        assert!(!model.tab().unwrap().pinned);
     }
 }

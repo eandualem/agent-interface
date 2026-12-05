@@ -601,7 +601,10 @@ impl Browser {
         // At the right, an agent's CLI and confinement; a plain terminal or
         // an attachment that is not an agent shows neither.
         let (runs_on, mode) = match (&leaf.attachment, cards.leaf_agents.get(&leaf.id)) {
-            (Some(_), Some((runtime, mode))) => (runtime.clone(), *mode),
+            (Some(_), Some((runtime, mode))) => (
+                runtime.clone().filter(|runtime| !runtime.trim().is_empty()),
+                *mode,
+            ),
             _ => (None, None),
         };
         let shield = match mode {

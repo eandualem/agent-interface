@@ -69,7 +69,7 @@ screenshots and image-only drops are received as private temporary PNG files,
 so the program in that terminal can read them. Keys follow the destination pane's
 application cursor and extended-key modes. Paste is limited to 4 MiB per operation.
 Double-click a pane header to expand it, then double-click again or press Escape
-to restore the layout. **Focus one pane** in tab options does the same. Open
+to restore the layout. Open
 menus and dialogs handle Escape first. Scroll over a terminal to read its retained history. Shift-Page Up/Down moves a page;
 Shift-Home/End goes to the oldest output or the live screen. Typing or pasting
 returns to live output. Drag to select text; double-click selects a word
@@ -123,8 +123,7 @@ Beside an agent or swarm member, a triangle counts running background runs
 and a clock counts queued runs. A ring with pause bars means the agent waits on
 its own runs between turns, and its row says how many. Under an agent, a running
 script shows a prompt with a blinking cursor and a running review a pulsing dot. If the panel is too narrow for a count, hover
-over the state symbol to read both counts. A stale state symbol can still
-have current run counts. Offline rows and agents with no runs show neither count.
+over the state symbol to read both counts. Offline rows and agents with no runs show neither count.
 What an agent started sits under it: its reviews, running or queued, its
 other runs that Agent Backbone keeps a view of, such as research, its
 browser by its page's site, and its swarms with their members, each member
@@ -143,8 +142,8 @@ the reason. Hover over the row to read a stage that doesn't fit.
 
 Click a running swarm to show it in a tab named after it: the
 agent that started it on the left and its members tiled on the right.
-The tab closes by itself when the swarm finishes, unless you renamed it or
-added a pane of your own. A swarm stays grouped under the agent that started it
+The tab closes by itself when the swarm finishes, unless you renamed it,
+pinned it or added a pane of your own. A swarm stays grouped under the agent that started it
 while that agent is offline, for example during a restart.
 The bottom row switches workspaces with one click (right-click for options,
 including **Choose icon…**) and opens Settings. Drag the panel's right edge to
@@ -240,7 +239,8 @@ are functional data with their own lifecycles. Operation errors remain visible.
 
 
 **Close Pane** (Command-W on macOS, Ctrl+Shift+W on Linux) removes only the focused
-pane after saving. Closing the last pane closes its tab. **Close Tab**
+pane after saving. Closing the last pane closes its tab; a pinned tab keeps its
+last pane. **Close Tab**
 (Command-Shift-W on macOS, Ctrl+Alt+Shift+W on Linux) removes the whole selected
 tab and detaches its clients. Closing the last tab leaves the
 window open. Use the window close control or **Close Window** in the application
@@ -305,8 +305,8 @@ keeps running in tmux. Ordinary shells become
 shells of the profile; the shells they showed keep running, and the app says
 how to list them when their panes close.
 
-Click **+** beside TABS or press Command-T to add an empty tab. Command-D splits
-right; Command-Shift-D splits below. Both split actions are also in tab options.
+Click **+** under the pinned tabs or press Command-T to add an empty tab.
+Command-D splits right; Command-Shift-D splits below.
 Drag a tab in the sidebar above or below another tab, or a workspace in the
 switcher before or after another, to move it there: a line shows where it will
 land, and Escape lets go with nothing moved. The order is saved, and the
@@ -384,8 +384,7 @@ the app cannot verify it as the original there. Move the copied library
 folder to a different path and run the command above with the new and former
 paths. To start fresh shells for the copy, choose **Open terminal**.
 
-Pick a session from the list in an empty pane, or use **Attach session** in tab options or
-Command-Shift-A, to
+Pick a session from the list in an empty pane, or press Command-Shift-A, to
 choose an existing source session. Type to filter names, use Up/Down and Enter,
 or click a row. Escape or Cancel closes the chooser. It retains its destination
 when focus moves within the tab; a changed or hidden empty destination must be
@@ -431,7 +430,7 @@ to its chooser. An ordinary terminal whose saved shell is no longer running, suc
 as after a restart, starts a new shell in its saved directory once, automatically.
 If that fails, **Open terminal** tries again. Starting a new shell does not
 restore a lost shell's process state.
-**Detach** in tab options, or Command-Shift-X
+Command-Shift-X
 (Ctrl+Shift+X on Linux), works with attached sessions, ordinary terminals and
 native views such as skills and reports. Detaching keeps the pane and its saved
 directory, so you can choose new content or reopen the existing terminal. The

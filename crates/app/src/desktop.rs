@@ -722,6 +722,10 @@ fn close_pane_proposal(
     if proposed.selected != workspace || proposed.tab()?.id != tab || proposed.pane()? != pane {
         return None;
     }
+    // Closing a pinned tab's last pane would close the tab.
+    if proposed.tab()?.pinned && proposed.tab()?.tree.leaf_count() == 1 {
+        return None;
+    }
     proposed.close_pane().then_some((base, proposed))
 }
 
@@ -1061,6 +1065,10 @@ impl Browser {
         let Some((tab, pane)) = model.tab().zip(model.pane()) else {
             return;
         };
+        // A pinned tab's last pane stays, as the tab does.
+        if tab.pinned && tab.tree.leaf_count() == 1 {
+            return;
+        }
         let (tab, pane) = (tab.id.clone(), pane.clone());
         let shells = self.own_shells([&pane]);
         self.close_checked(shells, window, cx, move |browser, window, cx| {
@@ -4909,6 +4917,22 @@ mod tests {
         assert_eq!(layout.model().tab().unwrap().id, survivor);
         assert!(close_tab_proposal(&layout, &workspace, &tab).is_none());
         assert_eq!(layout.model().workspace().unwrap().tabs.len(), 1);
+    }
+
+    #[test]
+    fn a_pinned_tab_keeps_its_last_pane_and_stays_open() {
+        let path = std::path::Path::new("layouts.db");
+        let raw = r#"{"version":2,"workspaces":[{"id":"000000000001","name":"Workspace","tabs":[],"selected":""}],"selected":"000000000001","focus":false}"#;
+        let document = Document::parse(raw.into(), path).unwrap();
+        let mut model = document.model().clone();
+        model.add_tab(None, "/tmp".into(), true);
+        let tab = model.tab().unwrap().id.clone();
+        assert!(model.set_tab_pinned(&tab, true));
+        let pane = model.pane().unwrap().clone();
+        let layout = WindowLayout::new(document.with_model(&model, path).unwrap());
+        let workspace = model.selected.clone();
+        assert!(close_pane_proposal(&layout, &workspace, &tab, &pane).is_none());
+        assert!(close_tab_proposal(&layout, &workspace, &tab).is_none());
     }
 
     #[test]
