@@ -270,8 +270,9 @@ struct WindowState {
     settle_at: Option<Instant>,
     /// Geometry alone made the view stale. New output or input needs the engine current.
     idle_resize: bool,
-    /// A pane has been drawn at the current layout since it changed, from a
-    /// snapshot or from held output.
+    /// A pane has been drawn at the layout's current rectangles since they
+    /// changed, from a snapshot or from held output. A repeated geometry
+    /// report keeps the rectangles, so it keeps this too.
     drawn_since_layout: bool,
     /// The desktop tile is hidden, so a read of a stale pane can wait for
     /// its snapshot. A shown tile's selection came from the current engine.
@@ -505,7 +506,6 @@ impl WindowState {
         self.layout = change;
         self.generation += 1;
         self.geometry_changed = true;
-        self.drawn_since_layout = false;
         self.settle_at = Some(Instant::now() + SETTLE);
         Ok(())
     }
@@ -1638,6 +1638,7 @@ fn apply(
         }
         Event::Layout(change) => {
             if change.window == window.layout.window {
+                window.drawn_since_layout = false;
                 window.change_layout(change, scrollback)?;
                 *changed = window.layout.panes.iter().map(|pane| pane.id).collect();
             }
@@ -2898,6 +2899,61 @@ mod tests {
             .lock()
             .unwrap()
             .retain(|(ours, _)| *ours != socket);
+    }
+
+    #[test]
+    fn a_repeated_geometry_report_keeps_a_pane_drawn_at_the_new_layout() {
+        let rect = layout::Pane {
+            id: PaneId(1),
+            left: 0,
+            top: 0,
+            cols: 10,
+            rows: 2,
+        };
+        let mut window = WindowState {
+            layout: layout::Change {
+                window: 0,
+                panes: vec![rect],
+            },
+            terminals: vec![(
+                PaneId(1),
+                LivePane {
+                    terminal: Terminal::new(10, 2, 0).unwrap(),
+                    size: (10, 2),
+                    offset: (0, 0),
+                    captured: false,
+                    needs_capture: false,
+                    recovery_deadline: None,
+                    expects_character_start: false,
+                    held: None,
+                },
+            )],
+            geometry_changed: false,
+            settle_at: None,
+            idle_resize: false,
+            drawn_since_layout: true,
+            hidden: false,
+            generation: 0,
+            inputs: vec![],
+            reads: vec![],
+            reported: None,
+        };
+        let (commands, _) = mpsc::channel();
+        let control = Control {
+            commands,
+            pending: Mutex::new(VecDeque::new()),
+        };
+        let apply_event = |window: &mut WindowState, event| {
+            apply(event, window, &mut None, &control, 0, &mut vec![]).unwrap();
+        };
+        // tmux repeats a report the panes do not hold yet: same rectangles.
+        apply_event(&mut window, Event::Geometry(b"%1/0/1/10/2;/".to_vec()));
+        assert!(window.terminals[0].1.needs_capture);
+        assert!(window.drawn_since_layout);
+        let mut resized = window.layout.clone();
+        resized.panes[0].rows = 3;
+        apply_event(&mut window, Event::Layout(resized));
+        assert!(!window.drawn_since_layout);
     }
 
     #[test]
