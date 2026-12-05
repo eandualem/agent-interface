@@ -42,6 +42,67 @@ pub(super) struct Cards<'a> {
     pub shell: Option<String>,
 }
 
+/// The pixel mark a CLI shows in its own terminal, in its own colours, one
+/// string per row and one character per cell (a space is empty).
+fn cli_mark(runtime: &str) -> Option<gpui::Div> {
+    let (rows, colour): (&[&str], fn(char) -> u32) = match runtime {
+        "claude" => (
+            &[
+                " ####### ",
+                " # ### # ",
+                "#########",
+                " ####### ",
+                " # # # # ",
+            ],
+            |_| 0xd97757,
+        ),
+        "antigravity" => (
+            &[
+                "    or    ",
+                "   yorr   ",
+                "  ggyrrm  ",
+                "  gg  pm  ",
+                " tg    pp ",
+                " tt    bp ",
+                "tt      bb",
+                "bb      bb",
+            ],
+            |cell| match cell {
+                'o' => 0xf09a3e,
+                'r' => 0xe8665a,
+                'y' => 0xc9a24a,
+                'g' => 0x86b45a,
+                'm' => 0xc46c9c,
+                'p' => 0x8e6fe0,
+                't' => 0x4fb59b,
+                _ => 0x5b8def,
+            },
+        ),
+        "codex" => (
+            &[
+                "#         ",
+                " #        ",
+                "  #       ",
+                " #        ",
+                "#   ######",
+            ],
+            |_| 0xd4d4d4,
+        ),
+        _ => return None,
+    };
+    let cell = px(tokens().size.icon / 10.0);
+    Some(div().flex().flex_col().children(rows.iter().map(|row| {
+        div().flex().children(row.chars().map(|ch| {
+            let pixel = div().size(cell);
+            if ch == ' ' {
+                pixel
+            } else {
+                pixel.bg(gpui::rgb(colour(ch)))
+            }
+        }))
+    })))
+}
+
 /// A CLI by the name people know it by; one this list lacks, as reported.
 fn runtime_name(runtime: &str) -> &str {
     match runtime {
@@ -536,10 +597,7 @@ impl Browser {
         // At the right, what it runs on: an agent's CLI and confinement, a
         // shell's name. An attachment that is not an agent shows neither.
         let (runs_on, mode) = match (&leaf.attachment, cards.leaf_agents.get(&leaf.id)) {
-            (Some(_), Some((runtime, mode))) => (
-                runtime.as_deref().map(|r| runtime_name(r).to_owned()),
-                *mode,
-            ),
+            (Some(_), Some((runtime, mode))) => (runtime.clone(), *mode),
             (None, _) if !leaf.empty => (cards.shell.clone(), None),
             _ => (None, None),
         };
@@ -548,26 +606,40 @@ impl Browser {
             Some(Mode::Unsandboxed) => Some(("shield-x", "Unsandboxed")),
             Some(Mode::Unknown) | None => None,
         };
-        row.children(runs_on.map(|name| {
-            ui::text(
-                div()
-                    .flex_shrink_0()
-                    .px(px(t.space.s6))
-                    .rounded(px(t.radius.popover))
-                    .border(px(t.size.hairline))
-                    .border_color(c.line_strong)
-                    .text_color(c.text_2),
-                &t.text.meta,
-            )
-            .child(name)
-        }))
-        .children(shield.map(|(icon, label)| {
+        // An agent's CLI by the mark it shows in its own terminal, named on
+        // hover; one without a mark here, and a shell, by name.
+        let mark = runs_on.as_deref().and_then(cli_mark).map(|mark| {
+            let name = runtime_name(runs_on.as_deref().unwrap_or_default()).to_owned();
             div()
-                .id(SharedString::from(format!("pane-mode-{}", leaf.id)))
+                .id(SharedString::from(format!("pane-cli-{}", leaf.id)))
                 .flex_shrink_0()
-                .child(ui::icon(icon, t.size.icon, c.muted))
-                .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(label)).into())
-        }))
+                .child(mark)
+                .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(name.clone())).into())
+        });
+        let runs_on = runs_on
+            .filter(|_| mark.is_none())
+            .map(|runtime| runtime_name(&runtime).to_owned());
+        row.children(mark)
+            .children(runs_on.map(|name| {
+                ui::text(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(t.space.s6))
+                        .rounded(px(t.radius.popover))
+                        .border(px(t.size.hairline))
+                        .border_color(c.line_strong)
+                        .text_color(c.text_2),
+                    &t.text.meta,
+                )
+                .child(name)
+            }))
+            .children(shield.map(|(icon, label)| {
+                div()
+                    .id(SharedString::from(format!("pane-mode-{}", leaf.id)))
+                    .flex_shrink_0()
+                    .child(ui::icon(icon, t.size.icon, c.muted))
+                    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(label)).into())
+            }))
     }
 
     fn chip(label: &'static str, fill: gpui::Rgba, color: gpui::Rgba) -> gpui::Div {
