@@ -545,7 +545,10 @@ pub(super) fn load_preferences(path: &Path) -> Settings {
     let loaded = load_from(path);
     set_source(
         path,
-        loaded.is_ok().then(|| link_target(path).ok()).flatten(),
+        loaded
+            .is_ok()
+            .then(|| std::fs::canonicalize(path).ok())
+            .flatten(),
     );
     let mut settings = loaded.unwrap_or_default();
     if !super::terms::accepted(&settings)
@@ -560,10 +563,10 @@ pub(super) fn load_preferences(path: &Path) -> Settings {
 const MAX_SETTINGS_BYTES: usize = 64 * 1024;
 
 /// For each settings path loaded, the file its settings in memory came
-/// from: where its symlinks led at the last load or save, or `None` when the
-/// last load read no settings (no file was there, as a settings symlink
-/// whose target is missing gives, or it could not be read), so they are the
-/// defaults.
+/// from: its canonical path, every symlink in it resolved, at the last load
+/// or save, or `None` when the last load read no settings (no file was
+/// there, as a settings symlink whose target is missing gives, or it could
+/// not be read), so they are the defaults.
 static SOURCES: std::sync::Mutex<Vec<(PathBuf, Option<PathBuf>)>> =
     std::sync::Mutex::new(Vec::new());
 
@@ -581,7 +584,9 @@ fn not_loaded_from(path: &Path, destination: &Path) -> bool {
         .unwrap_or_else(|error| error.into_inner())
         .iter()
         .find(|(known, _)| known == path)
-        .is_some_and(|(_, source)| source.as_deref() != Some(destination))
+        .is_some_and(|(_, source)| {
+            source.is_none() || *source != std::fs::canonicalize(destination).ok()
+        })
 }
 
 fn load_from(path: &Path) -> io::Result<Settings> {
@@ -678,18 +683,36 @@ pub fn finish_saves(limit: std::time::Duration) {
 
 /// Save atomically: write a sibling file, then rename it over the old one.
 pub fn save(settings: &Settings, path: &Path) -> io::Result<()> {
-    match save_once(settings, path) {
+    save_with(settings, path, &|_| {})
+}
+
+/// As [`save`], calling `before_publish` with the file to be replaced once
+/// it has been checked.
+fn save_with(settings: &Settings, path: &Path, before_publish: &dyn Fn(&Path)) -> io::Result<()> {
+    match save_once(settings, path, before_publish) {
         // A file appeared where none was while this save ran: it was never
         // loaded, so the next attempt keeps it.
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+        Err(error) if error.get_ref().is_some_and(|inner| inner.is::<Appeared>()) => {
             set_source(path, None);
-            save_once(settings, path)
+            save_once(settings, path, before_publish)
         }
         saved => saved,
     }
 }
 
-fn save_once(settings: &Settings, path: &Path) -> io::Result<()> {
+/// A file appeared where a save found none.
+#[derive(Debug)]
+struct Appeared;
+
+impl std::fmt::Display for Appeared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a settings file appeared while saving")
+    }
+}
+
+impl std::error::Error for Appeared {}
+
+fn save_once(settings: &Settings, path: &Path, before_publish: &dyn Fn(&Path)) -> io::Result<()> {
     let original = path;
     let directory = path
         .parent()
@@ -745,9 +768,10 @@ fn save_once(settings: &Settings, path: &Path) -> io::Result<()> {
         Ok(_) if not_loaded_from(original, path) => kept_as("unloaded"),
         _ => None,
     };
+    before_publish(path);
     let saved = save_to_temporary(settings, path, &temporary, kept.as_deref(), !missing);
     if saved.is_ok() {
-        set_source(original, Some(path.clone()));
+        set_source(original, std::fs::canonicalize(path).ok());
     }
     saved
 }
@@ -824,6 +848,9 @@ fn publish_new(temporary: &Path, path: &Path) -> io::Result<()> {
         rustix::fs::RenameFlags::NOREPLACE,
     ) {
         Ok(()) => Ok(()),
+        Err(rustix::io::Errno::EXIST) => {
+            Err(io::Error::new(io::ErrorKind::AlreadyExists, Appeared))
+        }
         Err(error)
             if [
                 rustix::io::Errno::INVAL,
@@ -1125,6 +1152,53 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         save_to_temporary(&Settings::default(), &path, &temporary, None, false).unwrap();
         assert_eq!(load_from(&path).unwrap(), Settings::default());
+        // A save keeps a file that appears after its check, then saves.
+        std::fs::remove_file(&path).unwrap();
+        let appear = |path: &Path| {
+            if !path.exists() {
+                std::fs::write(path, "theme = 'light'\n").unwrap();
+            }
+        };
+        let mut settings = load_preferences(&path);
+        settings.theme = "solarized-light".into();
+        save_with(&settings, &path, &appear).unwrap();
+        assert_eq!(load_from(&path).unwrap(), settings);
+        let kept: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("settings.toml.unloaded-"))
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join(&kept[0])).unwrap(),
+            "theme = 'light'\n"
+        );
+        // The saved file is the app's own: the next save keeps nothing.
+        save(&settings, &path).unwrap();
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn save_keeps_the_file_a_repointed_folder_link_leads_to() {
+        let directory = tempfile::tempdir().unwrap();
+        let (first, second) = (directory.path().join("a"), directory.path().join("b"));
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        std::fs::write(first.join("settings.toml"), "theme = 'light'\n").unwrap();
+        std::fs::write(second.join("settings.toml"), "theme = 'dark'\n").unwrap();
+        let active = directory.path().join("active");
+        std::os::unix::fs::symlink(&first, &active).unwrap();
+        let path = active.join("settings.toml");
+        let loaded = load_preferences(&path);
+        // The folder link is pointed elsewhere while the app runs.
+        std::fs::remove_file(&active).unwrap();
+        std::os::unix::fs::symlink(&second, &active).unwrap();
+        save(&loaded, &path).unwrap();
+        assert_eq!(std::fs::read_dir(&second).unwrap().count(), 2);
+        assert_eq!(
+            std::fs::read_to_string(first.join("settings.toml")).unwrap(),
+            "theme = 'light'\n"
+        );
     }
 
     #[test]

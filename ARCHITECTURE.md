@@ -526,8 +526,8 @@ A save writes where a settings symlink leads, so the link stays, and creates
 the target when it is missing; a target whose folder is missing, a target
 that is not a file, or a chain of links the system refuses to follow fails
 the save. A save that replaces a settings file the settings in memory were
-not read from, as a returning symlink target, a mended file or a link
-pointed elsewhere gives, keeps it as `settings.toml.unloaded-…`; where no
+not read from, as a returning symlink target, a mended file or a link, or
+a folder on its path, pointed elsewhere gives, keeps it as `settings.toml.unloaded-…`; where no
 file was, it publishes without replacing one that appears meanwhile, then
 keeps that one. A save that replaces a settings file it cannot
 read, or that is not valid TOML, keeps it as
