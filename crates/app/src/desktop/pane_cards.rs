@@ -37,9 +37,6 @@ pub(super) struct Cards<'a> {
     pub leaf_states: HashMap<String, AgentState>,
     /// The CLI and confinement of each pane's agent, by leaf.
     pub leaf_agents: HashMap<String, (Option<String>, Option<Mode>)>,
-    /// The shell a plain terminal runs, in a workspace without a profile;
-    /// a profile's provider chooses its own.
-    pub shell: Option<String>,
 }
 
 /// The pixel mark a CLI shows in its own terminal, in its own colours, one
@@ -77,6 +74,13 @@ fn cli_mark(runtime: &str) -> Option<gpui::Div> {
                 't' => 0x4fb59b,
                 _ => 0x5b8def,
             },
+        ),
+        "opencode" => (
+            &[
+                "########", "########", "##    ##", "##    ##", "##    ##", "##    ##", "##    ##",
+                "##    ##", "########", "########",
+            ],
+            |_| 0xe6e6e6,
         ),
         "codex" => (
             &[
@@ -594,11 +598,10 @@ impl Browser {
                 }
             }
         }
-        // At the right, what it runs on: an agent's CLI and confinement, a
-        // shell's name. An attachment that is not an agent shows neither.
+        // At the right, an agent's CLI and confinement; a plain terminal or
+        // an attachment that is not an agent shows neither.
         let (runs_on, mode) = match (&leaf.attachment, cards.leaf_agents.get(&leaf.id)) {
             (Some(_), Some((runtime, mode))) => (runtime.clone(), *mode),
-            (None, _) if !leaf.empty => (cards.shell.clone(), None),
             _ => (None, None),
         };
         let shield = match mode {
@@ -607,7 +610,7 @@ impl Browser {
             Some(Mode::Unknown) | None => None,
         };
         // An agent's CLI by the mark it shows in its own terminal, named on
-        // hover; one without a mark here, and a shell, by name.
+        // hover; one without a mark here by name.
         let mark = runs_on.as_deref().and_then(cli_mark).map(|mark| {
             let name = runtime_name(runs_on.as_deref().unwrap_or_default()).to_owned();
             div()
@@ -656,21 +659,6 @@ impl Browser {
         )
         .child(label)
     }
-}
-
-/// The name of the shell a new ordinary terminal runs, such as `zsh`: SHELL
-/// when it names a file, else `sh`, as the launcher chooses.
-pub(super) fn shell_name() -> Option<String> {
-    static SHELL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    SHELL
-        .get_or_init(|| {
-            let shell = std::env::var_os("SHELL")
-                .map(std::path::PathBuf::from)
-                .filter(|shell| shell.is_file())
-                .unwrap_or_else(|| "/bin/sh".into());
-            Some(shell.file_name()?.to_string_lossy().into_owned())
-        })
-        .clone()
 }
 
 /// `path` with the home directory shown as `~`.

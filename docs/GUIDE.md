@@ -165,8 +165,7 @@ Backbone. Without an Agent Backbone that supports presence, it is not shown.
 
 A pane's header shows who is in it on the left and what it runs on at the
 right: the mark the agent's CLI shows in its own terminal, named on hover, and
-a shield, with a check when it is sandboxed and a cross when it is not; a plain
-terminal shows its shell.
+a shield, with a check when it is sandboxed and a cross when it is not.
 Double-click a pane header to expand it, then double-click again or press Escape
 to restore the split layout. Expansion belongs to that tab: switching tabs leaves
 their own layouts unchanged, and returning restores the tab's previous view.
