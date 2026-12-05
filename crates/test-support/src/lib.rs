@@ -1177,6 +1177,16 @@ mod tests {
     }
 
     #[test]
+    fn a_live_server_keeps_its_directory_locked_against_sweeps() {
+        let server = TmuxServer::start().unwrap();
+        let tmpdir = server.address().0.to_owned();
+        let sweep = std::fs::File::open(&tmpdir).unwrap();
+        assert!(sweep.try_lock().is_err());
+        drop(server);
+        assert!(!tmpdir.exists());
+    }
+
+    #[test]
     fn a_server_ref_refuses_names_it_did_not_make() {
         let server = TmuxServer::start().unwrap();
         let (tmpdir, _) = server.address();
@@ -1204,7 +1214,12 @@ mod tests {
             .unwrap()
             .keep();
         let name = format!("{SOCKET_PREFIX}{}-0", ended.id());
+        // Held while tmux starts, as a fixture holds it: tmux must not
+        // inherit it, or this directory could never be swept.
+        let starting = std::fs::File::open(&tmpdir).unwrap();
+        starting.lock_shared().unwrap();
         output(command(&tmpdir, &name), &START).unwrap();
+        drop(starting);
         let pid = run(&tmpdir, &name, &["display-message", "-p", "#{pid}"]).unwrap();
         let live = tempfile::Builder::new()
             .prefix(TMPDIR_PREFIX)

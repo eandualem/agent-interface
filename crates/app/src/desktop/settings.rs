@@ -688,8 +688,10 @@ fn save_to_temporary(
     let written = file
         .write_all(settings.to_toml().as_bytes())
         .and_then(|()| file.sync_all())
-        .and_then(|()| kept.map_or(Ok(()), |kept| std::fs::hard_link(path, kept)))
-        .and_then(|()| std::fs::rename(temporary, path));
+        .and_then(|()| match kept {
+            None => std::fs::rename(temporary, path),
+            Some(kept) => replace_keeping(path, temporary, kept),
+        });
     if written.is_err() {
         let _ = std::fs::remove_file(temporary);
     } else if kept.is_some() {
@@ -699,6 +701,30 @@ fn save_to_temporary(
         );
     }
     written
+}
+
+/// Rename `temporary` over `path`, keeping the file at `path` as `kept`.
+fn replace_keeping(path: &Path, temporary: &Path, kept: &Path) -> io::Result<()> {
+    match std::fs::hard_link(path, kept) {
+        Ok(()) => std::fs::rename(temporary, path).inspect_err(|_| {
+            let _ = std::fs::remove_file(kept);
+        }),
+        // Linux refuses to link a file this account can neither read nor
+        // write, and some filesystems have no hard links: move it instead,
+        // now that its replacement is on disk.
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
+            ) =>
+        {
+            std::fs::rename(path, kept)?;
+            std::fs::rename(temporary, path).inspect_err(|_| {
+                let _ = std::fs::rename(kept, path);
+            })
+        }
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]
