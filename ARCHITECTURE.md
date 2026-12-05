@@ -522,9 +522,11 @@ Native appearance and shortcuts are saved separately in `settings.toml` under
 spacing and components are described in [Design](DESIGN.md). The settings reader
 accepts regular files up to 64 KiB, including symlinks to them; unreadable,
 oversized or invalid settings keep the defaults without waiting on a pipe.
-A save that replaces a settings file it cannot read first links it as
+A save that replaces a settings file it cannot read keeps it as
 `settings.toml.unreadable-…` beside it, so the defaults never take the
-person's file; a directory at that path is left alone and the save fails. Saves replace the destination atomically and clean up only temporaries they
+person's file: it links the file there, or, where linking is refused, swaps
+it with the new file in one step. Where neither works, and for a directory at
+that path, the save fails and leaves it alone. Saves replace the destination atomically and clean up only temporaries they
 created. Failure to start a save worker follows the normal save-error callback
 and releases its pending-write accounting.
 Application shutdown waits up to ten seconds for accepted layout writes and
@@ -1616,7 +1618,9 @@ corruption, not a replaced archive. The macOS `codesign --verify` check covers
 only the bundle's ad-hoc signature, which anyone can make. A person can check
 an archive's build provenance by hand with `gh attestation verify`, as
 `SECURITY.md` describes; the installer does not. Agent Backbone, by contrast,
-is trusted only through the release key's signature, as described below.
+is trusted only through the release key's signature, as described below, but
+that check is made by the app binary just downloaded, with the key built into
+it: it is only as authentic as that app archive.
 
 The shell installer verifies the archive checksum and target, stages a
 per-user replacement, and preserves the data directories. Linux desktop and

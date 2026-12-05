@@ -710,18 +710,29 @@ fn replace_keeping(path: &Path, temporary: &Path, kept: &Path) -> io::Result<()>
             let _ = std::fs::remove_file(kept);
         }),
         // Linux refuses to link a file this account can neither read nor
-        // write, and some filesystems have no hard links: move it instead,
-        // now that its replacement is on disk.
+        // write, and some filesystems have no hard links: swap the two in one
+        // step instead, so the settings path is never empty. Where swapping
+        // isn't supported either, the save fails and the file stays.
         Err(error)
             if matches!(
                 error.kind(),
                 io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
             ) =>
         {
-            std::fs::rename(path, kept)?;
-            std::fs::rename(temporary, path).inspect_err(|_| {
-                let _ = std::fs::rename(kept, path);
-            })
+            let cwd = rustix::fs::CWD;
+            rustix::fs::renameat_with(
+                cwd,
+                temporary,
+                cwd,
+                path,
+                rustix::fs::RenameFlags::EXCHANGE,
+            )?;
+            // `temporary` now holds the original. Should naming it fail, it
+            // stays under that name: nothing may remove it now.
+            if let Err(error) = std::fs::rename(temporary, kept) {
+                tracing::warn!(event = "settings_unreadable_not_renamed", error_kind = ?error.kind(), "Unreadable settings kept under the save's temporary name");
+            }
+            Ok(())
         }
         Err(error) => Err(error),
     }
