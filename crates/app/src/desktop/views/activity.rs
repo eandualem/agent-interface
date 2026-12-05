@@ -387,7 +387,7 @@ pub(super) fn body(
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
     let (t, c) = (tokens(), colors());
-    let header = ui::view_header("activity", "Activity")
+    let header = super::header("activity", "Activity", cx)
         .child("states and deliveries, all agents")
         .child(div().flex_1())
         .child(

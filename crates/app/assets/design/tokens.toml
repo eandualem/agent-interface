@@ -310,6 +310,7 @@ minimap_stroke = 1.0        # thin strokes in state symbols
 workspace_block_padding = 8.0
 pane_number_width = 8.0     # tab and pane numbers
 view_toolbar = 36.0         # a view's control row
+view_bar = 44.0             # the bar every workspace view shares
 view_footer = 30.0          # a view's key-hint row
 view_choice = 46.0          # a row in the new-pane views list
 view_tile = 28.0            # the icon tile in that row

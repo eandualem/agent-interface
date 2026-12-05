@@ -90,7 +90,7 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
             })),
         );
     }
-    let header = ui::view_header("bot", "Team")
+    let header = super::header("bot", "Team", cx)
         .pr(px(t.space.s6))
         .child(format!("{} agents · {online} online", team.members.len()))
         .child(div().flex_1())

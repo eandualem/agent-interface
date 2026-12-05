@@ -634,7 +634,7 @@ polling and explicit Refresh still forces a fresh body read; an open workbook
 draws what it already has until refreshed. A pane's view source starts paused and reads
 first in the frame that places the pane, so a pane made in a hidden window
 reads nothing until it shows. A Reports pane's source also pauses while Sheets,
-Current plans or Interactions draws over its record feed. Current plans show
+Plans or Interactions draws over its record feed. Plans show
 its agent filter, so a pane that opens on them reads the feed once for the
 filter's choices, redrawing only if they change. The feed reads at once when a
 feed section is chosen again. The choosers redraw only when a session or
@@ -1952,7 +1952,7 @@ feedback retains that client for exact retries; another profile cannot submit
 them. Binding refusals preserve drafts.
 
 `desktop::views::sheets` supplies a read-only native GPUI grid beside Documents and
-Responses in Reports & updates. Agents manage workbook creation, cell and structural
+Responses in the workspace views. Agents manage workbook creation, cell and structural
 edits, saved views and imports through Backbone. The native UI exposes inspection,
 selection, history, copying values, export and contextual feedback. Virtualized rows
 and bounded column pages limit rendering work. Labels retain canonical A1 coordinates
@@ -1982,7 +1982,7 @@ Native profile panes consume these clients through their retained connection.
 
 `roster::plans` reads Backbone's `/api/current-plans` list over the same
 authenticated local transport as Sheets, on a worker, every 20 seconds while
-the Current plans section is open. It is read-only: it publishes, approves and
+the Plans section is open. It is read-only: it publishes, approves and
 changes nothing. A missing list is reported as unavailable, and a failed
 reread keeps the plans last read. Each refresh also reads the agents' runtime
 metadata; failure of either read preserves the last complete snapshot and shows

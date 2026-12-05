@@ -37,7 +37,7 @@ pub(super) fn body(pane: &ViewPane, agent: &Agent, cx: &mut Context<ViewPane>) -
     // A skill or policy opened from the profile's agent card shows in the
     // reader; going back shows the card. Only that card sets this data.
     let header =
-        ui::view_header("user", agent.name.clone()).child(ui::badge(agent.runtime.clone()));
+        super::header("user", agent.name.clone(), cx).child(ui::badge(agent.runtime.clone()));
     match page(pane, agent) {
         Some(page) => reader::render(pane, header, page, cx),
         None => div()

@@ -33,7 +33,7 @@ pub(super) fn body(
 fn cards(library: &TagLibrary, cx: &mut Context<ViewPane>) -> AnyElement {
     let (t, c) = (tokens(), colors());
     let header =
-        ui::view_header("hash", "Tags").child("what each tag gives the agents that carry it");
+        super::header("hash", "Tags", cx).child("what each tag gives the agents that carry it");
     let code = |text: &'static str| mono(text).text_color(c.text_2);
     let intro = ui::text(
         div()
@@ -169,7 +169,7 @@ fn carriers(
         .filter(|agent| tag == "all" || agent.tags.iter().any(|t| t == tag))
         .collect();
     let header =
-        ui::view_header("hash", "Tags").child(format!("carried by {}", agents(members.len())));
+        super::header("hash", "Tags", cx).child(format!("carried by {}", agents(members.len())));
     let bar = ui::view_toolbar()
         .px(px(t.space.s10))
         .child(

@@ -89,12 +89,24 @@ pub(super) fn about(kind: ViewKind) -> About {
         ViewKind::Team => ("bot", "Team"),
         ViewKind::Connections => ("link-2", "Connections"),
         ViewKind::Tags => ("hash", "Tags"),
-        ViewKind::Reports => ("message-square", "Reports & updates"),
+        ViewKind::Reports => ("message-square", "Workspace"),
         ViewKind::Artifacts => ("layout-grid", "Artifacts"),
         ViewKind::Access => ("shield", "Access"),
     };
     About { icon, label }
 }
+
+/// What the pane says when a connection action keeps it open.
+const CONNECTION_HELD: &str = "A connection action is still waiting for its answer. \
+Wait for it, or retry it, before leaving.";
+
+/// What the pane says when leaving would lose a conversation's work.
+const LEAVE_WARNING: &str = "A conversation here has a draft or a message not yet delivered. \
+Open it to finish, or leave again to discard it.";
+
+/// A view drawn by its own entity, such as Access or an agent's card, asks
+/// its pane to leave for the new-pane chooser.
+pub(super) struct Leave;
 
 /// What a view asks its owner to do.
 pub(super) enum ViewEvent {
@@ -107,6 +119,8 @@ pub(super) enum ViewEvent {
     Focus,
     /// Show a browser Agent Backbone runs in a Browser pane.
     WatchBrowser(WatchBrowser),
+    /// Leave the view: its pane returns to the new-pane chooser.
+    Leave,
 }
 
 /// A browser Agent Backbone runs, to watch through the DevTools endpoint it
@@ -168,16 +182,16 @@ pub(super) enum Shown {
     Sheets,
 }
 
-/// A Reports & updates section a new pane opens on, in the bar's order.
+/// A section of the workspace pane a new pane opens on: the bar's five
+/// views in its order, then Interactions, which the bar does not list.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Section {
     Waiting,
-    Plans,
-    Interactions,
-    Updates,
     Responses,
+    Plans,
     Documents,
     Sheets,
+    Interactions,
 }
 
 /// Something a list can open in the reader, by the provider's path for it.
@@ -280,6 +294,13 @@ pub(super) struct ViewPane {
     plans: Option<Entity<plans::Plans>>,
     interactions: Option<Entity<interactions::Interactions>>,
     bound_agent: Option<Entity<bound_agent::Card>>,
+    /// The open record was opened from Interactions, where Back returns.
+    pub(super) from_interactions: bool,
+    /// Leaving was refused while a Connections action waited for its answer.
+    held: bool,
+    /// Leaving was asked for while a conversation had unfinished work, and
+    /// the pane said so; asking again leaves anyway.
+    leave_warned: bool,
     /// The Reports & updates section shown when it is not a record feed.
     pub(super) shown: Shown,
     /// Whether a record list was read, bringing the agent filter's choices.
@@ -562,6 +583,9 @@ impl ViewPane {
             interactions: None,
             bound_agent: None,
             shown: Shown::Records,
+            from_interactions: false,
+            leave_warned: false,
+            held: false,
             feed_read: false,
             _updates: None,
             _search: Vec::new(),
@@ -626,6 +650,8 @@ impl ViewPane {
                     cx.emit(ViewEvent::RunView(view.0.clone()))
                 }),
             );
+            pane._search
+                .push(cx.subscribe(&card, |pane, _, _: &Leave, cx| pane.leave(cx)));
             pane.bound_agent = Some(card);
             return pane;
         }
@@ -635,6 +661,8 @@ impl ViewPane {
                 .push(cx.subscribe(&artifacts, |_, _, _: &artifacts::Focus, cx| {
                     cx.emit(ViewEvent::Focus)
                 }));
+            pane._search
+                .push(cx.subscribe(&artifacts, |pane, _, _: &Leave, cx| pane.leave(cx)));
             pane.artifacts = Some(artifacts);
             return pane;
         }
@@ -644,8 +672,16 @@ impl ViewPane {
         };
         if pane.view.kind == ViewKind::Connections {
             let visible = pane.visible.clone();
-            pane.connections =
-                Some(cx.new(|cx| connections::Pane::new(connection, visible, window, cx)));
+            let connections = cx.new(|cx| connections::Pane::new(connection, visible, window, cx));
+            pane._search
+                .push(cx.subscribe(&connections, |pane, _, _: &Leave, cx| pane.leave(cx)));
+            // A refusal to leave clears once its action has its answer.
+            pane._search.push(cx.observe(&connections, |pane, _, cx| {
+                if pane.held {
+                    cx.notify();
+                }
+            }));
+            pane.connections = Some(connections);
             return pane;
         }
         // The Access view reads through its own pane, never the view source.
@@ -657,6 +693,8 @@ impl ViewPane {
                 .push(cx.subscribe(&access, |_, _, watch: &WatchBrowser, cx| {
                     cx.emit(ViewEvent::WatchBrowser(watch.clone()))
                 }));
+            pane._search
+                .push(cx.subscribe(&access, |pane, _, _: &Leave, cx| pane.leave(cx)));
             pane.access = Some(access);
             return pane;
         }
@@ -664,9 +702,18 @@ impl ViewPane {
             let field = cx.new(|cx| NameField::filter(window, cx));
             pane._search
                 .push(cx.subscribe(&field, |pane, _, event, cx| {
-                    if let NameEvent::Changed(query) = event {
-                        pane.query = query.clone();
-                        cx.notify();
+                    match event {
+                        NameEvent::Changed(query) => {
+                            pane.query = query.clone();
+                            cx.notify();
+                        }
+                        // Escape in Find agent closes the agent list and
+                        // gives the keys back to the pane.
+                        NameEvent::Cancel if pane.reports.dismiss_agents() => {
+                            cx.emit(ViewEvent::Focus);
+                            cx.notify();
+                        }
+                        _ => {}
                     }
                 }));
             pane.search = Some(field);
@@ -796,7 +843,6 @@ impl ViewPane {
             Section::Interactions => return self.show_interactions(window, cx),
             Section::Sheets => return self.show_sheets(window, cx),
             Section::Waiting => views::ReportQuery::Latest(None),
-            Section::Updates => views::ReportQuery::Recent(None),
             Section::Responses => views::ReportQuery::Responses(None),
             Section::Documents => views::ReportQuery::Documents(None, None),
         };
@@ -855,6 +901,9 @@ impl ViewPane {
     /// as every section switch does, and read for the section shown.
     fn leave_reader(&mut self, cx: &mut Context<Self>) {
         leave(&mut self.documents, &mut self.reports);
+        self.reports.dismiss_agents();
+        self.from_interactions = false;
+        self.leave_warned = false;
         self.refetch(true, cx);
     }
 
@@ -931,6 +980,8 @@ impl ViewPane {
             // An opened workbook trades the section bar for its own.
             self._search
                 .push(cx.observe(&sheets, |_, _, cx| cx.notify()));
+            self._search
+                .push(cx.subscribe(&sheets, |pane, _, _: &Leave, cx| pane.leave(cx)));
             self.sheets = Some(sheets);
         }
         self.sheets_shown(true, cx);
@@ -998,15 +1049,18 @@ impl ViewPane {
                                 if let Some(source) = &pane.source {
                                     source.set_active(false);
                                 }
+                                // A report's own list is no longer shown; it
+                                // opens over Waiting on You.
                                 pane.select_records(
                                     if response {
                                         views::ReportQuery::Responses(None)
                                     } else {
-                                        views::ReportQuery::Recent(None)
+                                        views::ReportQuery::Latest(None)
                                     },
                                     cx,
                                 );
                                 pane.reports.open = Some(item.clone());
+                                pane.from_interactions = true;
                                 pane.data = Some(Data::Reports(page));
                                 pane.read_at = Some(std::time::Instant::now());
                                 // Follow the opened record so its updates are kept.
@@ -1228,8 +1282,78 @@ impl ViewPane {
         cx.notify();
     }
 
+    /// Leave the view for the new-pane chooser, as its bar's grid button does.
+    /// Workbook feedback not yet sent keeps the pane, on Sheets, saying why.
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        // A connection action still waiting for its answer keeps the pane.
+        if self
+            .connections
+            .as_ref()
+            .is_some_and(|pane| !pane.read(cx).can_leave())
+        {
+            self.held = true;
+            cx.notify();
+            return;
+        }
+        // A conversation's draft or undelivered message is lost with the
+        // pane: say so once, and leave when asked again.
+        if !std::mem::take(&mut self.leave_warned) && self.unfinished(cx) {
+            self.leave_warned = true;
+            cx.notify();
+            return;
+        }
+        if let Some(sheets) = self.sheets.clone()
+            && !sheets.update(cx, |sheets, cx| sheets.can_leave(cx))
+        {
+            if self.shown != Shown::Sheets {
+                self.interactions_shown(false, cx);
+                self.switch_section(Shown::Sheets, cx);
+                self.plans_shown(false, cx);
+                self.sheets_shown(true, cx);
+            }
+            cx.notify();
+            return;
+        }
+        cx.emit(ViewEvent::Leave);
+    }
+
+    /// Whether a conversation kept by this pane, or by its Interactions, has
+    /// a draft or a message not yet delivered.
+    fn unfinished(&self, cx: &gpui::App) -> bool {
+        self.conversations
+            .values()
+            .any(|conversation| conversation.read(cx).unfinished(cx))
+            || self
+                .interactions
+                .as_ref()
+                .is_some_and(|view| view.read(cx).unfinished(cx))
+    }
+
+    /// Close the open record, back to the list it came from, or to
+    /// Interactions when it was opened from there.
+    pub(super) fn close_record(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_warned = false;
+        self.documents.clear();
+        self.reports.open = None;
+        if std::mem::take(&mut self.from_interactions) {
+            self.show_interactions(window, cx);
+        } else {
+            self.refetch(true, cx);
+        }
+    }
+
+    /// Escape at a view's top level leaves it; returns whether `key` did.
+    fn leave_on(&mut self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        if key.key != "escape" || key.modifiers.modified() {
+            return false;
+        }
+        self.leave(cx);
+        true
+    }
+
     /// Back from the reader, or from a tag's agents, to the list.
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.leave_warned = false;
         self.open = None;
         self.carriers_of = None;
         cx.notify();
@@ -1264,8 +1388,8 @@ impl ViewPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if let Some(pane) = &self.access {
-            return pane.update(cx, |pane, cx| pane.key(key, window, cx));
+        if let Some(pane) = self.access.clone() {
+            return pane.update(cx, |pane, cx| pane.key(key, window, cx)) || self.leave_on(key, cx);
         }
         if let Some(pane) = &self.connections
             && key.key == "tab"
@@ -1274,12 +1398,45 @@ impl ViewPane {
             pane.update(cx, |pane, cx| pane.focus_entry(window, cx));
             return true;
         }
+        // Connections keeps its own Escape for what it has open over its list.
+        if let Some(pane) = self.connections.clone() {
+            return pane.read(cx).at_top() && self.leave_on(key, cx);
+        }
+        if key.key == "escape" && !key.modifiers.modified() {
+            if let Some(artifacts) = self.artifacts.clone() {
+                return artifacts.update(cx, |artifacts, cx| artifacts.close_open(cx))
+                    || self.leave_on(key, cx);
+            }
+            if let Some(card) = self.bound_agent.clone().filter(|_| self.open.is_none())
+                && card.update(cx, |card, cx| card.keep_on_escape(cx))
+            {
+                return true;
+            }
+        }
+        // The agent filter's list, where it shows, closes before anything else.
+        let filter_shown = match self.shown {
+            Shown::Records => self.reports.open.is_none() && documents::selected(self).is_none(),
+            Shown::Plans => !self
+                .plans
+                .as_ref()
+                .is_some_and(|plans| plans.read(cx).is_open()),
+            _ => false,
+        };
+        if key.key == "escape"
+            && !key.modifiers.modified()
+            && filter_shown
+            && self.reports.dismiss_agents()
+        {
+            cx.notify();
+            return true;
+        }
         if let Some(view) = self
             .interactions
             .clone()
             .filter(|_| self.shown == Shown::Interactions)
         {
-            return view.update(cx, |view, cx| view.key(key, window, cx));
+            let handled = view.update(cx, |view, cx| view.key(key, window, cx));
+            return handled || self.leave_on(key, cx);
         }
         if self.selection.borrow_mut().key(key, cx) {
             return true;
@@ -1289,13 +1446,16 @@ impl ViewPane {
         }
         if let Some(plans) = self.plans.clone().filter(|_| self.shown == Shown::Plans) {
             let agent = self.reports.agent.clone();
-            return plans::key(&plans, agent.as_deref(), key, cx);
+            return plans::key(&plans, agent.as_deref(), key, cx) || self.leave_on(key, cx);
         }
         if let Some(conversation) = self.conversation.clone().filter(|_| key.key == "c") {
             conversation.update(cx, |conversation, cx| conversation.request_toggle(cx));
             return true;
         }
-        if self.reports.open.is_some() && documents::selected(self).is_none() {
+        if self.reports.open.is_some()
+            && documents::selected(self).is_none()
+            && !self.from_interactions
+        {
             match key.key.as_str() {
                 "[" => {
                     return {
@@ -1313,9 +1473,7 @@ impl ViewPane {
             }
         }
         if self.reports.open.is_some() && key.key == "escape" {
-            self.documents.clear();
-            self.reports.open = None;
-            self.refetch(true, cx);
+            self.close_record(window, cx);
             return true;
         }
         if self.open.is_none() {
@@ -1323,7 +1481,18 @@ impl ViewPane {
                 self.close(cx);
                 return true;
             }
-            return false;
+            // An open workbook goes back to the shelf, as its Back button does.
+            if let Some(sheets) = self
+                .sheets
+                .clone()
+                .filter(|sheets| self.shown == Shown::Sheets && sheets.read(cx).is_open())
+            {
+                if key.key != "escape" {
+                    return false;
+                }
+                return sheets.update(cx, |sheets, cx| sheets.escape(cx));
+            }
+            return self.leave_on(key, cx);
         }
         match key.key.as_str() {
             "escape" => self.close(cx),
@@ -1405,7 +1574,44 @@ impl Render for ViewPane {
         Clock::begin();
         let drawn = self.draw(window, cx).into_any_element();
         self.clock.end(self.visible.clone(), cx);
-        drawn
+        // The warning lasts only while there is still something to lose.
+        if self.leave_warned && !self.unfinished(cx) {
+            self.leave_warned = false;
+        }
+        if self.held
+            && self
+                .connections
+                .as_ref()
+                .is_none_or(|pane| pane.read(cx).can_leave())
+        {
+            self.held = false;
+        }
+        let message = if self.held {
+            CONNECTION_HELD
+        } else if self.leave_warned {
+            LEAVE_WARNING
+        } else {
+            return drawn;
+        };
+        let (t, c) = (tokens(), colors());
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().flex().flex_col().child(drawn))
+            .child(
+                ui::text(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(t.space.s14))
+                        .py(px(t.space.s4))
+                        .bg(c.attention_soft)
+                        .text_color(c.attention_text),
+                    &t.text.meta,
+                )
+                .child(message),
+            )
+            .into_any_element()
     }
 }
 
@@ -1445,7 +1651,7 @@ impl ViewPane {
                 conversation.update(cx, |c, cx| c.set_active(false, cx));
             }
             let frame = if view.read(cx).is_open() {
-                reports::plain_frame(None, view)
+                reports::plain_frame(self, None, view, cx)
             } else {
                 reports::section_frame(self, view, cx)
             };
@@ -1460,13 +1666,18 @@ impl ViewPane {
         }
         if let Some(sheets) = sheets {
             let frame = if sheets.read(cx).is_open() {
-                reports::plain_frame(None, sheets)
+                reports::plain_frame(self, None, sheets, cx)
             } else {
                 reports::section_frame(self, sheets, cx)
             };
             return div().size_full().bg(colors().surface).child(frame);
         }
         if let Some(plans) = plans {
+            // An opened plan hides the agent filter; it does not come back
+            // open behind it.
+            if plans.read(cx).is_open() {
+                self.reports.dismiss_agents();
+            }
             let previous = self.conversation.take();
             self.conversation = plans.read(cx).conversation().map(|target| {
                 let key = target.key();
@@ -1611,7 +1822,11 @@ impl ViewPane {
                             .size_full()
                             .flex()
                             .flex_col()
-                            .child(ui::view_header(about.icon, ViewPane::title(&self.view)))
+                            // The workspace's bar stands in for its header.
+                            .when(
+                                self.source.is_none() || self.view.kind != ViewKind::Reports,
+                                |el| el.child(header(about.icon, ViewPane::title(&self.view), cx)),
+                            )
                             // Without a worker, as with no profile, the controls
                             // would fetch nothing.
                             .when(
@@ -1680,6 +1895,18 @@ impl ViewPane {
                     }),
             )
     }
+}
+
+/// A view's header led by the button that leaves it for the new-pane
+/// chooser, as the workspace views' bar is.
+pub(super) fn header(
+    icon: &str,
+    title: impl Into<SharedString>,
+    cx: &mut Context<ViewPane>,
+) -> gpui::Div {
+    let leave = ui::icon_button("view-leave", "layout-grid")
+        .on_click(cx.listener(|pane, _, _, cx| pane.leave(cx)));
+    ui::view_header_led(Some(leave), icon, title)
 }
 
 /// A scrolling list area under a view's toolbar.

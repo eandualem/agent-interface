@@ -40,9 +40,9 @@ with that team.
   already use.
 - **The team beside the work.** Open Team, Activity, Usage, Skills, Policies and
   Tags views in a pane, next to the agents they describe.
-- **Reports, answers and documents.** **Reports & updates** collects progress
-  reports, saved answers and Documents. Reply to the author from the record you
-  are reading.
+- **Your workspace.** **Workspace** gathers what waits on you, answers to
+  your questions, plans, Documents and Sheets. Reply to the author from the
+  record you are reading.
 - **Workspaces that come back.** Tabs and split panes are saved in workspaces.
   Jump (⌘K) finds tabs, panes, agents and commands.
 
@@ -91,7 +91,7 @@ downloads, Windows 11 / WSL setup, updates and removal.
    Ctrl+Shift+E on Linux).
 3. In a workspace with an Agent Backbone profile (see
    [Connect Agent Backbone](docs/INSTALL.md#connect-agent-backbone)), choose a
-   view such as **Reports & updates**, or **Team** under **Skills, usage, team…**,
+   view such as **Workspace**, or **Team** under **Configure & monitor**,
    in an empty pane.
 4. In a workspace with a profile, once an agent's session is in a tab, click the
    agent in the sidebar to go there.

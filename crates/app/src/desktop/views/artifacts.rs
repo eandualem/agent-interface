@@ -21,6 +21,7 @@ use std::{
 
 pub(super) struct Focus;
 impl EventEmitter<Focus> for ArtifactPane {}
+impl EventEmitter<super::Leave> for ArtifactPane {}
 
 pub(super) struct ArtifactPane {
     directory: Option<PathBuf>,
@@ -146,6 +147,15 @@ impl ArtifactPane {
         cx.notify();
     }
 
+    /// Back from an open artifact to the list; returns whether one was open.
+    pub(super) fn close_open(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.selected.is_some();
+        if open {
+            self.close(cx);
+        }
+        open
+    }
+
     fn close(&mut self, cx: &mut Context<Self>) {
         self.surface.borrow_mut().clear();
         self.selected = None;
@@ -169,7 +179,9 @@ impl Render for ArtifactPane {
 impl ArtifactPane {
     fn draw(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
-        let mut header = ui::view_header("layout-grid", "Artifacts");
+        let leave = ui::icon_button("artifacts-leave", "layout-grid")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(super::Leave)));
+        let mut header = ui::view_header_led(Some(leave), "layout-grid", "Artifacts");
         if let Some(entry) = &self.selected {
             header = header.child(div().flex_1()).child(
                 ui::text(div().text_color(c.muted), &t.text.meta).child(entry.author.clone()),

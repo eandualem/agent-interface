@@ -19,9 +19,10 @@ pub enum ReportQuery {
     Documents(Option<u64>, Option<String>),
 }
 
+/// A pane opens on what waits on its owner.
 impl Default for ReportQuery {
     fn default() -> Self {
-        Self::Recent(None)
+        Self::Latest(None)
     }
 }
 

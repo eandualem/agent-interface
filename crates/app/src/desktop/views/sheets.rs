@@ -90,6 +90,8 @@ impl Source {
     }
 }
 
+impl gpui::EventEmitter<super::Leave> for Sheets {}
+
 pub(super) struct Sheets {
     focus: gpui::FocusHandle,
     rows_scroll: UniformListScrollHandle,
@@ -248,7 +250,18 @@ impl Sheets {
         } else {
             key.modifiers.control
         };
-        if !self.focus.is_focused(window) || self.history.is_some() {
+        if !self.focus.is_focused(window) {
+            return;
+        } else if key.key == "escape" && !key.modifiers.modified() {
+            // Up one level; on the shelf, the view itself is left, but
+            // never by a held key's repeats.
+            if event.is_held {
+                return;
+            }
+            if !self.escape(cx) {
+                cx.emit(super::Leave);
+            }
+        } else if self.history.is_some() {
             return;
         } else if command && key.key == "c" {
             self.copy(cx);
@@ -283,6 +296,51 @@ impl Sheets {
         window.prevent_default();
         cx.stop_propagation();
     }
+    /// Whether the pane may close this view: no feedback draft and no
+    /// feedback request still waiting for its answer. Says why when not.
+    pub fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
+        let message = if !self.conversation.read(cx).draft(cx).is_empty() {
+            "Send or clear the feedback draft before leaving Sheets."
+        } else if self.pending_uncertain {
+            "Retry the feedback whose delivery is unknown before leaving Sheets."
+        } else if self.pending.is_some() {
+            "Wait for the feedback to be sent before leaving Sheets."
+        } else {
+            return true;
+        };
+        self.fail(message, cx);
+        cx.notify();
+        false
+    }
+
+    /// Up one level in an open workbook: the export menu closes, then its
+    /// revision history returns to the cells, then the workbook to the
+    /// shelf. Returns false on the shelf, where there is no level to go up.
+    pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.is_open() {
+            return false;
+        }
+        if self.export_open {
+            self.export_open = false;
+        } else if self.history.is_some() {
+            if !self.busy {
+                self.history = None;
+            }
+        } else {
+            self.back(cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Back from a workbook to the shelf, as its Back button goes.
+    pub fn back(&mut self, cx: &mut Context<Self>) {
+        self.export_open = false;
+        if self.clean(cx) {
+            self.catalog(cx);
+        }
+    }
+
     fn clean(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.conversation.read(cx).draft(cx).is_empty() {
             self.fail(

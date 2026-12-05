@@ -52,9 +52,9 @@ with tempfile.TemporaryDirectory(prefix="interactions-smoke-", dir="/tmp") as di
             pass
 
     server = start_unix_server(socket_path, Provider)
-    # One workspace whose only pane is Reports; its Interactions tab shows the
-    # interaction history.
-    leaf = dict(id="000000000003", agent=None, view="reports")
+    # One workspace whose only pane is empty: the new pane, which opens
+    # Interactions from its Configure & monitor list.
+    leaf = dict(id="000000000003", agent=None, empty=True)
     model = dict(version=2, focus=False, selected="000000000001", workspaces=[
         dict(id="000000000001", name="Fixture", profile_id=PROFILE, selected="000000000002", tabs=[
             dict(id="000000000002", name="Fixture tab", focus=leaf["id"], tree=leaf)])])
@@ -101,17 +101,29 @@ with tempfile.TemporaryDirectory(prefix="interactions-smoke-", dir="/tmp") as di
             # the view's 20 s refresh, and read afterwards, so a slow reading
             # cannot stretch the wait.
             # A click while the pane is still settling can be lost, so press
-            # the tab again until the history's footer shows.
-            for attempt in range(4):
-                word = wait_for(lambda: find("Interactions"), "the Interactions tab")
+            # again until the history's footer shows. The chooser's own
+            # description also says Recorded, so the footer counts only once
+            # the chooser's Configure button is gone.
+            def click(word):
                 command("xdotool", "mousemove", "--window", window,
                         str(int(word["left"]) + int(word["width"]) // 2),
                         str(int(word["top"]) + int(word["height"]) // 2))
                 time.sleep(0.2)
                 command("xdotool", "click", "1")
                 time.sleep(0.5)
+
+            def footer():
+                words = read()
+                texts = {word["text"].strip().rstrip(".,:;&") for word in words}
+                return "Recorded" in texts and "Configure" not in texts
+
+            for attempt in range(4):
+                if footer():
+                    break
+                click(wait_for(lambda: find("Configure"), "the Configure & monitor button"))
+                click(wait_for(lambda: find("Interactions"), "the Interactions entry"))
                 try:
-                    wait_for(lambda: find("Recorded"), "the Interactions footer", 30)
+                    wait_for(footer, "the Interactions footer", 30)
                     break
                 except AssertionError:
                     if attempt == 3:
