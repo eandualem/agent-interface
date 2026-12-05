@@ -194,8 +194,8 @@ while you drive and measure the app. It has three parts:
    once the load is ready it starts an app build against it.
 2. `stress run` builds the load in that directory and keeps it running.
 3. `stress stop` stops everything again. It acts only on a directory private
-   to your account, as `stress launch` makes it; `stress guard` refuses any
-   other.
+   to your account, as `stress launch` makes it; `stress guard` and
+   `stress run` refuse any other.
 
 Build the app and the harness from the same commit, then start the
 supervisor and, once `guard-status.json` exists, the load:
@@ -211,7 +211,10 @@ for _ in $(seq 300); do
   sleep 0.2
 done
 if [ ! -f /tmp/stress-1/guard-status.json ]; then
-  kill "$launch"; wait "$launch"; exit 1
+  # Five seconds to stop, then forced.
+  kill "$launch"
+  for _ in $(seq 25); do kill -0 "$launch" 2>/dev/null || break; sleep 0.2; done
+  kill -KILL "$launch" 2>/dev/null; wait "$launch"; exit 1
 fi
 # A guard that refuses to start writes its reason with state "refused".
 grep -q '"state":"ok"' /tmp/stress-1/guard-status.json || exit 1
