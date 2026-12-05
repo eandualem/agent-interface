@@ -543,8 +543,7 @@ pub fn load() -> Settings {
 
 pub(super) fn load_preferences(path: &Path) -> Settings {
     let loaded = load_from(path);
-    let missing = matches!(&loaded, Err(error) if error.kind() == io::ErrorKind::NotFound);
-    set_missing(path, missing);
+    set_unloaded(path, loaded.is_err());
     let mut settings = loaded.unwrap_or_default();
     if !super::terms::accepted(&settings)
         && let Some(receipt) = super::earlier_folders::acceptance(path)
@@ -557,20 +556,21 @@ pub(super) fn load_preferences(path: &Path) -> Settings {
 
 const MAX_SETTINGS_BYTES: usize = 64 * 1024;
 
-/// Settings paths where the last load found no file, as a settings symlink
-/// whose target is missing gives.
-static MISSING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+/// Settings paths whose last load read no settings, so the settings in
+/// memory are the defaults: no file was there, as a settings symlink whose
+/// target is missing gives, or it could not be read.
+static UNLOADED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
-fn set_missing(path: &Path, missing: bool) {
-    let mut paths = MISSING.lock().unwrap_or_else(|error| error.into_inner());
+fn set_unloaded(path: &Path, unloaded: bool) {
+    let mut paths = UNLOADED.lock().unwrap_or_else(|error| error.into_inner());
     paths.retain(|known| known != path);
-    if missing {
+    if unloaded {
         paths.push(path.to_owned());
     }
 }
 
-fn was_missing(path: &Path) -> bool {
-    MISSING
+fn was_unloaded(path: &Path) -> bool {
+    UNLOADED
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .iter()
@@ -718,14 +718,15 @@ pub fn save(settings: &Settings, path: &Path) -> io::Result<()> {
         {
             kept_as("unreadable")
         }
-        // A file that appeared after a load found none, as when a missing
-        // symlink target returns, was never loaded either.
-        Ok(_) if was_missing(original) => kept_as("appeared"),
+        // A file readable now that the last load could not read, as when a
+        // missing symlink target returns or a broken file is mended, was
+        // never loaded either.
+        Ok(_) if was_unloaded(original) => kept_as("unloaded"),
         _ => None,
     };
     let saved = save_to_temporary(settings, path, &temporary, kept.as_deref());
     if saved.is_ok() {
-        set_missing(original, false);
+        set_unloaded(original, false);
     }
     saved
 }
@@ -830,7 +831,7 @@ fn replace_keeping_with(
             // `temporary` now holds the original. Should naming it fail, it
             // stays under that name: nothing may remove it now.
             if let Err(error) = std::fs::rename(temporary, kept) {
-                tracing::warn!(event = "settings_unreadable_not_renamed", error_kind = ?error.kind(), "Unreadable settings kept under the save's temporary name");
+                tracing::warn!(event = "settings_kept_not_renamed", error_kind = ?error.kind(), "Settings that were never loaded kept under the save's temporary name");
             }
             Ok(())
         }
@@ -980,29 +981,51 @@ mod tests {
     }
 
     #[test]
-    fn save_keeps_a_settings_file_that_appeared_after_loading() {
+    fn save_keeps_a_settings_file_it_did_not_load() {
         let directory = tempfile::tempdir().unwrap();
-        let target = directory.path().join("target.toml");
+        let dotfiles = directory.path().join("dotfiles");
+        let target = dotfiles.join("target.toml");
         let path = directory.path().join("settings.toml");
         std::os::unix::fs::symlink(&target, &path).unwrap();
         // Loaded while the link's target was missing, so these are defaults.
         assert_eq!(load_preferences(&path), Settings::default());
+        // A save that fails meanwhile leaves that so.
+        assert!(save(&Settings::default(), &path).is_err());
+        std::fs::create_dir(&dotfiles).unwrap();
         std::fs::write(&target, "theme = 'light'\n").unwrap();
         save(&Settings::default(), &path).unwrap();
+        assert!(path.symlink_metadata().unwrap().is_symlink());
         assert_eq!(load_from(&target).unwrap(), Settings::default());
-        let kept: Vec<_> = std::fs::read_dir(directory.path())
+        let kept: Vec<_> = std::fs::read_dir(&dotfiles)
             .unwrap()
             .map(|entry| entry.unwrap().path())
-            .filter(|entry| entry != &path && entry != &target)
+            .filter(|entry| entry != &target)
             .collect();
         assert_eq!(kept.len(), 1);
+        let name = kept[0].file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("settings.toml.unloaded-"), "{name}");
         assert_eq!(
             std::fs::read_to_string(&kept[0]).unwrap(),
             "theme = 'light'\n"
         );
         // Once saved, the file is the app's own and is replaced as before.
         save(&Settings::default(), &path).unwrap();
-        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 3);
+        assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count(), 2);
+        // A file that was not TOML at load and is mended before the save is
+        // kept too.
+        let broken = directory.path().join("broken.toml");
+        std::fs::write(&broken, "theme = [").unwrap();
+        assert_eq!(load_preferences(&broken), Settings::default());
+        std::fs::write(&broken, "theme = 'light'\n").unwrap();
+        save(&Settings::default(), &broken).unwrap();
+        assert!(std::fs::read_dir(directory.path()).unwrap().any(|entry| {
+            let entry = entry.unwrap();
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("settings.toml.unloaded-")
+                && std::fs::read_to_string(entry.path()).unwrap() == "theme = 'light'\n"
+        }));
     }
 
     #[test]
