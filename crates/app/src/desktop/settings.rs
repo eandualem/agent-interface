@@ -542,7 +542,15 @@ pub fn load() -> Settings {
 }
 
 pub(super) fn load_preferences(path: &Path) -> Settings {
-    let mut settings = load_from(path).unwrap_or_default();
+    let loaded = load_from(path);
+    set_source(
+        path,
+        loaded
+            .is_ok()
+            .then(|| std::fs::canonicalize(path).ok())
+            .flatten(),
+    );
+    let mut settings = loaded.unwrap_or_default();
     if !super::terms::accepted(&settings)
         && let Some(receipt) = super::earlier_folders::acceptance(path)
         && receipt.0 == super::terms::VERSION
@@ -553,6 +561,33 @@ pub(super) fn load_preferences(path: &Path) -> Settings {
 }
 
 const MAX_SETTINGS_BYTES: usize = 64 * 1024;
+
+/// For each settings path loaded, the file its settings in memory came
+/// from: its canonical path, every symlink in it resolved, at the last load
+/// or save, or `None` when the last load read no settings (no file was
+/// there, as a settings symlink whose target is missing gives, or it could
+/// not be read), so they are the defaults.
+static SOURCES: std::sync::Mutex<Vec<(PathBuf, Option<PathBuf>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn set_source(path: &Path, source: Option<PathBuf>) {
+    let mut sources = SOURCES.lock().unwrap_or_else(|error| error.into_inner());
+    sources.retain(|(known, _)| known != path);
+    sources.push((path.to_owned(), source));
+}
+
+/// Whether the settings in memory for `path` were loaded, but not from the
+/// file at `destination`.
+fn not_loaded_from(path: &Path, destination: &Path) -> bool {
+    SOURCES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .iter()
+        .find(|(known, _)| known == path)
+        .is_some_and(|(_, source)| {
+            source.is_none() || *source != std::fs::canonicalize(destination).ok()
+        })
+}
 
 fn load_from(path: &Path) -> io::Result<Settings> {
     // Check the opened handle so a special file or a replaced symlink cannot
@@ -569,6 +604,14 @@ fn load_from(path: &Path) -> io::Result<Settings> {
         .read_to_string(&mut text)?;
     if text.len() > MAX_SETTINGS_BYTES {
         return Err(io::Error::other("settings exceeds 64 KiB"));
+    }
+    // A file that isn't TOML at all loads as the defaults; report it, so a
+    // save keeps it rather than replacing it.
+    if text.parse::<toml::Table>().is_err() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "settings is not valid TOML",
+        ));
     }
     Ok(Settings::parse(&text))
 }
@@ -640,10 +683,59 @@ pub fn finish_saves(limit: std::time::Duration) {
 
 /// Save atomically: write a sibling file, then rename it over the old one.
 pub fn save(settings: &Settings, path: &Path) -> io::Result<()> {
+    save_with(settings, path, &|_| {})
+}
+
+/// As [`save`], calling `before_publish` with the file to be replaced once
+/// it has been checked.
+fn save_with(settings: &Settings, path: &Path, before_publish: &dyn Fn(&Path)) -> io::Result<()> {
+    match save_once(settings, path, before_publish) {
+        // A file appeared where none was while this save ran: it was never
+        // loaded, so the next attempt keeps it.
+        Err(error) if error.get_ref().is_some_and(|inner| inner.is::<Appeared>()) => {
+            set_source(path, None);
+            save_once(settings, path, before_publish)
+        }
+        saved => saved,
+    }
+}
+
+/// A file appeared where a save found none.
+#[derive(Debug)]
+struct Appeared;
+
+impl std::fmt::Display for Appeared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a settings file appeared while saving")
+    }
+}
+
+impl std::error::Error for Appeared {}
+
+fn save_once(settings: &Settings, path: &Path, before_publish: &dyn Fn(&Path)) -> io::Result<()> {
+    let original = path;
     let directory = path
         .parent()
         .ok_or_else(|| io::Error::other("settings path has no directory"))?;
     std::fs::create_dir_all(directory)?;
+    // A symlinked settings file, as dotfile managers make, is saved where the
+    // link leads, so the link stays, even while its target is missing. A
+    // chain of links the system will not open, a target whose folder is
+    // missing, or one that is not a file, fails the save.
+    if let Err(error) = std::fs::metadata(path)
+        && error.raw_os_error() == Some(libc::ELOOP)
+    {
+        return Err(error);
+    }
+    let path = &link_target(path)?;
+    if path != original && path.symlink_metadata().is_ok_and(|info| !info.is_file()) {
+        return Err(io::Error::other(
+            "the settings symlink leads to something other than a file",
+        ));
+    }
+    let directory = path
+        .parent()
+        .ok_or_else(|| io::Error::other("settings path has no directory"))?;
     // Each save writes its own new file, so concurrent saves from other
     // processes never share or truncate one another's temporary file.
     static SAVES: AtomicU32 = AtomicU32::new(0);
@@ -652,22 +744,60 @@ pub fn save(settings: &Settings, path: &Path) -> io::Result<()> {
     // A file that is there but can't be read was never loaded: the settings
     // being saved are the defaults, not the person's. Keep it under another
     // name as well; a directory there is left alone, and the save fails.
-    let kept = match load_from(path) {
+    let kept_as = |why: &str| {
+        let seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        Some(directory.join(format!(
+            "settings.toml.{why}-{seconds}-{}-{save}",
+            std::process::id()
+        )))
+    };
+    let found = load_from(path);
+    let missing = matches!(&found, Err(error) if error.kind() == io::ErrorKind::NotFound);
+    let kept = match found {
         Err(error)
             if error.kind() != io::ErrorKind::NotFound
                 && !path.symlink_metadata().is_ok_and(|info| info.is_dir()) =>
         {
-            let seconds = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_secs());
-            Some(directory.join(format!(
-                "settings.toml.unreadable-{seconds}-{}-{save}",
-                std::process::id()
-            )))
+            kept_as("unreadable")
         }
+        // A file the settings in memory were not read from, as when a
+        // missing symlink target returns, a broken file is mended or the
+        // link is pointed elsewhere, was never loaded either.
+        Ok(_) if not_loaded_from(original, path) => kept_as("unloaded"),
         _ => None,
     };
-    save_to_temporary(settings, path, &temporary, kept.as_deref())
+    before_publish(path);
+    let saved = save_to_temporary(settings, path, &temporary, kept.as_deref(), !missing);
+    if saved.is_ok() {
+        set_source(original, std::fs::canonicalize(path).ok());
+    }
+    saved
+}
+
+/// The path a chain of symlinks at `path` leads to, whether or not anything
+/// is there; `path` itself when it is not a symlink.
+fn link_target(path: &Path) -> io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    // The caller has checked that the system follows the chain, which
+    // leaves fewer links than this.
+    for _ in 0..64 {
+        match std::fs::read_link(&path) {
+            // A relative target is relative to the link's own folder.
+            Ok(target) => path = path.parent().unwrap_or(Path::new("")).join(target),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidInput
+                ) =>
+            {
+                return Ok(path);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::other("settings symlinks loop"))
 }
 
 /// Write `temporary`, link the file at `path` as `kept` when it is to be
@@ -678,6 +808,7 @@ fn save_to_temporary(
     path: &Path,
     temporary: &Path,
     kept: Option<&Path>,
+    replace: bool,
 ) -> io::Result<()> {
     // Owner-only: it can hold a Git name and email typed during setup.
     let mut file = std::fs::OpenOptions::new()
@@ -689,18 +820,49 @@ fn save_to_temporary(
         .write_all(settings.to_toml().as_bytes())
         .and_then(|()| file.sync_all())
         .and_then(|()| match kept {
-            None => std::fs::rename(temporary, path),
+            None if replace => std::fs::rename(temporary, path),
+            None => publish_new(temporary, path),
             Some(kept) => replace_keeping(path, temporary, kept),
         });
     if written.is_err() {
         let _ = std::fs::remove_file(temporary);
     } else if kept.is_some() {
         tracing::warn!(
-            event = "settings_unreadable_kept",
-            "Unreadable settings kept beside the new ones"
+            event = "settings_kept",
+            "Settings that were never loaded kept beside the new ones"
         );
     }
     written
+}
+
+/// Rename `temporary` to `path`, where no file was: if one has appeared
+/// since, it stays and this fails with `AlreadyExists`. Where the system
+/// cannot rename without replacing, it renames as any save does.
+fn publish_new(temporary: &Path, path: &Path) -> io::Result<()> {
+    let cwd = rustix::fs::CWD;
+    match rustix::fs::renameat_with(
+        cwd,
+        temporary,
+        cwd,
+        path,
+        rustix::fs::RenameFlags::NOREPLACE,
+    ) {
+        Ok(()) => Ok(()),
+        Err(rustix::io::Errno::EXIST) => {
+            Err(io::Error::new(io::ErrorKind::AlreadyExists, Appeared))
+        }
+        Err(error)
+            if [
+                rustix::io::Errno::INVAL,
+                rustix::io::Errno::NOSYS,
+                rustix::io::Errno::NOTSUP,
+            ]
+            .contains(&error) =>
+        {
+            std::fs::rename(temporary, path)
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Rename `temporary` over `path`, keeping the file at `path` as `kept`.
@@ -746,7 +908,7 @@ fn replace_keeping_with(
             // `temporary` now holds the original. Should naming it fail, it
             // stays under that name: nothing may remove it now.
             if let Err(error) = std::fs::rename(temporary, kept) {
-                tracing::warn!(event = "settings_unreadable_not_renamed", error_kind = ?error.kind(), "Unreadable settings kept under the save's temporary name");
+                tracing::warn!(event = "settings_kept_not_renamed", error_kind = ?error.kind(), "Settings that were never loaded kept under the save's temporary name");
             }
             Ok(())
         }
@@ -815,7 +977,9 @@ mod tests {
         let temporary = directory.path().join("temporary");
         std::fs::write(&temporary, "other save").unwrap();
         let kept = directory.path().join("kept");
-        assert!(save_to_temporary(&Settings::default(), &path, &temporary, Some(&kept)).is_err());
+        assert!(
+            save_to_temporary(&Settings::default(), &path, &temporary, Some(&kept), true).is_err()
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), unreadable);
         assert!(!kept.exists());
         // A directory at the settings path is neither kept nor replaced.
@@ -825,6 +989,216 @@ mod tests {
         assert!(save(&Settings::default(), &path).is_err());
         assert!(path.is_dir());
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn save_keeps_a_settings_file_that_is_not_toml() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        std::fs::write(&path, "theme = [").unwrap();
+        assert_eq!(
+            load_from(&path).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        save(&Settings::default(), &path).unwrap();
+        assert_eq!(load_from(&path).unwrap(), Settings::default());
+        let kept: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|entry| entry != &path)
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), "theme = [");
+    }
+
+    #[test]
+    fn save_writes_through_a_settings_symlink_and_keeps_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let dotfiles = directory.path().join("dotfiles");
+        std::fs::create_dir(&dotfiles).unwrap();
+        let target = dotfiles.join("settings.toml");
+        let path = directory.path().join("settings.toml");
+        // A relative link, through a second link.
+        std::os::unix::fs::symlink("middle.toml", &path).unwrap();
+        std::os::unix::fs::symlink(&target, directory.path().join("middle.toml")).unwrap();
+        let settings = Settings {
+            logging: crate::diagnostics::Level::Debug,
+            ..Settings::default()
+        };
+        // A missing target is created, so the link works again.
+        save(&settings, &path).unwrap();
+        assert!(path.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(load_from(&target).unwrap(), settings);
+        save(&Settings::default(), &path).unwrap();
+        assert!(path.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(load_from(&target).unwrap(), Settings::default());
+        assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count(), 1);
+        // With the target's folder gone, the save fails and the link stays.
+        std::fs::remove_dir_all(&dotfiles).unwrap();
+        assert!(save(&settings, &path).is_err());
+        assert!(path.symlink_metadata().unwrap().is_symlink());
+        assert!(!dotfiles.exists());
+        // A target that is not a file is left alone.
+        std::fs::create_dir(&dotfiles).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&target)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(save(&settings, &path).is_err());
+        assert!(!target.symlink_metadata().unwrap().is_file());
+        assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count(), 1);
+        // A loop of links is refused, as the system refuses to open it.
+        let looped = directory.path().join("looped.toml");
+        std::os::unix::fs::symlink("looped.toml", &looped).unwrap();
+        assert_eq!(
+            save(&settings, &looped).unwrap_err().raw_os_error(),
+            Some(libc::ELOOP)
+        );
+    }
+
+    #[test]
+    fn save_keeps_a_settings_file_it_did_not_load() {
+        let directory = tempfile::tempdir().unwrap();
+        let dotfiles = directory.path().join("dotfiles");
+        let target = dotfiles.join("target.toml");
+        let path = directory.path().join("settings.toml");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        // Loaded while the link's target was missing, so these are defaults.
+        assert_eq!(load_preferences(&path), Settings::default());
+        // A save that fails meanwhile leaves that so.
+        assert!(save(&Settings::default(), &path).is_err());
+        std::fs::create_dir(&dotfiles).unwrap();
+        std::fs::write(&target, "theme = 'light'\n").unwrap();
+        save(&Settings::default(), &path).unwrap();
+        assert!(path.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(load_from(&target).unwrap(), Settings::default());
+        let kept: Vec<_> = std::fs::read_dir(&dotfiles)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|entry| entry != &target)
+            .collect();
+        assert_eq!(kept.len(), 1);
+        let name = kept[0].file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("settings.toml.unloaded-"), "{name}");
+        assert_eq!(
+            std::fs::read_to_string(&kept[0]).unwrap(),
+            "theme = 'light'\n"
+        );
+        // Once saved, the file is the app's own and is replaced as before.
+        save(&Settings::default(), &path).unwrap();
+        assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count(), 2);
+        // A file that was not TOML at load and is mended before the save is
+        // kept too.
+        let broken = directory.path().join("broken.toml");
+        std::fs::write(&broken, "theme = [").unwrap();
+        assert_eq!(load_preferences(&broken), Settings::default());
+        std::fs::write(&broken, "theme = 'light'\n").unwrap();
+        save(&Settings::default(), &broken).unwrap();
+        assert!(std::fs::read_dir(directory.path()).unwrap().any(|entry| {
+            let entry = entry.unwrap();
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("settings.toml.unloaded-")
+                && std::fs::read_to_string(entry.path()).unwrap() == "theme = 'light'\n"
+        }));
+    }
+
+    #[test]
+    fn save_keeps_the_file_a_retargeted_link_leads_to() {
+        let directory = tempfile::tempdir().unwrap();
+        let (first, second) = (directory.path().join("a"), directory.path().join("b"));
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        std::fs::write(first.join("settings.toml"), "theme = 'light'\n").unwrap();
+        std::fs::write(second.join("settings.toml"), "theme = 'dark'\n").unwrap();
+        let path = directory.path().join("settings.toml");
+        std::os::unix::fs::symlink(first.join("settings.toml"), &path).unwrap();
+        let loaded = load_preferences(&path);
+        // The link is pointed at another file while the app runs.
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(second.join("settings.toml"), &path).unwrap();
+        save(&loaded, &path).unwrap();
+        let kept: Vec<_> = std::fs::read_dir(&second)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|entry| !entry.ends_with("settings.toml"))
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&kept[0]).unwrap(),
+            "theme = 'dark'\n"
+        );
+        // That file is the app's own once saved.
+        save(&loaded, &path).unwrap();
+        assert_eq!(std::fs::read_dir(&second).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_save_where_no_file_was_never_replaces_one_that_appeared() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        let temporary = directory.path().join("temporary");
+        std::fs::write(&path, "theme = 'light'\n").unwrap();
+        let error =
+            save_to_temporary(&Settings::default(), &path, &temporary, None, false).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "theme = 'light'\n");
+        assert!(!temporary.exists());
+        // Without a file there, it is published as before.
+        std::fs::remove_file(&path).unwrap();
+        save_to_temporary(&Settings::default(), &path, &temporary, None, false).unwrap();
+        assert_eq!(load_from(&path).unwrap(), Settings::default());
+        // A save keeps a file that appears after its check, then saves.
+        std::fs::remove_file(&path).unwrap();
+        let appear = |path: &Path| {
+            if !path.exists() {
+                std::fs::write(path, "theme = 'light'\n").unwrap();
+            }
+        };
+        let mut settings = load_preferences(&path);
+        settings.theme = "solarized-light".into();
+        save_with(&settings, &path, &appear).unwrap();
+        assert_eq!(load_from(&path).unwrap(), settings);
+        let kept: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("settings.toml.unloaded-"))
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join(&kept[0])).unwrap(),
+            "theme = 'light'\n"
+        );
+        // The saved file is the app's own: the next save keeps nothing.
+        save(&settings, &path).unwrap();
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn save_keeps_the_file_a_repointed_folder_link_leads_to() {
+        let directory = tempfile::tempdir().unwrap();
+        let (first, second) = (directory.path().join("a"), directory.path().join("b"));
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        std::fs::write(first.join("settings.toml"), "theme = 'light'\n").unwrap();
+        std::fs::write(second.join("settings.toml"), "theme = 'dark'\n").unwrap();
+        let active = directory.path().join("active");
+        std::os::unix::fs::symlink(&first, &active).unwrap();
+        let path = active.join("settings.toml");
+        let loaded = load_preferences(&path);
+        // The folder link is pointed elsewhere while the app runs.
+        std::fs::remove_file(&active).unwrap();
+        std::os::unix::fs::symlink(&second, &active).unwrap();
+        save(&loaded, &path).unwrap();
+        assert_eq!(std::fs::read_dir(&second).unwrap().count(), 2);
+        assert_eq!(
+            std::fs::read_to_string(first.join("settings.toml")).unwrap(),
+            "theme = 'light'\n"
+        );
     }
 
     #[test]
@@ -861,15 +1235,17 @@ mod tests {
         let temporary = directory.path().join("temporary");
         std::fs::write(&path, "original").unwrap();
         std::fs::write(&temporary, "other save").unwrap();
-        assert!(save_to_temporary(&Settings::default(), &path, &temporary, None).is_err());
+        assert!(save_to_temporary(&Settings::default(), &path, &temporary, None, true).is_err());
         assert_eq!(std::fs::read_to_string(&temporary).unwrap(), "other save");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
         std::fs::remove_file(&temporary).unwrap();
         let destination = directory.path().join("directory");
         std::fs::create_dir(&destination).unwrap();
-        assert!(save_to_temporary(&Settings::default(), &destination, &temporary, None).is_err());
+        assert!(
+            save_to_temporary(&Settings::default(), &destination, &temporary, None, true).is_err()
+        );
         assert!(!temporary.exists());
-        save_to_temporary(&Settings::default(), &path, &temporary, None).unwrap();
+        save_to_temporary(&Settings::default(), &path, &temporary, None, true).unwrap();
         assert_eq!(load_from(&path).unwrap(), Settings::default());
     }
 
