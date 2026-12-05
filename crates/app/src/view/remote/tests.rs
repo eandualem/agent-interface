@@ -328,6 +328,7 @@ fn refused_inputs_do_not_dirty_or_wake_while_accepted_scroll_and_write_failure_s
         assert!(!shown.screens[0].1.mouse_input());
         assert!(shown.screens[0].1.cursor_in_viewport());
         // Clicks are taken and sent nowhere; the wheel scrolls the history.
+        let wakes_before_scroll = wakes.load(Ordering::Relaxed);
         let pointer = agent_interface_term::input::Pointer::default();
         for kept in [
             Input::Click(pointer, agent_interface_term::input::Button::Left),
@@ -347,7 +348,11 @@ fn refused_inputs_do_not_dirty_or_wake_while_accepted_scroll_and_write_failure_s
         };
         assert!(!scrolled.screens[0].1.cursor_in_viewport());
         assert!(!scrolled.screens[0].1.mouse_input());
-        thread::sleep(Duration::from_millis(25));
+        // The frame is stored before its wake: count that wake first.
+        while wakes.load(Ordering::Relaxed) == wakes_before_scroll && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(wakes.load(Ordering::Relaxed) > wakes_before_scroll);
         let wakes_before = wakes.load(Ordering::Relaxed);
         for _ in 0..50 {
             let (rtx, rrx) = mpsc::channel();
