@@ -647,11 +647,24 @@ pub fn save(settings: &Settings, path: &Path) -> io::Result<()> {
     // Each save writes its own new file, so concurrent saves from other
     // processes never share or truncate one another's temporary file.
     static SAVES: AtomicU32 = AtomicU32::new(0);
-    let temporary = directory.join(format!(
-        ".settings.toml.{}.{}.new",
-        std::process::id(),
-        SAVES.fetch_add(1, Ordering::Relaxed)
-    ));
+    let save = SAVES.fetch_add(1, Ordering::Relaxed);
+    let temporary = directory.join(format!(".settings.toml.{}.{save}.new", std::process::id()));
+    // A file that is there but can't be read was never loaded: the settings
+    // being saved are the defaults, not the person's. Keep it under another
+    // name instead of replacing it.
+    if let Err(error) = load_from(path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        let seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        let kept = directory.join(format!(
+            "settings.toml.unreadable-{seconds}-{}-{save}",
+            std::process::id()
+        ));
+        std::fs::rename(path, &kept)?;
+        tracing::warn!(event = "settings_unreadable_kept", error_kind = ?error.kind(), "Unreadable settings kept beside the new ones");
+    }
     save_to_temporary(settings, path, &temporary)
 }
 
@@ -708,6 +721,26 @@ mod tests {
             save(&settings, &path).unwrap();
             assert_eq!(load_from(&path).unwrap(), settings);
         }
+    }
+
+    #[test]
+    fn save_keeps_a_settings_file_it_could_not_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        let unreadable = "#".repeat(MAX_SETTINGS_BYTES + 1);
+        std::fs::write(&path, &unreadable).unwrap();
+        save(&Settings::default(), &path).unwrap();
+        assert_eq!(load_from(&path).unwrap(), Settings::default());
+        let kept: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|entry| entry != &path)
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), unreadable);
+        // A readable file is replaced as before, with nothing kept beside it.
+        save(&Settings::default(), &path).unwrap();
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
     }
 
     #[test]

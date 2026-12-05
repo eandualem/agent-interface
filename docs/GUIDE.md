@@ -355,8 +355,8 @@ Moving the whole library folder on the same filesystem keeps its running ordinar
 shells when the app has previously registered the library. A copy can use its
 own server. For a move between volumes or one made before registration,
 close the app and identify the intended destination and the former absolute
-folder path. On Linux, run
-`agent-interface --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER`.
+folder path. With the standard Linux installation, run
+`"$HOME/.local/bin/agent-interface" --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER`.
 With the standard macOS installation, run
 `"$HOME/Applications/Agent Interface.app/Contents/MacOS/agent-interface" --data-dir NEW_FOLDER --reconnect-shells-from FORMER_FOLDER`.
 Reopen the destination library to reach its existing sessions. If you moved
