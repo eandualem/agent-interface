@@ -288,12 +288,18 @@ fn refused_inputs_do_not_dirty_or_wake_while_accepted_scroll_and_write_failure_s
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     // 1. Watch-only refused input produces PermissionDenied and zero wakes.
+    //    The program tracks the mouse, yet the watcher's mouse stays local.
     {
         let (_dir, profile, server) = fixture("watch", |mut stream| {
-            stream
-                .get_mut()
-                .write_all(b"{\"type\":\"repaint_end\"}\n")
-                .unwrap();
+            let lines = (0..40).map(|i| format!("line-{i}\r\n")).collect::<String>();
+            let b64 = base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                format!("{lines}\x1b[?1000h"),
+            );
+            let frame = format!(
+                "{{\"type\":\"output\",\"data_b64\":\"{b64}\"}}\n{{\"type\":\"repaint_end\"}}\n"
+            );
+            stream.get_mut().write_all(frame.as_bytes()).unwrap();
             let _ = stream
                 .get_mut()
                 .set_read_timeout(Some(Duration::from_secs(5)));
@@ -313,11 +319,35 @@ fn refused_inputs_do_not_dirty_or_wake_while_accepted_scroll_and_write_failure_s
             })
         });
         tx.send(Work::Wire(stream.read())).unwrap();
+        tx.send(Work::Wire(stream.read())).unwrap();
         let deadline = Instant::now() + WAIT;
         while wakes.load(Ordering::Relaxed) == 0 && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(1));
         }
-        assert!(state.lock().unwrap().latest.take().is_some());
+        let shown = state.lock().unwrap().latest.take().unwrap();
+        assert!(!shown.screens[0].1.mouse_input());
+        assert!(shown.screens[0].1.cursor_in_viewport());
+        // Clicks are taken and sent nowhere; the wheel scrolls the history.
+        let pointer = agent_interface_term::input::Pointer::default();
+        for kept in [
+            Input::Click(pointer, agent_interface_term::input::Button::Left),
+            Input::Wheel(pointer, -10),
+        ] {
+            let (rtx, rrx) = mpsc::channel();
+            tx.send(Work::Input(kept, rtx)).unwrap();
+            rrx.recv().unwrap().unwrap();
+        }
+        let deadline = Instant::now() + WAIT;
+        let scrolled = loop {
+            if let Some(update) = state.lock().unwrap().latest.take() {
+                break update;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(1));
+        };
+        assert!(!scrolled.screens[0].1.cursor_in_viewport());
+        assert!(!scrolled.screens[0].1.mouse_input());
+        thread::sleep(Duration::from_millis(25));
         let wakes_before = wakes.load(Ordering::Relaxed);
         for _ in 0..50 {
             let (rtx, rrx) = mpsc::channel();
