@@ -651,24 +651,34 @@ pub fn save(settings: &Settings, path: &Path) -> io::Result<()> {
     let temporary = directory.join(format!(".settings.toml.{}.{save}.new", std::process::id()));
     // A file that is there but can't be read was never loaded: the settings
     // being saved are the defaults, not the person's. Keep it under another
-    // name instead of replacing it.
-    if let Err(error) = load_from(path)
-        && error.kind() != io::ErrorKind::NotFound
-    {
-        let seconds = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs());
-        let kept = directory.join(format!(
-            "settings.toml.unreadable-{seconds}-{}-{save}",
-            std::process::id()
-        ));
-        std::fs::rename(path, &kept)?;
-        tracing::warn!(event = "settings_unreadable_kept", error_kind = ?error.kind(), "Unreadable settings kept beside the new ones");
-    }
-    save_to_temporary(settings, path, &temporary)
+    // name as well; a directory there is left alone, and the save fails.
+    let kept = match load_from(path) {
+        Err(error)
+            if error.kind() != io::ErrorKind::NotFound
+                && !path.symlink_metadata().is_ok_and(|info| info.is_dir()) =>
+        {
+            let seconds = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs());
+            Some(directory.join(format!(
+                "settings.toml.unreadable-{seconds}-{}-{save}",
+                std::process::id()
+            )))
+        }
+        _ => None,
+    };
+    save_to_temporary(settings, path, &temporary, kept.as_deref())
 }
 
-fn save_to_temporary(settings: &Settings, path: &Path, temporary: &Path) -> io::Result<()> {
+/// Write `temporary`, link the file at `path` as `kept` when it is to be
+/// kept, then rename `temporary` over `path`: the file at `path` stays in
+/// place until its replacement is ready.
+fn save_to_temporary(
+    settings: &Settings,
+    path: &Path,
+    temporary: &Path,
+    kept: Option<&Path>,
+) -> io::Result<()> {
     // Owner-only: it can hold a Git name and email typed during setup.
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -678,9 +688,15 @@ fn save_to_temporary(settings: &Settings, path: &Path, temporary: &Path) -> io::
     let written = file
         .write_all(settings.to_toml().as_bytes())
         .and_then(|()| file.sync_all())
+        .and_then(|()| kept.map_or(Ok(()), |kept| std::fs::hard_link(path, kept)))
         .and_then(|()| std::fs::rename(temporary, path));
     if written.is_err() {
         let _ = std::fs::remove_file(temporary);
+    } else if kept.is_some() {
+        tracing::warn!(
+            event = "settings_unreadable_kept",
+            "Unreadable settings kept beside the new ones"
+        );
     }
     written
 }
@@ -741,6 +757,21 @@ mod tests {
         // A readable file is replaced as before, with nothing kept beside it.
         save(&Settings::default(), &path).unwrap();
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
+        // A failed save leaves the unreadable file where it was.
+        std::fs::write(&path, &unreadable).unwrap();
+        let temporary = directory.path().join("temporary");
+        std::fs::write(&temporary, "other save").unwrap();
+        let kept = directory.path().join("kept");
+        assert!(save_to_temporary(&Settings::default(), &path, &temporary, Some(&kept)).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), unreadable);
+        assert!(!kept.exists());
+        // A directory at the settings path is neither kept nor replaced.
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.toml");
+        std::fs::create_dir(&path).unwrap();
+        assert!(save(&Settings::default(), &path).is_err());
+        assert!(path.is_dir());
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -750,15 +781,15 @@ mod tests {
         let temporary = directory.path().join("temporary");
         std::fs::write(&path, "original").unwrap();
         std::fs::write(&temporary, "other save").unwrap();
-        assert!(save_to_temporary(&Settings::default(), &path, &temporary).is_err());
+        assert!(save_to_temporary(&Settings::default(), &path, &temporary, None).is_err());
         assert_eq!(std::fs::read_to_string(&temporary).unwrap(), "other save");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
         std::fs::remove_file(&temporary).unwrap();
         let destination = directory.path().join("directory");
         std::fs::create_dir(&destination).unwrap();
-        assert!(save_to_temporary(&Settings::default(), &destination, &temporary).is_err());
+        assert!(save_to_temporary(&Settings::default(), &destination, &temporary, None).is_err());
         assert!(!temporary.exists());
-        save_to_temporary(&Settings::default(), &path, &temporary).unwrap();
+        save_to_temporary(&Settings::default(), &path, &temporary, None).unwrap();
         assert_eq!(load_from(&path).unwrap(), Settings::default());
     }
 

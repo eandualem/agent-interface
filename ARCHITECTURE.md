@@ -522,9 +522,9 @@ Native appearance and shortcuts are saved separately in `settings.toml` under
 spacing and components are described in [Design](DESIGN.md). The settings reader
 accepts regular files up to 64 KiB, including symlinks to them; unreadable,
 oversized or invalid settings keep the defaults without waiting on a pipe.
-A save first renames a settings file it cannot read to
-`settings.toml.unreadable-…` beside it, so the defaults never replace the
-person's file. Saves replace the destination atomically and clean up only temporaries they
+A save that replaces a settings file it cannot read first links it as
+`settings.toml.unreadable-…` beside it, so the defaults never take the
+person's file; a directory at that path is left alone and the save fails. Saves replace the destination atomically and clean up only temporaries they
 created. Failure to start a save worker follows the normal save-error callback
 and releases its pending-write accounting.
 Application shutdown waits up to ten seconds for accepted layout writes and
