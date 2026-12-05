@@ -270,6 +270,10 @@ struct WindowState {
     settle_at: Option<Instant>,
     /// Geometry alone made the view stale. New output or input needs the engine current.
     idle_resize: bool,
+    /// While a geometry change waits to be published, a pane has been drawn
+    /// at it, from a snapshot or from held output. A repeated geometry report
+    /// keeps the rectangles, so it keeps this too.
+    drawn_since_layout: bool,
     /// The desktop tile is hidden, so a read of a stale pane can wait for
     /// its snapshot. A shown tile's selection came from the current engine.
     hidden: bool,
@@ -438,8 +442,10 @@ impl WindowState {
     /// Once no snapshot can be taken, draw each pane that only a resize made
     /// stale at its new size, with the output it held. The result is close
     /// to tmux's but not verified, which is better than the previous size's
-    /// frame without that output. Other stale panes are left as they were.
-    fn draw_held(&mut self, changed: &mut Vec<PaneId>) -> Result<(), String> {
+    /// frame without that output. With `every`, the other stale panes are
+    /// drawn at their new size too, with the contents they have; otherwise
+    /// they are left as they were.
+    fn draw_held(&mut self, changed: &mut Vec<PaneId>, every: bool) -> Result<(), String> {
         for (id, terminal) in &mut self.terminals {
             let Some(rect) = self.layout.panes.iter().find(|pane| pane.id == *id) else {
                 continue;
@@ -447,14 +453,18 @@ impl WindowState {
             if !terminal.needs_capture {
                 continue;
             }
-            let Some(held) = terminal.held.take() else {
+            let held = terminal.held.take();
+            if held.is_none() && !every {
                 continue;
-            };
+            }
             terminal
                 .terminal
                 .resize(rect.cols, rect.rows)
                 .map_err(|e| e.to_string())?;
-            terminal.terminal.write(&held);
+            if let Some(held) = held {
+                terminal.terminal.write(&held);
+                self.drawn_since_layout |= !held.is_empty();
+            }
             terminal.size = (rect.cols, rect.rows);
             terminal.offset = (rect.left, rect.top);
             terminal.needs_capture = false;
@@ -1213,6 +1223,7 @@ fn work(
         geometry_changed: false,
         settle_at: None,
         idle_resize: false,
+        drawn_since_layout: false,
         hidden: false,
         generation: 0,
         inputs: Vec::new(),
@@ -1266,7 +1277,15 @@ fn work(
             }
         }
         if state.closed && state.queue.is_empty() && recovering.is_none() && !window.ready() {
-            if let Err(error) = window.draw_held(&mut changed) {
+            let mut drawn = window.draw_held(&mut changed, false);
+            if drawn.is_ok() && capture_unavailable && window.drawn_since_layout && !window.ready()
+            {
+                // A pane is drawn at the new size from its snapshot or its
+                // final output. Draw the panes no capture can redraw there
+                // too, with the contents they have, so that frame is shown.
+                drawn = window.draw_held(&mut changed, true);
+            }
+            if let Err(error) = drawn {
                 state.failure = Some(error);
                 break;
             }
@@ -1384,6 +1403,7 @@ fn work(
                 screens: update,
             });
             window.geometry_changed = false;
+            window.drawn_since_layout = false;
             drop(state);
             wake();
             state = shared.lock();
@@ -1619,6 +1639,7 @@ fn apply(
         }
         Event::Layout(change) => {
             if change.window == window.layout.window {
+                window.drawn_since_layout = false;
                 window.change_layout(change, scrollback)?;
                 *changed = window.layout.panes.iter().map(|pane| pane.id).collect();
             }
@@ -1774,8 +1795,11 @@ fn apply(
                             }
                             if terminal.needs_capture {
                                 changed.retain(|id| *id != pane);
-                            } else if !changed.contains(&pane) {
-                                changed.push(pane);
+                            } else {
+                                window.drawn_since_layout |= window.geometry_changed;
+                                if !changed.contains(&pane) {
+                                    changed.push(pane);
+                                }
                             }
                             *recovering = None;
                         }
@@ -1894,6 +1918,7 @@ mod tests {
             geometry_changed: false,
             settle_at: None,
             idle_resize: false,
+            drawn_since_layout: false,
             hidden: false,
             generation: 0,
             inputs: vec![],
@@ -1941,6 +1966,7 @@ mod tests {
             geometry_changed: true,
             settle_at: None,
             idle_resize: false,
+            drawn_since_layout: false,
             hidden: false,
             generation: 0,
             inputs: vec![],
@@ -1948,7 +1974,8 @@ mod tests {
             reported: None,
         };
         let mut changed = vec![];
-        window.draw_held(&mut changed).unwrap();
+        window.draw_held(&mut changed, false).unwrap();
+        assert!(window.drawn_since_layout);
         assert_eq!(changed, [PaneId(1)]);
         let (_, drawn) = &window.terminals[0];
         assert_eq!((drawn.size, drawn.needs_capture), ((20, 3), false));
@@ -1991,6 +2018,7 @@ mod tests {
             geometry_changed: false,
             settle_at: None,
             idle_resize: false,
+            drawn_since_layout: false,
             hidden: false,
             generation: 0,
             inputs: vec![],
@@ -2456,6 +2484,101 @@ mod tests {
     }
 
     #[test]
+    fn final_output_survives_a_neighbor_that_cannot_be_recovered() {
+        final_frame_beside_an_unrecoverable_pane(true);
+    }
+
+    #[test]
+    fn without_final_output_an_unrecoverable_resize_keeps_the_previous_frame() {
+        final_frame_beside_an_unrecoverable_pane(false);
+    }
+
+    fn final_frame_beside_an_unrecoverable_pane(output: bool) {
+        let server = TmuxServer::start().unwrap();
+        server
+            .run(&["split-window", "-h", "-t", TmuxServer::SESSION])
+            .unwrap();
+        let layout = layout(&server);
+        let mut client = server
+            .control(&[
+                "attach-session",
+                "-f",
+                "no-output,ignore-size,new-layouts",
+                "-t",
+                TmuxServer::SESSION,
+            ])
+            .unwrap();
+        let seed = crate::seed::attach(
+            &mut client,
+            &server.socket().unwrap(),
+            layout.window,
+            None,
+            100,
+        )
+        .unwrap();
+        let mut snapshots = seed.snapshots.clone();
+        drop(seed);
+        client.kill().unwrap();
+        client.wait().unwrap();
+        // The first pane's cursor is in the margin, so it is capture-only and
+        // holds no output through a resize: only a snapshot can redraw it.
+        let margin = (snapshots.iter_mut())
+            .find(|snapshot| snapshot.pane == layout.panes[0].id)
+            .unwrap();
+        margin.state.cursor.0 = margin.state.width;
+        let mut resized = layout.clone();
+        for pane in &mut resized.panes {
+            pane.rows += 4;
+        }
+        let last = layout.panes[1].id;
+        let mut queue = VecDeque::from([Event::Layout(resized.clone())]);
+        if output {
+            queue.push_back(Event::Output(last, b"\x1b[2J\x1b[HFINAL".to_vec()));
+        }
+        // A hidden tile whose client has exited and can take no snapshot.
+        let shared = Shared {
+            state: Mutex::new(State {
+                queued: queue.iter().map(Event::size).sum(),
+                queue,
+                closed: true,
+                hidden: true,
+                transport_failure: Some("writing to control client: Broken pipe".into()),
+                ..State::default()
+            }),
+            changed: Condvar::new(),
+        };
+        let (commands, _) = mpsc::channel();
+        let control = Control {
+            commands,
+            pending: Mutex::new(VecDeque::new()),
+        };
+        let seen = Mutex::new(Vec::new());
+        let wake = || {
+            if let Some(update) = shared.lock().update.take() {
+                seen.lock().unwrap().push(update);
+            }
+        };
+        let (ready, _) = mpsc::channel();
+        work(
+            &shared, &control, &layout, snapshots, 100, None, &wake, ready,
+        );
+        let seen = seen.lock().unwrap();
+        let update = seen.last().unwrap();
+        if output {
+            assert_eq!(update.layout, resized.panes);
+            let (_, screen) = update.screens.iter().find(|(id, _)| *id == last).unwrap();
+            let text: String = (0..5).map(|col| screen.cell(0, col).unwrap().0).collect();
+            assert_eq!(text, "FINAL");
+        } else {
+            // Nothing new to show: the last verified frame stays.
+            assert_eq!(update.layout, layout.panes);
+        }
+        let state = shared.lock();
+        assert!(state.finished);
+        assert!(state.failure.is_none());
+    }
+
+    #[test]
     fn attachment_refreshes_membership_after_the_initial_probe() {
         let server = TmuxServer::start().unwrap();
         let initial = layout(&server);
@@ -2678,7 +2801,7 @@ mod tests {
         let hook_ran = ran.clone();
         crate::seed::BEFORE_READ.lock().unwrap().push((
             socket.clone(),
-            Box::new(move || {
+            Box::new(move |_: &[String]| {
                 hook_ran.store(true, std::sync::atomic::Ordering::SeqCst);
                 let _ = std::process::Command::new("/bin/sh")
                     .args(["-c", &signal])
@@ -2704,6 +2827,155 @@ mod tests {
     }
 
     #[test]
+    fn a_recovered_pane_is_shown_when_its_neighbors_capture_cannot_be_read() {
+        let server = TmuxServer::start().unwrap();
+        server
+            .run(&["split-window", "-h", "-t", TmuxServer::SESSION])
+            .unwrap();
+        // The right pane fills its line, so its cursor waits in the margin and
+        // its engine copy is only a capture: only a snapshot redraws it.
+        let cols = layout(&server).panes[1].cols;
+        let ready = server.shell_command(&["wait-for", "-S", "filled"]);
+        let command = format!(
+            "exec sh -c 'head -c {cols} /dev/zero | tr \"\\\\0\" x; {ready}; exec sleep 60'"
+        );
+        let right = format!("{}:0.1", TmuxServer::SESSION);
+        server
+            .run(&["respawn-pane", "-k", "-t", &right, &command])
+            .unwrap();
+        server.run(&["wait-for", "filled"]).unwrap();
+        let layout = layout(&server);
+        let (panes, woken) = start_panes(&server, &layout);
+        // The left pane's snapshot is read; the server stops just before the
+        // right pane's is. Its buffers are named after it.
+        fn stop_before(
+            socket: std::path::PathBuf,
+            pane: PaneId,
+            stop: String,
+            stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        ) -> crate::seed::Hook {
+            Box::new(move |names: &[String]| {
+                let suffix = format!("-{}-0", pane.0);
+                if !names.iter().any(|name| name.ends_with(&suffix)) {
+                    let again = stop_before(socket.clone(), pane, stop, stopped);
+                    crate::seed::BEFORE_READ
+                        .lock()
+                        .unwrap()
+                        .push((socket, again));
+                    return;
+                }
+                stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+                let _ = std::process::Command::new("/bin/sh")
+                    .args(["-c", &stop])
+                    .status();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while socket.exists() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            })
+        }
+        let socket = server.socket().unwrap();
+        let stop = server.shell_command(&["kill-server"]);
+        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hook = stop_before(socket.clone(), layout.panes[1].id, stop, stopped.clone());
+        crate::seed::BEFORE_READ
+            .lock()
+            .unwrap()
+            .push((socket.clone(), hook));
+        server
+            .run(&[
+                "resize-window",
+                "-t",
+                TmuxServer::SESSION,
+                "-x",
+                "107",
+                "-y",
+                "28",
+            ])
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut resized = false;
+        while !resized && !panes.is_finished() {
+            let _ = woken.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+            assert!(Instant::now() < deadline, "no frame at the new size");
+            resized = panes
+                .take_update()
+                .is_some_and(|update| update.layout.iter().all(|pane| pane.rows == 28));
+        }
+        resized |= panes
+            .take_update()
+            .is_some_and(|update| update.layout.iter().all(|pane| pane.rows == 28));
+        assert!(stopped.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(resized, "the recovered pane's frame was not shown");
+        crate::seed::BEFORE_READ
+            .lock()
+            .unwrap()
+            .retain(|(ours, _)| *ours != socket);
+    }
+
+    #[test]
+    fn a_repeated_geometry_report_keeps_a_pane_drawn_at_the_new_layout() {
+        let rect = |id, left| layout::Pane {
+            id: PaneId(id),
+            left,
+            top: 0,
+            cols: 10,
+            rows: 3,
+        };
+        let pane = |size, needs_capture| LivePane {
+            terminal: Terminal::new(10, 2, 0).unwrap(),
+            size,
+            offset: (0, 0),
+            captured: false,
+            needs_capture,
+            recovery_deadline: None,
+            expects_character_start: false,
+            held: None,
+        };
+        // Resized from two rows to three: the first pane's snapshot is drawn
+        // at the new size, the second still waits for its own.
+        let first = pane((10, 3), false);
+        let mut second = pane((10, 2), true);
+        second.offset = (11, 0);
+        let mut window = WindowState {
+            layout: layout::Change {
+                window: 0,
+                panes: vec![rect(1, 0), rect(2, 11)],
+            },
+            terminals: vec![(PaneId(1), first), (PaneId(2), second)],
+            geometry_changed: true,
+            settle_at: None,
+            idle_resize: false,
+            drawn_since_layout: true,
+            hidden: false,
+            generation: 0,
+            inputs: vec![],
+            reads: vec![],
+            reported: None,
+        };
+        let (commands, _) = mpsc::channel();
+        let control = Control {
+            commands,
+            pending: Mutex::new(VecDeque::new()),
+        };
+        let apply_event = |window: &mut WindowState, event| {
+            apply(event, window, &mut None, &control, 0, &mut vec![]).unwrap();
+        };
+        // tmux repeats the layout's report, which the second pane does not
+        // hold yet: same rectangles.
+        apply_event(
+            &mut window,
+            Event::Geometry(b"%1/0/0/10/3;%2/11/0/10/3;/".to_vec()),
+        );
+        assert!(window.terminals[0].1.needs_capture);
+        assert!(window.drawn_since_layout);
+        let mut resized = window.layout.clone();
+        resized.panes[0].rows = 4;
+        apply_event(&mut window, Event::Layout(resized));
+        assert!(!window.drawn_since_layout);
+    }
+
+    #[test]
     fn a_capture_only_pane_holds_no_output_through_a_resize() {
         let pane = LivePane {
             terminal: Terminal::new(10, 2, 0).unwrap(),
@@ -2724,6 +2996,7 @@ mod tests {
             geometry_changed: false,
             settle_at: None,
             idle_resize: false,
+            drawn_since_layout: false,
             hidden: false,
             generation: 0,
             inputs: vec![],
@@ -3839,6 +4112,7 @@ mod tests {
             generation: 0,
             geometry_changed: false,
             idle_resize: false,
+            drawn_since_layout: false,
             hidden: false,
             settle_at: None,
             inputs: Vec::new(),
@@ -3979,6 +4253,7 @@ mod tests {
             generation: 0,
             geometry_changed: false,
             idle_resize: false,
+            drawn_since_layout: false,
             hidden: false,
             settle_at: None,
             inputs: Vec::new(),
