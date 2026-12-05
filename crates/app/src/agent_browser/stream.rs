@@ -966,8 +966,9 @@ fn browser_in(version: &Value) -> Option<String> {
 /// Chrome's JSON answer to `GET path`.
 fn get<T: serde::de::DeserializeOwned>(port: u16, path: &str) -> Option<T> {
     let mut stream = local(port)?;
-    // Frames wait while this reads, so it gives up soon.
-    stream.set_read_timeout(Some(LISTING)).ok()?;
+    // Frames wait while this reads, so it gives up soon, however slowly an
+    // answer comes.
+    let until = Instant::now() + LISTING;
     let request =
         format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).ok()?;
@@ -975,6 +976,11 @@ fn get<T: serde::de::DeserializeOwned>(port: u16, path: &str) -> Option<T> {
     let mut response = Vec::new();
     let mut chunk = [0; 16 * 1024];
     loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        stream.set_read_timeout(Some(left)).ok()?;
         let read = stream.read(&mut chunk).ok().filter(|read| *read > 0)?;
         response.extend_from_slice(&chunk[..read]);
         if response.len() > 2 * LISTING_BYTES {
@@ -1239,14 +1245,37 @@ mod tests {
         assert_eq!(browser_in(&version).as_deref(), Some("NEW"));
         assert_eq!(browser_in(&serde_json::json!({})), None);
         // A Chrome at a port that tells what it was asked. Its answers to
-        // `/json/version` give the ids in turn, then the last one again.
+        // `/json/version` give the ids in turn, then the last one again. It
+        // stops when dropped.
+        struct Served {
+            port: u16,
+            stop: Arc<AtomicBool>,
+            thread: Option<thread::JoinHandle<()>>,
+        }
+        impl Drop for Served {
+            fn drop(&mut self) {
+                self.stop.store(true, Ordering::Relaxed);
+                // Wake the accept loop to see it.
+                let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+                if let Some(thread) = self.thread.take() {
+                    let _ = thread.join();
+                }
+            }
+        }
         let serve = |ids: &'static [&'static str]| {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             let (seen, requests) = mpsc::channel();
-            thread::spawn(move || {
+            let stop = Arc::new(AtomicBool::new(false));
+            let stopped = stop.clone();
+            let thread = thread::spawn(move || {
                 let mut versions = 0;
                 for mut stream in listener.incoming().flatten() {
+                    if stopped.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    // A client that sends nothing cannot hold the loop.
+                    let _ = stream.set_read_timeout(Some(RETRY));
                     let mut head = [0; 32];
                     let mut peeked = 0;
                     // A request cut short is classed by what came.
@@ -1272,6 +1301,7 @@ mod tests {
                     } else {
                         let _ = seen.send("connect");
                         let seen = seen.clone();
+                        let _ = stream.set_read_timeout(None);
                         thread::spawn(move || {
                             let mut socket = tungstenite::accept(stream).unwrap();
                             while let Ok(message) = socket.read() {
@@ -1294,7 +1324,12 @@ mod tests {
                     );
                 }
             });
-            (port, requests)
+            let served = Served {
+                port,
+                stop,
+                thread: Some(thread),
+            };
+            (served, requests)
         };
         fn next(requests: &mpsc::Receiver<&'static str>) -> &'static str {
             requests.recv_timeout(RETRY * 3).unwrap()
@@ -1314,13 +1349,13 @@ mod tests {
         };
         // A Chrome that took the port answers with another id: the stream
         // opens no connection, and tries again later.
-        let (port, requests) = serve(&["NEW"]);
-        let _old = watch(port, "OLD");
+        let (served, requests) = serve(&["NEW"]);
+        let _old = watch(served.port, "OLD");
         assert_eq!(several(&requests), ["version", "version"]);
         // The daemon's Chrome is watched once it still answers with its id
         // after the connection opens.
-        let (port, requests) = serve(&["NEW"]);
-        let _new = watch(port, "NEW");
+        let (served_new, requests) = serve(&["NEW"]);
+        let _new = watch(served_new.port, "NEW");
         assert_eq!(several(&requests), ["version", "connect", "version"]);
         // The page's address is read again while it is watched, on its own
         // connection, so that can come before the screencast is heard;
@@ -1335,8 +1370,8 @@ mod tests {
         }
         // Another Chrome took the port between the first answer and the
         // connection: nothing is sent on it, and the stream tries again.
-        let (port, requests) = serve(&["NEW", "OTHER"]);
-        let _taken = watch(port, "NEW");
+        let (served_taken, requests) = serve(&["NEW", "OTHER"]);
+        let _taken = watch(served_taken.port, "NEW");
         assert_eq!(
             several(&requests),
             ["version", "connect", "version", "version"]
