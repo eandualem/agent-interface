@@ -570,6 +570,14 @@ fn load_from(path: &Path) -> io::Result<Settings> {
     if text.len() > MAX_SETTINGS_BYTES {
         return Err(io::Error::other("settings exceeds 64 KiB"));
     }
+    // A file that isn't TOML at all loads as the defaults; report it, so a
+    // save keeps it rather than replacing it.
+    if text.parse::<toml::Table>().is_err() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "settings is not valid TOML",
+        ));
+    }
     Ok(Settings::parse(&text))
 }
 
@@ -644,6 +652,13 @@ pub fn save(settings: &Settings, path: &Path) -> io::Result<()> {
         .parent()
         .ok_or_else(|| io::Error::other("settings path has no directory"))?;
     std::fs::create_dir_all(directory)?;
+    // A symlinked settings file, as dotfile managers make, is saved where the
+    // link leads, so the link stays, even while its target is missing. A
+    // target whose folder is missing fails the save.
+    let path = &link_target(path)?;
+    let directory = path
+        .parent()
+        .ok_or_else(|| io::Error::other("settings path has no directory"))?;
     // Each save writes its own new file, so concurrent saves from other
     // processes never share or truncate one another's temporary file.
     static SAVES: AtomicU32 = AtomicU32::new(0);
@@ -668,6 +683,28 @@ pub fn save(settings: &Settings, path: &Path) -> io::Result<()> {
         _ => None,
     };
     save_to_temporary(settings, path, &temporary, kept.as_deref())
+}
+
+/// The path a chain of symlinks at `path` leads to, whether or not anything
+/// is there; `path` itself when it is not a symlink.
+fn link_target(path: &Path) -> io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    for _ in 0..40 {
+        match std::fs::read_link(&path) {
+            // A relative target is relative to the link's own folder.
+            Ok(target) => path = path.parent().unwrap_or(Path::new("")).join(target),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidInput
+                ) =>
+            {
+                return Ok(path);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::other("settings symlinks loop"))
 }
 
 /// Write `temporary`, link the file at `path` as `kept` when it is to be
@@ -825,6 +862,55 @@ mod tests {
         assert!(save(&Settings::default(), &path).is_err());
         assert!(path.is_dir());
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn save_keeps_a_settings_file_that_is_not_toml() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        std::fs::write(&path, "theme = [").unwrap();
+        assert_eq!(
+            load_from(&path).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        save(&Settings::default(), &path).unwrap();
+        assert_eq!(load_from(&path).unwrap(), Settings::default());
+        let kept: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|entry| entry != &path)
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), "theme = [");
+    }
+
+    #[test]
+    fn save_writes_through_a_settings_symlink_and_keeps_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let dotfiles = directory.path().join("dotfiles");
+        std::fs::create_dir(&dotfiles).unwrap();
+        let target = dotfiles.join("settings.toml");
+        let path = directory.path().join("settings.toml");
+        // A relative link, through a second link.
+        std::os::unix::fs::symlink("middle.toml", &path).unwrap();
+        std::os::unix::fs::symlink(&target, directory.path().join("middle.toml")).unwrap();
+        let settings = Settings {
+            logging: crate::diagnostics::Level::Debug,
+            ..Settings::default()
+        };
+        // A missing target is created, so the link works again.
+        save(&settings, &path).unwrap();
+        assert!(path.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(load_from(&target).unwrap(), settings);
+        save(&Settings::default(), &path).unwrap();
+        assert!(path.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(load_from(&target).unwrap(), Settings::default());
+        assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count(), 1);
+        // With the target's folder gone, the save fails and the link stays.
+        std::fs::remove_dir_all(&dotfiles).unwrap();
+        assert!(save(&settings, &path).is_err());
+        assert!(path.symlink_metadata().unwrap().is_symlink());
+        assert!(!dotfiles.exists());
     }
 
     #[test]

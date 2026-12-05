@@ -522,7 +522,10 @@ Native appearance and shortcuts are saved separately in `settings.toml` under
 spacing and components are described in [Design](DESIGN.md). The settings reader
 accepts regular files up to 64 KiB, including symlinks to them; unreadable,
 oversized or invalid settings keep the defaults without waiting on a pipe.
-A save that replaces a settings file it cannot read keeps it as
+A save writes where a settings symlink leads, so the link stays, and creates
+the target when it is missing; if the target's folder is missing, the save
+fails. A save that replaces a settings file it cannot read, or that is not
+valid TOML, keeps it as
 `settings.toml.unreadable-…` beside it, so the defaults never take the
 person's file: it links the file there, or, where linking is refused, swaps
 it with the new file in one step. Where neither works, and for a directory at
