@@ -713,6 +713,32 @@ fn close_tab_proposal(
     proposed.close_tab_id(tab).then_some((base, proposed))
 }
 
+/// The edit returning `shown`, a view's pane as displayed in `workspace`
+/// bound to `profile_id`, to the new-pane chooser. None when the workspace
+/// or that pane has changed since, such as a view another window replaced.
+fn leave_view_proposal(
+    layout: &WindowLayout,
+    workspace: &str,
+    profile_id: &Option<String>,
+    shown: &Leaf,
+) -> Option<(Document, Layout)> {
+    let (base, mut proposed) = layout.save_snapshot();
+    let space = proposed.workspace()?;
+    if space.id != workspace || &space.profile_id != profile_id {
+        return None;
+    }
+    let now = proposed
+        .tab()?
+        .tree
+        .leaves()
+        .into_iter()
+        .find(|pane| pane.id == shown.id);
+    if now != Some(shown) {
+        return None;
+    }
+    (proposed.choose_pane(&shown.id) && proposed.detach_pane()).then_some((base, proposed))
+}
+
 fn close_pane_proposal(
     layout: &WindowLayout,
     workspace: &str,
@@ -1216,19 +1242,14 @@ impl Browser {
         if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
             self.apply(update);
         }
-        let Some(layout) = &self.layout else { return };
-        let (base, mut proposed) = layout.save_snapshot();
-        let unchanged = proposed
-            .workspace()
-            .is_some_and(|space| space.id == workspace && space.profile_id == profile_id)
-            && proposed
-                .tab()
-                .and_then(|tab| tab.tree.leaves().into_iter().find(|pane| pane.id == leaf))
-                == Some(&shown);
-        if !unchanged || !proposed.choose_pane(leaf) || !proposed.detach_pane() {
+        let Some(proposal) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| leave_view_proposal(layout, &workspace, &profile_id, &shown))
+        else {
             return;
-        }
-        self.save_edit((base, proposed), window, cx);
+        };
+        self.save_edit(proposal, window, cx);
     }
 
     fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4989,6 +5010,59 @@ mod tests {
         let workspace = model.selected.clone();
         assert!(close_pane_proposal(&layout, &workspace, &tab, &pane).is_none());
         assert!(close_tab_proposal(&layout, &workspace, &tab).is_none());
+    }
+
+    #[test]
+    fn leaving_a_view_detaches_only_the_pane_as_shown() {
+        let directory = tempfile::tempdir().unwrap();
+        drop(Store::open_or_create(directory.path()).unwrap());
+        let mut store = Store::open_existing_writable(directory.path()).unwrap();
+        let mut base = store.load().unwrap();
+        let mut model = base.model().clone();
+        model.add_tab(None, "/work".into(), true);
+        let first = model.pane().unwrap().id.clone();
+        model.split(Direction::Right, "/work".into(), true);
+        let tab = model.tab().unwrap().id.clone();
+        let viewing = model.pane().unwrap().id.clone();
+        assert!(model.show_view(
+            &tab,
+            &viewing,
+            View::of(agent_interface_core::ViewKind::Reports)
+        ));
+        assert!(model.choose_pane(&first));
+        assert!(!store.save(&mut base, &model).unwrap().conflict);
+        let layout = WindowLayout::new(store.load().unwrap());
+        let workspace = model.selected.clone();
+        let profile = model.workspace().unwrap().profile_id.clone();
+        let shown = layout
+            .model()
+            .tab()
+            .unwrap()
+            .tree
+            .leaves()
+            .into_iter()
+            .find(|pane| pane.id == viewing)
+            .unwrap()
+            .clone();
+        // Another workspace, or another profile, refuses the edit.
+        assert!(leave_view_proposal(&layout, "elsewhere", &profile, &shown).is_none());
+        assert!(leave_view_proposal(&layout, &workspace, &Some("other".into()), &shown).is_none());
+        // A pane changed since it was drawn refuses it too.
+        let mut replaced = shown.clone();
+        replaced.view = None;
+        assert!(leave_view_proposal(&layout, &workspace, &profile, &replaced).is_none());
+        let (_, proposed) = leave_view_proposal(&layout, &workspace, &profile, &shown).unwrap();
+        let left = proposed
+            .tab()
+            .unwrap()
+            .tree
+            .leaves()
+            .into_iter()
+            .find(|pane| pane.id == viewing)
+            .unwrap()
+            .clone();
+        assert!(left.empty && left.view.is_none());
+        assert_eq!(proposed.tab().unwrap().tree.leaves().len(), 2);
     }
 
     #[test]

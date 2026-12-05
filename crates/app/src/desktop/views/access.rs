@@ -1158,14 +1158,27 @@ impl Render for Pane {
         let now = chrono::Local::now().fixed_offset();
         self.drawn_ages = Some(age_digest(self.model.as_ref(), &self.browsing, &now));
         let body = match (&self.model, self.shown) {
-            (None, _) => match &self.error {
-                Some(error) => ui::empty_state(
-                    ui::empty_tile("shield", c.selected, c.muted),
-                    "Access unavailable",
-                    error.clone(),
-                ),
-                None => div().flex_1(),
-            },
+            // Nothing read yet: the header still offers a way out.
+            (None, _) => div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .child(ui::view_header_led(
+                    Some(
+                        ui::icon_button("access-leave", "layout-grid")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(super::Leave))),
+                    ),
+                    "shield",
+                    "Access",
+                ))
+                .child(match &self.error {
+                    Some(error) => ui::empty_state(
+                        ui::empty_tile("shield", c.selected, c.muted),
+                        "Access unavailable",
+                        error.clone(),
+                    ),
+                    None => div().flex_1(),
+                }),
             (Some(_), Shown::Agents) => self.agents_view(cx),
             (Some(_), Shown::Requests) => self.requests_view(cx),
             (Some(_), Shown::Browsers) => self.browsers_view(cx),

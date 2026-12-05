@@ -643,6 +643,8 @@ impl ViewPane {
                 .push(cx.subscribe(&artifacts, |_, _, _: &artifacts::Focus, cx| {
                     cx.emit(ViewEvent::Focus)
                 }));
+            pane._search
+                .push(cx.subscribe(&artifacts, |pane, _, _: &Leave, cx| pane.leave(cx)));
             pane.artifacts = Some(artifacts);
             return pane;
         }
@@ -652,8 +654,10 @@ impl ViewPane {
         };
         if pane.view.kind == ViewKind::Connections {
             let visible = pane.visible.clone();
-            pane.connections =
-                Some(cx.new(|cx| connections::Pane::new(connection, visible, window, cx)));
+            let connections = cx.new(|cx| connections::Pane::new(connection, visible, window, cx));
+            pane._search
+                .push(cx.subscribe(&connections, |pane, _, _: &Leave, cx| pane.leave(cx)));
+            pane.connections = Some(connections);
             return pane;
         }
         // The Access view reads through its own pane, never the view source.
@@ -674,9 +678,14 @@ impl ViewPane {
             let field = cx.new(|cx| NameField::filter(window, cx));
             pane._search
                 .push(cx.subscribe(&field, |pane, _, event, cx| {
-                    if let NameEvent::Changed(query) = event {
-                        pane.query = query.clone();
-                        cx.notify();
+                    match event {
+                        NameEvent::Changed(query) => {
+                            pane.query = query.clone();
+                            cx.notify();
+                        }
+                        // Escape in Find agent closes the agent list.
+                        NameEvent::Cancel if pane.reports.dismiss_agents() => cx.notify(),
+                        _ => {}
                     }
                 }));
             pane.search = Some(field);
@@ -864,6 +873,7 @@ impl ViewPane {
     /// as every section switch does, and read for the section shown.
     fn leave_reader(&mut self, cx: &mut Context<Self>) {
         leave(&mut self.documents, &mut self.reports);
+        self.reports.dismiss_agents();
         self.refetch(true, cx);
     }
 
@@ -940,6 +950,8 @@ impl ViewPane {
             // An opened workbook trades the section bar for its own.
             self._search
                 .push(cx.observe(&sheets, |_, _, cx| cx.notify()));
+            self._search
+                .push(cx.subscribe(&sheets, |pane, _, _: &Leave, cx| pane.leave(cx)));
             self.sheets = Some(sheets);
         }
         self.sheets_shown(true, cx);
@@ -1239,7 +1251,6 @@ impl ViewPane {
         cx.notify();
     }
 
-    /// Back from the reader, or from a tag's agents, to the list.
     /// Leave the view for the new-pane chooser, as its bar's grid button does.
     /// Workbook feedback not yet sent keeps the pane, on Sheets, saying why.
     fn leave(&mut self, cx: &mut Context<Self>) {
@@ -1267,6 +1278,7 @@ impl ViewPane {
         true
     }
 
+    /// Back from the reader, or from a tag's agents, to the list.
     fn close(&mut self, cx: &mut Context<Self>) {
         self.open = None;
         self.carriers_of = None;
@@ -1312,10 +1324,34 @@ impl ViewPane {
             pane.update(cx, |pane, cx| pane.focus_entry(window, cx));
             return true;
         }
+        // Connections keeps its own Escape, for its forms and previews; its
+        // header's grid button leaves it.
+        if self.connections.is_some() {
+            return false;
+        }
+        if key.key == "escape" && !key.modifiers.modified() {
+            if let Some(artifacts) = self.artifacts.clone() {
+                return artifacts.update(cx, |artifacts, cx| artifacts.close_open(cx))
+                    || self.leave_on(key, cx);
+            }
+            if let Some(card) = self.bound_agent.clone().filter(|_| self.open.is_none())
+                && card.update(cx, |card, cx| card.keep_on_escape(cx))
+            {
+                return true;
+            }
+        }
         // The agent filter's list, where it shows, closes before anything else.
+        let filter_shown = match self.shown {
+            Shown::Records => self.reports.open.is_none() && documents::selected(self).is_none(),
+            Shown::Plans => !self
+                .plans
+                .as_ref()
+                .is_some_and(|plans| plans.read(cx).is_open()),
+            _ => false,
+        };
         if key.key == "escape"
             && !key.modifiers.modified()
-            && matches!(self.shown, Shown::Records | Shown::Plans)
+            && filter_shown
             && self.reports.dismiss_agents()
         {
             cx.notify();
@@ -1380,8 +1416,7 @@ impl ViewPane {
                 if key.key != "escape" {
                     return false;
                 }
-                sheets.update(cx, |sheets, cx| sheets.back(cx));
-                return true;
+                return sheets.update(cx, |sheets, cx| sheets.escape(cx));
             }
             return self.leave_on(key, cx);
         }

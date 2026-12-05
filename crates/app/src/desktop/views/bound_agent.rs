@@ -118,6 +118,19 @@ enum Removal {
     Done,
 }
 
+impl Card {
+    /// Escape while a removal waits to be confirmed keeps the agent; returns
+    /// whether it did.
+    pub(super) fn keep_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.removal != Removal::Confirming {
+            return false;
+        }
+        self.removal = Removal::None;
+        cx.notify();
+        true
+    }
+}
+
 /// The card's registration is no longer the agent under this name.
 const REPLACED: &str =
     "This agent was removed or replaced. Reopen it from Team if it is still listed.";

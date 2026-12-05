@@ -374,6 +374,7 @@ fn document(item: &ReportItem) -> Option<&DocumentMetadata> {
 }
 
 fn open_record(pane: &mut ViewPane, item: ReportItem, cx: &mut Context<ViewPane>) {
+    pane.reports.dismiss_agents();
     if let Some(connection) = &pane.connection {
         seen::mark(&item, connection.identity(), cx);
     }
@@ -451,9 +452,7 @@ fn reader_toolbar(
     let listed = listed(pane, page);
     let at = listed.iter().position(|listed| listed.id == item.id);
     let author = item.author.clone();
-    // A report opened by link sits over Waiting on You without being in it:
-    // no list to move through, and none of its author's reports to show.
-    let alone = at.is_none() && matches!(pane.reports.query, ReportQuery::Latest(_));
+    let alone = alone(pane, at.is_some());
     ui::view_toolbar()
         .child(
             ui::back_button("reports-back", section_name(&pane.reports.query)).on_click(
@@ -518,6 +517,13 @@ fn web(url: &str) -> bool {
 }
 
 /// An open report or answer, read-only, with its conversation beside it.
+/// Whether the open record was opened by link over Waiting on You without
+/// being in it, `listed` saying whether it is: it has no list to move
+/// through, and none of its author's reports to show.
+fn alone(pane: &ViewPane, listed: bool) -> bool {
+    !listed && matches!(pane.reports.query, ReportQuery::Latest(_))
+}
+
 fn reader(
     pane: &ViewPane,
     page: &ReportPage,
@@ -681,7 +687,12 @@ fn reader(
         ReportContent::Response { .. } => "authored answer · read-only",
         _ => "authored record · read-only",
     };
-    let mut hints = vec![("esc", "back"), ("[ ]", "newer · older")];
+    let feed = pane.reports.feed.as_ref().unwrap_or(page);
+    let listed = listed(pane, feed).iter().any(|listed| listed.id == item.id);
+    let mut hints = vec![("esc", "back")];
+    if !alone(pane, listed) {
+        hints.push(("[ ]", "newer · older"));
+    }
     if pane.conversation.is_some() {
         hints.push(("C", "conversation"));
     }
@@ -1124,6 +1135,16 @@ fn controls(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_pane_opens_on_waiting_and_closes_the_agent_list_once() {
+        let mut state = State::default();
+        assert_eq!(state.query, ReportQuery::Latest(None));
+        assert!(!state.dismiss_agents());
+        state.choosing_agent = true;
+        assert!(state.dismiss_agents());
+        assert!(!state.dismiss_agents());
+    }
 
     #[test]
     fn active_report_uses_live_agent_state_even_while_the_record_stays_open() {

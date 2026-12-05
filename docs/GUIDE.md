@@ -952,8 +952,10 @@ The composer shows the cells it refers to, such as `Runs!C4`. Each message inclu
 displayed revision and selected cells (up to 100); without a selection it
 refers to the tab and whole workbook revision. Closing the conversation keeps
 the draft. Send or clear the draft before changing the workbook, revision, tab
-or page. Leaving the view waits the same way, and also until a message being
-sent has its answer; Escape in a workbook goes back to the shelf. After an uncertain submission, **Retry the same request** checks the
+or page. Leaving the view waits the same way, until a message being sent has
+its answer, and until a message whose delivery is unknown has been retried.
+In a workbook, Escape closes the export menu, then returns from its history
+to the cells, then goes back to the shelf. After an uncertain submission, **Retry the same request** checks the
 original operation without creating another feedback message. A message that
 was not sent offers **Edit**, so you can resend it with the current selection.
 Each workbook keeps its own conversation. Delivery status

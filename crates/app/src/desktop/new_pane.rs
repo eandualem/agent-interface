@@ -2449,6 +2449,13 @@ mod tests {
         let split = VIEWS.iter().position(|view| view.monitoring).unwrap();
         assert!(VIEWS[..split].iter().all(|view| !view.monitoring));
         assert!(VIEWS[split..].iter().all(|view| view.monitoring));
+        // Settings opens its window, and Interactions the workspace pane.
+        let opens = |label| VIEWS.iter().find(|view| view.label == label).unwrap().opens;
+        assert!(matches!(opens("Settings"), Opens::Settings));
+        assert!(matches!(
+            opens("Interactions"),
+            Opens::Section(Section::Interactions)
+        ));
         // Connections stays in the sessions list and is not listed again.
         assert!(
             !VIEWS

@@ -478,6 +478,8 @@ pub(in crate::desktop) fn hinted(
         .child(field.clone())
 }
 
+impl gpui::EventEmitter<super::Leave> for Pane {}
+
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.read_hidden_change(window, cx);
@@ -572,9 +574,16 @@ impl Render for Pane {
             .bg(c.surface)
             .child(tracker)
             .child(
-                ui::view_header("link-2", "Connections")
-                    .child(div().flex_1())
-                    .children(self.read_at().map(ui::live_read_note)),
+                ui::view_header_led(
+                    Some(
+                        ui::icon_button("connections-leave", "layout-grid")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(super::Leave))),
+                    ),
+                    "link-2",
+                    "Connections",
+                )
+                .child(div().flex_1())
+                .children(self.read_at().map(ui::live_read_note)),
             );
         let frame = frame.when(self.preview.is_some(), |el| {
             el.child(
