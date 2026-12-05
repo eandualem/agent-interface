@@ -529,7 +529,8 @@ the save. A save that replaces a settings file the settings in memory were
 not read from, as a returning symlink target, a mended file or a link, or
 a folder on its path, pointed elsewhere gives, keeps it as `settings.toml.unloaded-…`; where no
 file was, it publishes without replacing one that appears meanwhile, then
-keeps that one. A save that replaces a settings file it cannot
+keeps that one; on a filesystem that cannot rename without replacing, it
+renames as any save does. A save that replaces a settings file it cannot
 read, or that is not valid TOML, keeps it as
 `settings.toml.unreadable-…` beside it, so the defaults never take the
 person's file: it links the file there, or, where linking is refused, swaps
