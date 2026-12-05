@@ -52,19 +52,18 @@ a similar one in a view.
 
 ```text
 ┌───────────────────────┬──────────────────────────────────────────────────┐
-│ ● ● ●                  │ ╭──────────────────╮ ╭────────────────────────╮  │  titlebar 44
-│ ┌──┐ Workspace     ⌃⌄ │ │ ▸ zsh  ~/project 1│ │ git  develop         2 │  │  pane header 28
+│ ● ● ●                  │ ╭──────────────────╮ ╭────────────────────────╮  │  controls row 28
+│ ┌──┐ Workspace         │ │ ▸ zsh  ~/project  │ │ git  develop           │  │  pane header 28
 │ └──┘ 3 tabs            │ │                  │ ╰────────────────────────╯  │
-│ [⌕ Jump to…      ⌘K ]  │ │   focused pane   │ ╭────────────────────────╮  │  pane gap 6
-│ TABS               +   │ │   (accent ring)  │ │ ⚙ builder  ▸ working 3 │  │
-│ 1 native-app      ▣   │ │                  │ │   dimmed when unfocused│  │
-│ 2 roster      ●   ▥   │ ╰──────────────────╯ ╰────────────────────────╯  │
-│ ─────────────────────  │                                                  │
+│ 1 native-app           │ │   focused pane   │ ╭────────────────────────╮  │  pane gap 6
+│ ──────────────────  +  │ │   (accent ring)  │ │ ⚙ builder     ▚▚  ⛉   │  │
+│ 2 roster       ●       │ │                  │ │   dimmed when unfocused│  │
+│ ─────────────────────  │ ╰──────────────────╯ ╰────────────────────────╯  │
 │ AGENTS      2 need you │                                                  │
 │ ! reviewer      roster │                                                  │
 │ ◔ builder   native-app │                                                  │
 │ ─────────────────────  │                                                  │
-│ [◆][★][⌂] 4      [≡]   │                                                  │  switcher 52
+│ [◆][★][⌂][+]     [≡]   │                                                  │  switcher 52
 ├────────────────────────┴──────────────────────────────────────────────────┤
 │ Workspace › native-app › pane 1 of 3   ⌘D split  ⌘⇧D below   shown ● Saved │  status 26
 └────────────────────────────────────────────────────────────────────────────┘
@@ -72,15 +71,17 @@ a similar one in a view.
 ```
 
 - **Panel** (`sidebar.rs`): titlebar strip with the window controls, the
-  workspace block (icon tile, name, tab count, chooser), the jump field, the
-  tab list, the agents section (when the active workspace's profile has a
+  workspace block (icon tile, name, tab count; Command-K opens Jump under
+  it), the tab list with pinned tabs above a line ending in **+**, the agents section (when the active workspace's profile has a
   roster to show) and the workspace switcher with Settings. Its right edge drags to resize.
 - **Content** (`frame.rs`, `pane_cards.rs`): panes as rounded cards on the
   window's `ground`, separated by `pane_gap`, which is also the resize handle.
   The focused card has a `focus` border and a `focus_halo` glow; the others
   have an `edge` border and their content dimmed to `pane_dim`. A pane whose
   agent needs you has an `attention` border.
-- **Pane header**: what runs there, where, and the pane's number. Settings can
+- **Pane header**: what runs there and where; for an agent, at the right, the
+  pixel mark its CLI draws in its own terminal (`cli_mark`) and a shield for
+  whether it starts sandboxed. Settings can
   show it always, only on hover (overlaid), or never.
 - **Status row** (`status.rs`): breadcrumb on the left, then the profile's
   presence as a pill (an `ok` dot for Active, an `accent` dot for Reachable, a
@@ -118,14 +119,14 @@ All in `components.rs` (with conversation primitives in `components/conversation
 | `row` | Rounded row; `selected` fill when selected, `hover` fill on hover |
 | `section` | Uppercase label with an optional trailing control |
 | `icon`, `icon_button` | Lucide icon in one colour; square button, `selected` fill on hover |
-| `keycap`, `key_hint` | A key in a cap (status row, Jump field); a key at a row's end |
+| `keycap`, `key_hint` | A key in a cap (status row); a key at a row's end |
 | `button` | `Primary` (accent fill), `Secondary` (field with border), `Danger` (attention text) |
 | `dot` | Small filled mark: needs you on tabs and slots, the saved light |
 | `switch` | On and off: an `accent` track with the knob at its end when on, `line_strong` when off |
 | `profile_mark` | A profile's first letter on a neutral rounded square |
 | `menu`, `menu_item`, `menu_heading`, `menu_rule` | Popover frame on `field` with shadow; item with mark slot, label and key; uppercase heading; rule |
-| `agent_symbol` | Needs you: filled `attention` circle with "!". Working/starting: rotating `accent` arc with a play mark (`motion.spinner_ms` per turn). Idle: `faint` ring, with a dot in the sidebar when the agent has background runs. Unknown or stale: dashed `muted` ring with "?" |
-| `minimap` | A tab's layout thumbnail: one frame, split once, or split twice |
+| `agent_symbol` | Needs you: filled `attention` circle with "!". Working/starting: rotating `accent` arc with a play mark (`motion.spinner_ms` per turn). Idle, or stale, with runs of its own: a softened `accent` ring with `accent` pause bars (`waiting_symbol`). Otherwise idle: `faint` ring. Unknown or stale: dashed `muted` ring with "?" |
+| `script_symbol`, `review_symbol` | Under an agent: a running script's prompt with a blinking cursor; a running review's pulsing dot, a queued one's still `faint` ring and dot |
 | `empty_tile`, `empty_state` | Icon tile, title, explanation and actions, centred |
 | `field_frame` | Text field frame, `accent` border when focused |
 | `view_heading`, `view_toolbar`, `view_footer` | A view's uppercase section label with a note; its control row; its bottom row of keys and a note |
@@ -134,7 +135,6 @@ All in `components.rs` (with conversation primitives in `components/conversation
 | `badge` | Small mono label, such as an agent's CLI |
 | `machine_tag` | Another machine an agent runs on: `server` icon and name on `field` with a `line_strong` border; `attention_text` and `name · offline` when that machine is offline or gone, with its last-seen time as the tooltip |
 | `glance_counts` | What an agent's row counts of everything under it, open or folded: running reviews (a still ring and dot), agents in its swarms (`users`), browsers (`globe`, no number for one). The sidebar appends the agent's own running (`agent-play`) and queued (`clock`) counts. These give way first as the panel narrows. `accent_text` while it runs, `attention_text` when it needs the person, `muted` otherwise; zero items are not drawn |
-| `review_symbol` | A review run: running turns like a working `agent_symbol` with a dot at its centre; queued is a still `faint` ring and dot |
 | `view_choice` | A row of the new-pane views list: icon tile, label, description, scope |
 | `fact` | A label and value, one line of an agent's card |
 | `tool_card` | An agent tool to pick, for a profile's first agent and for Add agent alike: a radio mark (a turning arc while it installs), the name in `row_selected` and its state in `meta` (for an agent, whether it starts signed in or asks to sign in), `attention` when it needs the person; selected, the accent tint and ring. Callers add the click and any Install or Update |
@@ -196,8 +196,8 @@ Agent states always pair a shape with a colour, so they read without colour.
 Backbone's states use four visual categories (`AgentState::from_runtime`):
 attention (`waiting_for_human`, `blocked`), active (`busy`, `starting`), idle
 (`idle`, `running`) and unknown. Labels preserve the difference between
-blocked and waiting, and between starting and working. The active arc rotates;
-other indicators stay still.
+blocked and waiting, and between starting and working. The active arc rotates,
+a script's cursor blinks and a review's dot pulses; other indicators stay still.
 
 ## Recorded interactions
 
@@ -303,8 +303,8 @@ shows the same screens across the content area.
 
 ## Interaction patterns
 
-- Right-click opens options for a tab, the workspace block or a slot. A tab's
-  layout thumbnail turns into its ⋯ on hover.
+- Right-click opens options for a tab, the workspace block or a slot. On
+  hover a tab shows its close button, or on a pinned tab its unpin button.
 - Double-click renames the selected tab or the workspace in place; the status
   row shows the editing keys.
 - Command-K opens Jump: tabs, attached panes, agents and commands across every

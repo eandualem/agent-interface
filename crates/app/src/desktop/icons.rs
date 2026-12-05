@@ -73,6 +73,8 @@ icons!(
     "database",
     "cloud",
     "shield",
+    "shield-check",
+    "shield-x",
     "lock",
     "mail",
     "message-square",

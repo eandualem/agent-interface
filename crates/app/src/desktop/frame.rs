@@ -1,6 +1,8 @@
 //! The content area beside the panel, its empty states, and the layer that
 //! places popovers over the window.
 
+use std::collections::HashMap;
+
 use agent_interface_core::Node;
 use gpui::{AnyElement, Context, IntoElement, Window, div, prelude::*, px};
 
@@ -133,10 +135,6 @@ impl Browser {
             .focus_mode()
             .then(|| leaves.get(selected).map(|leaf| Node::Leaf((*leaf).clone())))
             .flatten();
-        let numbers = leaves
-            .iter()
-            .map(|leaf| leaf.id.clone())
-            .collect::<Vec<_>>();
         let states = self.agent_states();
         let leaf_states = leaves
             .iter()
@@ -146,6 +144,33 @@ impl Browser {
                     leaf.id.clone(),
                     self.attachment_state(attachment, states.as_deref())?,
                 ))
+            })
+            .collect::<HashMap<_, _>>();
+        // The CLI and confinement of each pane's agent, for its header; a
+        // pane kept from another profile names none.
+        let profile =
+            model
+                .workspace()
+                .and_then(|space| match self.workspace_profiles.route(space) {
+                    super::workspace_profiles::Route::Bound(connection) => {
+                        Some(connection.identity().profile_id.clone())
+                    }
+                    _ => None,
+                });
+        let leaf_agents = leaves
+            .iter()
+            .filter(|leaf| leaf_states.contains_key(&leaf.id))
+            .filter_map(|leaf| {
+                let attachment = leaf.attachment.as_ref()?;
+                if attachment
+                    .remote_profile
+                    .as_deref()
+                    .is_some_and(|remote| Some(remote) != profile.as_deref())
+                {
+                    return None;
+                }
+                let status = self.active_agents()?.get(&attachment.session);
+                Some((leaf.id.clone(), (status.runtime.clone(), status.mode)))
             })
             .collect();
         // Cached paint already contains inherited opacity. Repaint once
@@ -157,7 +182,6 @@ impl Browser {
             focus: &tab.focus,
             focus_changed,
             accessibility_active: window.is_a11y_active(),
-            numbers: &numbers,
             terminals: &self.terminals,
             views: &self.views,
             new_panes: &self.new_panes,
@@ -166,6 +190,7 @@ impl Browser {
             split_bounds: &self.split_bounds,
             pane_bounds: &self.pane_bounds,
             leaf_states,
+            leaf_agents,
         };
         let node = tree
             .as_ref()

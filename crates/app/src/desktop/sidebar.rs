@@ -1,4 +1,4 @@
-//! The navigation panel: workspace block, jump field, tabs, agents and the
+//! The navigation panel: workspace block, tabs, agents and the
 //! workspace switcher. Layout and colours come from the design tokens.
 
 use std::collections::HashMap;
@@ -74,6 +74,23 @@ pub(super) enum Reorder {
         destination: String,
         after: bool,
     },
+    /// A tab dropped on the line under the pinned tabs: pin it, or unpin a
+    /// pinned one.
+    Pin {
+        origin: Option<super::navigation_origin::Origin>,
+        workspace: String,
+        tab: String,
+    },
+}
+
+/// What the tab list's line under the pinned tabs is called while a drag
+/// would land on it.
+const PIN_LINE: &str = "pin-line";
+
+/// Where tab `index` of `tabs` sits among the tab list's children: the line
+/// under the pinned tabs comes before the first tab that is not pinned.
+pub(super) fn tab_row(tabs: &[agent_interface_core::Tab], index: usize) -> usize {
+    index + usize::from(index >= tabs.iter().take_while(|tab| tab.pinned).count())
 }
 
 /// The line that shows where a dragged item will land: along the top or
@@ -125,11 +142,38 @@ fn reorder_tab_proposal(
         .iter_mut()
         .find(|space| space.id == workspace)?;
     let from = space.tabs.iter().position(|tab| tab.id == source)?;
-    space.tabs.iter().position(|tab| tab.id == destination)?;
-    let tab = space.tabs.remove(from);
+    let at = space.tabs.iter().position(|tab| tab.id == destination)?;
+    // A tab dropped among the pinned tabs is pinned; among the rest, not.
+    let pinned = space.tabs[at].pinned;
+    let mut tab = space.tabs.remove(from);
+    let repinned = tab.pinned != pinned;
+    tab.pinned = pinned;
     let to = space.tabs.iter().position(|tab| tab.id == destination)? + usize::from(after);
     space.tabs.insert(to, tab);
-    (to != from).then_some((base, proposed))
+    (to != from || repinned).then_some((base, proposed))
+}
+
+fn pin_tab_proposal(
+    layout: &crate::library::WindowLayout,
+    workspace: &str,
+    tab: &str,
+) -> Option<(
+    agent_interface_store::Document,
+    agent_interface_core::Layout,
+)> {
+    let (base, mut proposed) = layout.save_snapshot();
+    // Onto the line, an unpinned tab joins the pinned ones above it and a
+    // pinned tab leaves them for the first place below it.
+    let pinned = proposed
+        .workspace()
+        .filter(|space| space.id == workspace)?
+        .tabs
+        .iter()
+        .find(|candidate| candidate.id == tab)?
+        .pinned;
+    proposed
+        .set_tab_pinned(tab, !pinned)
+        .then_some((base, proposed))
 }
 
 fn reorder_workspace_proposal(
@@ -277,6 +321,14 @@ impl Browser {
                 destination,
                 after,
             } => reorder_workspace_proposal(layout, source, destination, *after),
+            Reorder::Pin {
+                origin,
+                workspace,
+                tab,
+            } => self
+                .selected_origin_is_current(origin.as_ref())
+                .then(|| pin_tab_proposal(layout, workspace, tab))
+                .flatten(),
         }
     }
 
@@ -461,18 +513,18 @@ impl Browser {
             .min((window.viewport_size().width - px(t.size.panel_width)).max(px(t.size.panel_min)))
     }
 
-    /// Leave room for window controls only while they are visible.
+    /// One row for the window controls while they are visible; in full
+    /// screen only the space above the workspace block.
     pub(super) fn sidebar_top(&self, window: &Window) -> f32 {
         let t = tokens();
         if window.is_fullscreen() {
-            t.size.titlebar / 2.0
+            t.space.s8
         } else {
-            t.size.titlebar - t.space.s4
+            t.size.controls_row
         }
     }
 
     pub(super) fn sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let creation = self.creation_target();
         let (t, c) = (tokens(), colors());
         let width = self.sidebar_width(window);
         div()
@@ -503,14 +555,6 @@ impl Browser {
                     }),
             )
             .child(self.workspace_block(cx))
-            .child(self.jump_field(cx))
-            .child(
-                ui::section("TABS").child(ui::icon_button("new-tab", "plus").on_click(
-                    cx.listener(move |browser, _, window, cx| {
-                        browser.create_from(Create::Tab, creation.as_ref(), window, cx)
-                    }),
-                )),
-            )
             .child(self.tab_list(cx))
             .children(self.agents_block(window, cx))
             .children(self.join_requests_block(cx))
@@ -615,9 +659,6 @@ impl Browser {
                     }))
                     .into_any_element()
             })
-            .when(!editing, |el| {
-                el.child(ui::icon("chevrons-up-down", t.size.icon, c.muted))
-            })
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(move |browser, event: &gpui::MouseDownEvent, window, cx| {
@@ -650,34 +691,82 @@ impl Browser {
             .into_any_element()
     }
 
-    /// The field that opens the jump popover.
-    fn jump_field(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The line under the pinned tabs, with the plus for a new tab at its
+    /// end. An unpinned tab dropped on it is pinned, a pinned one unpinned.
+    fn pin_line(&self, workspace: &str, cx: &mut Context<Self>) -> AnyElement {
+        let creation = self.creation_target();
         let (t, c) = (tokens(), colors());
-        ui::field_frame(self.jump.is_some())
-            .id("jump-field")
-            .mx(px(t.space.s12))
-            .mt(px(t.space.s8))
-            .mb(px(t.space.s6))
+        let workspace = workspace.to_owned();
+        div()
+            .id(PIN_LINE)
+            .relative()
+            .flex()
             .flex_shrink_0()
-            .cursor_text()
-            .child(ui::icon("search", t.size.icon, c.muted))
+            .items_center()
+            .gap(px(t.space.s4))
+            .h(px(t.size.icon_button))
+            .child(div().flex_1().h(px(t.size.hairline)).bg(c.line_strong))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .child("Jump to tab, pane, agent"),
+                ui::icon_button("new-tab", "plus")
+                    .tooltip(|_, cx| cx.new(|_| ui::Tip::new("New tab")).into())
+                    .on_click(cx.listener(move |browser, _, window, cx| {
+                        browser.create_from(Create::Tab, creation.as_ref(), window, cx)
+                    })),
             )
-            .child(ui::keycap(super::shortcuts::label(
-                super::shortcuts::Command::Jump,
-            )))
-            .on_click(
-                cx.listener(|browser, event: &gpui::ClickEvent, window, cx| {
-                    browser.open_jump(event.position(), window, cx)
-                }),
+            .children(
+                self.landing(PIN_LINE, cx)
+                    .map(|_| landing_line(false, false)),
             )
+            .on_drag_move(cx.listener(
+                move |browser, event: &gpui::DragMoveEvent<TabDrag>, _, cx| {
+                    let drag = event.drag(cx);
+                    if drag.browser == cx.entity_id()
+                        && !browser.save_failed
+                        && browser.tab_drag_lands_here(
+                            drag.origin.as_ref(),
+                            &drag.workspace,
+                            &drag.tab,
+                        )
+                    {
+                        let position = event.event.position;
+                        browser.track_landing(PIN_LINE, event.bounds, position, false, cx);
+                    }
+                },
+            ))
+            .on_drop(cx.listener(move |browser, dragged: &TabDrag, _, cx| {
+                if dragged.browser != cx.entity_id() || dragged.workspace != workspace {
+                    return;
+                }
+                browser.drop_reorder(
+                    Reorder::Pin {
+                        origin: dragged.origin.clone(),
+                        workspace: dragged.workspace.clone(),
+                        tab: dragged.tab.clone(),
+                    },
+                    cx,
+                );
+            }))
             .into_any_element()
+    }
+
+    /// Pin or unpin a tab of the current workspace and save it.
+    pub(super) fn set_tab_pinned(&mut self, tab: &str, pinned: bool, cx: &mut Context<Self>) {
+        if self.saving || self.save_failed {
+            return;
+        }
+        if let Some(update) = self
+            .library
+            .as_ref()
+            .and_then(crate::library::Library::take_update)
+        {
+            self.apply(update);
+        }
+        let Some(layout) = self.layout.as_mut() else {
+            return;
+        };
+        if layout.model_mut().set_tab_pinned(tab, pinned) {
+            self.save(cx);
+        }
     }
 
     /// The current workspace's tabs.
@@ -703,14 +792,16 @@ impl Browser {
         };
         let origin = self.navigation_origin(&space.id);
         let attention = self.workspace_attention_context(space);
+        let pinned_count = space.tabs.iter().take_while(|tab| tab.pinned).count();
         for (index, tab) in space.tabs.iter().enumerate() {
+            if index == pinned_count {
+                list = list.child(self.pin_line(&space.id, cx));
+            }
             let origin = origin.clone();
-            let options_origin = origin.clone();
             let id = tab.id.clone();
             let selected = space.selected == id;
             let editing = selected && self.editing.as_ref().is_some_and(|edit| edit.tab);
             let group: SharedString = format!("tab-group-{id}").into();
-            let mark = if selected { c.accent } else { c.faint };
             let name: AnyElement = if editing {
                 div()
                     .flex_1()
@@ -770,7 +861,6 @@ impl Browser {
                 )
                 .into_any_element()
             };
-            let options_id = id.clone();
             let dragged = TabDrag {
                 origin: origin.clone(),
                 browser: cx.entity_id(),
@@ -798,7 +888,13 @@ impl Browser {
                                         )
                                     {
                                         let position = event.event.position;
-                                        browser.track_landing(&target, event.bounds, position, false, cx);
+                                        browser.track_landing(
+                                            &target,
+                                            event.bounds,
+                                            position,
+                                            false,
+                                            cx,
+                                        );
                                     }
                                 },
                             ))
@@ -820,13 +916,22 @@ impl Browser {
                             }))
                     })
                     .children(landing.map(|after| landing_line(false, after)))
-                    .on_mouse_down(gpui::MouseButton::Right, cx.listener({
-                        let id = id.clone();
-                        let origin = origin.clone();
-                        move |browser, event: &gpui::MouseDownEvent, window, cx| {
-                            browser.open_tab_menu(origin.as_ref(), &id, event.position, window, cx)
-                        }
-                    }))
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener({
+                            let id = id.clone();
+                            let origin = origin.clone();
+                            move |browser, event: &gpui::MouseDownEvent, window, cx| {
+                                browser.open_tab_menu(
+                                    origin.as_ref(),
+                                    &id,
+                                    event.position,
+                                    window,
+                                    cx,
+                                )
+                            }
+                        }),
+                    )
                     .child(
                         ui::text(
                             div()
@@ -846,44 +951,48 @@ impl Browser {
                         |el| el.child(ui::dot(c.attention)),
                     )
                     .when(!editing, |el| {
-                        // The layout thumbnail gives way to the tab's options on hover.
+                        // On hover a pinned tab offers to unpin, any other to close.
+                        let hover_id = id.clone();
+                        let pinned = tab.pinned;
+                        let button = if pinned {
+                            ui::icon_button(SharedString::from(format!("tab-unpin-{id}")), "pin")
+                        } else {
+                            ui::icon_button(SharedString::from(format!("tab-close-{id}")), "x")
+                        };
                         el.child(
-                            div()
-                                .relative()
-                                .flex_shrink_0()
-                                .w(px(t.size.icon_button))
-                                .h_full()
-                                .flex()
-                                .items_center()
-                                .justify_end()
-                                .child(
-                                    ui::minimap(tab.tree.leaf_count(), mark)
-                                        .group_hover(group.clone(), |style| style.invisible()),
-                                )
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .inset_0()
-                                        .flex()
-                                        .items_center()
-                                        .justify_end()
-                                        .invisible()
-                                        .group_hover(group.clone(), |style| style.visible())
-                                        .child(
-                                            ui::icon_button(SharedString::from(format!("tab-options-{id}")), "ellipsis")
-                                                .on_click(cx.listener(move |browser, event: &gpui::ClickEvent, window, cx| {
-                                                    cx.stop_propagation();
-                                                    if click_ends_drag(browser.dragged_since_press, event) {
-                                                        return;
-                                                    }
-                                                    browser.open_tab_menu(options_origin.as_ref(), &options_id, event.position(), window, cx);
-                                                })),
-                                        ),
-                                ),
+                            button
+                                .invisible()
+                                .group_hover(group.clone(), |style| style.visible())
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| {
+                                        ui::Tip::new(if pinned { "Unpin tab" } else { "Close tab" })
+                                    })
+                                    .into()
+                                })
+                                .on_click(cx.listener(
+                                    move |browser, event: &gpui::ClickEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        if click_ends_drag(browser.dragged_since_press, event) {
+                                            return;
+                                        }
+                                        if pinned {
+                                            browser.set_tab_pinned(&hover_id, false, cx);
+                                        } else {
+                                            browser.close_tab_id(
+                                                Some(hover_id.clone()),
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    },
+                                )),
                         )
                     })
                     .on_click(cx.listener(move |browser, _, window, cx| {
-                        if !origin.as_ref().is_some_and(|origin| browser.select_navigation(origin, &id, None)) {
+                        if !origin
+                            .as_ref()
+                            .is_some_and(|origin| browser.select_navigation(origin, &id, None))
+                        {
                             return;
                         }
                         if let Some(focus) = &browser.navigation {
@@ -892,6 +1001,9 @@ impl Browser {
                         cx.notify();
                     })),
             );
+        }
+        if pinned_count == space.tabs.len() {
+            list = list.child(self.pin_line(&space.id, cx));
         }
         if space.tabs.is_empty() {
             list = list.child(
@@ -1104,6 +1216,7 @@ impl Browser {
                         let status = browser.active_agents().map(|agents| agents.get(name));
                         let stale = status.as_ref().is_some_and(|status| status.stale);
                         let runs = status.as_ref().and_then(|status| status.sidebar_runs);
+                        let waiting = status.as_ref().and_then(|status| status.waiting_on_runs());
                         let calm = matches!(
                             state,
                             AgentState::Idle | AgentState::Unknown | AgentState::Offline
@@ -1140,8 +1253,32 @@ impl Browser {
                                 })
                         });
                         // Beside the name, what gives way before it does; drawn
-                        // only when there is something to show.
-                        let glance = ui::glance_counts(&counts, runs);
+                        // only when there is something to show. An agent waiting
+                        // on its runs says so in place of their counts.
+                        let glance = ui::glance_counts(&counts, runs.filter(|_| waiting.is_none()));
+                        let glance = match waiting {
+                            Some(count) => Some(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(t.space.s6))
+                                    .child(
+                                        ui::text(
+                                            div().whitespace_nowrap().text_color(c.accent_text),
+                                            &t.text.meta,
+                                        )
+                                        .child(
+                                            if count == 1 {
+                                                "waiting on 1 run".to_owned()
+                                            } else {
+                                                format!("waiting on {count} runs")
+                                            },
+                                        ),
+                                    )
+                                    .children(glance),
+                            ),
+                            None => glance,
+                        };
                         // Its space from the name is inside it, so once the name
                         // has squeezed it to nothing it costs the name nothing.
                         let beside = (tag.is_some() || glance.is_some()).then(|| {
@@ -1164,8 +1301,7 @@ impl Browser {
                                 )
                         });
                         // On hover the row's options cover the end of what is
-                        // left of the chevron, as a tab's take its thumbnail's
-                        // place, so they reserve no width.
+                        // left of the chevron, so they reserve no width.
                         let options_right = t.space.s10
                             + if chevron.is_some() {
                                 t.size.icon_button + t.space.s10
@@ -1200,9 +1336,8 @@ impl Browser {
                                 )),
                             );
                         let shown = ui::shown_state(state, stale);
-                        let symbol = if status.as_ref().is_some_and(|s| s.idle_with_runs()) {
-                            // A still ring with a dot remains visible even if neither count fits.
-                            ui::review_symbol(false)
+                        let symbol = if waiting.is_some() {
+                            ui::waiting_symbol()
                         } else {
                             ui::agent_symbol(shown)
                         };
@@ -1968,6 +2103,20 @@ impl Browser {
                         })),
                 );
             }
+            // A new workspace, at the end of the row the plus moves along.
+            slots = slots.child(
+                slot("new-workspace-slot".into())
+                    .border(px(t.size.hairline))
+                    .border_dashed()
+                    .border_color(c.line_strong)
+                    .hover(|el| el.bg(colors().hover))
+                    .child(ui::icon("plus", t.size.icon_large, c.muted))
+                    .tooltip(|_, cx| cx.new(|_| ui::Tip::new("New workspace")).into())
+                    .on_click(cx.listener(|browser, _, window, cx| {
+                        browser.close_menus();
+                        browser.begin_workspace(window, cx)
+                    })),
+            );
         }
         row.child(slots)
             .child(
@@ -2006,7 +2155,34 @@ pub(super) fn tab_needs_you_in(
 
 #[cfg(test)]
 mod tests {
-    use super::{reorder_tab_proposal, tab_needs_you_in};
+    use super::{reorder_tab_proposal, tab_needs_you_in, tab_row};
+
+    #[test]
+    fn a_tab_row_counts_the_line_under_the_pinned_tabs() {
+        let mut model = agent_interface_core::Layout::initial("/tmp".into());
+        for _ in 0..2 {
+            model.add_tab(None, "/tmp".into(), true);
+        }
+        let rows = |model: &agent_interface_core::Layout| {
+            let tabs = &model.workspace().unwrap().tabs;
+            (0..tabs.len())
+                .map(|index| tab_row(tabs, index))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&model), [1, 2, 3]);
+        let ids: Vec<String> = model
+            .workspace()
+            .unwrap()
+            .tabs
+            .iter()
+            .map(|tab| tab.id.clone())
+            .collect();
+        assert!(model.set_tab_pinned(&ids[0], true));
+        assert_eq!(rows(&model), [0, 2, 3]);
+        assert!(model.set_tab_pinned(&ids[1], true));
+        assert!(model.set_tab_pinned(&ids[2], true));
+        assert_eq!(rows(&model), [0, 1, 2]);
+    }
 
     #[test]
     fn tab_needs_you_in_respects_socket_and_agent_state() {
@@ -2038,6 +2214,7 @@ mod tests {
             name: "T1".into(),
             focus: "p1".into(),
             expanded: false,
+            pinned: false,
             tree: Node::Split {
                 id: "s1".into(),
                 direction: Direction::Right,
@@ -2100,6 +2277,56 @@ mod tests {
         assert!(reorder_tab_proposal(&layout, &space.id, first, "removed", false).is_none());
         // Third is already just before First: dropping it there changes nothing.
         assert!(reorder_tab_proposal(&layout, &space.id, third, first, false).is_none());
+    }
+
+    #[test]
+    fn the_pin_line_and_the_pin_boundary_pin_and_unpin() {
+        let directory = tempfile::tempdir().unwrap();
+        drop(agent_interface_store::Store::open_or_create(directory.path()).unwrap());
+        let mut store =
+            agent_interface_store::Store::open_existing_writable(directory.path()).unwrap();
+        let mut base = store.load().unwrap();
+        let mut model = base.model().clone();
+        for name in ["First", "Second", "Third"] {
+            model.add_tab(Some(name.into()), "/work".into(), true);
+        }
+        let ids: Vec<String> = model
+            .workspace()
+            .unwrap()
+            .tabs
+            .iter()
+            .map(|tab| tab.id.clone())
+            .collect();
+        assert!(model.set_tab_pinned(&ids[0], true));
+        assert!(!store.save(&mut base, &model).unwrap().conflict);
+        let layout = crate::library::WindowLayout::new(store.load().unwrap());
+        let space = model.workspace().unwrap().id.clone();
+        let order = |model: &agent_interface_core::Layout| {
+            model
+                .workspace()
+                .unwrap()
+                .tabs
+                .iter()
+                .map(|tab| (tab.id.as_str().to_owned(), tab.pinned))
+                .collect::<Vec<_>>()
+        };
+        let tab = |index: usize, pinned: bool| (ids[index].clone(), pinned);
+        // On the line, an unpinned tab joins the pinned ones and a pinned one
+        // leaves them.
+        let (_, pinned) = super::pin_tab_proposal(&layout, &space, &ids[2]).unwrap();
+        assert_eq!(order(&pinned), [tab(0, true), tab(2, true), tab(1, false)]);
+        let (_, unpinned) = super::pin_tab_proposal(&layout, &space, &ids[0]).unwrap();
+        assert_eq!(
+            order(&unpinned),
+            [tab(0, false), tab(1, false), tab(2, false)]
+        );
+        // Dropped just after the last pinned tab, the first unpinned tab keeps
+        // its place and is pinned.
+        let (_, repinned) = reorder_tab_proposal(&layout, &space, &ids[1], &ids[0], true).unwrap();
+        assert_eq!(
+            order(&repinned),
+            [tab(0, true), tab(1, true), tab(2, false)]
+        );
     }
 
     use super::{

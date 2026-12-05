@@ -79,7 +79,8 @@ impl Target {
     }
 
     /// Remove this pane from whichever workspace of its profile holds it,
-    /// keeping the workspace and tab in view.
+    /// keeping the workspace and tab in view; a pinned tab's last pane is
+    /// emptied instead.
     pub fn close_from(&self, layout: &mut agent_interface_core::Layout) -> bool {
         let Some((space, tab)) = layout
             .workspaces
@@ -100,8 +101,17 @@ impl Target {
             return false;
         }
         let shown_tab = layout.tab().map(|tab| tab.id.clone());
-        let closed =
-            layout.choose_tab(&tab) && layout.choose_pane(&self.leaf.id) && layout.close_pane();
+        // A pinned tab keeps its last pane, which returns to its chooser.
+        let closed = layout.choose_tab(&tab)
+            && layout.choose_pane(&self.leaf.id)
+            && if layout
+                .tab()
+                .is_some_and(|tab| tab.pinned && tab.tree.leaf_count() == 1)
+            {
+                layout.detach_pane()
+            } else {
+                layout.close_pane()
+            };
         if let Some(shown) = shown_tab {
             layout.choose_tab(&shown);
         }
@@ -1518,6 +1528,31 @@ mod tests {
                 .all(|tab| tab.id != finished)
         );
         assert!(!target.close_from(&mut layout));
+    }
+
+    #[test]
+    fn a_finished_pane_empties_a_pinned_tab_instead_of_closing_it() {
+        let mut layout = agent_interface_core::Layout::initial("/".into());
+        layout.add_tab(Some("sign-in-codex".into()), "/".into(), true);
+        layout.attach(Some(Attachment {
+            remote_profile: None,
+            session: "sign-in-codex".into(),
+            source_socket: None,
+        }));
+        let tab = layout.tab().unwrap().id.clone();
+        assert!(layout.set_tab_pinned(&tab, true));
+        let target = Target {
+            connection: None,
+            leaf: (*layout.pane().unwrap()).clone(),
+            directory: None,
+            source: Err("unused".into()),
+        };
+
+        assert!(target.close_from(&mut layout));
+
+        assert_eq!(layout.tab().unwrap().id, tab);
+        let pane = layout.pane().unwrap();
+        assert!(pane.empty && pane.attachment.is_none());
     }
 
     #[test]

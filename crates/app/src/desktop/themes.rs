@@ -378,6 +378,14 @@ fn merge(
             "is not a theme setting: font.mono applies on every system",
         );
     }
+    // Tokens since removed, which themes written for earlier versions may
+    // still set; they change nothing.
+    if matches!(
+        path.as_slice(),
+        [size, token] if size == "size" && (token == "minimap_width" || token == "minimap_height")
+    ) {
+        return Ok(());
+    }
     let Some(existing) = table.get_mut(key) else {
         return fail(path, "is not a theme setting");
     };
@@ -558,6 +566,9 @@ mod tests {
         assert_eq!(design.text.row.size, 15.0);
         assert_eq!(design.text.row.weight, light.text.row.weight);
         assert_eq!(design.font.mono, "Iosevka");
+
+        // A removed token from an earlier version still loads.
+        assert!(resolve_text("mine", "{ \"size\": { \"minimap_width\": 20 } }").is_ok());
 
         let unknown = resolve_text(
             "mine",

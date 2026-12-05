@@ -265,6 +265,10 @@ pub(crate) fn apply(raw: &str, model: &Layout) -> Result<String, String> {
             let mut item = projection.object(&tab.id, &["tree"])?;
             item.insert("name".into(), value(tab.name.clone()));
             item.insert("focus".into(), value(tab.focus.clone()));
+            // Unpinned is the default: write the flag only once a tab has had it.
+            if tab.pinned || item.contains_key("pinned") {
+                item.insert("pinned".into(), value(tab.pinned));
+            }
             item.insert("tree".into(), projection.node(&tab.tree, 0)?);
             tabs.push(Field::Object(item));
         }

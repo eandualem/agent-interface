@@ -4,6 +4,7 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use agent_interface_core::{Direction, Leaf, Node};
+use agent_interface_roster::profiles::access::Mode;
 use gpui::{
     AnyElement, Bounds, BoxShadow, Context, Entity, Pixels, SharedString, div, point, prelude::*,
     px,
@@ -25,7 +26,6 @@ pub(super) struct Cards<'a> {
     pub focus: &'a str,
     pub focus_changed: bool,
     pub accessibility_active: bool,
-    pub numbers: &'a [String],
     pub terminals: &'a HashMap<String, Entity<LiveTerminal>>,
     pub views: &'a HashMap<String, (Entity<ViewPane>, super::navigation_origin::ViewEvents)>,
     pub new_panes: &'a HashMap<String, (Entity<NewPane>, gpui::Subscription)>,
@@ -35,6 +35,92 @@ pub(super) struct Cards<'a> {
     pub pane_bounds: &'a Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// The agent state shown in each pane, by leaf.
     pub leaf_states: HashMap<String, AgentState>,
+    /// The CLI and confinement of each pane's agent, by leaf.
+    pub leaf_agents: HashMap<String, (Option<String>, Option<Mode>)>,
+}
+
+/// A cell's colour by its character; `None` is the theme's text colour.
+type CellColour = fn(char) -> Option<u32>;
+
+/// The pixel mark a CLI shows in its own terminal, in its own colours, one
+/// string per row and one character per cell (a space is empty). A mark its
+/// terminal draws in the foreground colour takes the theme's text colour, so
+/// it reads on light themes too.
+fn cli_mark(runtime: &str) -> Option<gpui::Div> {
+    let (rows, colour): (&[&str], CellColour) = match runtime {
+        "claude" => (
+            &[
+                " ####### ",
+                " # ### # ",
+                "#########",
+                " ####### ",
+                " # # # # ",
+            ],
+            |_| Some(0xd97757),
+        ),
+        "antigravity" => (
+            &[
+                "    or    ",
+                "   yorr   ",
+                "  ggyrrm  ",
+                "  gg  pm  ",
+                " tg    pp ",
+                " tt    bp ",
+                "tt      bb",
+                "bb      bb",
+            ],
+            |cell| match cell {
+                'o' => Some(0xf09a3e),
+                'r' => Some(0xe8665a),
+                'y' => Some(0xc9a24a),
+                'g' => Some(0x86b45a),
+                'm' => Some(0xc46c9c),
+                'p' => Some(0x8e6fe0),
+                't' => Some(0x4fb59b),
+                _ => Some(0x5b8def),
+            },
+        ),
+        "opencode" => (
+            &[
+                "########", "########", "##    ##", "##    ##", "##    ##", "##    ##", "##    ##",
+                "##    ##", "########", "########",
+            ],
+            |_| None,
+        ),
+        "codex" => (
+            &[
+                "#         ",
+                " #        ",
+                "  #       ",
+                " #        ",
+                "#   ######",
+            ],
+            |_| None,
+        ),
+        _ => return None,
+    };
+    let cell = px(tokens().size.icon / 10.0);
+    Some(div().flex().flex_col().children(rows.iter().map(|row| {
+        div().flex().children(row.chars().map(|ch| {
+            let pixel = div().size(cell);
+            if ch == ' ' {
+                pixel
+            } else {
+                pixel.bg(colour(ch).map_or(colors().text, gpui::rgb))
+            }
+        }))
+    })))
+}
+
+/// A CLI by the name people know it by; one this list lacks, as reported.
+fn runtime_name(runtime: &str) -> &str {
+    match runtime {
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        "opencode" => "OpenCode",
+        "antigravity" => "Antigravity",
+        other => other,
+    }
 }
 
 impl Browser {
@@ -357,7 +443,8 @@ impl Browser {
             .into_any_element()
     }
 
-    /// The 28 px header: what runs there, where, and the pane's number.
+    /// The 28 px header: what runs there and where, and for an agent its
+    /// CLI and confinement.
     fn pane_header(
         leaf: &Leaf,
         focused: bool,
@@ -366,11 +453,6 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let (t, c) = (tokens(), colors());
-        let number = cards
-            .numbers
-            .iter()
-            .position(|id| id == &leaf.id)
-            .map_or(0, |n| n + 1);
         let terminal = cards.terminals.get(&leaf.id);
         let mut row = ui::text(
             div()
@@ -381,8 +463,6 @@ impl Browser {
                 .h(px(t.size.pane_header))
                 .px(px(t.space.s12))
                 .bg(c.surface)
-                .border_b(px(t.size.hairline))
-                .border_color(c.line)
                 .text_color(c.muted)
                 .overflow_hidden()
                 .whitespace_nowrap(),
@@ -451,7 +531,12 @@ impl Browser {
                             icon_color,
                         ))
                         .child(
+                            // A long name gives way, so the marks at the
+                            // right stay in view.
                             div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
                                 .text_color(title_color)
                                 .font_weight(t.text.row_selected.weight())
                                 .child(attachment.session.clone()),
@@ -482,6 +567,9 @@ impl Browser {
                         ))
                         .child(
                             div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
                                 .text_color(title_color)
                                 .child(attachment.session.clone()),
                         );
@@ -524,14 +612,56 @@ impl Browser {
                 }
             }
         }
-        row.child(
+        // At the right, an agent's CLI and confinement; a plain terminal or
+        // an attachment that is not an agent shows neither.
+        let (runs_on, mode) = match (&leaf.attachment, cards.leaf_agents.get(&leaf.id)) {
+            (Some(_), Some((runtime, mode))) => (
+                runtime.clone().filter(|runtime| !runtime.trim().is_empty()),
+                *mode,
+            ),
+            _ => (None, None),
+        };
+        let shield = match mode {
+            // Agent Backbone's setting applies from the agent's next start;
+            // a session already running keeps how it started.
+            Some(Mode::Sandboxed) => Some(("shield-check", "Starts sandboxed")),
+            Some(Mode::Unsandboxed) => Some(("shield-x", "Starts unsandboxed")),
+            Some(Mode::Unknown) | None => None,
+        };
+        // An agent's CLI by the mark it shows in its own terminal, named on
+        // hover; one without a mark here by name.
+        let mark = runs_on.as_deref().and_then(cli_mark).map(|mark| {
+            let name = runtime_name(runs_on.as_deref().unwrap_or_default()).to_owned();
             div()
-                .w(px(t.size.pane_number_width))
+                .id(SharedString::from(format!("pane-cli-{}", leaf.id)))
                 .flex_shrink_0()
-                .font_family(t.font.mono.clone())
-                .text_size(t.text.key.size())
-                .child(number.to_string()),
-        )
+                .child(mark)
+                .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(name.clone())).into())
+        });
+        let runs_on = runs_on
+            .filter(|_| mark.is_none())
+            .map(|runtime| runtime_name(&runtime).to_owned());
+        row.children(mark)
+            .children(runs_on.map(|name| {
+                ui::text(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(t.space.s6))
+                        .rounded(px(t.radius.popover))
+                        .border(px(t.size.hairline))
+                        .border_color(c.line_strong)
+                        .text_color(c.text_2),
+                    &t.text.meta,
+                )
+                .child(name)
+            }))
+            .children(shield.map(|(icon, label)| {
+                div()
+                    .id(SharedString::from(format!("pane-mode-{}", leaf.id)))
+                    .flex_shrink_0()
+                    .child(ui::icon(icon, t.size.icon, c.muted))
+                    .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(label)).into())
+            }))
     }
 
     fn chip(label: &'static str, fill: gpui::Rgba, color: gpui::Rgba) -> gpui::Div {

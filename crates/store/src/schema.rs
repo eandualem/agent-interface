@@ -374,14 +374,22 @@ fn read_layout(value: &Value, navigation: bool) -> Result<Layout> {
             if !leaves.contains(&focus) {
                 return Err(format!("{at}.focus: expected an existing leaf identity"));
             }
+            let pinned = match tab.get("pinned") {
+                None => false,
+                Some(Value::Bool(value)) => *value,
+                _ => return Err(format!("{at}.pinned: expected a boolean")),
+            };
             tabs.push(Tab {
                 id,
                 name,
                 tree,
                 focus,
                 expanded: false,
+                pinned,
             });
         }
+        // Pinned tabs come first, whatever order two merged edits left.
+        tabs.sort_by_key(|tab| !tab.pinned);
         let selected = if navigation {
             string(item, "selected", &at)?
         } else {

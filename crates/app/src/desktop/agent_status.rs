@@ -94,6 +94,10 @@ pub(super) struct Status {
     pub held: Option<&'static str>,
     /// Its own restart while it is under way.
     pub restart: Option<agent_interface_roster::Restart>,
+    /// The CLI it runs in, as the service names it.
+    pub runtime: Option<String>,
+    /// How it is confined, when the service says.
+    pub mode: Option<agent_interface_roster::profiles::access::Mode>,
 }
 
 impl Status {
@@ -110,6 +114,8 @@ impl Status {
             sidebar_runs: None,
             held: None,
             restart: None,
+            runtime: None,
+            mode: None,
         }
     }
 
@@ -127,9 +133,12 @@ impl Status {
         status
     }
 
-    /// Whether the sidebar adds a dot to the idle ring.
-    pub fn idle_with_runs(&self) -> bool {
-        self.state == AgentState::Idle && !self.stale && self.sidebar_runs.is_some()
+    /// How many runs an idle or stale agent waits on, when it has any: the
+    /// sidebar shows it waiting on them, not idle or unknown.
+    pub fn waiting_on_runs(&self) -> Option<u64> {
+        (self.state == AgentState::Idle || self.stale)
+            .then_some(self.sidebar_runs?)
+            .map(|runs| runs.running.saturating_add(runs.queued))
     }
 
     pub fn rank(&self) -> u8 {
@@ -370,6 +379,8 @@ fn build_status(value: &str, details: Option<&agent_interface_roster::AgentDetai
     let mut status = Status::new(AgentState::from_runtime(value));
     if let Some(details) = details {
         status.since = details.state_since;
+        status.runtime = details.runtime.clone();
+        status.mode = details.mode;
         if status.state == AgentState::Unknown {
             status.online = details.online.unwrap_or(false);
         }
@@ -926,6 +937,8 @@ fn drawn_details_alike(
         registration_id: a_registration_id,
         machine: a_machine,
         online: a_online,
+        runtime: a_runtime,
+        mode: a_mode,
         model: a_model,
         model_source: a_model_source,
         reason: a_reason,
@@ -944,6 +957,8 @@ fn drawn_details_alike(
         registration_id: b_registration_id,
         machine: b_machine,
         online: b_online,
+        runtime: b_runtime,
+        mode: b_mode,
         model: b_model,
         model_source: b_model_source,
         reason: b_reason,
@@ -961,6 +976,8 @@ fn drawn_details_alike(
     if !(a_registration_id == b_registration_id
         && a_machine == b_machine
         && a_online == b_online
+        && a_runtime == b_runtime
+        && a_mode == b_mode
         && a_model == b_model
         && a_model_source == b_model_source
         && a_reason == b_reason
@@ -1523,7 +1540,7 @@ mod tests {
         agents.update(snapshot.clone());
         let worker = agents.get("worker");
         assert_eq!(worker.state, AgentState::Idle);
-        assert!(worker.idle_with_runs());
+        assert_eq!(worker.waiting_on_runs(), Some(7));
         assert_eq!(
             worker.sidebar_runs.map(|b| (b.running, b.queued)),
             Some((6, 1))
@@ -1531,7 +1548,8 @@ mod tests {
         assert_eq!(agents.get("other").sidebar_runs, None);
         let stale = agents.get("stale");
         assert!(stale.stale);
-        assert!(!stale.idle_with_runs());
+        // A stale agent with runs waits on them, rather than showing unknown.
+        assert_eq!(stale.waiting_on_runs(), Some(4));
         assert_eq!(stale.sidebar_runs.map(|b| b.running), Some(4));
         let offline = agents.get("offline");
         assert_eq!(offline.state, AgentState::Offline);
@@ -1553,7 +1571,7 @@ mod tests {
         let worker = agents.get("worker");
         assert_eq!(worker.state, AgentState::Idle);
         assert_eq!(worker.sidebar_runs, None);
-        assert!(!worker.idle_with_runs());
+        assert_eq!(worker.waiting_on_runs(), None);
     }
 
     #[test]
@@ -1567,7 +1585,7 @@ mod tests {
             Some("waits on build slot · 1 running, 1 queued")
         );
         assert_eq!(agents.get("worker").label, "needs you · permission");
-        assert!(!agents.get("worker").idle_with_runs());
+        assert_eq!(agents.get("worker").waiting_on_runs(), None);
         assert_eq!(agents.get("reviewer").line, None);
         assert_eq!(agents.background().as_deref(), Some("1 running · 1 queued"));
         snapshot.update(
@@ -2113,6 +2131,8 @@ mod tests {
                 name: "laptop".into(),
             }),
             online: Some(true),
+            runtime: Some("claude".into()),
+            mode: Some(agent_interface_roster::profiles::access::Mode::Sandboxed),
             model: Some("claude-opus".into()),
             model_source: Some("runtime".into()),
             reason: Some("waiting".into()),
@@ -2185,7 +2205,7 @@ mod tests {
 
         type Mutation<T> = (&'static str, fn(&mut T));
 
-        // Single-field mutations on AgentDetails (all 16 fields).
+        // Single-field mutations on AgentDetails (all 18 fields).
         let mutations: &[Mutation<AgentDetails>] = &[
             ("registration_id", |d| {
                 d.registration_id = Some("reg-2".into())
@@ -2197,6 +2217,10 @@ mod tests {
                 })
             }),
             ("online", |d| d.online = Some(false)),
+            ("runtime", |d| d.runtime = Some("codex".into())),
+            ("mode", |d| {
+                d.mode = Some(agent_interface_roster::profiles::access::Mode::Unsandboxed)
+            }),
             ("model", |d| d.model = Some("gpt".into())),
             ("model_source", |d| d.model_source = Some("config".into())),
             ("reason", |d| d.reason = Some("other".into())),
