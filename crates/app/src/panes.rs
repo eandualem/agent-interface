@@ -2801,7 +2801,7 @@ mod tests {
         let hook_ran = ran.clone();
         crate::seed::BEFORE_READ.lock().unwrap().push((
             socket.clone(),
-            Box::new(move || {
+            Box::new(move |_: &[String]| {
                 hook_ran.store(true, std::sync::atomic::Ordering::SeqCst);
                 let _ = std::process::Command::new("/bin/sh")
                     .args(["-c", &signal])
@@ -2847,30 +2847,41 @@ mod tests {
         let layout = layout(&server);
         let (panes, woken) = start_panes(&server, &layout);
         // The left pane's snapshot is read; the server stops just before the
-        // right pane's is.
+        // right pane's is. Its buffers are named after it.
+        fn stop_before(
+            socket: std::path::PathBuf,
+            pane: PaneId,
+            stop: String,
+            stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        ) -> crate::seed::Hook {
+            Box::new(move |names: &[String]| {
+                let suffix = format!("-{}-0", pane.0);
+                if !names.iter().any(|name| name.ends_with(&suffix)) {
+                    let again = stop_before(socket.clone(), pane, stop, stopped);
+                    crate::seed::BEFORE_READ
+                        .lock()
+                        .unwrap()
+                        .push((socket, again));
+                    return;
+                }
+                stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+                let _ = std::process::Command::new("/bin/sh")
+                    .args(["-c", &stop])
+                    .status();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while socket.exists() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            })
+        }
         let socket = server.socket().unwrap();
         let stop = server.shell_command(&["kill-server"]);
         let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (hook_socket, hook_stopped) = (socket.clone(), stopped.clone());
-        crate::seed::BEFORE_READ.lock().unwrap().push((
-            socket.clone(),
-            Box::new(move || {
-                let gone = hook_socket.clone();
-                crate::seed::BEFORE_READ.lock().unwrap().push((
-                    hook_socket,
-                    Box::new(move || {
-                        hook_stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-                        let _ = std::process::Command::new("/bin/sh")
-                            .args(["-c", &stop])
-                            .status();
-                        let deadline = Instant::now() + Duration::from_secs(5);
-                        while gone.exists() && Instant::now() < deadline {
-                            thread::sleep(Duration::from_millis(10));
-                        }
-                    }),
-                ));
-            }),
-        ));
+        let hook = stop_before(socket.clone(), layout.panes[1].id, stop, stopped.clone());
+        crate::seed::BEFORE_READ
+            .lock()
+            .unwrap()
+            .push((socket.clone(), hook));
         server
             .run(&[
                 "resize-window",
