@@ -451,6 +451,9 @@ fn reader_toolbar(
     let listed = listed(pane, page);
     let at = listed.iter().position(|listed| listed.id == item.id);
     let author = item.author.clone();
+    // A report opened by link sits over Waiting on You without being in it:
+    // no list to move through, and none of its author's reports to show.
+    let alone = at.is_none() && matches!(pane.reports.query, ReportQuery::Latest(_));
     ui::view_toolbar()
         .child(
             ui::back_button("reports-back", section_name(&pane.reports.query)).on_click(
@@ -462,23 +465,26 @@ fn reader_toolbar(
         )
         .children(at.map(|at| super::mono(format!("{} of {}", at + 1, listed.len()))))
         .child(div().flex_1())
-        .child(
-            ui::chip("reports-more", format!("More from {author}"), false).on_click(cx.listener(
-                move |pane, _, _, cx| {
-                    pane.reports.open = None;
-                    pane.reports.select_agent(Some(author.clone()));
-                    pane.refetch(true, cx);
-                },
-            )),
-        )
-        .child(
-            ui::icon_button("reports-newer", "chevron-up")
-                .on_click(cx.listener(|pane, _, _, cx| pane.step_record(-1, cx))),
-        )
-        .child(
-            ui::icon_button("reports-older", "chevron-down")
-                .on_click(cx.listener(|pane, _, _, cx| pane.step_record(1, cx))),
-        )
+        .when(!alone, |toolbar| {
+            toolbar
+                .child(
+                    ui::chip("reports-more", format!("More from {author}"), false).on_click(
+                        cx.listener(move |pane, _, _, cx| {
+                            pane.reports.open = None;
+                            pane.reports.select_agent(Some(author.clone()));
+                            pane.refetch(true, cx);
+                        }),
+                    ),
+                )
+                .child(
+                    ui::icon_button("reports-newer", "chevron-up")
+                        .on_click(cx.listener(|pane, _, _, cx| pane.step_record(-1, cx))),
+                )
+                .child(
+                    ui::icon_button("reports-older", "chevron-down")
+                        .on_click(cx.listener(|pane, _, _, cx| pane.step_record(1, cx))),
+                )
+        })
 }
 
 /// The CLI the record's author runs in, while the provider resolves the

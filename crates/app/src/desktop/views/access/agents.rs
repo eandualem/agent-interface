@@ -62,7 +62,9 @@ impl Pane {
         let profile = self.profile_name.as_deref().unwrap_or("this profile");
         // The new browser sheet keeps the pane until it is saved or cancelled.
         let sheet = self.shown == Shown::Browsers && self.browsing.new.is_some();
-        ui::view_header(icon, title)
+        let leave = ui::icon_button("access-leave", "layout-grid")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(super::super::Leave)));
+        ui::view_header_led(Some(leave), icon, title)
             .child(
                 div()
                     .flex_1()

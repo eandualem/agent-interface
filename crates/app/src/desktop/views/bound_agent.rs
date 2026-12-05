@@ -544,6 +544,7 @@ impl Drop for Card {
 
 impl gpui::EventEmitter<Opened> for Card {}
 impl gpui::EventEmitter<RunView> for Card {}
+impl gpui::EventEmitter<super::Leave> for Card {}
 
 impl Render for Card {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -697,92 +698,94 @@ impl Card {
             .flex_col()
             .bg(c.surface)
             .child(
-                ui::view_header("user", self.name.clone())
-                    .children(
-                        self.snapshot
-                            .as_ref()
-                            .map(|agent| ui::badge(agent.runtime.clone())),
-                    )
-                    .children(self.snapshot.as_ref().map(|agent| {
-                        ui::agent_status(&Status::from_stale(
-                            state(agent),
-                            agent.state_source.as_deref(),
-                            &agent.evidence,
-                        ))
-                    }))
-                    .when_some(
-                        self.snapshot
-                            .as_ref()
-                            .filter(|_| self.removal == Removal::None),
-                        |header, agent| {
-                            let agent_state = state(agent);
-                            if agent_state == AgentState::Offline {
-                                header
-                                    .child(
-                                        ui::segment("bound-agent-resume", "Resume", false)
-                                            .when(self.action_in_flight, |el| el.opacity(0.4))
-                                            .on_click(cx.listener(|card, _, _, cx| {
-                                                card.run_lifecycle(
-                                                    super::TeamAgentAction::Start { resume: true },
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        ui::segment("bound-agent-start", "Start", false)
-                                            .when(self.action_in_flight, |el| el.opacity(0.4))
-                                            .on_click(cx.listener(|card, _, _, cx| {
-                                                card.run_lifecycle(
-                                                    super::TeamAgentAction::Start { resume: false },
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                            } else {
-                                header
-                                    .child(
-                                        ui::segment("bound-agent-restart", "Restart", false)
-                                            .when(self.action_in_flight, |el| el.opacity(0.4))
-                                            .on_click(cx.listener(|card, _, _, cx| {
-                                                card.run_lifecycle(
-                                                    super::TeamAgentAction::Restart {
-                                                        resume: false,
-                                                    },
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        ui::segment("bound-agent-stop", "Stop", false)
-                                            .when(self.action_in_flight, |el| el.opacity(0.4))
-                                            .on_click(cx.listener(|card, _, _, cx| {
-                                                card.run_lifecycle(
-                                                    super::TeamAgentAction::Stop,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                            }
+                ui::view_header_led(
+                    Some(
+                        ui::icon_button("card-leave", "layout-grid")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(super::Leave))),
+                    ),
+                    "user",
+                    self.name.clone(),
+                )
+                .children(
+                    self.snapshot
+                        .as_ref()
+                        .map(|agent| ui::badge(agent.runtime.clone())),
+                )
+                .children(self.snapshot.as_ref().map(|agent| {
+                    ui::agent_status(&Status::from_stale(
+                        state(agent),
+                        agent.state_source.as_deref(),
+                        &agent.evidence,
+                    ))
+                }))
+                .when_some(
+                    self.snapshot
+                        .as_ref()
+                        .filter(|_| self.removal == Removal::None),
+                    |header, agent| {
+                        let agent_state = state(agent);
+                        if agent_state == AgentState::Offline {
+                            header
+                                .child(
+                                    ui::segment("bound-agent-resume", "Resume", false)
+                                        .when(self.action_in_flight, |el| el.opacity(0.4))
+                                        .on_click(cx.listener(|card, _, _, cx| {
+                                            card.run_lifecycle(
+                                                super::TeamAgentAction::Start { resume: true },
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    ui::segment("bound-agent-start", "Start", false)
+                                        .when(self.action_in_flight, |el| el.opacity(0.4))
+                                        .on_click(cx.listener(|card, _, _, cx| {
+                                            card.run_lifecycle(
+                                                super::TeamAgentAction::Start { resume: false },
+                                                cx,
+                                            );
+                                        })),
+                                )
+                        } else {
+                            header
+                                .child(
+                                    ui::segment("bound-agent-restart", "Restart", false)
+                                        .when(self.action_in_flight, |el| el.opacity(0.4))
+                                        .on_click(cx.listener(|card, _, _, cx| {
+                                            card.run_lifecycle(
+                                                super::TeamAgentAction::Restart { resume: false },
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    ui::segment("bound-agent-stop", "Stop", false)
+                                        .when(self.action_in_flight, |el| el.opacity(0.4))
+                                        .on_click(cx.listener(|card, _, _, cx| {
+                                            card.run_lifecycle(super::TeamAgentAction::Stop, cx);
+                                        })),
+                                )
+                        }
+                    },
+                )
+                .child(
+                    ui::segment("bound-agent-refresh", "Refresh", false).on_click(cx.listener(
+                        |card, _, _, cx| {
+                            card.action_notice = None;
+                            card.refresh(cx);
+                            cx.notify();
                         },
-                    )
-                    .child(
-                        ui::segment("bound-agent-refresh", "Refresh", false).on_click(cx.listener(
-                            |card, _, _, cx| {
-                                card.action_notice = None;
-                                card.refresh(cx);
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .when(self.removal == Removal::None, |header| {
-                        header.child(ui::segment("bound-agent-remove", "Remove", false).on_click(
-                            cx.listener(|card, _, _, cx| {
-                                card.removal = Removal::Confirming;
-                                card.removal_error = None;
-                                cx.notify();
-                            }),
-                        ))
-                    }),
+                    )),
+                )
+                .when(self.removal == Removal::None, |header| {
+                    header.child(ui::segment("bound-agent-remove", "Remove", false).on_click(
+                        cx.listener(|card, _, _, cx| {
+                            card.removal = Removal::Confirming;
+                            card.removal_error = None;
+                            cx.notify();
+                        }),
+                    ))
+                }),
             )
             .child(nav)
             .child(body)

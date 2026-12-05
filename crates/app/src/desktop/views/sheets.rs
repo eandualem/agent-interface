@@ -283,6 +283,29 @@ impl Sheets {
         window.prevent_default();
         cx.stop_propagation();
     }
+    /// Whether the pane may close this view: no feedback draft and no
+    /// feedback request still waiting for its answer. Says why when not.
+    pub fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
+        let message = if !self.conversation.read(cx).draft(cx).is_empty() {
+            "Send or clear the feedback draft before leaving Sheets."
+        } else if self.pending.is_some() {
+            "Wait for the feedback to be sent before leaving Sheets."
+        } else {
+            return true;
+        };
+        self.fail(message, cx);
+        cx.notify();
+        false
+    }
+
+    /// Back from a workbook to the shelf, as its Back button goes.
+    pub fn back(&mut self, cx: &mut Context<Self>) {
+        self.export_open = false;
+        if self.clean(cx) {
+            self.catalog(cx);
+        }
+    }
+
     fn clean(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.conversation.read(cx).draft(cx).is_empty() {
             self.fail(

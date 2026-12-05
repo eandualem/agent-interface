@@ -1093,6 +1093,7 @@ fn band(message: String) -> Div {
 }
 
 impl gpui::EventEmitter<super::WatchBrowser> for Pane {}
+impl gpui::EventEmitter<super::Leave> for Pane {}
 
 impl BrowserStream {
     /// Follow `browser.changed` on an I/O worker of its own while the pane

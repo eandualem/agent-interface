@@ -96,6 +96,10 @@ pub(super) fn about(kind: ViewKind) -> About {
     About { icon, label }
 }
 
+/// A view drawn by its own entity, such as Access or an agent's card, asks
+/// its pane to leave for the new-pane chooser.
+pub(super) struct Leave;
+
 /// What a view asks its owner to do.
 pub(super) enum ViewEvent {
     /// Open this view in a new pane beside this one.
@@ -628,6 +632,8 @@ impl ViewPane {
                     cx.emit(ViewEvent::RunView(view.0.clone()))
                 }),
             );
+            pane._search
+                .push(cx.subscribe(&card, |pane, _, _: &Leave, cx| pane.leave(cx)));
             pane.bound_agent = Some(card);
             return pane;
         }
@@ -659,6 +665,8 @@ impl ViewPane {
                 .push(cx.subscribe(&access, |_, _, watch: &WatchBrowser, cx| {
                     cx.emit(ViewEvent::WatchBrowser(watch.clone()))
                 }));
+            pane._search
+                .push(cx.subscribe(&access, |pane, _, _: &Leave, cx| pane.leave(cx)));
             pane.access = Some(access);
             return pane;
         }
@@ -1233,7 +1241,20 @@ impl ViewPane {
 
     /// Back from the reader, or from a tag's agents, to the list.
     /// Leave the view for the new-pane chooser, as its bar's grid button does.
+    /// Workbook feedback not yet sent keeps the pane, on Sheets, saying why.
     fn leave(&mut self, cx: &mut Context<Self>) {
+        if let Some(sheets) = self.sheets.clone()
+            && !sheets.update(cx, |sheets, cx| sheets.can_leave(cx))
+        {
+            if self.shown != Shown::Sheets {
+                self.interactions_shown(false, cx);
+                self.switch_section(Shown::Sheets, cx);
+                self.plans_shown(false, cx);
+                self.sheets_shown(true, cx);
+            }
+            cx.notify();
+            return;
+        }
         cx.emit(ViewEvent::Leave);
     }
 
@@ -1281,14 +1302,23 @@ impl ViewPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if let Some(pane) = &self.access {
-            return pane.update(cx, |pane, cx| pane.key(key, window, cx));
+        if let Some(pane) = self.access.clone() {
+            return pane.update(cx, |pane, cx| pane.key(key, window, cx)) || self.leave_on(key, cx);
         }
         if let Some(pane) = &self.connections
             && key.key == "tab"
             && !key.modifiers.modified()
         {
             pane.update(cx, |pane, cx| pane.focus_entry(window, cx));
+            return true;
+        }
+        // The agent filter's list, where it shows, closes before anything else.
+        if key.key == "escape"
+            && !key.modifiers.modified()
+            && matches!(self.shown, Shown::Records | Shown::Plans)
+            && self.reports.dismiss_agents()
+        {
+            cx.notify();
             return true;
         }
         if let Some(view) = self
@@ -1341,17 +1371,17 @@ impl ViewPane {
                 self.close(cx);
                 return true;
             }
-            if self.reports.dismiss_agents() && key.key == "escape" {
-                cx.notify();
-                return true;
-            }
-            // An opened workbook closes with its own keys.
-            if self
+            // An open workbook goes back to the shelf, as its Back button does.
+            if let Some(sheets) = self
                 .sheets
-                .as_ref()
-                .is_some_and(|sheets| self.shown == Shown::Sheets && sheets.read(cx).is_open())
+                .clone()
+                .filter(|sheets| self.shown == Shown::Sheets && sheets.read(cx).is_open())
             {
-                return false;
+                if key.key != "escape" {
+                    return false;
+                }
+                sheets.update(cx, |sheets, cx| sheets.back(cx));
+                return true;
             }
             return self.leave_on(key, cx);
         }

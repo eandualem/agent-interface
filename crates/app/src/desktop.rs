@@ -1193,17 +1193,39 @@ impl Browser {
     }
 
     /// Return the view in `leaf` to the new-pane chooser, as Detach does for
-    /// the focused pane; the view's pane is chosen first.
+    /// the focused pane. Only the pane as displayed leaves: a change to it,
+    /// or to its workspace, saved meanwhile elsewhere refuses the edit.
     fn leave_view(&mut self, leaf: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving || self.save_failed {
             return;
         }
+        let Some(model) = self.layout.as_ref().map(WindowLayout::model) else {
+            return;
+        };
+        let Some(space) = model.workspace() else {
+            return;
+        };
+        let Some(shown) = model
+            .tab()
+            .and_then(|tab| tab.tree.leaves().into_iter().find(|pane| pane.id == leaf))
+            .cloned()
+        else {
+            return;
+        };
+        let (workspace, profile_id) = (space.id.clone(), space.profile_id.clone());
         if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
             self.apply(update);
         }
         let Some(layout) = &self.layout else { return };
         let (base, mut proposed) = layout.save_snapshot();
-        if !proposed.choose_pane(leaf) || !proposed.detach_pane() {
+        let unchanged = proposed
+            .workspace()
+            .is_some_and(|space| space.id == workspace && space.profile_id == profile_id)
+            && proposed
+                .tab()
+                .and_then(|tab| tab.tree.leaves().into_iter().find(|pane| pane.id == leaf))
+                == Some(&shown);
+        if !unchanged || !proposed.choose_pane(leaf) || !proposed.detach_pane() {
             return;
         }
         self.save_edit((base, proposed), window, cx);

@@ -53,14 +53,8 @@ impl Sheets {
         Some(
             ui::view_toolbar()
                 .child(
-                    ui::back_button("sheets-back", "Sheets").on_click(cx.listener(
-                        |s, _, _, cx| {
-                            s.export_open = false;
-                            if s.clean(cx) {
-                                s.catalog(cx);
-                            }
-                        },
-                    )),
+                    ui::back_button("sheets-back", "Sheets")
+                        .on_click(cx.listener(|s, _, _, cx| s.back(cx))),
                 )
                 .child(
                     ui::text(
