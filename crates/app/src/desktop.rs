@@ -1192,6 +1192,23 @@ impl Browser {
         self.save_edit((base, proposed), window, cx);
     }
 
+    /// Return the view in `leaf` to the new-pane chooser, as Detach does for
+    /// the focused pane; the view's pane is chosen first.
+    fn leave_view(&mut self, leaf: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || self.save_failed {
+            return;
+        }
+        if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
+            self.apply(update);
+        }
+        let Some(layout) = &self.layout else { return };
+        let (base, mut proposed) = layout.save_snapshot();
+        if !proposed.choose_pane(leaf) || !proposed.detach_pane() {
+            return;
+        }
+        self.save_edit((base, proposed), window, cx);
+    }
+
     fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_tab_id(None, window, cx);
     }
@@ -4072,6 +4089,7 @@ impl Render for Browser {
                                 views::ViewEvent::WatchBrowser(watch) => {
                                     browser.watch_browser(watch, window, cx)
                                 }
+                                views::ViewEvent::Leave => browser.leave_view(&leaf, window, cx),
                                 views::ViewEvent::Focus => {
                                     // Page IPC is asynchronous: a click notification can
                                     // arrive after a native overlay has taken focus.
@@ -4314,6 +4332,9 @@ impl Render for Browser {
                                     browser.opening_sections.insert(pane.clone(), *section);
                                     browser.section_saving = Some(pane.clone());
                                 }
+                            }
+                            new_pane::NewPaneEvent::Settings => {
+                                window.dispatch_action(Box::new(OpenSettings), cx);
                             }
                         }
                     });

@@ -1345,13 +1345,11 @@ fn opened(
         ));
     let toolbar = ui::view_toolbar()
         .child(
-            ui::back_button("plans-back", "Current plans").on_click(cx.listener(
-                |pane, _, _, cx| {
-                    if let Some(plans) = &pane.plans {
-                        plans.update(cx, |plans, cx| plans.close(cx));
-                    }
-                },
-            )),
+            ui::back_button("plans-back", "Plans").on_click(cx.listener(|pane, _, _, cx| {
+                if let Some(plans) = &pane.plans {
+                    plans.update(cx, |plans, cx| plans.close(cx));
+                }
+            })),
         )
         .child(div().flex_1())
         .child(
@@ -1363,15 +1361,13 @@ fn opened(
                 },
             )),
         );
-    reports::plain_frame(
-        Some(toolbar),
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .child(main)
-            .child(step_panel(pane, plans, plan, &at, window, cx)),
-    )
+    let content = div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .child(main)
+        .child(step_panel(pane, plans, plan, &at, window, cx));
+    reports::plain_frame(pane, Some(toolbar), content, cx)
 }
 
 /// The section: the list of plans, or the opened plan.

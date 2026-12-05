@@ -89,7 +89,7 @@ pub(super) fn about(kind: ViewKind) -> About {
         ViewKind::Team => ("bot", "Team"),
         ViewKind::Connections => ("link-2", "Connections"),
         ViewKind::Tags => ("hash", "Tags"),
-        ViewKind::Reports => ("message-square", "Reports & updates"),
+        ViewKind::Reports => ("message-square", "Workspace"),
         ViewKind::Artifacts => ("layout-grid", "Artifacts"),
         ViewKind::Access => ("shield", "Access"),
     };
@@ -107,6 +107,8 @@ pub(super) enum ViewEvent {
     Focus,
     /// Show a browser Agent Backbone runs in a Browser pane.
     WatchBrowser(WatchBrowser),
+    /// Leave the view: its pane returns to the new-pane chooser.
+    Leave,
 }
 
 /// A browser Agent Backbone runs, to watch through the DevTools endpoint it
@@ -168,16 +170,16 @@ pub(super) enum Shown {
     Sheets,
 }
 
-/// A Reports & updates section a new pane opens on, in the bar's order.
+/// A section of the workspace pane a new pane opens on: the bar's five
+/// views in its order, then Interactions, which the bar does not list.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Section {
     Waiting,
-    Plans,
-    Interactions,
-    Updates,
     Responses,
+    Plans,
     Documents,
     Sheets,
+    Interactions,
 }
 
 /// Something a list can open in the reader, by the provider's path for it.
@@ -796,7 +798,6 @@ impl ViewPane {
             Section::Interactions => return self.show_interactions(window, cx),
             Section::Sheets => return self.show_sheets(window, cx),
             Section::Waiting => views::ReportQuery::Latest(None),
-            Section::Updates => views::ReportQuery::Recent(None),
             Section::Responses => views::ReportQuery::Responses(None),
             Section::Documents => views::ReportQuery::Documents(None, None),
         };
@@ -998,11 +999,13 @@ impl ViewPane {
                                 if let Some(source) = &pane.source {
                                     source.set_active(false);
                                 }
+                                // A report's own list is no longer shown; it
+                                // opens over Waiting on You.
                                 pane.select_records(
                                     if response {
                                         views::ReportQuery::Responses(None)
                                     } else {
-                                        views::ReportQuery::Recent(None)
+                                        views::ReportQuery::Latest(None)
                                     },
                                     cx,
                                 );
@@ -1229,6 +1232,20 @@ impl ViewPane {
     }
 
     /// Back from the reader, or from a tag's agents, to the list.
+    /// Leave the view for the new-pane chooser, as its bar's grid button does.
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        cx.emit(ViewEvent::Leave);
+    }
+
+    /// Escape at a view's top level leaves it; returns whether `key` did.
+    fn leave_on(&mut self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        if key.key != "escape" || key.modifiers.modified() {
+            return false;
+        }
+        self.leave(cx);
+        true
+    }
+
     fn close(&mut self, cx: &mut Context<Self>) {
         self.open = None;
         self.carriers_of = None;
@@ -1279,7 +1296,8 @@ impl ViewPane {
             .clone()
             .filter(|_| self.shown == Shown::Interactions)
         {
-            return view.update(cx, |view, cx| view.key(key, window, cx));
+            let handled = view.update(cx, |view, cx| view.key(key, window, cx));
+            return handled || self.leave_on(key, cx);
         }
         if self.selection.borrow_mut().key(key, cx) {
             return true;
@@ -1289,7 +1307,7 @@ impl ViewPane {
         }
         if let Some(plans) = self.plans.clone().filter(|_| self.shown == Shown::Plans) {
             let agent = self.reports.agent.clone();
-            return plans::key(&plans, agent.as_deref(), key, cx);
+            return plans::key(&plans, agent.as_deref(), key, cx) || self.leave_on(key, cx);
         }
         if let Some(conversation) = self.conversation.clone().filter(|_| key.key == "c") {
             conversation.update(cx, |conversation, cx| conversation.request_toggle(cx));
@@ -1323,7 +1341,19 @@ impl ViewPane {
                 self.close(cx);
                 return true;
             }
-            return false;
+            if self.reports.dismiss_agents() && key.key == "escape" {
+                cx.notify();
+                return true;
+            }
+            // An opened workbook closes with its own keys.
+            if self
+                .sheets
+                .as_ref()
+                .is_some_and(|sheets| self.shown == Shown::Sheets && sheets.read(cx).is_open())
+            {
+                return false;
+            }
+            return self.leave_on(key, cx);
         }
         match key.key.as_str() {
             "escape" => self.close(cx),
@@ -1445,7 +1475,7 @@ impl ViewPane {
                 conversation.update(cx, |c, cx| c.set_active(false, cx));
             }
             let frame = if view.read(cx).is_open() {
-                reports::plain_frame(None, view)
+                reports::plain_frame(self, None, view, cx)
             } else {
                 reports::section_frame(self, view, cx)
             };
@@ -1460,7 +1490,7 @@ impl ViewPane {
         }
         if let Some(sheets) = sheets {
             let frame = if sheets.read(cx).is_open() {
-                reports::plain_frame(None, sheets)
+                reports::plain_frame(self, None, sheets, cx)
             } else {
                 reports::section_frame(self, sheets, cx)
             };
@@ -1611,7 +1641,11 @@ impl ViewPane {
                             .size_full()
                             .flex()
                             .flex_col()
-                            .child(ui::view_header(about.icon, ViewPane::title(&self.view)))
+                            // The workspace's bar stands in for its header.
+                            .when(
+                                self.source.is_none() || self.view.kind != ViewKind::Reports,
+                                |el| el.child(header(about.icon, ViewPane::title(&self.view), cx)),
+                            )
                             // Without a worker, as with no profile, the controls
                             // would fetch nothing.
                             .when(
@@ -1680,6 +1714,18 @@ impl ViewPane {
                     }),
             )
     }
+}
+
+/// A view's header led by the button that leaves it for the new-pane
+/// chooser, as the workspace views' bar is.
+pub(super) fn header(
+    icon: &str,
+    title: impl Into<SharedString>,
+    cx: &mut Context<ViewPane>,
+) -> gpui::Div {
+    let leave = ui::icon_button("view-leave", "layout-grid")
+        .on_click(cx.listener(|pane, _, _, cx| pane.leave(cx)));
+    ui::view_header_led(Some(leave), icon, title)
 }
 
 /// A scrolling list area under a view's toolbar.

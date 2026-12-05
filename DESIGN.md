@@ -159,13 +159,18 @@ All in `components.rs` (with conversation primitives in `components/conversation
 A pane can show a view instead of a terminal.
 An empty pane shows the new-pane chooser (`desktop/new_pane.rs`): Open
 terminal, a filter and the tmux sessions. In a workspace with a verified
-profile connection it also shows **Reports & updates** and **Skills, usage,
-team…**, the profile's agents as one tree and its connections before the
-other sessions, the seven Reports &
-updates sections and the views list. Tab and Shift-Tab move between the lists; a chosen section opens
-once and is not saved with the pane. Each view lives in `desktop/views/` and
-follows its design board with its own header (`view_header`), controls, list
-and footer; a view pane has no generic pane header.
+profile connection it also shows **Workspace** and **Configure & monitor**,
+the profile's agents as one tree and its connections before the other
+sessions, the five workspace views and the configuration and monitoring
+views in two labelled groups. Tab and Shift-Tab move between the lists; a
+chosen section opens once and is not saved with the pane. Each view lives in
+`desktop/views/` and follows its design board with its own header
+(`view_header`), controls, list and footer; a view pane has no generic pane
+header. The workspace views share one bar (`view_bar` high): a grid button
+that returns the pane to the chooser, then Waiting on You, Responses, Plans,
+Documents and Sheets as tabs. Inside something, its own toolbar is a second
+row under the bar. Escape goes up one level, and at a view's top level it
+does what the grid button does.
 A view keeps its last data when Backbone stops answering and says so in a
 band at the bottom.
 
@@ -201,7 +206,8 @@ a script's cursor blinks and a review's dot pulses; other indicators stay still.
 
 ## Recorded interactions
 
-Interactions sits beside Current plans under Reports & updates. The agent list
+Interactions is listed under Monitoring in **Configure & monitor** and opens
+in the workspace pane, its bar naming it in place of the tabs. The agent list
 shows logical sent/received counts, failed handoffs and retained activity. Its
 native ledger groups one agent's messages by local hour. A shaped direction mark,
 written arrow and actor name communicate direction without relying on colour;

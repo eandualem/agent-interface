@@ -55,6 +55,11 @@ impl State {
         (self.open.as_ref()?.id == from).then_some(to)
     }
 
+    /// Close the agent filter's list; returns whether it was open.
+    pub(super) fn dismiss_agents(&mut self) -> bool {
+        std::mem::take(&mut self.choosing_agent)
+    }
+
     fn select_agent(&mut self, agent: Option<String>) {
         self.agent = agent;
         self.query = match &self.query {
@@ -126,33 +131,91 @@ fn first(query: &ReportQuery) -> ReportQuery {
     }
 }
 
-/// A section's name and the first page it reads.
-type Section = (&'static str, fn() -> ReportQuery);
+/// A record feed's name and the first page it reads.
+type Feed = (&'static str, fn() -> ReportQuery);
 
-/// The sections of Reports & updates, in the order the bar shows them.
-const SECTIONS: [Section; 4] = [
-    ("Waiting on you", || ReportQuery::Latest(None)),
-    ("Recent updates", || ReportQuery::Recent(None)),
+/// The record feeds among the workspace views, in the bar's order.
+const FEEDS: [Feed; 3] = [
+    ("Waiting on You", || ReportQuery::Latest(None)),
     ("Responses", || ReportQuery::Responses(None)),
     ("Documents", || ReportQuery::Documents(None, None)),
 ];
 
-/// The name of the section `query` reads.
+/// The name of the feed `query` reads.
 fn section_name(query: &ReportQuery) -> &'static str {
-    SECTIONS
+    FEEDS
         .iter()
         .find(|(_, make)| std::mem::discriminant(&make()) == std::mem::discriminant(query))
-        .map_or("Reports & updates", |(name, _)| name)
+        .map_or("Workspace", |(name, _)| name)
 }
 
-/// The view's header: its title, and the live note once data has arrived.
-fn header(live: bool) -> gpui::Div {
-    ui::view_header("message-square", "Reports & updates")
-        .when(live, |el| el.child(ui::live_note()))
+/// The bar every workspace view shares, without the view's own controls:
+/// the button that leaves the view for the new-pane chooser, then the five
+/// views as tabs. Interactions is not one of them and shows its name.
+fn bar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    let records = |make: fn() -> ReportQuery| {
+        pane.shown == Shown::Records
+            && std::mem::discriminant(&pane.reports.query) == std::mem::discriminant(&make())
+    };
+    let feed = |index: usize, cx: &mut Context<ViewPane>| {
+        let (name, make) = FEEDS[index];
+        ui::segment(
+            SharedString::from(format!("reports-{name}")),
+            name,
+            records(make),
+        )
+        .on_click(cx.listener(move |pane, _, _, cx| pane.show_records(make(), cx)))
+    };
+    let place = if pane.shown == Shown::Interactions {
+        ui::text(div().text_color(c.text), &t.text.row_selected)
+            .child("Interactions")
+            .into_any_element()
+    } else {
+        ui::segments()
+            .child(feed(0, cx))
+            .child(feed(1, cx))
+            .child(
+                ui::segment("reports-Plans", "Plans", pane.shown == Shown::Plans)
+                    .on_click(cx.listener(|pane, _, _, cx| pane.show_plans(cx))),
+            )
+            .child(feed(2, cx))
+            .child(
+                ui::segment("reports-Sheets", "Sheets", pane.shown == Shown::Sheets)
+                    .on_click(cx.listener(|pane, _, window, cx| pane.show_sheets(window, cx))),
+            )
+            .into_any_element()
+    };
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(t.space.s8))
+        .child(
+            ui::icon_button("reports-leave", "layout-grid")
+                .on_click(cx.listener(|pane, _, _, cx| pane.leave(cx))),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(px(t.size.hairline))
+                .h(px(t.size.chip))
+                .bg(c.line),
+        )
+        .child(place)
 }
 
-/// A section with its own view, such as Sheets or Current plans: the same
-/// header and section bar above it.
+/// The bar alone, over something opened from a view, such as a record or a
+/// workbook; that thing's own toolbar follows as the second row.
+fn top_bar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
+    let t = tokens();
+    ui::view_toolbar()
+        .h(px(t.size.view_bar))
+        .child(bar(pane, cx))
+}
+
+/// A section with its own view, such as Sheets or Plans: the same bar
+/// above it.
 pub(super) fn section_frame(
     pane: &ViewPane,
     section: impl IntoElement,
@@ -162,8 +225,7 @@ pub(super) fn section_frame(
         .size_full()
         .flex()
         .flex_col()
-        .child(header(true))
-        .child(controls(pane, &pane.reports.agents, cx))
+        .child(controls(pane, &pane.reports.agents, true, cx))
         .child(
             div()
                 .w_full()
@@ -176,15 +238,20 @@ pub(super) fn section_frame(
         .into_any_element()
 }
 
-/// Something opened from a section, such as a plan or a workbook: the
-/// header, its own toolbar in place of the section bar (or none when the
-/// content draws its own), and the content.
-pub(super) fn plain_frame(toolbar: Option<gpui::Div>, content: impl IntoElement) -> AnyElement {
+/// Something opened from a section, such as a plan or a workbook: the bar,
+/// its own toolbar under it (or none when the content draws its own), and
+/// the content.
+pub(super) fn plain_frame(
+    pane: &ViewPane,
+    toolbar: Option<gpui::Div>,
+    content: impl IntoElement,
+    cx: &mut Context<ViewPane>,
+) -> AnyElement {
     div()
         .size_full()
         .flex()
         .flex_col()
-        .child(header(false))
+        .child(top_bar(pane, cx))
         .children(toolbar)
         .child(
             div()
@@ -199,7 +266,7 @@ pub(super) fn plain_frame(toolbar: Option<gpui::Div>, content: impl IntoElement)
 }
 
 pub(super) fn refresh_toolbar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
-    controls(pane, &pane.reports.agents, cx)
+    controls(pane, &pane.reports.agents, false, cx)
 }
 
 /// The author's current runtime state, separate from the report's authored tag.
@@ -358,7 +425,7 @@ pub(super) fn reader_frame(
         .size_full()
         .flex()
         .flex_col()
-        .child(header(false))
+        .child(top_bar(pane, cx))
         .child(toolbar)
         .child(
             div()
@@ -922,8 +989,7 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
         .size_full()
         .flex()
         .flex_col()
-        .child(header(true))
-        .child(controls(pane, &page.agents, cx))
+        .child(controls(pane, &page.agents, true, cx))
         .when(documents, |list| {
             list.children(additions::note(pane, Kind::Document))
         })
@@ -933,47 +999,13 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
 }
 
 /// The section bar, the agent filter and refresh.
-fn controls(pane: &ViewPane, agents: &[String], cx: &mut Context<ViewPane>) -> gpui::Div {
+fn controls(
+    pane: &ViewPane,
+    agents: &[String],
+    live: bool,
+    cx: &mut Context<ViewPane>,
+) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    let mut sections = ui::segments();
-    for (index, (name, make)) in SECTIONS.into_iter().enumerate() {
-        if index == 1 {
-            sections = sections
-                .child(
-                    ui::segment(
-                        "reports-Current plans",
-                        "Current plans",
-                        pane.shown == Shown::Plans,
-                    )
-                    .on_click(cx.listener(|pane, _, _, cx| pane.show_plans(cx))),
-                )
-                .child(
-                    ui::segment(
-                        "reports-Interactions",
-                        "Interactions",
-                        pane.shown == Shown::Interactions,
-                    )
-                    .on_click(
-                        cx.listener(|pane, _, window, cx| pane.show_interactions(window, cx)),
-                    ),
-                );
-        }
-        let query = make();
-        sections = sections.child(
-            ui::segment(
-                SharedString::from(format!("reports-{name}")),
-                name,
-                pane.shown == Shown::Records
-                    && std::mem::discriminant(&pane.reports.query)
-                        == std::mem::discriminant(&query),
-            )
-            .on_click(cx.listener(move |pane, _, _, cx| pane.show_records(make(), cx))),
-        );
-    }
-    sections = sections.child(
-        ui::segment("reports-Sheets", "Sheets", pane.shown == Shown::Sheets)
-            .on_click(cx.listener(|pane, _, window, cx| pane.show_sheets(window, cx))),
-    );
     let agent = pane.reports.agent.as_deref().unwrap_or(
         if matches!(pane.reports.query, ReportQuery::Documents(_, Some(_))) {
             "Selected author"
@@ -989,11 +1021,12 @@ fn controls(pane: &ViewPane, agents: &[String], cx: &mut Context<ViewPane>) -> g
     let toolbar =
         ui::view_toolbar()
             .h_auto()
-            .min_h(px(t.size.view_toolbar))
+            .min_h(px(t.size.view_bar))
             .py(px(t.space.s6))
             .flex_wrap()
-            .child(sections)
+            .child(bar(pane, cx))
             .child(div().flex_1())
+            .when(live, |toolbar| toolbar.child(ui::live_note()))
             .when(by_agent, |toolbar| {
                 toolbar.child(
                     ui::chip("reports-agent", "", pane.reports.agent.is_some())

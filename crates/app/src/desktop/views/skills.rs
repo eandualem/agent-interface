@@ -241,7 +241,7 @@ pub(super) fn body(
 
 fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) -> AnyElement {
     let (t, c) = (tokens(), colors());
-    let header = ui::view_header("diamond", "Skills")
+    let header = super::header("diamond", "Skills", cx)
         .child("every skill an agent can load, by where it lives")
         .children(super::additions::button(pane, Kind::Skill, cx));
     let search = div()
@@ -357,7 +357,7 @@ fn detail(
     let Target::Skill(folder) = &open.target else {
         return div().into_any_element();
     };
-    let header = ui::view_header("diamond", "Skills").child("reading SKILL.md");
+    let header = super::header("diamond", "Skills", cx).child("reading SKILL.md");
     let targets = targets(pane, library);
     let at = targets.iter().position(|target| *target == open.target);
     let store = match &open.bound {

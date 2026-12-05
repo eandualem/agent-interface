@@ -253,7 +253,7 @@ group!(
         menu_heading: f32 = number, keycap: f32 = number, hairline: f32 = number,
         profile_popover: f32 = number, profile_mark: f32 = number,
         minimap_stroke: f32 = number, workspace_block_padding: f32 = number,
-        pane_number_width: f32 = number, view_toolbar: f32 = number,
+        pane_number_width: f32 = number, view_toolbar: f32 = number, view_bar: f32 = number,
         view_footer: f32 = number, view_choice: f32 = number, view_tile: f32 = number,
         chip: f32 = number, meter: f32 = number, meter_large: f32 = number,
         fact_label: f32 = number, choice_button: f32 = number, filter: f32 = number,

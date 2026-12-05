@@ -925,6 +925,12 @@ impl Interactions {
             return false;
         }
         match key.key.as_str() {
+            // At the top, Escape is the pane's: it leaves the view.
+            "escape"
+                if self.agent.is_none() && !(self.narrow_reader(cx) && self.selected.is_some()) =>
+            {
+                return false;
+            }
             "escape" => self.go_back(cx),
             "p" => self.pivot(cx),
             "up" | "down" | "[" | "]" => {

@@ -840,6 +840,16 @@ pub fn just_dismissed<M: PartialEq>(
 /// A view's 28 px header: its icon in the accent and its title. Callers add
 /// the subtitle and any controls on the right.
 pub fn view_header(name: &str, title: impl Into<SharedString>) -> Div {
+    view_header_led(None::<Div>, name, title)
+}
+
+/// [`view_header`] with `lead`, such as the button that leaves the view,
+/// before the icon.
+pub fn view_header_led(
+    lead: Option<impl IntoElement>,
+    name: &str,
+    title: impl Into<SharedString>,
+) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div()
@@ -857,6 +867,7 @@ pub fn view_header(name: &str, title: impl Into<SharedString>) -> Div {
             .whitespace_nowrap(),
         &t.text.status,
     )
+    .children(lead)
     .child(icon(name, t.size.icon - 1.0, c.accent))
     .child(
         div()

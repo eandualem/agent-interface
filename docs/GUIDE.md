@@ -258,16 +258,16 @@ workspace window can be seen (a Settings window does not count). Team, Activity
 and the report, answer and document lists are read again three seconds after
 each read, Usage after 15 seconds, and Skills, Policies and Tags after 30; an
 open Document is read again only when you refresh it, but checks every three
-seconds for a newer revision. Current plans and Interactions are read every 20
+seconds for a newer revision. Plans and Interactions are read every 20
 seconds while shown, and the Sheets shelf every three seconds; an open workbook
 when opened or refreshed.
 While a window is hidden, minimised or fully covered, its views stop reading.
 When it shows, they read again at once, and an open Document rereads its
 revision; the Sheets shelf checks again within three seconds, and an open
-workbook keeps what it shows until you refresh it. A Reports & updates pane
-reads its record lists only while one of them shows, not under Sheets, Current
-plans or Interactions, and reads again at once when you return to them. A pane
-that opens on Current plans reads a list once, for its agent filter.
+workbook keeps what it shows until you refresh it. A Workspace pane
+reads its record lists only while one of them shows, not under Sheets, Plans
+or Interactions, and reads again at once when you return to them. A pane
+that opens on Plans reads a list once, for its agent filter.
 An agent's card rereads its overview and connections every three
 seconds, its usage every 15 and its skills and policies every 30. Its
 Background section lists the agent's runs, such as reviews and builds. Runs
@@ -573,7 +573,7 @@ and the row opens it again.
 
 **Connections** shows a profile's links with other Agent Backbone profiles. Open
 it from the sidebar's **CONNECTIONS** section, from Jump, or in an empty pane
-under **Skills, usage, team…**; a workspace has one Connections pane. The
+under **CONNECTIONS**, as **All connections**; a workspace has one Connections pane. The
 section lists each connection and request by name with what waits on you.
 Clicking one shows it in the workspace's Connections pane; with none open,
 Connections takes an empty pane in the current tab, else opens beside the
@@ -589,7 +589,7 @@ Agent Backbone release.
 
 **Access** shows what each agent in a profile may reach, who it answers to,
 and what it has asked for. Open it from Jump (type `access` or `browsers`) or
-in an empty pane under **Skills, usage, team…**. Jump shows the workspace's
+in an empty pane under **Configure & monitor**. Jump shows the workspace's
 Access pane if it has one, else takes an empty pane in the current tab, else
 opens a new tab, as Access needs the room. Tabs in its header switch
 between **Agents**, **Requests** (with how many wait) and **Browsers**.
@@ -666,10 +666,13 @@ and key-release events are not yet wired into the product UI.
 
 ## Read reports and interactive artifacts
 
-In a workspace with a profile, choose **Reports & updates** in an empty pane to
-read Agent Backbone's authored reports and retained answers. **Recent updates** shows report history;
-**Responses** shows questions, answers and their next actions. **Waiting on
-you** shows owner blockers from each agent's latest report. A report's age does
+In a workspace with a profile, choose **Workspace** in an empty pane to read
+what Agent Backbone keeps for you. A bar at the top of every workspace view
+switches between **Waiting on You**, **Responses**, **Plans**, **Documents**
+and **Sheets**; the grid button at its left, or Escape at a view's top level,
+returns the pane to the new-pane chooser. **Responses** shows questions,
+answers and their next actions. **Waiting on You** shows owner blockers from
+each agent's latest report. A report's age does
 not resolve its blocker, and an answer's action text is not a pending approval.
 Choose a row to read it; use Back or Escape to return. **Show older** and
 **Newer** browse pages, and the refresh button returns to the newest page. Authored records cannot be
@@ -884,9 +887,9 @@ A customized desktop may reserve other combinations; use Settings to change the
 configurable commands. Saved shortcut strings keep their literal meaning:
 `cmd` means Command on macOS and Super on Linux. macOS defaults are unchanged.
 
-## Current plans
+## Plans
 
-**Reports & updates → Current plans** shows one card per agent: what its
+**Workspace → Plans** shows one card per agent: what its
 current plan undertakes, each step as done, now, waiting or still ahead, and
 what the waiting steps wait on. Agents with something waiting come first; an
 agent that has not published a plan says so. Plans are what each agent
@@ -896,7 +899,7 @@ marked stale, which does not mean it is complete.
 
 ## Interactions
 
-**Reports & updates → Interactions** shows how agents and you have exchanged
+**Configure & monitor → Interactions** shows how agents and you have exchanged
 messages. The time window at the top is **Last hour**, **7 hours**, **24
 hours** or **Custom…**, a start and end in local time. The list shows each
 agent's sent and received counts, messages not delivered and retained
@@ -929,7 +932,7 @@ inspect the results and send feedback. Documents hold the longer explanation,
 Reports record progress, and Responses answer specific questions; link to the
 workbook from those artifacts so readers can inspect the underlying data.
 
-Open **Reports & updates → Sheets**, choose a workbook, then a tab. The workspace's
+Open **Workspace → Sheets**, choose a workbook, then a tab. The workspace's
 profile must be one that Agent Backbone serves. While the shelf is shown, a
 workbook an agent creates or changes appears within a few seconds. Choose the
 pin on a workbook's card to keep it at the top, in **Pinned**, newest update

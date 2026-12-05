@@ -59,7 +59,7 @@ pub(super) fn body(
     library: &PolicyLibrary,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
-    let header = ui::view_header("align-left", "Policies").child("the layers of a brief");
+    let header = super::header("align-left", "Policies", cx).child("the layers of a brief");
     if let Some(open) = &pane.open
         && let Target::Policy(path) = &open.target
     {

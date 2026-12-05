@@ -40,8 +40,10 @@ pub(super) enum NewPaneEvent {
     Attach(String),
     Remote(String, String),
     OpenView(View),
-    /// Reports & updates, opening on one section.
+    /// The workspace pane, opening on one section.
     OpenSection(Section),
+    /// The settings window; the pane stays as it is.
+    Settings,
     /// The Browser view of this agent's browser.
     Browser(String),
     /// This swarm's members together, as a tab.
@@ -57,89 +59,123 @@ pub(super) enum NewPaneEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     Sessions,
-    /// The sections of Reports & updates.
-    Reports,
+    /// The five workspace views.
+    Workspace,
+    /// Configuration and monitoring views.
     Views,
     /// Choosing the agent for an agent view.
     Agents,
 }
 
-/// One entry of the views list, in the design's order.
+/// What a configuration or monitoring entry opens.
+#[derive(Clone, Copy)]
+enum Opens {
+    View(ViewKind),
+    /// A section of the workspace pane that is not one of its tabs.
+    Section(Section),
+    /// The settings window.
+    Settings,
+}
+
+/// One entry of the configuration and monitoring list, in the design's order.
 struct ViewChoice {
     glyph: &'static str,
     label: &'static str,
     description: &'static str,
     scope: &'static str,
-    kind: ViewKind,
+    opens: Opens,
+    /// Listed under Monitoring rather than Configuration.
+    monitoring: bool,
 }
 
-const VIEWS: [ViewChoice; 9] = [
-    ViewChoice {
-        glyph: "◆",
-        label: "Skills",
-        description: "Every skill by layer: store, repositories, user-level, and its tags",
-        scope: "whole team",
-        kind: ViewKind::Skills,
-    },
+/// The heading over each group of [`VIEWS`].
+const CONFIGURATION: (&str, &str) = ("CONFIGURATION", "how your agents are set up");
+const MONITORING: (&str, &str) = ("MONITORING", "what happened, and what it cost");
+
+const VIEWS: [ViewChoice; 10] = [
     ViewChoice {
         glyph: "≡",
         label: "Policies",
         description: "Base, global, tag and swarm layers, each readable in full",
         scope: "whole team",
-        kind: ViewKind::Policies,
+        opens: Opens::View(ViewKind::Policies),
+        monitoring: false,
+    },
+    ViewChoice {
+        glyph: "◆",
+        label: "Skills",
+        description: "Every skill by layer: store, repositories, user-level, and its tags",
+        scope: "whole team",
+        opens: Opens::View(ViewKind::Skills),
+        monitoring: false,
     },
     ViewChoice {
         glyph: "#",
         label: "Tags",
         description: "What each tag gives the agents that carry it",
         scope: "whole team",
-        kind: ViewKind::Tags,
+        opens: Opens::View(ViewKind::Tags),
+        monitoring: false,
     },
     ViewChoice {
-        glyph: "⌥",
-        label: "Team",
-        description: "Agents by repository, tag or swarm",
-        scope: "whole team",
-        kind: ViewKind::Team,
+        glyph: "⚷",
+        label: "Access",
+        description: "Sandboxing, what each agent may reach, requests and browsers",
+        scope: "this profile",
+        opens: Opens::View(ViewKind::Access),
+        monitoring: false,
     },
     ViewChoice {
-        glyph: "Σ",
-        label: "Usage",
-        description: "Tokens by agent, CLI session and model",
-        scope: "whole team",
-        kind: ViewKind::Usage,
+        glyph: "◐",
+        label: "Settings",
+        description: "Themes, keys and profiles",
+        scope: "this app",
+        opens: Opens::Settings,
+        monitoring: false,
+    },
+    ViewChoice {
+        glyph: "⇄",
+        label: "Interactions",
+        description: "Recorded messages between agents and you, with delivery history",
+        scope: "one agent at a time",
+        opens: Opens::Section(Section::Interactions),
+        monitoring: true,
     },
     ViewChoice {
         glyph: "∿",
         label: "Activity",
         description: "State timeline, deliveries, held and expired messages",
         scope: "whole team",
-        kind: ViewKind::Activity,
+        opens: Opens::View(ViewKind::Activity),
+        monitoring: true,
+    },
+    ViewChoice {
+        glyph: "Σ",
+        label: "Usage",
+        description: "Tokens by agent, CLI session and model",
+        scope: "whole team",
+        opens: Opens::View(ViewKind::Usage),
+        monitoring: true,
+    },
+    ViewChoice {
+        glyph: "⌥",
+        label: "Team",
+        description: "Agents by repository, tag or swarm",
+        scope: "whole team",
+        opens: Opens::View(ViewKind::Team),
+        monitoring: true,
     },
     ViewChoice {
         glyph: "⚿",
         label: "Agent",
         description: "One agent: overview and connections",
         scope: "pick an agent",
-        kind: ViewKind::Agent,
-    },
-    ViewChoice {
-        glyph: "⇄",
-        label: "Connections",
-        description: "Requests and reviews with other profiles",
-        scope: "this profile",
-        kind: ViewKind::Connections,
-    },
-    ViewChoice {
-        glyph: "⚷",
-        label: "Access",
-        description: "What each agent may reach, requests and browsers",
-        scope: "this profile",
-        kind: ViewKind::Access,
+        opens: Opens::View(ViewKind::Agent),
+        monitoring: true,
     },
 ];
 
-/// One Reports & updates section, in the hub bar's order.
+/// One workspace view, in the order of the bar every view shares.
 struct SectionChoice {
     glyph: &'static str,
     label: &'static str,
@@ -148,34 +184,13 @@ struct SectionChoice {
     section: Section,
 }
 
-const SECTIONS: [SectionChoice; 7] = [
+const SECTIONS: [SectionChoice; 5] = [
     SectionChoice {
         glyph: "!",
-        label: "Waiting on you",
-        description: "Owner blockers from each agent's latest report",
+        label: "Waiting on You",
+        description: "Decisions your agents need from you, answered in one pass",
         scope: "needs you first",
         section: Section::Waiting,
-    },
-    SectionChoice {
-        glyph: "⇢",
-        label: "Current plans",
-        description: "What each agent is doing now: done, now, next, and what it waits on",
-        scope: "one per agent",
-        section: Section::Plans,
-    },
-    SectionChoice {
-        glyph: "⇄",
-        label: "Interactions",
-        description: "Recorded messages between agents and you, with delivery history",
-        scope: "one agent at a time",
-        section: Section::Interactions,
-    },
-    SectionChoice {
-        glyph: "◷",
-        label: "Recent updates",
-        description: "Progress reports: goal, progress, blocker and next",
-        scope: "newest first",
-        section: Section::Updates,
     },
     SectionChoice {
         glyph: "↳",
@@ -183,6 +198,13 @@ const SECTIONS: [SectionChoice; 7] = [
         description: "Answers to questions you asked an agent",
         scope: "newest first",
         section: Section::Responses,
+    },
+    SectionChoice {
+        glyph: "⇢",
+        label: "Plans",
+        description: "Where each agent is heading, what it is on now, and what follows",
+        scope: "one per agent",
+        section: Section::Plans,
     },
     SectionChoice {
         glyph: "¶",
@@ -194,7 +216,7 @@ const SECTIONS: [SectionChoice; 7] = [
     SectionChoice {
         glyph: "▦",
         label: "Sheets",
-        description: "Workbooks agents keep: read-only, with a conversation about the cells",
+        description: "Tables agents keep up to date, with a conversation about the cells",
         scope: "by author",
         section: Section::Sheets,
     },
@@ -471,7 +493,7 @@ fn reading(mode: Mode, sessions: bool, team: bool, roster: Option<bool>) -> bool
     match mode {
         Mode::Sessions => sessions || team || roster == Some(false),
         Mode::Agents => team,
-        Mode::Reports | Mode::Views => false,
+        Mode::Workspace | Mode::Views => false,
     }
 }
 
@@ -853,7 +875,7 @@ impl NewPane {
                     rows.extend(others.into_iter().map(Row::Session));
                 }
             }
-            Mode::Reports => {
+            Mode::Workspace => {
                 rows.extend(
                     SECTIONS
                         .iter()
@@ -863,13 +885,22 @@ impl NewPane {
                 );
             }
             Mode::Views => {
-                rows.extend(
-                    VIEWS
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, view)| self.origin.has_provider() && self.matches(view.label))
-                        .map(|(index, _)| Row::View(index)),
-                );
+                let mut group = None;
+                for (index, view) in VIEWS.iter().enumerate() {
+                    if !self.origin.has_provider() || !self.matches(view.label) {
+                        continue;
+                    }
+                    if group != Some(view.monitoring) {
+                        group = Some(view.monitoring);
+                        let (label, note) = if view.monitoring {
+                            MONITORING
+                        } else {
+                            CONFIGURATION
+                        };
+                        rows.push(Row::Heading(label, note));
+                    }
+                    rows.push(Row::View(index));
+                }
             }
             Mode::Agents => {
                 let mut views: Vec<View> = self
@@ -978,7 +1009,7 @@ impl NewPane {
         cx.notify();
     }
 
-    /// Move through sessions, Reports & updates and the views, forward or back;
+    /// Move through sessions, the workspace views and the others, forward or back;
     /// the agent list counts as the views.
     pub fn toggle(&mut self, back: bool, cx: &mut Context<Self>) {
         if !self.origin.has_provider() {
@@ -1044,10 +1075,11 @@ impl NewPane {
             },
             Row::Connection(selection) => cx.emit(NewPaneEvent::Connections(selection)),
             Row::Session(name) => cx.emit(NewPaneEvent::Attach(name)),
-            Row::View(index) => match VIEWS[index].kind {
-                ViewKind::Agent => self.set_mode(Mode::Agents, cx),
-                ViewKind::Connections => cx.emit(NewPaneEvent::Connections(None)),
-                kind => cx.emit(NewPaneEvent::OpenView(View::of(kind))),
+            Row::View(index) => match VIEWS[index].opens {
+                Opens::View(ViewKind::Agent) => self.set_mode(Mode::Agents, cx),
+                Opens::View(kind) => cx.emit(NewPaneEvent::OpenView(View::of(kind))),
+                Opens::Section(section) => cx.emit(NewPaneEvent::OpenSection(section)),
+                Opens::Settings => cx.emit(NewPaneEvent::Settings),
             },
             Row::Section(index) => cx.emit(NewPaneEvent::OpenSection(SECTIONS[index].section)),
             Row::Pick(view) => cx.emit(NewPaneEvent::OpenView(view)),
@@ -1142,20 +1174,20 @@ impl Render for NewPane {
                         ui::choice_button(
                             "new-pane-reports",
                             "message-square",
-                            "Reports & updates",
+                            "Workspace",
                             "⇥",
-                            self.mode == Mode::Reports,
+                            self.mode == Mode::Workspace,
                         )
                         .on_click(cx.listener(|chooser, _, window, cx| {
                             cx.stop_propagation();
-                            chooser.show(Mode::Reports, window, cx);
+                            chooser.show(Mode::Workspace, window, cx);
                         })),
                     )
                     .child(
                         ui::choice_button(
                             "new-pane-views",
                             "layout-grid",
-                            "Skills, usage, team…",
+                            "Configure & monitor",
                             "⇧⇥",
                             views,
                         )
@@ -1178,9 +1210,9 @@ impl Render for NewPane {
             .gap(px(t.space.s2))
             .overflow_y_scroll()
             .track_scroll(&self.scroll);
-        if self.mode == Mode::Reports {
+        if self.mode == Mode::Workspace {
             list = list.child(
-                ui::view_heading("REPORTS & UPDATES · FROM AGENT BACKBONE", "").child(back(
+                ui::view_heading("WORKSPACE", "what you check every day").child(back(
                     &self.pane,
                     "← back to sessions",
                     Mode::Sessions,
@@ -1188,7 +1220,7 @@ impl Render for NewPane {
                 )),
             );
         } else if self.mode == Mode::Views {
-            list = list.child(ui::view_heading("AGENT BACKBONE", "").child(back(
+            list = list.child(ui::view_heading("CONFIGURE & MONITOR", "").child(back(
                 &self.pane,
                 "← back to sessions",
                 Mode::Sessions,
@@ -1347,10 +1379,10 @@ impl Render for NewPane {
         }
         let (enter, tab): (SharedString, SharedString) = match self.mode {
             Mode::Sessions if selected_remote => {
-                ("open remote terminal".into(), "reports & updates".into())
+                ("open remote terminal".into(), "workspace".into())
             }
-            Mode::Sessions => ("attach here".into(), "reports & updates".into()),
-            Mode::Reports => ("open here".into(), "skills, usage, team…".into()),
+            Mode::Sessions => ("attach here".into(), "workspace".into()),
+            Mode::Workspace => ("open here".into(), "configure & monitor".into()),
             Mode::Views => ("open view here".into(), "back to sessions".into()),
             Mode::Agents => ("open its card here".into(), "back to sessions".into()),
         };
@@ -1465,9 +1497,9 @@ fn back(
 /// The list Tab moves to from `mode`, or Shift-Tab when `back`.
 fn cycle(mode: Mode, back: bool) -> Mode {
     match (mode, back) {
-        (Mode::Sessions, false) | (Mode::Views | Mode::Agents, true) => Mode::Reports,
-        (Mode::Reports, false) | (Mode::Sessions, true) => Mode::Views,
-        (Mode::Views | Mode::Agents, false) | (Mode::Reports, true) => Mode::Sessions,
+        (Mode::Sessions, false) | (Mode::Views | Mode::Agents, true) => Mode::Workspace,
+        (Mode::Workspace, false) | (Mode::Sessions, true) => Mode::Views,
+        (Mode::Views | Mode::Agents, false) | (Mode::Workspace, true) => Mode::Sessions,
     }
 }
 
@@ -2392,12 +2424,37 @@ mod tests {
 
     #[test]
     fn tab_moves_through_sessions_sections_and_views_both_ways() {
-        let order = [Mode::Sessions, Mode::Reports, Mode::Views];
+        let order = [Mode::Sessions, Mode::Workspace, Mode::Views];
         for (at, mode) in order.into_iter().enumerate() {
             assert_eq!(cycle(mode, false), order[(at + 1) % 3]);
             assert_eq!(cycle(mode, true), order[(at + 2) % 3]);
         }
         assert_eq!(cycle(Mode::Agents, false), Mode::Sessions);
+    }
+
+    #[test]
+    fn the_lists_follow_the_bar_and_group_once_each() {
+        let workspace: Vec<_> = SECTIONS.iter().map(|section| section.label).collect();
+        assert_eq!(
+            workspace,
+            [
+                "Waiting on You",
+                "Responses",
+                "Plans",
+                "Documents",
+                "Sheets"
+            ]
+        );
+        // Configuration first, then Monitoring, so each heading is drawn once.
+        let split = VIEWS.iter().position(|view| view.monitoring).unwrap();
+        assert!(VIEWS[..split].iter().all(|view| !view.monitoring));
+        assert!(VIEWS[split..].iter().all(|view| view.monitoring));
+        // Connections stays in the sessions list and is not listed again.
+        assert!(
+            !VIEWS
+                .iter()
+                .any(|view| matches!(view.opens, Opens::View(ViewKind::Connections)))
+        );
     }
 
     #[test]
