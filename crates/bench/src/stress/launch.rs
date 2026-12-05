@@ -876,13 +876,24 @@ mod tests {
         // written there and nothing stops.
         let missing = parent.path().join("missing");
         assert!(stop_in(&missing).unwrap_err().contains("nothing stopped"));
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(stop_in(&root).unwrap_err().contains("nothing stopped"));
+        for mode in [0o755, 0o750] {
+            fs::set_permissions(&root, fs::Permissions::from_mode(mode)).unwrap();
+            assert!(stop_in(&root).unwrap_err().contains("nothing stopped"));
+        }
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let file = parent.path().join("file");
+        fs::write(&file, "").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(stop_in(&file).unwrap_err().contains("nothing stopped"));
         let link = parent.path().join("link");
         std::os::unix::fs::symlink(&root, &link).unwrap();
-        assert!(stop_in(&link).unwrap_err().contains("nothing stopped"));
+        for link in [link.clone(), link.join(""), link.join(".")] {
+            assert!(stop_in(&link).unwrap_err().contains("nothing stopped"));
+        }
         assert!(!root.join(super::super::status::STOP).exists());
+        // The private directory itself is stopped.
+        stop_in(&root).unwrap();
+        assert!(root.join(super::super::status::STOP).exists());
     }
 
     #[test]

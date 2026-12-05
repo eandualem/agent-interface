@@ -603,7 +603,10 @@ pub fn tear_down(root: &Path, reason: &str) -> Value {
 /// `stress launch` and `stress guard` make it: a stop reads process records
 /// there and signals the processes they name.
 pub fn private_root(root: &Path) -> Result<(), String> {
-    let info = fs::symlink_metadata(root)
+    // Without a trailing `/` or `/.`, which would have the check follow a
+    // link at the root to where it leads.
+    let bare: PathBuf = root.components().collect();
+    let info = fs::symlink_metadata(&bare)
         .map_err(|error| format!("--root {}: {error}", root.display()))?;
     if !info.is_dir() || info.uid() != host::uid() || info.mode() & 0o077 != 0 {
         return Err(format!(
