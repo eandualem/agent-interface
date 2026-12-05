@@ -391,7 +391,9 @@ impl Stream {
     /// something new can be taken.
     pub fn open(daemon: u32, target: String, wake: impl Fn() + Send + 'static) -> Self {
         Self::open_on(
-            move || super::devtools_port(daemon),
+            // Once that Chrome has gone, another can take its port: never
+            // watch a page of any Chrome but the one the daemon started.
+            move || super::devtools(daemon).map(|(port, id)| (port, Some(id))),
             move |_| Some(target.clone()),
             wake,
         )
@@ -402,7 +404,7 @@ impl Stream {
     /// it, found again before each connection.
     pub fn open_port(port: u16, target: Option<String>, wake: impl Fn() + Send + 'static) -> Self {
         Self::open_on(
-            move || Some(port),
+            move || Some((port, None)),
             move |port| {
                 let listed = targets(port)?;
                 target
@@ -415,9 +417,10 @@ impl Stream {
     }
 
     /// Watch the page `target` finds on the DevTools port `port` finds, both
-    /// asked again before each connection.
+    /// asked again before each connection. `port` also gives the browser id
+    /// the port must lead to, when it is known.
     fn open_on(
-        port: impl Fn() -> Option<u16> + Send + 'static,
+        port: impl Fn() -> Option<(u16, Option<String>)> + Send + 'static,
         target: impl Fn(u16) -> Option<String> + Send + 'static,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
@@ -491,15 +494,20 @@ fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, Latest> {
 }
 
 fn run(
-    port: &dyn Fn() -> Option<u16>,
+    port: &dyn Fn() -> Option<(u16, Option<String>)>,
     target: &dyn Fn(u16) -> Option<String>,
     shared: &Shared,
     wake: &dyn Fn(),
 ) {
     while !shared.stop.load(Ordering::Relaxed) {
-        if let Some(port) = port()
+        // Asked again once connected: the Chrome could have gone, and
+        // another taken its port, between the first answer and the
+        // connection. Nothing is sent on a connection until then.
+        if let Some((port, chrome)) = port()
+            && same(port, chrome.as_deref())
             && let Some(target) = target(port)
             && let Some(mut socket) = connect(port, &target)
+            && same(port, chrome.as_deref())
         {
             restart(shared);
             wake();
@@ -932,18 +940,47 @@ fn page(port: u16, target: &str) -> Option<(Option<String>, Option<String>)> {
 
 /// Chrome's target list.
 fn targets(port: u16) -> Option<Vec<Value>> {
+    get(port, "/json/list")
+}
+
+/// Whether DevTools port `port` still leads to the Chrome `chrome`, when one
+/// is named.
+fn same(port: u16, chrome: Option<&str>) -> bool {
+    chrome.is_none_or(|chrome| browser_id(port).as_deref() == Some(chrome))
+}
+
+/// The id of the Chrome at DevTools port `port`, from the browser endpoint
+/// it gives in `GET /json/version`.
+fn browser_id(port: u16) -> Option<String> {
+    browser_in(&get(port, "/json/version")?)
+}
+
+/// The browser id in a `GET /json/version` answer: the last part of its
+/// `webSocketDebuggerUrl`, `ws://…/devtools/browser/<id>`.
+fn browser_in(version: &Value) -> Option<String> {
+    let endpoint = version.get("webSocketDebuggerUrl")?.as_str()?;
+    let (_, id) = endpoint.rsplit_once("/devtools/browser/")?;
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+/// Chrome's JSON answer to `GET path`.
+fn get<T: serde::de::DeserializeOwned>(port: u16, path: &str) -> Option<T> {
     let mut stream = local(port)?;
-    // Frames wait while this reads, so it gives up soon.
-    stream.set_read_timeout(Some(LISTING)).ok()?;
-    write!(
-        stream,
-        "GET /json/list HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-    )
-    .ok()?;
+    // Frames wait while this reads, so it gives up soon, however slowly an
+    // answer comes.
+    let until = Instant::now() + LISTING;
+    let request =
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).ok()?;
     // Chrome keeps the connection open, so read only the stated length.
     let mut response = Vec::new();
     let mut chunk = [0; 16 * 1024];
     loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        stream.set_read_timeout(Some(left)).ok()?;
         let read = stream.read(&mut chunk).ok().filter(|read| *read > 0)?;
         response.extend_from_slice(&chunk[..read]);
         if response.len() > 2 * LISTING_BYTES {
@@ -961,13 +998,14 @@ fn targets(port: u16) -> Option<Vec<Value>> {
 /// gives `Some(None)`.
 #[cfg(test)]
 fn listing(response: &[u8], target: &str) -> Option<Option<(Option<String>, Option<String>)>> {
-    Some(listed(response)?.and_then(|targets| found(&targets, target)))
+    Some(listed::<Vec<Value>>(response)?.and_then(|targets| found(&targets, target)))
 }
 
-/// The targets in a response to `GET /json/list`, or `None` while the
-/// response is still incomplete; `Some(None)` for one that is not a target
-/// list or is larger than `LISTING_BYTES`.
-fn listed(response: &[u8]) -> Option<Option<Vec<Value>>> {
+/// The JSON in a response from Chrome, such as the targets of `GET
+/// /json/list`, or `None` while the response is still incomplete;
+/// `Some(None)` for one that is not that JSON or is larger than
+/// `LISTING_BYTES`.
+fn listed<T: serde::de::DeserializeOwned>(response: &[u8]) -> Option<Option<T>> {
     let end = response.windows(4).position(|bytes| bytes == b"\r\n\r\n")?;
     let head = String::from_utf8_lossy(&response[..end]);
     let Some(length) = head.lines().find_map(|line| {
@@ -984,7 +1022,7 @@ fn listed(response: &[u8]) -> Option<Option<Vec<Value>>> {
         return Some(None);
     };
     let body = response.get(end + 4..stop)?;
-    Some(serde_json::from_slice::<Vec<Value>>(body).ok())
+    Some(serde_json::from_slice::<T>(body).ok())
 }
 
 /// The address and title of the page `target` in `targets`.
@@ -1199,6 +1237,174 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_answer_is_given_up_on_at_its_deadline() {
+        // A listener that answers a byte at a time, for far longer than a
+        // probe waits.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 1024]);
+            for byte in b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}" {
+                if stream.write_all(&[*byte]).is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let started = Instant::now();
+        assert_eq!(get::<Value>(port, "/json/version"), None);
+        assert!(started.elapsed() < LISTING * 3, "{:?}", started.elapsed());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn only_the_named_chrome_is_watched_on_its_port() {
+        let version: Value = serde_json::from_str(
+            r#"{"webSocketDebuggerUrl":"ws://127.0.0.1:9222/devtools/browser/NEW"}"#,
+        )
+        .unwrap();
+        assert_eq!(browser_in(&version).as_deref(), Some("NEW"));
+        assert_eq!(browser_in(&serde_json::json!({})), None);
+        // A Chrome at a port that tells what it was asked. Its answers to
+        // `/json/version` give the ids in turn, then the last one again. It
+        // stops when dropped.
+        struct Served {
+            port: u16,
+            stop: Arc<AtomicBool>,
+            thread: Option<thread::JoinHandle<()>>,
+        }
+        impl Drop for Served {
+            fn drop(&mut self) {
+                self.stop.store(true, Ordering::Relaxed);
+                // Wake the accept loop to see it.
+                let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+                if let Some(thread) = self.thread.take() {
+                    let _ = thread.join();
+                }
+            }
+        }
+        let serve = |ids: &'static [&'static str]| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (seen, requests) = mpsc::channel();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stopped = stop.clone();
+            let thread = thread::spawn(move || {
+                let mut versions = 0;
+                for mut stream in listener.incoming().flatten() {
+                    if stopped.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    // A client that sends nothing cannot hold the loop.
+                    let _ = stream.set_read_timeout(Some(RETRY));
+                    let mut head = [0; 32];
+                    let mut peeked = 0;
+                    // A request cut short is classed by what came.
+                    let until = Instant::now() + RETRY;
+                    while peeked < head.len() && Instant::now() < until {
+                        match stream.peek(&mut head) {
+                            Ok(0) | Err(_) => break,
+                            Ok(read) if read == peeked => thread::sleep(Duration::from_millis(1)),
+                            Ok(read) => peeked = read,
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&head[..peeked]).into_owned();
+                    let body = if head.starts_with("GET /json/version ") {
+                        let id = ids[versions.min(ids.len() - 1)];
+                        versions += 1;
+                        let _ = seen.send("version");
+                        format!(
+                            r#"{{"webSocketDebuggerUrl":"ws://127.0.0.1:{port}/devtools/browser/{id}"}}"#
+                        )
+                    } else if head.starts_with("GET /json/list ") {
+                        let _ = seen.send("list");
+                        r#"[{"id":"PAGE","type":"page"}]"#.to_owned()
+                    } else if head.starts_with("GET /devtools/page/") {
+                        let _ = seen.send("connect");
+                        let seen = seen.clone();
+                        let _ = stream.set_read_timeout(None);
+                        thread::spawn(move || {
+                            let Ok(mut socket) = tungstenite::accept(stream) else {
+                                return;
+                            };
+                            while let Ok(message) = socket.read() {
+                                if message
+                                    .to_text()
+                                    .unwrap_or("")
+                                    .contains("Page.startScreencast")
+                                {
+                                    let _ = seen.send("screencast");
+                                }
+                            }
+                        });
+                        continue;
+                    } else {
+                        // Nothing a stream asks, such as the wake at drop.
+                        continue;
+                    };
+                    let _ = stream.read(&mut [0; 1024]);
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+            });
+            let served = Served {
+                port,
+                stop,
+                thread: Some(thread),
+            };
+            (served, requests)
+        };
+        fn next(requests: &mpsc::Receiver<&'static str>) -> &'static str {
+            requests.recv_timeout(RETRY * 3).unwrap()
+        }
+        fn several<const N: usize>(requests: &mpsc::Receiver<&'static str>) -> [&'static str; N] {
+            std::array::from_fn(|_| next(requests))
+        }
+        // A stream of the page PAGE of the Chrome `id`, as the daemon's
+        // `DevToolsActivePort` file names it.
+        let watch = |port: u16, id: &'static str| {
+            Stream::open_on(
+                move || Some((port, Some(id.to_owned()))),
+                |_| Some("PAGE".into()),
+                || {},
+            )
+        };
+        // A Chrome that took the port answers with another id: the stream
+        // opens no connection, and tries again later.
+        let (served, requests) = serve(&["NEW"]);
+        let _old = watch(served.port, "OLD");
+        assert_eq!(several(&requests), ["version", "version"]);
+        // The daemon's Chrome is watched once it still answers with its id
+        // after the connection opens.
+        let (served_new, requests) = serve(&["NEW"]);
+        let _new = watch(served_new.port, "NEW");
+        assert_eq!(several(&requests), ["version", "connect", "version"]);
+        // The page's address is read again while it is watched, on its own
+        // connection, so that can come before the screencast is heard;
+        // nothing else can, and it is heard within a few seconds.
+        let deadline = Instant::now() + RETRY * 3;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match requests.recv_timeout(left).unwrap() {
+                "screencast" => break,
+                seen => assert_eq!(seen, "list"),
+            }
+        }
+        // Another Chrome took the port between the first answer and the
+        // connection: nothing is sent on it, and the stream tries again.
+        let (served_taken, requests) = serve(&["NEW", "OTHER"]);
+        let _taken = watch(served_taken.port, "NEW");
+        assert_eq!(
+            several(&requests),
+            ["version", "connect", "version", "version"]
+        );
+    }
+
+    #[test]
     fn without_a_listed_target_the_first_page_is_watched() {
         let targets: Vec<Value> = serde_json::from_str(
             r#"[{"id":"W","type":"service_worker"},{"id":"A","type":"page"},{"id":"B","type":"page"}]"#,
@@ -1345,7 +1551,7 @@ mod tests {
             }
         });
 
-        let stream = Stream::open_on(move || Some(port), |_| Some("PAGE".into()), || {});
+        let stream = Stream::open_on(move || Some((port, None)), |_| Some("PAGE".into()), || {});
         let deadline = Instant::now() + Duration::from_secs(15);
         let (mut taken, mut states) = (Vec::new(), Vec::new());
         while !done(&taken, stream.state()) {
@@ -1521,7 +1727,7 @@ mod tests {
             sent.send((path, messages)).unwrap();
         });
 
-        let stream = Stream::open_on(move || Some(port), |_| Some("PAGE".into()), || {});
+        let stream = Stream::open_on(move || Some((port, None)), |_| Some("PAGE".into()), || {});
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut drawn = false;
         while !drawn || stream.page().0.is_none() {

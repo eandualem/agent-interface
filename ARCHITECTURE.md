@@ -2194,13 +2194,18 @@ The Browser view is a pane that stays in memory: the library saves it as an
 empty pane, so earlier readers can open the library and the view is not
 restored. While the view is shown, `agent_browser::stream` runs a Chrome
 screencast of the agent's tab. It finds the Chrome whose parent is the
-session's daemon, reads the DevTools port from the `DevToolsActivePort` file
-in that Chrome's `--user-data-dir`, and opens a WebSocket to
-`127.0.0.1:<port>/devtools/page/<target>`. A named browser Backbone runs is
-watched from the Access pane through the DevTools endpoint Backbone gives the
-owner while its Chrome runs on this machine: the view takes the port from it,
-and the tab of the holder's agent-browser session, else the first page in
-Chrome's target list. Backbone sizes and shows that browser's window, so its
+session's daemon, reads the DevTools port and browser id from the
+`DevToolsActivePort` file in that Chrome's `--user-data-dir`, and opens a
+WebSocket to `127.0.0.1:<port>/devtools/page/<target>`. Before each
+connection, and again once it opens and before anything is sent on it, it
+checks that the browser id in Chrome's `/json/version` is the one that file
+names, so a retry never watches another Chrome that took the port. A named
+browser Backbone runs is watched from the Access pane through the DevTools
+endpoint Backbone gives the owner while its Chrome runs on this machine: the
+view takes the port from it, and the tab of the holder's agent-browser
+session, else the first page in Chrome's target list. Backbone 0.2.2 and
+later give a proxy endpoint that refuses these requests, so this watch does
+not yet connect to them. Backbone sizes and shows that browser's window, so its
 view sets no viewport and has no Open in Chrome. It sends six methods only:
 `Page.startScreencast`, `Page.screencastFrameAck` and `Page.stopScreencast`
 for the picture, and `Input.dispatchMouseEvent`, `Input.dispatchKeyEvent`
