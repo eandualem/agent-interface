@@ -12,7 +12,8 @@ use crate::desktop::components::Step;
 /// A node's mark.
 pub(super) fn mark(node: &Node) -> Step {
     match node.shown_as {
-        Shown::Done | Shown::Dropped => Step::Done,
+        Shown::Done => Step::Done,
+        Shown::Dropped => Step::Dropped,
         Shown::Now => Step::Now,
         Shown::WaitingOnYou => Step::Waits,
         Shown::WaitingOnAgent => Step::WaitsOnAgent,
@@ -113,19 +114,33 @@ pub(super) fn current_direction(plan: &Plan) -> Option<&Node> {
         .or_else(|| plan.directions.first())
 }
 
-/// What a direction works on now, in order, and the first open item after
-/// the last of them, which comes next.
-pub(super) fn now_and_next(direction: &Node) -> (Vec<&Node>, Option<&Node>) {
-    let work = direction.below();
-    let now: Vec<&Node> = work.iter().filter(|w| w.shown_as == Shown::Now).collect();
-    let after = work
-        .iter()
-        .rposition(|w| w.shown_as == Shown::Now)
-        .map_or(0, |last| last + 1);
-    let next = work[after.min(work.len())..]
-        .iter()
-        .find(|w| !w.shown_as.closed() && w.shown_as != Shown::Now);
-    (now, next)
+/// What a direction's work is doing, as Agent Backbone shows it: what is
+/// worked on now, what waits on you or another agent, and what comes next.
+pub(super) struct Ahead<'a> {
+    pub now: Vec<&'a Node>,
+    pub waiting: Vec<&'a Node>,
+    pub next: Option<&'a Node>,
+}
+
+impl<'a> Ahead<'a> {
+    pub fn of(direction: &'a Node) -> Self {
+        let work = direction.below();
+        let shown = |shown: Shown| work.iter().filter(move |w| w.shown_as == shown);
+        Self {
+            now: shown(Shown::Now).collect(),
+            waiting: work.iter().filter(|w| w.shown_as.waits()).collect(),
+            next: shown(Shown::Next).next(),
+        }
+    }
+
+    /// The work item the zoom goes in to: on now, else waiting, else next.
+    pub fn first(&self) -> Option<&'a Node> {
+        self.now
+            .first()
+            .or(self.waiting.first())
+            .copied()
+            .or(self.next)
+    }
 }
 
 /// "Step 3 of 4: Sign the installer", for a work item being worked on.
@@ -269,14 +284,20 @@ pub(super) fn ties(fleet: &Fleet) -> (Vec<Tie>, usize) {
     for plan in &fleet.plans {
         for direction in &plan.directions {
             let nodes = std::iter::once((direction, None))
-                .chain(direction.below().iter().map(|work| (work, Some(work))));
+                .chain(direction.below().iter().map(|work| (work, Some(work))))
+                .filter(|(node, _)| !node.shown_as.closed());
             for (node, work) in nodes {
-                for dependency in &node.waits_on {
-                    if dependency.state != DependencyState::Open {
-                        continue;
-                    }
+                let open = || {
+                    node.waits_on
+                        .iter()
+                        .filter(|dependency| dependency.state == DependencyState::Open)
+                };
+                // Each plan item once, however many decisions it waits on.
+                if open().any(|dependency| matches!(dependency.on, On::Decision { .. })) {
+                    on_you += 1;
+                }
+                for dependency in open() {
                     match &dependency.on {
-                        On::Decision { .. } => on_you += 1,
                         On::PlanNode {
                             author_id,
                             node_id,
@@ -364,16 +385,19 @@ mod tests {
     fn the_current_direction_is_the_active_one() {
         let plan = &fleet().plans[0];
         assert_eq!(current_direction(plan).unwrap().title, "Release 0.5");
-        let (now, next) = now_and_next(current_direction(plan).unwrap());
-        assert!(now.is_empty());
-        assert_eq!(next.unwrap().title, "Signed installer");
+        let ahead = Ahead::of(current_direction(plan).unwrap());
+        assert!(ahead.now.is_empty());
+        assert_eq!(ahead.waiting[0].title, "Signed installer");
+        // The outline item is not next: only one Agent Backbone marks so.
+        assert!(ahead.next.is_none());
+        assert_eq!(ahead.first().unwrap().title, "Signed installer");
     }
 
     #[test]
     fn ties_name_both_agents_and_decisions_are_counted() {
         let fleet = fleet();
         let (ties, on_you) = ties(&fleet);
-        assert!(on_you >= 1);
+        assert_eq!(on_you, 1);
         assert!(
             ties.iter()
                 .all(|tie| !tie.from.is_empty() && !tie.to.is_empty())

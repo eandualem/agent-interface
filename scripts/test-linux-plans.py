@@ -7,7 +7,8 @@ each level by its words: the fleet with every agent's direction and who waits
 on whom, an agent's plan, a direction opened into its work, a work item into
 its steps, the finished direction looked back on and read with its work, a wait on
 another agent followed to that agent's plan, Escape going out one level at a
-time, and a service without agent plans keeping the current-plan list.
+time, the agents without a plan, a failed read keeping the plans last read, and
+the empty fleet.
 Screenshots stay under target/linux-desktop-smoke/plans for comparing with
 the design boards.
 
@@ -49,7 +50,7 @@ def wait_for(check, label):
 with tempfile.TemporaryDirectory(prefix="plans-smoke-") as directory:
     root = Path(directory)
     env, served, socket_path = prepare_profile_env(root, include_xdg_cache=False)
-    state = dict(plans=True)
+    state = dict(plans="full")
     requests = []
 
     class Provider(http.server.BaseHTTPRequestHandler):
@@ -61,10 +62,14 @@ with tempfile.TemporaryDirectory(prefix="plans-smoke-") as directory:
                 body = dict(status="ok", version="0.2.0")
             elif path == "/api/profile":
                 body = served
-            elif path == "/api/agent-plans" and state["plans"]:
+            elif path == "/api/agent-plans" and state["plans"] == "full":
                 body = FLEET
-            elif path == f"/api/agent-plans/{PLAN['author_id']}" and state["plans"]:
+            elif path == "/api/agent-plans" and state["plans"] == "empty":
+                body = dict(plans=[])
+            elif path == f"/api/agent-plans/{PLAN['author_id']}" and state["plans"] == "full":
                 body = PLAN
+            elif path == "/api/agents":
+                body = dict(items=[dict(name=name, runtime="claude") for name in ("builder", "packager", "tester")])
             elif path == f"/api/agent-plans/{NODE['author_id']}/nodes/{NODE['node']['node_id']}":
                 body = NODE
             elif path.startswith("/api/agent-plans") or path.startswith("/api/conversations"):
@@ -155,6 +160,7 @@ with tempfile.TemporaryDirectory(prefix="plans-smoke-") as directory:
             shows("from you", "Fleet: plan items waiting on the owner")
             shows("not on a calendar", "Legend: no dates")
             shows("All agents", "Bar: the path")
+            shows("tester has not published a plan yet", "Fleet: agents without a plan are named")
             shot("fleet")
             click("Focus")
             shows("Where this agent is heading", "Plan: lede")
@@ -196,12 +202,15 @@ with tempfile.TemporaryDirectory(prefix="plans-smoke-") as directory:
             shot("waits-on-agent")
             click("Fleet")
             shows("side by side", "Zoom: back to the fleet")
-            # A service without agent plans keeps the current plans.
-            # The regular refresh reads it.
-            state["plans"] = False
-            shows("one plan per agent", "Without agent plans: the current-plan list")
-            hides("side by side", "Without agent plans: no fleet")
-            shot("current-plans")
+            # A failed read keeps the plans last read; the regular refresh reads it.
+            state["plans"] = "missing"
+            shows("These are the plans last read", "Failed read: the plans last read stay")
+            shows("side by side", "Failed read: the fleet stays")
+            shot("plans-failed")
+            state["plans"] = "empty"
+            shows("No agent has published a plan yet", "Empty fleet: says so")
+            hides("side by side", "Empty fleet: no fleet")
+            shot("plans-empty")
             command("xdotool", "key", "--clearmodifiers", "ctrl+shift+q")
             assert app.wait(timeout=15) == 0, "application quit failed"
             (OUTPUT / "result.json").write_text(json.dumps(dict(checks=checks), indent=2))

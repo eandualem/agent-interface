@@ -325,8 +325,6 @@ pub(super) struct ViewPane {
     leave_warned: bool,
     /// The Reports & updates section shown when it is not a record feed.
     pub(super) shown: Shown,
-    /// Whether a record list was read, bringing the agent filter's choices.
-    feed_read: bool,
     _updates: Option<Task<()>>,
     _search: Vec<Subscription>,
 }
@@ -354,7 +352,12 @@ impl ViewPane {
         {
             card.read(cx).invalidate();
         }
-        let appeared = show_source(&self.visible, self.source.as_ref(), visible, self.feeds());
+        let appeared = show_source(
+            &self.visible,
+            self.source.as_ref(),
+            visible,
+            self.feeds_drawn(),
+        );
         if !visible && dispose {
             self.documents.surface.borrow_mut().park();
         }
@@ -400,7 +403,6 @@ impl ViewPane {
         }
         match self.shown {
             Shown::Plans => {
-                self.hold_plans(cx);
                 if let Some(plans) = &self.plans {
                     plans.update(cx, |plans, cx| plans.refresh(cx));
                 }
@@ -609,7 +611,6 @@ impl ViewPane {
             from_interactions: false,
             leave_warned: false,
             held: false,
-            feed_read: false,
             _updates: None,
             _search: Vec::new(),
             view,
@@ -807,8 +808,6 @@ impl ViewPane {
                             // owns it so `pane.data` retains only metadata.
                             document.html = std::sync::Arc::default();
                         }
-                        // A list read, good or not, is the one Current plans wait for.
-                        pane.feed_read |= matches!(request, Request::Reports(..));
                         if matches!(request, Request::Document(_)) {
                             pane.documents.exact_error = update.as_ref().err().copied();
                             pane.documents.history_error = None;
@@ -822,7 +821,6 @@ impl ViewPane {
                             }
                             _ => None,
                         };
-                        let authors = pane.reports.agents.clone();
                         let kept = pane
                             .documents
                             .history_error
@@ -838,10 +836,8 @@ impl ViewPane {
                                 )
                             });
                         // Plans, interactions and sheets draw over a Reports
-                        // pane's feed, which is kept and drawn on return; only
-                        // its agent filter, in the section bar, shows over plans.
-                        let drawn = pane.feeds_drawn()
-                            || (pane.shown == Shown::Plans && pane.reports.agents != authors);
+                        // pane's feed, which is kept and drawn on return.
+                        let drawn = pane.feeds_drawn();
                         // A read that lands while hidden is kept and drawn on show.
                         if (served || changed) && drawn && pane.visible.get() {
                             cx.notify();
@@ -921,13 +917,6 @@ impl ViewPane {
         self.leave_reader(cx);
     }
 
-    /// Whether the view source's read is drawn: a Reports pane's other
-    /// sections draw over its record feed, and only Current plans show its
-    /// agent filter, whose choices the feed's first answered read brings.
-    fn feeds(&self) -> bool {
-        self.feeds_drawn() || (self.shown == Shown::Plans && !self.feed_read)
-    }
-
     /// Show a section other than a record feed, leaving any open record and
     /// asking for the feed again; paused meanwhile, it reads at most once.
     fn switch_section(&mut self, shown: Shown, cx: &mut Context<Self>) {
@@ -941,7 +930,7 @@ impl ViewPane {
         self.pace();
     }
 
-    /// Whether the pane draws its view source's read beyond the agent filter.
+    /// Whether the pane draws its view source's read.
     fn feeds_drawn(&self) -> bool {
         self.view.kind != ViewKind::Reports || self.shown == Shown::Records
     }
@@ -949,7 +938,7 @@ impl ViewPane {
     /// Read the view source only while the pane can be seen and draws it.
     fn pace(&self) {
         if let Some(source) = &self.source {
-            source.set_active(self.visible.get() && self.feeds());
+            source.set_active(self.visible.get() && self.feeds_drawn());
         }
     }
 
@@ -961,19 +950,6 @@ impl ViewPane {
         self.from_interactions = false;
         self.leave_warned = false;
         self.refetch(true, cx);
-    }
-
-    /// Hold the plans' refresh while a plan conversation has a draft or an
-    /// unresolved delivery. A delivery settled while the pane was hidden did
-    /// not redraw, so this is asked again before the plans read on show.
-    fn hold_plans(&self, cx: &mut Context<Self>) {
-        let held = self
-            .conversations
-            .values()
-            .any(|conversation| conversation.read(cx).holds_plan(cx));
-        if let Some(plans) = &self.plans {
-            plans.update(cx, |plans, cx| plans.hold_refresh(held, cx));
-        }
     }
 
     /// Current plans read Backbone only while their section is selected.
@@ -1003,14 +979,10 @@ impl ViewPane {
         }
         self.switch_section(Shown::Plans, cx);
         match &self.plans {
-            Some(_) => {
-                self.hold_plans(cx);
-                self.plans_shown(true, cx);
-            }
+            Some(_) => self.plans_shown(true, cx),
             None => {
                 let visible = self.visible.clone();
-                let plans =
-                    cx.new(|cx| plans::Plans::new(source, visible, self.agents.clone(), cx));
+                let plans = cx.new(|cx| plans::Plans::new(source, visible, cx));
                 self._search
                     .push(cx.observe(&plans, |_, _, cx| cx.notify()));
                 self.plans = Some(plans);
@@ -1019,13 +991,18 @@ impl ViewPane {
         cx.notify();
     }
 
-    /// Show Current plans, on `author`'s plan.
-    pub(super) fn show_plan_of(&mut self, author: String, cx: &mut Context<Self>) {
+    /// Show Plans, on `author`'s plan, at `node` when given.
+    pub(super) fn show_plan_of(
+        &mut self,
+        author: String,
+        node: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.show_plans(cx);
         if let Some(plans) = self.plans.clone()
             && self.shown == Shown::Plans
         {
-            plans.update(cx, |plans, cx| plans.reveal(author, cx));
+            plans.update(cx, |plans, cx| plans.reveal(author, node, cx));
         }
     }
 
@@ -1521,10 +1498,6 @@ impl ViewPane {
         // The agent filter's list, where it shows, closes before anything else.
         let filter_shown = match self.shown {
             Shown::Records => self.reports.open.is_none() && documents::selected(self).is_none(),
-            Shown::Plans => !self
-                .plans
-                .as_ref()
-                .is_some_and(|plans| plans.read(cx).is_open()),
             _ => false,
         };
         if key.key == "escape"
@@ -1584,8 +1557,7 @@ impl ViewPane {
             return false;
         }
         if let Some(plans) = self.plans.clone().filter(|_| self.shown == Shown::Plans) {
-            let agent = self.reports.agent.clone();
-            return plans::key(&plans, agent.as_deref(), key, cx) || self.leave_on(key, cx);
+            return plans::key(&plans, key, cx) || self.leave_on(key, cx);
         }
         if let Some(conversation) = self.conversation.clone().filter(|_| key.key == "c") {
             conversation.update(cx, |conversation, cx| conversation.request_toggle(cx));
@@ -1824,41 +1796,11 @@ impl ViewPane {
             return div().size_full().bg(colors().surface).child(frame);
         }
         if let Some(plans) = plans {
-            // An opened plan hides the agent filter; it does not come back
-            // open behind it.
-            if plans.read(cx).is_open() {
-                self.reports.dismiss_agents();
-            }
-            let previous = self.conversation.take();
-            self.conversation = plans.read(cx).conversation().map(|target| {
-                let key = target.key();
-                self.conversations
-                    .entry(key)
-                    .or_insert_with(|| {
-                        let conversation = cx.new(|cx| {
-                            conversation::Conversation::about_plan(
-                                &target,
-                                self.visible.clone(),
-                                window,
-                                cx,
-                            )
-                        });
-                        self._search.push(cx.observe(&conversation, |pane, _, cx| {
-                            pane.hold_plans(cx);
-                            cx.notify();
-                        }));
-                        conversation
-                    })
-                    .clone()
-            });
-            if previous != self.conversation {
-                for (conversation, active) in [(previous, false), (self.conversation.clone(), true)]
-                {
-                    if let Some(conversation) = conversation {
-                        conversation
-                            .update(cx, |conversation, cx| conversation.set_active(active, cx));
-                    }
-                }
+            // Plans show no agent filter; it does not come back open behind them.
+            self.reports.dismiss_agents();
+            // Plans have no conversation panel of their own.
+            if let Some(conversation) = self.conversation.take() {
+                conversation.update(cx, |conversation, cx| conversation.set_active(false, cx));
             }
             // Plans render through the pane so their text can be selected.
             let body = loop {

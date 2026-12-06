@@ -27,7 +27,7 @@ pub(super) struct Focus {
 }
 
 impl Focus {
-    fn of(place: Place) -> Self {
+    pub(super) fn of(place: Place) -> Self {
         Self {
             author: place.author_id,
             direction: Some(place.direction),
@@ -128,6 +128,35 @@ fn go(
     }
 }
 
+/// Go to a node of an agent's plan, by its ID: found in the fleet, or once
+/// its plan is read whole, as a step is.
+fn go_to(
+    author: String,
+    node: String,
+) -> impl Fn(&mut ViewPane, &gpui::ClickEvent, &mut gpui::Window, &mut Context<ViewPane>) {
+    move |pane, _, _, cx| {
+        if let Some(plans) = &pane.plans {
+            let (author, node) = (author.clone(), node.clone());
+            plans.update(cx, |plans, cx| plans.go_to(author, node, cx));
+        }
+    }
+}
+
+/// Open Waiting on You's queue, with `decision`'s details open when given.
+fn waiting(
+    decision: Option<String>,
+) -> impl Fn(&mut ViewPane, &gpui::ClickEvent, &mut gpui::Window, &mut Context<ViewPane>) {
+    move |pane, _, window, cx| {
+        let state = &mut pane.reports.waiting;
+        match &decision {
+            Some(id) => state.point_at(id),
+            None if state.history => state.show_history(false),
+            None => {}
+        }
+        pane.open_section(super::Section::Waiting, window, cx);
+    }
+}
+
 /// Change what is unfolded.
 fn unfold(
     change: impl Fn(&mut Unfolded) + 'static,
@@ -150,17 +179,19 @@ pub(super) fn toolbar(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
     let direction = author.and_then(|plan| {
         tree.focus
             .and_then(|focus| focus.direction.as_ref())
-            .and_then(|id| plan.directions.iter().find(|d| &d.node_id == id))
+            .and_then(|id| {
+                plan.directions
+                    .iter()
+                    .chain(&plan.closed.items)
+                    .find(|d| &d.node_id == id)
+            })
             .or_else(|| plan_words::current_direction(plan))
     });
     let work = direction.and_then(|direction| {
         tree.focus
             .and_then(|focus| focus.work.as_ref())
             .and_then(|id| direction.below().iter().find(|w| &w.node_id == id))
-            .or_else(|| {
-                let (now, next) = plan_words::now_and_next(direction);
-                now.first().copied().or(next)
-            })
+            .or_else(|| plan_words::Ahead::of(direction).first())
     });
     let to = |level: u8| -> Option<Focus> {
         let author = author?.author_id.clone();
@@ -368,7 +399,7 @@ fn strip(direction: &Node) -> Option<Div> {
 
 /// A dependency's tag: the decision it waits on in the attention tint, or
 /// another agent's plan item with that item's state beside it.
-fn tag(tree: &Tree<'_>, tag: &Tag, id: SharedString, cx: &mut Context<ViewPane>) -> Stateful<Div> {
+fn tag(tag: &Tag, id: SharedString, cx: &mut Context<ViewPane>) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     let pill = ui::text(
         div()
@@ -384,23 +415,14 @@ fn tag(tree: &Tree<'_>, tag: &Tag, id: SharedString, cx: &mut Context<ViewPane>)
         &t.text.status,
     );
     match &tag.to {
-        To::Decision(_) => pill
+        To::Decision(decision) => pill
             .border_color(c.attention)
             .text_color(c.attention_text)
             .cursor_pointer()
             .child(ui::step_dot(ui::Step::Waits))
             .child(div().min_w_0().child(tag.text.clone()))
-            .on_click(cx.listener(|pane, _, window, cx| {
-                pane.open_section(super::Section::Waiting, window, cx);
-            })),
+            .on_click(cx.listener(waiting(Some(decision.clone())))),
         To::Node { author_id, node_id } => {
-            let target = tree
-                .fleet
-                .plans
-                .iter()
-                .find(|plan| &plan.author_id == author_id)
-                .and_then(|plan| plan_words::find(plan, node_id))
-                .map(|(_, place)| Focus::of(place));
             let mut pill = pill
                 .border_color(c.line_strong)
                 .text_color(c.info)
@@ -416,10 +438,8 @@ fn tag(tree: &Tree<'_>, tag: &Tag, id: SharedString, cx: &mut Context<ViewPane>)
                         .child(status.clone()),
                 );
             }
-            match target {
-                Some(focus) => pill.cursor_pointer().on_click(cx.listener(go(Some(focus)))),
-                None => pill,
-            }
+            pill.cursor_pointer()
+                .on_click(cx.listener(go_to(author_id.clone(), node_id.clone())))
         }
         To::Nothing => pill
             .border_color(c.line)
@@ -429,13 +449,7 @@ fn tag(tree: &Tree<'_>, tag: &Tag, id: SharedString, cx: &mut Context<ViewPane>)
 }
 
 /// The tags of a node's open dependencies, at most `most`.
-fn tags(
-    tree: &Tree<'_>,
-    tags: &[Tag],
-    prefix: &str,
-    most: usize,
-    cx: &mut Context<ViewPane>,
-) -> Option<Div> {
+fn tags(tags: &[Tag], prefix: &str, most: usize, cx: &mut Context<ViewPane>) -> Option<Div> {
     let t = tokens();
     if tags.is_empty() {
         return None;
@@ -443,7 +457,6 @@ fn tags(
     let mut row = div().flex().flex_wrap().gap(px(t.space.s6));
     for (at, one) in tags.iter().take(most).enumerate() {
         row = row.child(tag(
-            tree,
             one,
             SharedString::from(format!("{prefix}-tag-{at}")),
             cx,
@@ -601,52 +614,41 @@ pub(super) fn fleet(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
             .gap(px(t.space.s6))
             .child(ui::reader_label("BETWEEN AGENTS"));
         for (at, tie) in ties.into_iter().enumerate() {
-            let to = tree
-                .fleet
-                .plans
-                .iter()
-                .find(|plan| plan.author_id == tie.to_node.0)
-                .and_then(|plan| plan_words::find(plan, &tie.to_node.1))
-                .map(|(_, place)| Focus::of(place));
-            let side = |id: String, text: String, to: Option<Focus>, cx: &mut Context<ViewPane>| {
-                let el = ui::text(
+            let side = |id: String, text: String| {
+                ui::text(
                     div()
                         .id(SharedString::from(id))
                         .flex_1()
                         .min_w_0()
-                        .text_color(c.text),
+                        .text_color(c.text)
+                        .cursor_pointer()
+                        .hover(|el| el.text_color(colors().accent_text)),
                     &t.text.row,
                 )
-                .child(text);
-                match to {
-                    Some(to) => el
-                        .cursor_pointer()
-                        .hover(|el| el.text_color(colors().accent_text))
-                        .on_click(cx.listener(go(Some(to)))),
-                    None => el,
-                }
+                .child(text)
             };
-            between = between.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s10))
-                    .py(px(t.space.s8))
-                    .border_t(px(t.size.hairline))
-                    .border_color(c.line)
-                    .child(side(
-                        format!("plans-tie-from-{at}"),
-                        tie.from,
-                        Some(Focus::of(tie.from_place)),
-                        cx,
-                    ))
-                    .child(ui::text(div().text_color(c.info), &t.text.status).child("waits on"))
-                    .child(side(format!("plans-tie-to-{at}"), tie.to, to, cx))
-                    .children(tie.status.map(|status| {
-                        ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status)
-                            .child(status)
-                    })),
-            );
+            between =
+                between.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s10))
+                        .py(px(t.space.s8))
+                        .border_t(px(t.size.hairline))
+                        .border_color(c.line)
+                        .child(
+                            side(format!("plans-tie-from-{at}"), tie.from)
+                                .on_click(cx.listener(go(Some(Focus::of(tie.from_place))))),
+                        )
+                        .child(ui::text(div().text_color(c.info), &t.text.status).child("waits on"))
+                        .child(side(format!("plans-tie-to-{at}"), tie.to).on_click(
+                            cx.listener(go_to(tie.to_node.0.clone(), tie.to_node.1.clone())),
+                        ))
+                        .children(tie.status.map(|status| {
+                            ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status)
+                                .child(status)
+                        })),
+                );
         }
         if on_you > 0 {
             between = between.child(
@@ -668,14 +670,32 @@ pub(super) fn fleet(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
                     "{on_you} plan {} waiting on a decision from you. Answer them in Waiting on You.",
                     if on_you == 1 { "item is" } else { "items are" }
                 ))
-                .on_click(cx.listener(|pane, _, window, cx| {
-                    pane.open_section(super::Section::Waiting, window, cx);
-                })),
+                .on_click(cx.listener(waiting(None))),
             );
         }
         column = column.child(between);
     }
     column
+}
+
+/// The agents that have published no plan, named under the fleet.
+pub(super) fn without_plan(agents: &[&str]) -> Option<Stateful<Div>> {
+    let (t, c) = (tokens(), colors());
+    if agents.is_empty() {
+        return None;
+    }
+    let names = agents.join(", ");
+    Some(
+        card("plans-without")
+            .gap(px(t.space.s4))
+            .child(ui::reader_label("NO PLAN YET"))
+            .child(
+                ui::text(div().text_color(c.text_2), &t.text.row).child(match agents.len() {
+                    1 => format!("{names} has not published a plan yet."),
+                    _ => format!("{names} have not published a plan yet."),
+                }),
+            ),
+    )
 }
 
 /// One agent in the fleet: its current direction, what it is on now, what
@@ -689,7 +709,9 @@ fn agent_card(tree: &Tree<'_>, plan: &Plan, cx: &mut Context<ViewPane>) -> State
     };
     let mut card = card(SharedString::from(format!("plans-agent-{author}")))
         .flex_1()
-        .min_w(px(t.size.plan_card))
+        // As wide as it can be, from its own width down to the pane's.
+        .flex_basis(px(t.size.plan_card))
+        .min_w_0()
         .child(
             div()
                 .flex()
@@ -755,9 +777,9 @@ fn agent_card(tree: &Tree<'_>, plan: &Plan, cx: &mut Context<ViewPane>) -> State
                     .child(plan_words::direction_state(direction)),
             ),
     );
-    let (now, next) = plan_words::now_and_next(direction);
+    let ahead = plan_words::Ahead::of(direction);
     let mut items = div().flex().flex_col().gap(px(t.space.s10));
-    for work in &now {
+    for work in ahead.now.iter().chain(&ahead.waiting) {
         items = items.child(work_link(
             &author,
             direction,
@@ -766,7 +788,7 @@ fn agent_card(tree: &Tree<'_>, plan: &Plan, cx: &mut Context<ViewPane>) -> State
             cx,
         ));
     }
-    if let Some(next) = next {
+    if let Some(next) = ahead.next {
         items = items.child(work_link(
             &author,
             direction,
@@ -781,7 +803,7 @@ fn agent_card(tree: &Tree<'_>, plan: &Plan, cx: &mut Context<ViewPane>) -> State
     for work in direction.below() {
         all.extend(plan_words::tags(tree.fleet, work));
     }
-    card = card.children(tags(tree, &all, &format!("plans-card-{author}"), 3, cx));
+    card = card.children(tags(&all, &format!("plans-card-{author}"), 3, cx));
     let at = plan
         .directions
         .iter()
@@ -974,6 +996,17 @@ pub(super) fn agent(
         for direction in &plan.closed.items {
             column = column.child(direction_view(tree, plan, focus, direction, cx));
         }
+        if plan.closed.older.is_some() {
+            column = column.child(div().flex().justify_center().child(
+                ui::chip("plans-older", "Older finished directions", false).on_click(cx.listener(
+                    |pane, _, _, cx| {
+                        if let Some(plans) = &pane.plans {
+                            plans.update(cx, |plans, cx| plans.read_older(cx));
+                        }
+                    },
+                )),
+            ));
+        }
     }
     column
 }
@@ -1073,9 +1106,9 @@ fn direction_view(
     };
     if !in_focus {
         // The plan's level: what is on now, what comes next, what it waits on.
-        let (now, next) = plan_words::now_and_next(direction);
+        let ahead = plan_words::Ahead::of(direction);
         let mut body = inset();
-        for work in &now {
+        for work in ahead.now.iter().chain(&ahead.waiting) {
             body = body.child(work_link(
                 &plan.author_id,
                 direction,
@@ -1084,7 +1117,7 @@ fn direction_view(
                 cx,
             ));
         }
-        if let Some(next) = next {
+        if let Some(next) = ahead.next {
             body = body.child(work_link(&plan.author_id, direction, next, None, cx));
         }
         let mut all = plan_words::tags(tree.fleet, direction);
@@ -1095,7 +1128,7 @@ fn direction_view(
                     .filter(|tag| !tag.text.starts_with("Unblocks")),
             );
         }
-        body = body.children(tags(tree, &all, &format!("plans-dir-{id}"), 3, cx));
+        body = body.children(tags(&all, &format!("plans-dir-{id}"), 3, cx));
         return card.child(body).into_any_element();
     }
     let mut body = inset();
@@ -1107,7 +1140,6 @@ fn direction_view(
         cx,
     ));
     body = body.children(tags(
-        tree,
         &plan_words::tags(tree.fleet, direction),
         &format!("plans-dir-{id}"),
         usize::MAX,
@@ -1287,7 +1319,6 @@ fn work_row(
             more = more.child(ui::text(div().text_color(c.text), &t.text.status).child(step));
         }
         more = more.children(tags(
-            tree,
             &plan_words::tags(tree.fleet, work),
             &format!("plans-row-{id}"),
             usize::MAX,
@@ -1302,14 +1333,17 @@ fn work_row(
     }
     body = body.children(why("WHY", id, &work.why, tree.unfolded, cx));
     body = body.children(tags(
-        tree,
         &plan_words::tags(tree.fleet, work),
         &format!("plans-row-{id}"),
         usize::MAX,
         cx,
     ));
     let steps = work.below();
-    if steps.is_empty() {
+    if work.steps.is_none() {
+        // The fleet's copy, until the plan is read whole.
+        body = body
+            .child(ui::text(div().text_color(c.muted), &t.text.status).child("Reading its steps…"));
+    } else if steps.is_empty() {
         let note = if work.outline_note.is_empty() {
             format!(
                 "{} writes the steps when it starts this. Until then the title is the whole plan.",
@@ -1420,7 +1454,6 @@ fn step_row(tree: &Tree<'_>, step: &Node, cx: &mut Context<ViewPane>) -> Div {
         }
         if !step.unblocks.is_empty() {
             detail = detail.children(tags(
-                tree,
                 &plan_words::tags(tree.fleet, step),
                 &format!("plans-step-{id}"),
                 usize::MAX,

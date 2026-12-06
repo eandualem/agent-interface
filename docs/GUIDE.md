@@ -266,8 +266,7 @@ When it shows, they read again at once, and an open Document rereads its
 revision; the Sheets list checks again within three seconds, and an open
 workbook keeps what it shows until you refresh it. A Workspace pane
 reads its record lists only while one of them shows, not under Sheets, Plans
-or Interactions, and reads again at once when you return to them. A pane
-that opens on Plans reads a list once, for its agent filter.
+or Interactions, and reads again at once when you return to them.
 An agent's card rereads its overview and connections every three
 seconds, its usage every 15 and its skills and policies every 30. Its
 Background section lists the agent's runs, such as reviews and builds. Runs
@@ -936,33 +935,31 @@ configurable commands. Saved shortcut strings keep their literal meaning:
 
 ## Plans
 
-**Workspace → Plans** shows one card per agent: what its
-current plan undertakes, each step as done, now, waiting or still ahead, and
-what the waiting steps wait on. Agents with something waiting come first; an
-agent that has not published a plan says so. Plans are what each agent
-declares it is doing, kept current by the agent; the view only reads them and
-rereads them every 20 seconds while open. A plan not updated for a day is
-marked stale, which does not mean it is complete.
+**Workspace → Plans** shows the plans agents publish to Agent Backbone, one
+per agent: the directions it is heading in, the work in each and the steps of
+that work, in the order it means to take them. A plan is an order, not a
+schedule: it has no dates. Plans are kept current by their agents; the view
+only reads them, every 20 seconds while it is shown.
 
-When agents publish agent plans, the section opens on **All agents** instead:
-each agent's current direction side by side, with the work it is on now, what
-comes next, what it waits on and the direction after. **Between agents** lists
-which work waits on another agent's work, and how many plan items wait on a
-decision from you; choose that line to answer them in Waiting on You. Every
-state is said in words beside its mark, and the legend under the plans names
-the marks. A plan is an order, not a schedule: it has no dates.
+The section opens on **All agents**: each agent's current direction side by
+side, with the work it is on now, what waits on you or another agent, what
+comes next and the direction after. **Between agents** lists which work waits
+on another agent's work, and how many plan items wait on a decision from you;
+choose that line to answer them in Waiting on You. Agents that have not
+published a plan are named under the fleet. Every state is said in words
+beside its mark, and the legend under the plans names the marks.
 
-Choose an agent's **Focus in**, a direction, or a work item to zoom in, or use
+Choose an agent's **Focus in**, a direction or a work item to zoom in, or use
 **Fleet**, **Direction**, **Work** and **Steps** in the bar. An agent's plan
 lists its directions and why it takes them in that order; a direction opens
 into its work, the finished part folded to the last two, and a work item into
 its steps, explanation and references. Choose a step to read its note and
 links. A direction or work item still in outline says so, and when its steps
 will be written. Choose a tag such as **Waits on** to open the other agent's
-work, or a decision to open Waiting on You. **Look back** shows an agent's
-finished directions. The path in the bar and **Esc** go back out one level at
-a time. Agents that have not written an agent plan keep their current-plan
-cards under the fleet.
+work, or a decision to open it in Waiting on You. **Look back** shows an
+agent's finished directions, each with its work once opened, and **Older
+finished directions** reads further back. The path in the bar and **Esc** go
+back out one level at a time.
 
 ## Interactions
 

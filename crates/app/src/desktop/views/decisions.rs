@@ -173,6 +173,15 @@ impl State {
         }
     }
 
+    /// Show the open queue with `id`'s details open, as a plan item waiting
+    /// on it asks.
+    pub(super) fn point_at(&mut self, id: &str) {
+        if self.history {
+            self.show_history(false);
+        }
+        self.open.insert(id.to_owned());
+    }
+
     /// The person took `id`'s answer up on the wording its card shows,
     /// `shown` when it was never drawn: a new answer, or one written on an
     /// earlier wording, answers that one. A wording read since it was drawn
@@ -1046,9 +1055,10 @@ fn details(pane: &ViewPane, decision: &Decision, cx: &mut Context<ViewPane>) -> 
                 .child(ui::icon("link-2", t.size.icon - 2.0, tone))
                 .child(format!("Unblocks {}", node_title(decision, link)))
                 .when_some(plan, |el, plan| {
-                    el.cursor_pointer().on_click(
-                        cx.listener(move |pane, _, _, cx| pane.show_plan_of(plan.clone(), cx)),
-                    )
+                    el.cursor_pointer()
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.show_plan_of(plan.0.clone(), Some(plan.1.clone()), cx)
+                        }))
                 }),
         );
     }
@@ -1081,9 +1091,9 @@ fn details(pane: &ViewPane, decision: &Decision, cx: &mut Context<ViewPane>) -> 
 }
 
 /// Whose plan a link names, when it names a plan item.
-fn plan_of(link: &Link) -> Option<String> {
+fn plan_of(link: &Link) -> Option<(String, String)> {
     match &link.target {
-        Target::PlanNode { author_id, .. } => Some(author_id.clone()),
+        Target::PlanNode { author_id, node_id } => Some((author_id.clone(), node_id.clone())),
         _ => None,
     }
 }
@@ -1250,6 +1260,7 @@ pub(super) fn open_link(
     window: &mut Window,
     cx: &mut Context<ViewPane>,
 ) {
+    let from = pane.shown;
     let waiting = &mut pane.reports.waiting;
     waiting.failure = None;
     waiting.links += 1;
@@ -1259,7 +1270,7 @@ pub(super) fn open_link(
         return;
     }
     match link.target.clone() {
-        Target::PlanNode { author_id, .. } => pane.show_plan_of(author_id, cx),
+        Target::PlanNode { author_id, node_id } => pane.show_plan_of(author_id, Some(node_id), cx),
         Target::Sheet { sheet_id } => {
             pane.show_sheets(window, cx);
             if pane.shown == super::Shown::Sheets
@@ -1283,7 +1294,7 @@ pub(super) fn open_link(
             cx.spawn(async move |pane, cx| {
                 let result = read.await;
                 let _ = pane.update(cx, |pane, cx| {
-                    if !still_waiting(pane, chosen) {
+                    if !still_waiting(pane, chosen, from) {
                         return;
                     }
                     let opened = match result {
@@ -1312,7 +1323,7 @@ pub(super) fn open_link(
             cx.spawn(async move |pane, cx| {
                 let result = read.await;
                 let _ = pane.update(cx, |pane, cx| {
-                    if !still_waiting(pane, chosen) {
+                    if !still_waiting(pane, chosen, from) {
                         return;
                     }
                     match result {
@@ -1340,11 +1351,14 @@ pub(super) fn open_link(
 
 /// Whether the pane still shows Waiting on You as when link `chosen` was
 /// chosen, the last one chosen.
-fn still_waiting(pane: &ViewPane, chosen: u64) -> bool {
-    pane.shown == super::Shown::Records
-        && pane.reports.open.is_none()
-        && matches!(pane.reports.query, views::ReportQuery::Latest(_))
-        && pane.reports.waiting.links == chosen
+/// Whether the link `chosen` from the section `from` still waits to open:
+/// none chosen since, and the section still shown as it was.
+fn still_waiting(pane: &ViewPane, chosen: u64, from: super::Shown) -> bool {
+    pane.reports.waiting.links == chosen
+        && pane.shown == from
+        && (from != super::Shown::Records
+            || (pane.reports.open.is_none()
+                && matches!(pane.reports.query, views::ReportQuery::Latest(_))))
 }
 
 /// The links a decision was written with: its context, the work it
@@ -2128,7 +2142,7 @@ fn answered(
                         .when_some(unblocked, |el, plan| {
                             el.cursor_pointer()
                                 .on_click(cx.listener(move |pane, _, _, cx| {
-                                    pane.show_plan_of(plan.clone(), cx)
+                                    pane.show_plan_of(plan.0.clone(), Some(plan.1.clone()), cx)
                                 }))
                         })
                         .child(text),
