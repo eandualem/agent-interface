@@ -74,8 +74,10 @@ impl BoundContentSource {
             .name("bound content polling".into())
             .spawn(move || {
                 let (lock, changed) = &*shared;
-                // The last full read of a reusable request, and when.
-                let mut kept: Option<(content::Request, Instant, content::Data)> = None;
+                // The last full read of a reusable request, the generation
+                // it was read for, and when. A new generation, as a refresh
+                // asks for, reads whole.
+                let mut kept: Option<(content::Request, u64, Instant, content::Data)> = None;
                 loop {
                     let state = lock.lock().unwrap_or_else(|e| e.into_inner());
                     let state = changed
@@ -88,7 +90,9 @@ impl BoundContentSource {
                     drop(state);
                     let known = kept
                         .as_ref()
-                        .filter(|(kept, at, _)| *kept == request && at.elapsed() < READ_WHOLE)
+                        .filter(|(kept, read_for, at, _)| {
+                            *kept == request && *read_for == generation && at.elapsed() < READ_WHOLE
+                        })
                         .map(|(.., data)| data);
                     let read = content::read_knowing(&connection, &request, known, &|| {
                         lock.lock()
@@ -100,7 +104,7 @@ impl BoundContentSource {
                         && let Ok(data) = &read.result
                         && known.is_none_or(|known| known != data)
                     {
-                        kept = Some((request.clone(), Instant::now(), data.clone()));
+                        kept = Some((request.clone(), generation, Instant::now(), data.clone()));
                     }
                     let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
                     if !state.wants(generation) {

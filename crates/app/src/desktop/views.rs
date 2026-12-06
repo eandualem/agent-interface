@@ -848,8 +848,7 @@ impl ViewPane {
                         if (served || changed) && drawn && pane.visible.get() {
                             cx.notify();
                         }
-                        if changed
-                            && pane.visible.get()
+                        if pane.visible.get()
                             && pane.shown == Shown::Records
                             && pane.reports.open.is_none()
                             && matches!(pane.reports.query, views::ReportQuery::Responses(_))
@@ -931,6 +930,9 @@ impl ViewPane {
         self.shown = Shown::Records;
         if entered && matches!(query, views::ReportQuery::Responses(_)) {
             self.reports.inbox.enter();
+        } else if self.reports.query != query {
+            // Back to the newest responses from an older page.
+            self.reports.inbox.leave_page();
         }
         // Each list's search is its own: another list, or the same one
         // entered again, starts without it.

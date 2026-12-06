@@ -785,7 +785,9 @@ fn column<V: Selectable>(
                             el.text_color(c.muted).text_size(t.text.label.size())
                         });
                     for (column, cell) in cells.iter().enumerate() {
-                        let mut slot = div().flex_1().min_w_0();
+                        // Each column keeps a readable width; a table wider
+                        // than its reader scrolls sideways.
+                        let mut slot = div().flex_1().min_w(px(t.size.table_column));
                         slot.style().flex_grow = widths.get(column).copied();
                         line = line.child(
                             slot.px(px(t.space.s10))
@@ -798,9 +800,7 @@ fn column<V: Selectable>(
                     }
                     line
                 };
-                // Each column keeps a readable width; a table wider than
-                // its reader scrolls sideways.
-                let columns = head.len().max(rows.first().map_or(0, Vec::len));
+                let columns = rows.iter().map(Vec::len).fold(head.len(), usize::max);
                 let mut table = div()
                     .w_full()
                     .min_w(px(columns as f32 * t.size.table_column))
@@ -816,8 +816,15 @@ fn column<V: Selectable>(
                 for cells in rows {
                     table = table.child(row(cells, false, cx));
                 }
+                // Keyed by its text as well as its place, so tables at the
+                // same place in two texts of one reader scroll apart.
+                let mut key = std::hash::DefaultHasher::new();
+                for cell in head.iter().chain(rows.iter().flatten()) {
+                    std::hash::Hash::hash(&cell.text, &mut key);
+                }
+                std::hash::Hash::hash(&at, &mut key);
                 div()
-                    .id(("markdown-table", at))
+                    .id(("markdown-table", std::hash::Hasher::finish(&key) as usize))
                     .w_full()
                     .overflow_x_scroll()
                     .child(table)

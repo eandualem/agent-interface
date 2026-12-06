@@ -753,6 +753,53 @@ fn a_failed_document_read_retries_when_hidden_and_revealed() {
 }
 
 #[test]
+fn a_later_page_too_large_ends_the_inbox_there_and_is_read_again() {
+    let mut first = record("a");
+    first["id"] = json!(9);
+    let mut long = record("b");
+    long["id"] = json!(8);
+    long["response"]["answer"] = json!("x".repeat(33 * 1024 * 1024));
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply::ok(
+                "/api/responses?limit=50",
+                json!({"items":[first],"has_more":true,"next_before_id":9}),
+            ),
+            Reply {
+                abandoned: true,
+                ..Reply::ok(
+                    "/api/responses?limit=50&before_id=9",
+                    json!({"items":[long],"has_more":false}),
+                )
+            },
+            roster("a"),
+            // Cut short, it is read whole again rather than reused.
+            Reply::ok(
+                "/api/responses?limit=50",
+                json!({"items":[first],"has_more":false}),
+            ),
+            roster("a"),
+        ],
+    );
+    let request = content::Request::Reports(ReportQuery::Responses(None), None);
+    let read = content::read(&connection, &request, &|| true)
+        .result
+        .unwrap();
+    let content::Data::Reports(page) = &read else {
+        panic!("{read:?}");
+    };
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.next, Some(ReportQuery::Responses(Some(9))));
+    let again = content::read_knowing(&connection, &request, Some(&read), &|| true);
+    let content::Data::Reports(page) = again.result.unwrap() else {
+        panic!("not a page");
+    };
+    assert_eq!(page.next, None);
+    server.join().unwrap();
+}
+
+#[test]
 fn an_unchanged_inbox_is_checked_by_its_newest_answer_alone() {
     let page = |id: u64| {
         let mut item = record("a");

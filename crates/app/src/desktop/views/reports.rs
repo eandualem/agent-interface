@@ -82,7 +82,7 @@ impl State {
         };
         self.previous.clear();
         self.open = None;
-        self.inbox.close();
+        self.inbox.leave_page();
         self.choosing_agent = false;
     }
 
@@ -988,7 +988,7 @@ pub(super) fn controls(
                         let newest = first(&pane.reports.query);
                         // Another page of responses: the one open is not on it.
                         if newest != pane.reports.query {
-                            pane.reports.inbox.close();
+                            pane.reports.inbox.leave_page();
                         }
                         pane.reports.query = newest;
                         pane.reports.previous.clear();

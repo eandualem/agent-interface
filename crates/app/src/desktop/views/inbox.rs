@@ -75,6 +75,13 @@ impl State {
         self.folded.get_mut().clear();
     }
 
+    /// Another page of responses, or another agent's: nothing open, and
+    /// what was archived on the last one is no longer offered back.
+    pub(super) fn leave_page(&mut self) {
+        self.undo = None;
+        self.close();
+    }
+
     /// Nothing open: for another agent, another page or another tab.
     pub(super) fn close(&mut self) {
         self.selected = None;
@@ -237,14 +244,14 @@ fn order(state: &State, entries: &[Entry<'_>], query: &str) -> Vec<String> {
 /// The open response the reader shows, its keys act on: the one chosen
 /// while the list shows it, or, when a refresh no longer brings it at all,
 /// as it was opened, while its tab and search would still list it.
-/// `archived` says whether a response is archived. One the list leaves
-/// out, as on another tab or past a search, is not open.
+/// `marks` says whether a response is pinned, and whether archived. One the
+/// list leaves out, as on another tab or past a search, is not open.
 fn current<'a>(
     state: &'a State,
     entries: &'a [Entry<'a>],
     order: &[String],
     query: &str,
-    archived: impl Fn(&str) -> bool,
+    marks: impl Fn(&str) -> (bool, bool),
 ) -> Option<(&'a str, &'a ReportItem)> {
     let key = state.selected.as_deref()?;
     if order.iter().any(|k| k == key) {
@@ -261,18 +268,22 @@ fn current<'a>(
         .as_ref()
         .filter(|item| chain(item) == key)
         .filter(|item| found(state, item, &folded_query(query)))
-        .filter(|_| archived(key) == (state.tab == Tab::Archived))
+        .filter(|_| {
+            // Opened, so read: on Unread while pinned or opened unread.
+            let (pinned, archived) = marks(key);
+            match state.tab {
+                Tab::Archived => archived,
+                Tab::Unread => !archived && (pinned || state.visit.contains(key)),
+                _ => !archived,
+            }
+        })
         .map(|item| (key, item))
 }
 
-/// Whether `key` names an archived response, for `pane`'s Backbone.
-fn archived_in(pane: &ViewPane) -> impl Fn(&str) -> bool + '_ {
-    let origin = origin(pane);
-    move |key| {
-        origin.as_ref().is_some_and(|origin| {
-            archive::lookup(origin, |archive| archive.has(Kind::Response, key))
-        })
-    }
+/// Whether `key` names a pinned response, and whether an archived one, for
+/// `pane`'s Backbone.
+fn marks_in(pane: &ViewPane) -> impl Fn(&str) -> (bool, bool) + '_ {
+    move |key| marks(pane, key)
 }
 
 /// What the keys act on: the list's order and the open response, with its
@@ -298,7 +309,7 @@ fn place(pane: &ViewPane) -> Option<Place> {
     let state = &pane.reports.inbox;
     let query = &pane.reports.list.query;
     let order = order(state, &entries, query);
-    let open = current(state, &entries, &order, query, archived_in(pane)).map(|(key, item)| {
+    let open = current(state, &entries, &order, query, marks_in(pane)).map(|(key, item)| {
         let (pinned, archived) = marks(pane, key);
         Open {
             key: key.to_owned(),
@@ -336,13 +347,14 @@ fn newest<'a>(page: &'a ReportPage, key: &str) -> Option<&'a ReportItem> {
 
 /// Open the response `key` names in the reader, marking it read. One
 /// opened while unread stays on Unread for this visit.
+/// One the page does not hold leaves nothing open.
 fn select(pane: &mut ViewPane, key: Option<String>, cx: &mut Context<ViewPane>) {
     pane.reports.inbox.close();
-    pane.reports.inbox.selected = key.clone();
     if let (Some(key), Some(super::Data::Reports(page))) = (key, &pane.data)
         && let Some(item) = newest(page, &key)
     {
         let item = item.clone();
+        pane.reports.inbox.selected = Some(key);
         open(pane, item, cx);
     }
     cx.notify();
@@ -363,8 +375,9 @@ fn open(pane: &mut ViewPane, item: ReportItem, cx: &mut Context<ViewPane>) {
     pane.reports.inbox.opened = Some(item);
 }
 
-/// After a read: a correction to the open response, read while it is shown,
-/// is kept as the one open and marked read.
+/// After each read: a correction to the open response, read while it is
+/// shown, is kept as the one open and marked read; one the list no longer
+/// shows, as archived or unpinned in another pane, is no longer open.
 pub(super) fn refreshed(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     // The search keeps folded text only for the answers the pane holds.
     if let Some(super::Data::Reports(page)) = &pane.data {
@@ -520,6 +533,10 @@ fn pin_open(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
         && !open.archived
     {
         pins::toggle_response(connection.identity(), &open.key, cx);
+        // Unpinned, a read response leaves Unread, and is no longer open.
+        if place(pane).is_some_and(|place| place.open.is_none()) {
+            pane.reports.inbox.close();
+        }
         cx.notify();
     }
 }
@@ -617,7 +634,7 @@ pub(super) fn body(
     let query = &pane.reports.list.query;
     let groups = groups(state, &entries, query);
     let order = keys(&groups);
-    let open = current(state, &entries, &order, query, archived_in(pane));
+    let open = current(state, &entries, &order, query, marks_in(pane));
     let narrow = narrow(state);
     let back = narrow && open.is_some();
     let mut split = div()
@@ -628,12 +645,12 @@ pub(super) fn body(
         .flex()
         .child(listing::measure(&state.width, &cx.entity()));
     split = match (narrow, open) {
-        (true, Some((key, item))) => split.child(reader(pane, key, item, true, cx)),
+        (true, Some((key, item))) => split.child(reader(pane, page, key, item, true, cx)),
         (true, None) => split.child(list(pane, page, &entries, &groups, true, window, cx)),
         (false, open) => split
             .child(list(pane, page, &entries, &groups, false, window, cx))
             .child(match open {
-                Some((key, item)) => reader(pane, key, item, false, cx).into_any_element(),
+                Some((key, item)) => reader(pane, page, key, item, false, cx).into_any_element(),
                 None => empty_reader(pane, &entries).into_any_element(),
             }),
     };
@@ -800,7 +817,7 @@ fn list(
                 move |pane, _, _, cx| {
                     pane.reports.previous.push(pane.reports.query.clone());
                     pane.reports.query = next.clone();
-                    pane.reports.inbox.close();
+                    pane.reports.inbox.leave_page();
                     pane.reports.inbox.reveal.to_top();
                     pane.refetch(true, cx);
                 },
@@ -813,7 +830,7 @@ fn list(
                 |pane, _, _, cx| {
                     if let Some(query) = pane.reports.previous.pop() {
                         pane.reports.query = query;
-                        pane.reports.inbox.close();
+                        pane.reports.inbox.leave_page();
                         pane.reports.inbox.reveal.to_top();
                         pane.refetch(true, cx);
                     }
@@ -988,6 +1005,7 @@ pub(super) fn answer<V: super::selection::Selectable>(
 /// back to the list.
 fn reader(
     pane: &ViewPane,
+    page: &ReportPage,
     key: &str,
     item: &ReportItem,
     alone: bool,
@@ -1089,7 +1107,7 @@ fn reader(
         .flex_col()
         .gap(px(t.space.s14))
         .child(meta)
-        .children(corrected(pane, key).then(|| correction_note(cx)))
+        .children(corrected(page, key).then(|| correction_note(cx)))
         .child(asked)
         .child(self::answer(pane, answer, blocks, cx));
     // The plan item it belongs to, by name: Current plans does not yet
@@ -1134,11 +1152,9 @@ fn reader(
 }
 
 /// Whether the response `key` names was corrected on a page that does not
-/// hold the correction, as an older page does.
-fn corrected(pane: &ViewPane, key: &str) -> bool {
-    let Some(super::Data::Reports(page)) = &pane.data else {
-        return false;
-    };
+/// hold the correction, as an older page does. Given the page drawn: the
+/// pane's data is out while it draws.
+fn corrected(page: &ReportPage, key: &str) -> bool {
     newest(page, key).is_none()
         && page.items.iter().any(|item| {
             chain(item) == key
@@ -1271,7 +1287,8 @@ mod tests {
         let order = order(&state, &entries, "");
         state.selected = Some("1".into());
         let open = |state: &State, query, archived: bool| {
-            current(state, &entries, &order, query, |_| archived).map(|(key, _)| key.to_owned())
+            current(state, &entries, &order, query, |_| (false, archived))
+                .map(|(key, _)| key.to_owned())
         };
         assert_eq!(open(&state, "", false).as_deref(), Some("1"));
         // Archived, so not on All: nothing is open there.
@@ -1286,6 +1303,13 @@ mod tests {
         assert_eq!(open(&state, "", true), None);
         state.tab = Tab::Archived;
         assert_eq!(open(&state, "", false), None);
+        // On Unread, only while pinned or opened unread this visit.
+        state.tab = Tab::Unread;
+        assert_eq!(open(&state, "", false), None);
+        let pinned = current(&state, &entries, &order, "", |_| (true, false));
+        assert_eq!(pinned.map(|(key, _)| key), Some("7"));
+        state.visit.insert("7".into());
+        assert_eq!(open(&state, "", false).as_deref(), Some("7"));
     }
 
     #[test]

@@ -283,7 +283,9 @@ pub(super) fn read_knowing(
     agent: Option<&str>,
     known: Option<&ReportPage>,
 ) -> Result<ReportPage, &'static str> {
+    // A read a later page cut short is read whole again.
     if let (ReportQuery::Responses(None), Some(known)) = (query, known)
+        && (known.next.is_none() || known.items.len() >= RESPONSE_PAGE * RESPONSE_PAGES)
         && newest_response(api, query, agent)? == known.items.first().map(|item| item.id)
     {
         return Ok(known.clone());
@@ -321,9 +323,16 @@ fn read_responses(
         let Some(next) = page.next.take() else {
             break;
         };
-        // A later page refused, as one past the limit, ends the read there:
-        // what was read shows, and Older responses tries it again.
+        // A later page refused, past the limit or too slow, ends the read
+        // there: what was read shows, and Older responses tries it again.
+        // Such a failure is that page's alone, not the binding's.
         let Ok(more) = fetch(&next) else {
+            if matches!(
+                api.error.get(),
+                Some(crate::profiles::Error::Invalid | crate::profiles::Error::Unavailable)
+            ) {
+                api.error.set(None);
+            }
             page.next = Some(next);
             break;
         };
