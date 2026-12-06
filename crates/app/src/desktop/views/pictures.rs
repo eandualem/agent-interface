@@ -53,15 +53,18 @@ struct Pictures {
 }
 
 impl Pictures {
-    /// Keep `picture` for `key`, dropping the oldest others past the cap:
-    /// those `pinned` does not hold first.
-    fn put(&mut self, key: &str, picture: Picture, pinned: impl Fn(&str) -> bool) {
+    /// Keep `picture` for `key`, dropping the oldest past the cap: those
+    /// `pinned` does not hold first, `picture` itself among them, so a
+    /// document that is not pinned never puts out a pinned one's picture.
+    /// Returns whether `picture` is kept.
+    fn put(&mut self, key: &str, picture: Picture, pinned: impl Fn(&str) -> bool) -> bool {
+        let file = picture.file.clone();
         self.documents.insert(key.to_owned(), picture);
         while self.documents.len() > CAP {
             let oldest = |held: bool| {
                 self.documents
                     .iter()
-                    .filter(|(other, _)| other.as_str() != key && pinned(other) == held)
+                    .filter(|(other, _)| pinned(other) == held)
                     .min_by_key(|(_, picture)| picture.at)
                     .map(|(other, _)| other.clone())
             };
@@ -70,6 +73,9 @@ impl Pictures {
             };
             self.documents.remove(&out);
         }
+        self.documents
+            .get(key)
+            .is_some_and(|kept| kept.file == file)
     }
 }
 
@@ -155,25 +161,48 @@ pub(super) fn keep(
         tracing::warn!(event = "picture_save_failed", %error, "Could not keep a document's picture");
         return None;
     }
-    let kept: Vec<String> = {
+    let (this, kept, snapshot) = {
         let mut pictures = lock();
-        pictures.put(
+        let this = pictures.put(
             &key,
             Picture {
                 sha256: metadata.content_sha256.clone(),
-                file,
+                file: file.clone(),
                 at,
             },
             super::pins::holds_document,
         );
-        pictures
+        let kept: Vec<String> = pictures
             .documents
             .values()
             .map(|picture| picture.file.clone())
-            .collect()
+            .collect();
+        (this, kept, pictures.clone())
     };
-    save();
-    Some(sweep(&directory, &kept))
+    // The list is written before any file it named goes: should that fail,
+    // or the app stop first, the list read next names files still there.
+    if let Err(error) = commit(&directory, &snapshot) {
+        tracing::warn!(event = "picture_save_failed", %error, "Could not save pictures.json");
+        if !this {
+            let _ = std::fs::remove_file(directory.join(&file));
+        }
+        return None;
+    }
+    let gone = sweep(&directory, &kept);
+    this.then_some(gone)
+}
+
+/// Write `pictures` as `pictures.json` beside the pictures folder, at once.
+fn commit(directory: &Path, pictures: &Pictures) -> std::io::Result<()> {
+    let path = directory.with_file_name("pictures.json");
+    let json = serde_json::to_vec(pictures)?;
+    let temporary = directory.with_file_name(format!(".pictures.json.{}.new", std::process::id()));
+    let written =
+        std::fs::write(&temporary, json).and_then(|()| std::fs::rename(&temporary, &path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
 }
 
 /// Write `png` as `file` in `directory`, for this person only.
@@ -218,14 +247,6 @@ fn sweep(directory: &Path, kept: &[String]) -> Vec<PathBuf> {
         .map(|entry| entry.path())
         .filter(|path| std::fs::remove_file(path).is_ok())
         .collect()
-}
-
-fn save() {
-    static WRITE: Mutex<()> = Mutex::new(());
-    super::seen::save_beside_settings("pictures.json", &WRITE, || {
-        let snapshot = lock().clone();
-        serde_json::to_vec(&snapshot)
-    });
 }
 
 /// The picture kept of a document.
@@ -355,6 +376,37 @@ mod tests {
         }
         assert!(!pictures.documents.contains_key("a|0"));
         assert!(pictures.documents.contains_key(&format!("a|{CAP}")));
+        // Full of pinned ones, a document that is not pinned is not kept,
+        // and every pinned picture stays.
+        let mut pictures = Pictures::default();
+        let pinned = |key: &str| key != "a|new";
+        for at in 0..CAP as u64 {
+            assert!(pictures.put(
+                &format!("a|{at}"),
+                picture(&format!("p-{at}.png"), at),
+                pinned,
+            ));
+        }
+        assert!(!pictures.put("a|new", picture("p-new.png", 1000), pinned));
+        assert_eq!(pictures.documents.len(), CAP);
+        assert!(pictures.documents.contains_key("a|0"));
+        assert!(!pictures.documents.contains_key("a|new"));
+    }
+
+    #[test]
+    fn the_list_is_written_beside_the_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let directory = folder.path().join("pictures");
+        std::fs::create_dir_all(&directory).unwrap();
+        let mut pictures = Pictures::default();
+        pictures.put("a|doc", picture("one-1.png", 1), |_| false);
+        commit(&directory, &pictures).unwrap();
+        let read: Pictures =
+            serde_json::from_slice(&std::fs::read(folder.path().join("pictures.json")).unwrap())
+                .unwrap();
+        assert_eq!(read.documents, pictures.documents);
+        // Nothing half-written is left beside it.
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
     }
 
     #[test]

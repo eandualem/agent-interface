@@ -1485,6 +1485,52 @@ mod tests {
         assert_eq!(chain(&response(5, 1, None)), "1");
     }
 
+    #[test]
+    fn a_chain_once_named_stays_named_when_a_read_cannot_name_it() {
+        let began = |item: &ReportItem| match &item.content {
+            ReportContent::Response { began, .. } => began.clone(),
+            _ => None,
+        };
+        let page = |items: Vec<ReportItem>| ReportPage {
+            items,
+            next: None,
+            agents: Vec::new(),
+            runtimes: Default::default(),
+        };
+        let named_read = {
+            let mut item = response(5, 1, None);
+            if let ReportContent::Response { began, .. } = &mut item.content {
+                *began = Some("2026-11-20T10:00:00Z".into());
+            }
+            item
+        };
+        let mut state = State::default();
+        let mut first = page(vec![named_read]);
+        state.keep_chains(&mut first);
+        // A later read whose first-answer lookup failed keeps the name.
+        let mut later = page(vec![response(5, 1, None)]);
+        state.keep_chains(&mut later);
+        assert_eq!(
+            began(&later.items[0]).as_deref(),
+            Some("2026-11-20T10:00:00Z")
+        );
+        assert!(named(&chain(&later.items[0])));
+        // The same number published at another time is another answer: it
+        // is not given the old chain.
+        let mut other = response(5, 1, None);
+        other.created_at = "2026-12-05T09:00:00Z".into();
+        let mut again = page(vec![other]);
+        state.keep_chains(&mut again);
+        assert_eq!(began(&again.items[0]), None);
+        assert!(!named(&chain(&again.items[0])));
+    }
+
+    #[test]
+    fn only_a_named_chain_can_hold_a_pin_or_an_archive() {
+        assert!(named("1@2026-12-05T09:00:00Z"));
+        assert!(!named("1"));
+    }
+
     fn entry<'a>(item: &'a ReportItem, unread: bool, pinned: bool, archived: bool) -> Entry<'a> {
         Entry {
             key: chain(item),

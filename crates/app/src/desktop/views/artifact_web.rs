@@ -219,6 +219,35 @@ impl Surface {
         }
     }
 
+    /// Whether the page is scrolled from its top, sent when the page
+    /// answers: a picture taken then would show a part further down.
+    /// Returns `None` while there is no page to ask.
+    pub fn scrolled(&self) -> Option<futures::channel::oneshot::Receiver<bool>> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let view = self.view.as_ref()?;
+            let (send, receive) = futures::channel::oneshot::channel();
+            let send = std::sync::Mutex::new(Some(send));
+            #[cfg(target_os = "linux")]
+            let _trap = LinuxXErrorTrap::new("document_scroll_x_error");
+            view.evaluate_script_with_callback(
+                "Math.max(window.scrollY || 0, (document.scrollingElement || {}).scrollTop || 0)",
+                move |offset| {
+                    // An answer that is not a number counts as scrolled: the
+                    // picture is skipped rather than taken of the wrong part.
+                    let scrolled = offset.trim().parse::<f64>().map_or(true, |at| at > 0.5);
+                    if let Some(send) = send.lock().ok().and_then(|mut send| send.take()) {
+                        let _ = send.send(scrolled);
+                    }
+                },
+            )
+            .ok()
+            .map(|()| receive)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        None
+    }
+
     /// Take a picture of the top of the page as it shows now: a PNG
     /// [`pictures::WIDTH`](super::pictures::WIDTH) points wide, sent when it
     /// is ready, or `None` sent when it could not be made. Returns `None`

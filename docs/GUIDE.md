@@ -698,7 +698,10 @@ says so and **Read the correction** opens the correction itself. A wide table sc
 answer to keep it at the top, or archive it: the next answer opens, and
 **Undo**, or **⌘Z** (Ctrl-Z on Linux), brings it back. **Restore** returns an
 archived answer to the list. Pins and the archive are kept by this app on this
-computer; nothing leaves Agent Backbone. Up and Down move through the list, P
+computer; nothing leaves Agent Backbone. Pins and marks kept by an earlier
+version stay with their answers, unless Agent Backbone has begun numbering
+its answers again since. A correction whose first answer cannot be read yet
+cannot be pinned or archived until it can. Up and Down move through the list, P
 pins or unpins and E archives. The list reads the newest 500 answers; **Older
 responses** reads further back.
 

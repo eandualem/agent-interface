@@ -19,8 +19,9 @@ use crate::desktop::components::Step;
 pub(super) struct AtWork(HashSet<String>);
 
 impl AtWork {
-    /// The authors among `plans` whose agent `runs`, asked by the name the
-    /// plan shows.
+    /// The authors among `plans` whose agent `runs`, asked by the name it
+    /// is registered under now. A plan whose agent is no longer registered
+    /// is never at work: another agent may have taken its old name.
     pub fn among<'a>(
         plans: impl IntoIterator<Item = &'a Plan>,
         runs: impl Fn(&str) -> bool,
@@ -28,7 +29,7 @@ impl AtWork {
         Self(
             plans
                 .into_iter()
-                .filter(|plan| runs(plan.name()))
+                .filter(|plan| plan.agent_name.as_deref().is_some_and(&runs))
                 .map(|plan| plan.author_id.clone())
                 .collect(),
         )
@@ -490,6 +491,13 @@ mod tests {
         assert!(at_work.is(&first.author_id));
         assert!(!at_work.is(&second.author_id));
         assert!(!AtWork::default().is(&first.author_id));
+        // Its agent no longer registered, a plan is not at work, though an
+        // agent that runs now has the name it had.
+        let mut retired = first.clone();
+        retired.agent_name = None;
+        retired.author_name = first.name().to_owned();
+        let at_work = AtWork::among([&retired], |name| name == first.name());
+        assert!(!at_work.is(&retired.author_id));
     }
 
     fn fleet() -> Fleet {

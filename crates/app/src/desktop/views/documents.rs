@@ -158,6 +158,17 @@ fn picture(pane: &mut ViewPane, id: u64, cx: &mut Context<ViewPane>) {
     pane.documents.picturing = Some(cx.spawn(async move |pane, cx| {
         for _ in 0..PICTURE_TRIES {
             cx.background_executor().timer(PICTURE_AFTER).await;
+            // Scrolled already: the card keeps the picture of the top it has.
+            let Ok(asked) = pane.update(cx, |pane, _| pane.documents.surface.borrow().scrolled())
+            else {
+                return;
+            };
+            let Some(asked) = asked else {
+                continue;
+            };
+            if asked.await.unwrap_or(true) {
+                return;
+            }
             let Ok(shot) = pane.update(cx, |pane, _| {
                 let open = pane.documents.page().is_some()
                     && selected(pane).is_some_and(|open| revision(open) == revision(&metadata));

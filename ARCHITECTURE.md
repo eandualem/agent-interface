@@ -932,9 +932,17 @@ published: the service has begun its numbering again within one profile, so
 the number alone could give a new response an old one's pin. A correction
 takes that time from the first answer among the answers read, or else from
 one read of that answer alone (16 such reads at most per read of the list);
-where it cannot be read, the key is the number alone. Read state is the shared
+where it cannot be read, the chain the pane last read that answer to belong
+to is kept (up to 4,096 answers), and an answer never named so is keyed by
+the number alone, which holds no pin or archive: its reader offers neither
+until a read names the chain. Read state is the shared
 per-revision seen store, so a correction reads as unread; pins and the
-archive are app-local sets of those keys alone. Unlike Documents', which
+archive are app-local sets of those keys alone. Marks kept before answers
+were named by their time hold the number alone (`response_marks`): the first
+unfiltered read of the newest answers in a run gives each such mark to the
+answer of that number, unless a mark lies past the newest number, which
+shows the numbering began again; then the numbered marks of all three
+stores are dropped once and the log says so. Unlike Documents', which
 keep each pinned or archived document's metadata, they list only chains among
 the answers read: a pinned or archived answer older than the newest 500 shows
 after **Older responses**. The search folds each answer's text to lower case
@@ -1132,15 +1140,19 @@ shows: one PNG of the top of the page per document, in `pictures/` beside
 `content_sha256` of the revision pictured. The reader's web view reports when
 its page has loaded (`artifact_web::Notice::Loaded`, from Wry's page-load
 handler); 700 ms later, so the page's own scripts have drawn, the reader asks
-the view for a snapshot of its top (`Surface::picture`: WebKit's
+the page how far it is scrolled and, only while it is at its top, the view
+for a snapshot of its top (`Surface::picture`: WebKit's
 `takeSnapshotWithConfiguration` on macOS, `webkit_web_view_get_snapshot`
 scaled through Cairo on Linux), 600 points wide and 0.6 times as high. A view
-that is hidden or covered then is tried twice more. The file is written off
-the main thread, for the person only (folder `0700`, file `0600`), and the
-folder is swept against the list after each write, so a replaced picture, one
-past the cap of 64 or one left by an interrupted write is removed. Past the
-cap the oldest picture goes, any unpinned document's before a pinned one's;
-none larger than 4 MiB is kept. A picture is a copy of what was on screen: it
+that is hidden or covered then is tried twice more; a page already scrolled
+keeps the picture it has. The file is written off the main thread, for the
+person only (folder `0700`, file `0600`), then the list, at once; only once
+the list is written is the folder swept against it, so a replaced picture,
+one past the cap of 64 or one left by an interrupted write is removed, and a
+list that could not be written still names files that are there. Past the
+cap the oldest picture goes, any unpinned document's before a pinned one's,
+the new one among them: a document that is not pinned puts out no pinned
+one's picture. None larger than 4 MiB is kept. A picture is a copy of what was on screen: it
 is never sent to Backbone, and a card whose document has a newer revision
 keeps it with a note saying so. The list reads a file name from the list only
 when it is a plain picture name, so an edited list cannot point elsewhere.
@@ -2075,8 +2087,10 @@ No spreadsheet widget or formula engine is added. An explicitly bound Reports
 pane opens Sheets with the same verified connection. List refreshes, navigation,
 exports and prepared feedback keep that original source and connection. While
 the list is shown and visible, it reads its first page every three seconds and
-reads the whole list again only when that page's workbooks or revisions differ
-from what it shows, since Backbone lists the most recently changed first. The
+reads the whole list again when that page's workbooks or revisions differ
+from what it shows, since Backbone lists the most recently changed first, and
+at least once a minute, so a change that moves nothing on the first page,
+such as an author's new name, still shows. The
 check reads the whole list only if the list is still shown and visible. Pinned
 workbooks preview their first tab's first rows from one bounded range read,
 kept until the workbook changes. A pin
