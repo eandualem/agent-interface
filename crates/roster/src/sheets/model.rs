@@ -213,6 +213,10 @@ pub struct Record {
     pub sheet_id: Id,
     /// Human-readable title.
     pub title: String,
+    /// What the workbook holds in one line, as its author wrote it; absent
+    /// when none was given, or from a service older than descriptions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// Stable registered owner.
     pub author_id: String,
     /// Historical author name.

@@ -2507,6 +2507,7 @@ mod tests {
             content_sha256: "c".repeat(64),
             supersedes_id: None,
             superseded_by: None,
+            summary: None,
         };
         let mut reports = reports::State::default();
         reports.open = Some(ReportItem {

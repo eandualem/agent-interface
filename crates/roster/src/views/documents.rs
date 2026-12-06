@@ -47,6 +47,10 @@ pub struct DocumentMetadata {
     pub supersedes_id: Option<u64>,
     /// Direct correction, if any; refreshed only on request.
     pub superseded_by: Option<u64>,
+    /// What the document is about in one line, as its author wrote it;
+    /// absent when none was given, or from a service older than summaries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 impl DocumentMetadata {
@@ -285,6 +289,7 @@ impl Newest {
             content_sha256: String::new(),
             supersedes_id: None,
             superseded_by: None,
+            summary: None,
         })
     }
 
@@ -603,6 +608,18 @@ mod tests {
     }
 
     #[test]
+    fn a_summary_is_read_when_given_and_absent_otherwise() {
+        let body = include_str!("fixtures/document-summary.json");
+        let read = decode(body.as_bytes(), 41).unwrap();
+        assert_eq!(
+            read.metadata.summary.as_deref(),
+            Some("How a message waits for an agent and what holds it.")
+        );
+        let without = decode(&serde_json::to_vec(&record("<p>ok</p>")).unwrap(), 7);
+        assert_eq!(without.map(|read| read.metadata.summary), Ok(None));
+    }
+
+    #[test]
     fn historical_body_is_exact_and_only_document_reads_accept_large_json() {
         let html = "\u{0001}".repeat(DOCUMENT_HTML_LIMIT);
         let value = record(&html);
@@ -685,12 +702,18 @@ mod tests {
         let mut large = record("ok");
         large.as_object_mut().unwrap().remove("html");
         large["content_bytes"] = serde_json::json!(DOCUMENT_HTML_LIMIT + 1);
+        large["summary"] = serde_json::json!("What it says, in one line.");
         let page = serde_json::json!({"items":[large],"has_more":false,"next_before_id":null});
         let decoded = decode_list(&serde_json::to_vec(&page).unwrap(), None).unwrap();
         let ReportContent::Document(metadata) = &decoded.items[0].content else {
             panic!("a document");
         };
         assert!(!metadata.openable());
+        // Its summary is listed with it.
+        assert_eq!(
+            metadata.summary.as_deref(),
+            Some("What it says, in one line.")
+        );
     }
 
     #[test]

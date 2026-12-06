@@ -62,8 +62,11 @@ pub(super) struct Entry {
     pub archived: bool,
     /// A sheet's rows.
     pub rows: Option<usize>,
-    /// What else the search matches, beside the title and who.
+    /// What else the search matches, beside the title, who and line.
     pub about: String,
+    /// What it is about in one line, as its author wrote it: a document's
+    /// summary or a workbook's description.
+    pub line: Option<String>,
 }
 
 /// What the person chose to see.
@@ -118,7 +121,8 @@ impl Filter {
             && (!self.changed || entry.tag.is_some())
             && (query.is_empty()
                 || [&entry.title, &entry.who, &entry.about]
-                    .iter()
+                    .into_iter()
+                    .chain(&entry.line)
                     .any(|field| field.to_lowercase().contains(query)))
     }
 
@@ -458,6 +462,21 @@ pub(super) fn card_head(title: impl Into<SharedString>, tag: Option<&'static str
             .child(title.into()),
         )
         .children(tag.map(|tag| ui::tag(tag, ui::Tone::Tag)))
+}
+
+/// An author's one-line text as one line: its whitespace collapsed, and
+/// none when it is blank.
+pub(super) fn one_line(text: Option<&str>) -> Option<String> {
+    let line = text?.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!line.is_empty()).then_some(line)
+}
+
+/// A card's line under its title: what the item is about, on up to two
+/// lines, when its author wrote it.
+pub(super) fn card_line(entry: &Entry) -> Option<Div> {
+    let (t, c) = (tokens(), colors());
+    let line = entry.line.as_ref()?;
+    Some(text(div().text_color(c.text_2).line_clamp(2), &t.text.status).child(line.clone()))
 }
 
 /// A card's last line: who, a dot, when, then `aside` on the right.
@@ -1058,6 +1077,7 @@ mod tests {
             archived: false,
             rows: None,
             about: String::new(),
+            line: None,
         }
     }
 
@@ -1081,6 +1101,24 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(reason(&archived, false), "Everything is archived");
+    }
+
+    #[test]
+    fn an_authors_line_is_one_line_and_found_by_the_search() {
+        assert_eq!(
+            one_line(Some("  What it is\nabout,\tin  short. ")).as_deref(),
+            Some("What it is about, in short.")
+        );
+        assert_eq!(one_line(Some(" \n ")), None);
+        assert_eq!(one_line(None), None);
+        let mut entries = vec![entry("a", "worker", 10.0), entry("b", "worker", 20.0)];
+        entries[0].line = one_line(Some("The queue and what holds it"));
+        let filter = Filter {
+            query: "HOLDS".into(),
+            ..Default::default()
+        };
+        let shown = show(&entries, &filter);
+        assert_eq!(shown.rows, vec![0]);
     }
 
     #[test]
