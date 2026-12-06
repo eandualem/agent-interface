@@ -234,18 +234,16 @@ fn reports_request(reports: &reports::State) -> Request {
     match &reports.open {
         // A correction asked for by number reads only that answer.
         _ if let Some(id) = reports.pending_correction() => Request::Response(id),
-        // One too large for this app to open is not read; the reader says so.
+        // One too large for this app to open is not read; the reader says so,
+        // and the pane reads its section as with nothing open.
         Some(item) if matches!(&item.content, views::ReportContent::Document(d) if d.openable()) => {
             Request::Document(item.id)
-        }
-        Some(item) if matches!(item.content, views::ReportContent::Document(_)) => {
-            Request::Reports(reports.query.clone(), reports.agent.clone())
         }
         Some(item) if matches!(item.content, views::ReportContent::Response { .. }) => {
             Request::Response(item.id)
         }
         // Waiting on You reads the Decisions routes.
-        None if reports.query == views::ReportQuery::Waiting => {
+        _ if reports.query == views::ReportQuery::Waiting => {
             Request::Decisions(reports.waiting.request())
         }
         // The Documents list reads every document, and filters by agent itself.
@@ -2535,7 +2533,18 @@ mod tests {
         {
             large.content_bytes = agent_interface_roster::views::DOCUMENT_HTML_LIMIT + 1;
         }
-        assert_ne!(reports_request(&reports), Request::Document(7));
+        assert_eq!(
+            reports_request(&reports),
+            Request::Decisions(reports.waiting.request())
+        );
+        // Over the Documents list, it reads every document, whatever agent
+        // another list was filtered by.
+        reports.query = views::ReportQuery::Documents(None, None);
+        reports.agent = Some("worker".into());
+        assert_eq!(
+            reports_request(&reports),
+            Request::Reports(views::ReportQuery::Documents(None, None), None)
+        );
         leave(&mut documents, &mut reports);
         assert!(reports.open.is_none() && documents.loaded.is_none());
         // A read of the Document still in flight no longer matches.

@@ -194,7 +194,7 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
     if !relations.is_empty() {
         let mut links = div().flex().flex_col().gap(px(t.space.s6));
         for (n, (relation, inverse)) in relations.into_iter().enumerate() {
-            let label = relation_label(&relation.relation, inverse);
+            let label = relation_label(&relation.relation, inverse, &relation.target);
             let action = link_action(&relation.target);
             let target = relation.target;
             let name = view
@@ -543,7 +543,7 @@ fn recorded_relations(item: &Interaction, visible: &[Interaction]) -> Vec<(api::
 
 /// What a recorded relation reads as, `inverse` when it was projected onto
 /// its target.
-fn relation_label(relation: &str, inverse: bool) -> &'static str {
+fn relation_label(relation: &str, inverse: bool, target: &api::RelationTarget) -> &'static str {
     match (relation, inverse) {
         ("reply_to", false) => "Reply to",
         ("reply_to", true) => "Reply",
@@ -554,6 +554,10 @@ fn relation_label(relation: &str, inverse: bool) -> &'static str {
         ("asked_in_conversation", _) => "Asked for in your conversation",
         // Agent Backbone keeps such records as they were stored, though it
         // no longer keeps progress reports.
+        // A report record whose own kind is an answer is that answer.
+        ("from_report", _) if target.artifact_kind.as_deref() == Some("response") => {
+            "From an answer"
+        }
         ("from_report", _) => "From a progress report",
         _ => "Recorded link",
     }
@@ -685,7 +689,7 @@ mod tests {
             .iter()
             .map(|(relation, inverse)| {
                 (
-                    relation_label(&relation.relation, *inverse),
+                    relation_label(&relation.relation, *inverse, &relation.target),
                     link_action(&relation.target),
                 )
             })
@@ -697,7 +701,7 @@ mod tests {
                 ("From a progress report", None),
                 ("Asked for in your conversation", None),
                 ("Asked for in your conversation", None),
-                ("From a progress report", Some(LinkAction::Answer(14))),
+                ("From an answer", Some(LinkAction::Answer(14))),
                 (
                     "Asked for in your conversation",
                     Some(LinkAction::Reference(Kind::Document, "d0c".into()))

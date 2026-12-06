@@ -433,7 +433,7 @@ If that fails, **Open terminal** tries again. Starting a new shell does not
 restore a lost shell's process state.
 Command-Shift-X
 (Ctrl+Shift+X on Linux; with no shortcut set, **Detach** in tab options) works with attached sessions, ordinary terminals and
-native views such as skills and reports. Detaching keeps the pane and its saved
+native views such as Skills and Workspace. Detaching keeps the pane and its saved
 directory, so you can choose new content or reopen the existing terminal. The
 change takes effect after saving; it sends no session-termination command.
 
