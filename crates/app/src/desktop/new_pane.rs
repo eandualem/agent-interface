@@ -23,8 +23,8 @@ use agent_interface_roster::{
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    AnyElement, Context, Div, Entity, EventEmitter, ScrollHandle, SharedString, Subscription, Task,
-    Window, div, prelude::*, px,
+    AnyElement, Context, Div, Entity, EventEmitter, HighlightStyle, ScrollHandle, SharedString,
+    StyledText, Subscription, Task, Window, div, prelude::*, px,
 };
 
 use super::{
@@ -35,7 +35,7 @@ use super::{
     views::{peer_rows, source::Source},
 };
 use super::{
-    components::{self as ui, mono},
+    components as ui,
     design::{colors, tokens},
     name::{NameEvent, NameField},
     views::Section,
@@ -254,6 +254,11 @@ fn shelf_rows(shelf: Scope, items: &[Rc<Item>], query: &str, reading: bool) -> V
     rows
 }
 
+/// Whether `c` parts the words of a label.
+fn parts_words(c: char) -> bool {
+    c.is_whitespace() || matches!(c, ':' | '&' | '-' | '/' | '_' | '.')
+}
+
 /// How well a row answers the prompt's `query`, lower is better: its label
 /// starts with it, a word of its label does, its label holds it, or
 /// something `also` said of it does, as its group's name. `query` is in
@@ -262,10 +267,7 @@ fn score(label: &str, also: &[&str], query: &str) -> Option<u8> {
     let label = label.to_lowercase();
     if label.starts_with(query) {
         Some(0)
-    } else if label
-        .split(|c: char| c.is_whitespace() || matches!(c, ':' | '&' | '-' | '/' | '_' | '.'))
-        .any(|word| word.starts_with(query))
-    {
+    } else if label.split(parts_words).any(|word| word.starts_with(query)) {
         Some(1)
     } else if label.contains(query) {
         Some(2)
@@ -273,6 +275,50 @@ fn score(label: &str, also: &[&str], query: &str) -> Option<u8> {
         also.iter()
             .any(|text| text.to_lowercase().contains(query))
             .then_some(3)
+    }
+}
+
+/// Where [`score`] finds `query` in `label`, as a range of the label's
+/// bytes: at its start, else at a word's start, else anywhere. None when
+/// only something said of the label answers. `query` is in lower case.
+fn matched(label: &str, query: &str) -> Option<std::ops::Range<usize>> {
+    if query.is_empty() {
+        return None;
+    }
+    // Where the query read from `start` ends, case ignored.
+    let end = |start: usize| {
+        let mut lowered = String::new();
+        for (offset, ch) in label[start..].char_indices() {
+            lowered.extend(ch.to_lowercase());
+            if lowered.len() >= query.len() {
+                return (lowered == query).then_some(start + offset + ch.len_utf8());
+            }
+        }
+        None
+    };
+    let words = label
+        .char_indices()
+        .filter(|(at, _)| *at == 0 || label[..*at].chars().next_back().is_some_and(parts_words))
+        .map(|(at, _)| at);
+    words
+        .chain(label.char_indices().map(|(at, _)| at))
+        .find_map(|start| Some(start..end(start)?))
+}
+
+/// A row's label with the letters that answer the prompt in the accent.
+fn marked(label: impl Into<SharedString>, query: &str) -> StyledText {
+    let label: SharedString = label.into();
+    let found = matched(&label, query);
+    let text = StyledText::new(label);
+    match found {
+        Some(range) => text.with_highlights([(
+            range,
+            HighlightStyle {
+                color: Some(colors().accent_text.into()),
+                ..HighlightStyle::default()
+            },
+        )]),
+        None => text,
     }
 }
 
@@ -1931,7 +1977,7 @@ impl Render for NewPane {
                 }
                 Row::Terminal => ui::choice_frame(id, selected)
                     .child(ui::choice_tile(">_", selected, false))
-                    .child(ui::choice_label(TERMINAL))
+                    .child(ui::choice_label(marked(TERMINAL, &self.query_lower)))
                     .child(ui::choice_description(TERMINAL_DESCRIPTION))
                     .child(ui::key_hint(if cfg!(target_os = "macos") {
                         "⌘↵"
@@ -1943,7 +1989,7 @@ impl Render for NewPane {
                     .into_any_element(),
                 Row::More => view_row(
                     id,
-                    ("⋯", MORE.into(), MORE_DESCRIPTION),
+                    ("⋯", marked(MORE, &self.query_lower), MORE_DESCRIPTION),
                     "10 views",
                     key,
                     selected,
@@ -1954,7 +2000,7 @@ impl Render for NewPane {
                     id,
                     (
                         "↑",
-                        format!("Search everything for “{}”", self.query.trim()).into(),
+                        StyledText::new(format!("Search everything for “{}”", self.query.trim())),
                         "",
                     ),
                     "",
@@ -1983,7 +2029,11 @@ impl Render for NewPane {
                 }
                 Row::Session(name) => ui::choice_frame(id, selected)
                     .child(tile_slot(ui::icon("terminal", t.size.icon, c.muted)))
-                    .child(mono(name.clone()).flex_1().text_color(c.text))
+                    .child(
+                        ui::mono_with(marked(name.clone(), &self.query_lower))
+                            .flex_1()
+                            .text_color(c.text),
+                    )
                     .child(ui::choice_key(key))
                     .child(ui::choice_peek_slot())
                     .into_any_element(),
@@ -1997,7 +2047,11 @@ impl Render for NewPane {
                     };
                     let row = view_row(
                         id,
-                        (view.glyph, view.label.into(), view.description),
+                        (
+                            view.glyph,
+                            marked(view.label, &self.query_lower),
+                            view.description,
+                        ),
                         note,
                         key,
                         selected,
@@ -2023,7 +2077,11 @@ impl Render for NewPane {
                     };
                     let row = view_row(
                         id,
-                        (section.glyph, section.label.into(), section.description),
+                        (
+                            section.glyph,
+                            marked(section.label, &self.query_lower),
+                            section.description,
+                        ),
                         note,
                         key,
                         selected,
@@ -2046,7 +2104,10 @@ impl Render for NewPane {
                         .unwrap_or_default();
                     ui::choice_frame(id, selected)
                         .child(ui::choice_tile(glyph, selected, false))
-                        .child(ui::choice_label(item.title.clone()))
+                        .child(ui::choice_label(marked(
+                            item.title.clone(),
+                            &self.query_lower,
+                        )))
                         .child(ui::choice_description(format!("by {}", item.author)))
                         .child(meta(age, c.muted))
                         .child(ui::choice_key(key))
@@ -2062,7 +2123,11 @@ impl Render for NewPane {
                     });
                     view_row(
                         id,
-                        (glyph, format!("Open the {label} view").into(), description),
+                        (
+                            glyph,
+                            StyledText::new(format!("Open the {label} view")),
+                            description,
+                        ),
                         "",
                         key,
                         selected,
@@ -2073,9 +2138,12 @@ impl Render for NewPane {
                 Row::Pick(view) => ui::choice_frame(id, selected)
                     .child(tile_slot(ui::icon("user", t.size.icon, c.muted)))
                     .child(
-                        mono(view.agent.clone().unwrap_or_default())
-                            .flex_1()
-                            .text_color(c.text),
+                        ui::mono_with(marked(
+                            view.agent.clone().unwrap_or_default(),
+                            &self.query_lower,
+                        ))
+                        .flex_1()
+                        .text_color(c.text),
                     )
                     .child(ui::choice_key(key))
                     .child(ui::choice_peek_slot())
@@ -2417,7 +2485,7 @@ fn fold_slot() -> Div {
 /// gives way first, a note and its key.
 fn view_row(
     id: SharedString,
-    (glyph, label, description): (&'static str, SharedString, &'static str),
+    (glyph, label, description): (&'static str, StyledText, &'static str),
     note: impl Into<SharedString>,
     key: String,
     selected: bool,
@@ -2527,7 +2595,11 @@ impl NewPane {
                         *state,
                         status.stale,
                     ))))
-                    .child(mono(name.clone()).flex_shrink_0().text_color(c.text))
+                    .child(
+                        ui::mono_with(marked(name.clone(), &self.query_lower))
+                            .flex_shrink_0()
+                            .text_color(c.text),
+                    )
                     .children(member.and_then(runtime_badge))
                     .child(
                         ui::text(
@@ -2564,7 +2636,11 @@ impl NewPane {
                     *state,
                     self.agents.get(name).stale,
                 )))
-                .child(mono(short.clone()).flex_shrink_0().text_color(c.text))
+                .child(
+                    ui::mono_with(marked(short.clone(), &self.query_lower))
+                        .flex_shrink_0()
+                        .text_color(c.text),
+                )
                 .children(self.member(name).and_then(runtime_badge))
                 .children(tag(machine))
                 .child(fill())
@@ -2656,7 +2732,7 @@ impl NewPane {
                     div()
                         .flex_shrink_0()
                         .text_color(c.text)
-                        .child(ALL_CONNECTIONS),
+                        .child(marked(ALL_CONNECTIONS, &self.query_lower)),
                 )
                 .child(
                     ui::text(
@@ -2682,7 +2758,10 @@ impl NewPane {
             div()
                 .flex_shrink_0()
                 .text_color(peer_rows::name_color(entry.name.as_deref()))
-                .child(peer_rows::display_name(entry.name.as_deref()).to_owned()),
+                .child(marked(
+                    peer_rows::display_name(entry.name.as_deref()).to_owned(),
+                    &self.query_lower,
+                )),
         )
         .children(entry.connected.then(|| meta("connected", c.ok)))
         .child(div().flex_1().min_w_0())
@@ -3695,5 +3774,41 @@ mod tests {
             counted(500, true, ("document", "documents")),
             "500+ documents"
         );
+    }
+
+    #[test]
+    fn the_letters_that_answer_are_where_the_rank_finds_them() {
+        fn at<'a>(label: &'a str, query: &str) -> Option<&'a str> {
+            matched(label, query).map(|range| &label[range])
+        }
+        // Its start, then a word's start, then anywhere, case ignored.
+        assert_eq!(matched("Sheets", "sh"), Some(0..2));
+        assert_eq!(matched("Waiting on You", "you"), Some(11..14));
+        assert_eq!(at("agent-interface", "inter"), Some("inter"));
+        assert_eq!(matched("Usage", "sag"), Some(1..4));
+        // A word's start before an earlier place inside a word.
+        assert_eq!(matched("pushed shells", "sh"), Some(7..9));
+        assert_eq!(at("Onboarding Copy", "copy"), Some("Copy"));
+        // Letters that are more than one byte keep their bounds.
+        assert_eq!(at("Café notes", "é n"), Some("é n"));
+        assert_eq!(at("ÉCOLE plan", "éco"), Some("ÉCO"));
+        // Only its group answers, or nothing: no letters are marked.
+        assert_eq!(matched("Policies", "config"), None);
+        assert_eq!(matched("Plans", ""), None);
+        // Marked wherever the rank says the label itself answers.
+        for (label, query) in [
+            ("Sheets", "sh"),
+            ("Waiting on You", "you"),
+            ("Usage", "sag"),
+            ("Policies", "config"),
+            ("Release notes", "zzz"),
+        ] {
+            let answers = score(label, &["Configuration"], query).is_some_and(|score| score < 3);
+            assert_eq!(
+                matched(label, query).is_some(),
+                answers,
+                "{label} / {query}"
+            );
+        }
     }
 }

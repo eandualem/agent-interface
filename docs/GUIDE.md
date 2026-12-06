@@ -452,7 +452,8 @@ connections**, each opening Connections in the pane. The number keys choose
 top-level rows only.
 
 Once their lists are read, **Documents** and **Sheets** show how many they
-hold. Typing also finds documents and sheets, by title or by their author's name,
+hold. The letters of a row's name that match what you typed are drawn in the
+accent colour. Typing also finds documents and sheets, by title or by their author's name,
 under **DOCUMENTS** and **SHEETS**; type `doc` or `sheets` to list them all,
 newest first. Choosing one opens the Workspace view in the pane with that
 document or workbook open. Press Tab on **Documents** or **Sheets**, or click

@@ -34,12 +34,17 @@ pub fn text<E: Styled>(element: E, style: &TextStyle) -> E {
 
 /// Single-line monospaced text, ellipsized when it does not fit.
 pub fn mono(text: impl Into<SharedString>) -> Div {
+    mono_with(text.into())
+}
+
+/// [`mono`] for text already styled, such as with its matched letters marked.
+pub fn mono_with(text: impl IntoElement) -> Div {
     div()
         .font_family(tokens().font.mono.clone())
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .child(text.into())
+        .child(text)
 }
 
 /// An icon in one colour.
@@ -1798,7 +1803,7 @@ pub fn choice_tile(glyph: &'static str, selected: bool, attention: bool) -> Div 
 }
 
 /// A chooser row's label: one line, at most three fifths of the row.
-pub fn choice_label(label: impl Into<SharedString>) -> Div {
+pub fn choice_label(label: impl IntoElement) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div()
@@ -1810,7 +1815,7 @@ pub fn choice_label(label: impl Into<SharedString>) -> Div {
             .text_color(c.text),
         &t.text.row_selected,
     )
-    .child(label.into())
+    .child(label)
 }
 
 /// A chooser row's description: it takes the room left and gives way first.
