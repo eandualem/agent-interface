@@ -4,7 +4,11 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use super::{Api, UNREADABLE, document};
+use super::{
+    Api, UNREADABLE,
+    decisions::{Block, Link},
+    document,
+};
 
 /// A page in one of Backbone's separate authored feeds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,7 +46,7 @@ impl ReportQuery {
             }
             Self::Documents(..) => unreachable!("documents have their own endpoint"),
             Self::Responses(before) => {
-                let mut path = "/api/responses?limit=20".to_owned();
+                let mut path = format!("/api/responses?limit={RESPONSE_PAGE}");
                 if let Some(id) = before {
                     path.push_str(&format!("&before_id={id}"));
                 }
@@ -101,6 +105,11 @@ pub enum ReportContent {
         action: String,
         /// A direct correction, if the server reports one.
         superseded_by: Option<u64>,
+        /// The answer as text blocks, to draw; none from a service older
+        /// than blocks, which leaves the answer's Markdown to draw.
+        blocks: Vec<Block>,
+        /// The plan item the answer belongs to, when its author named one.
+        part_of: Option<Link>,
     },
 }
 
@@ -217,6 +226,10 @@ struct ProgressText {
 struct Response {
     response: ResponseText,
     superseded_by: Option<u64>,
+    #[serde(default)]
+    blocks: Vec<Block>,
+    #[serde(default)]
+    part_of: Option<Link>,
 }
 
 #[derive(Deserialize)]
@@ -234,7 +247,11 @@ pub(super) fn read(
     if let ReportQuery::Documents(before, author) = query {
         return super::documents::read_list(api, *before, author.as_deref(), agent);
     }
-    let mut page = decode(&api.get(&query.path(agent))?, query)?;
+    let mut page = if let ReportQuery::Responses(_) = query {
+        read_responses(api, query, agent)?
+    } else {
+        decode(&api.get(&query.path(agent))?, query)?
+    };
     // An unavailable roster must not prevent reading reports. Authors on the
     // current page still provide choices, including retained historical names.
     if let Ok(agents) = super::library::agents(api) {
@@ -245,6 +262,38 @@ pub(super) fn read(
     }
     page.agents.sort_unstable();
     page.agents.dedup();
+    Ok(page)
+}
+
+/// Responses read in one page: Agent Backbone's most.
+const RESPONSE_PAGE: usize = 100;
+/// Pages read at once, so the inbox holds the newest 500.
+const RESPONSE_PAGES: usize = 5;
+/// The most one page of responses is read up to: each holds up to about
+/// 130,000 characters, its answer as text and as blocks.
+const RESPONSE_PAGE_LIMIT: usize = 32 * 1024 * 1024;
+
+/// Up to [`RESPONSE_PAGES`] pages of responses from `query`'s, as one page
+/// whose `next` reads on from the last.
+fn read_responses(
+    api: &Api<'_>,
+    query: &ReportQuery,
+    agent: Option<&str>,
+) -> Result<ReportPage, &'static str> {
+    let fetch = |query: &ReportQuery| {
+        api.fetch(&query.path(agent), RESPONSE_PAGE_LIMIT)
+            .map_err(|_| super::UNAVAILABLE)
+            .and_then(|body| decode(&body, query))
+    };
+    let mut page = fetch(query)?;
+    for _ in 1..RESPONSE_PAGES {
+        let Some(next) = page.next.take() else {
+            break;
+        };
+        let more = fetch(&next)?;
+        page.items.extend(more.items);
+        page.next = more.next;
+    }
     Ok(page)
 }
 
@@ -266,6 +315,8 @@ fn response_item(record: Record<Response>) -> ReportItem {
             answer: text.answer,
             action: text.action,
             superseded_by: record.content.superseded_by,
+            blocks: record.content.blocks,
+            part_of: record.content.part_of,
         },
     }
 }
@@ -422,7 +473,7 @@ mod tests {
         assert!(detail.next.is_none());
         assert_eq!(
             page.next.unwrap().path(None),
-            "/api/responses?limit=20&before_id=7"
+            "/api/responses?limit=100&before_id=7"
         );
     }
 
@@ -439,7 +490,7 @@ mod tests {
             ),
             (
                 ReportQuery::Responses(Some(7)),
-                "/api/responses?limit=20&before_id=7",
+                "/api/responses?limit=100&before_id=7",
             ),
         ] {
             assert_eq!(

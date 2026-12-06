@@ -290,6 +290,8 @@ mod tests {
                 answer: "A".into(),
                 action: String::new(),
                 superseded_by: None,
+                blocks: Vec::new(),
+                part_of: None,
             },
         };
         let restored = Identity {

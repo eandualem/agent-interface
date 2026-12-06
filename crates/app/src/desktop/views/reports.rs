@@ -635,6 +635,7 @@ fn reader(
             answer,
             action,
             superseded_by,
+            ..
         } => {
             if let Some(id) = *superseded_by {
                 column = column.child(ui::notice(
@@ -1097,6 +1098,8 @@ mod tests {
                 answer: answer.into(),
                 action: "Read the result.".into(),
                 superseded_by,
+                blocks: Vec::new(),
+                part_of: None,
             },
         };
         let mut state = State {
@@ -1136,6 +1139,8 @@ mod tests {
                 answer: "It worked.".into(),
                 action: "Nothing.".into(),
                 superseded_by: None,
+                blocks: Vec::new(),
+                part_of: None,
             },
         };
         let page = |ids: &[u64]| ReportPage {
@@ -1173,6 +1178,8 @@ mod tests {
                 answer: String::new(),
                 action: String::new(),
                 superseded_by: None,
+                blocks: Vec::new(),
+                part_of: None,
             },
         });
         // The name was re-registered to another agent while the record was open.
@@ -1201,6 +1208,8 @@ mod tests {
                 answer: String::new(),
                 action: String::new(),
                 superseded_by: None,
+                blocks: Vec::new(),
+                part_of: None,
             },
         };
         let page = |id| ReportPage {
