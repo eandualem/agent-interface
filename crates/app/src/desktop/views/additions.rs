@@ -119,7 +119,6 @@ pub(super) fn note(pane: &ViewPane, kind: Kind) -> Option<Div> {
     Some(
         div()
             .flex_shrink_0()
-            .px(px(t.space.s20))
             .pt(px(t.space.s8))
             .text_color(color)
             .child(text.to_owned()),

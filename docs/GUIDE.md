@@ -698,7 +698,10 @@ says so and **Read the correction** opens the correction itself. A wide table sc
 answer to keep it at the top, or archive it: the next answer opens, and
 **Undo**, or **⌘Z** (Ctrl-Z on Linux), brings it back. **Restore** returns an
 archived answer to the list. Pins and the archive are kept by this app on this
-computer; nothing leaves Agent Backbone. Up and Down move through the list, P
+computer; nothing leaves Agent Backbone. Pins and marks kept by an earlier
+version stay with their answers, unless Agent Backbone has begun numbering
+its answers again since. A correction whose first answer cannot be read yet
+cannot be pinned or archived until it can. Up and Down move through the list, P
 pins or unpins and E archives. The list reads the newest 500 answers; **Older
 responses** reads further back.
 
@@ -713,8 +716,8 @@ Choosing an option again clears it. Enter in a note starts a new line.
 item your answer unblocks (choose it to open that agent's plan), and the
 sources it had: documents, responses and sheets open in their sections, and
 issues and pull requests on GitHub. Your answers stay; **Waiting on You** in
-the bar brings you back to them. The agent's name **in Interactions** opens
-what it has been doing there; going back from that agent returns here.
+the bar brings you back to them. **Chat with** the agent's name opens what it
+has been doing in Interactions; going back from that agent returns here.
 
 Nothing is sent until you submit. The bar under the queue counts the answers
 ready and says which agents receive them, one message each; **Submit**, or
@@ -762,6 +765,14 @@ bring it back. **N archived** shows what you archived, each with **Restore**.
 Documents never archive themselves; age changes nothing. Pins and archives
 belong to the profile, are kept on this computer only and change nothing in
 Agent Backbone. A pinned document Agent Backbone no longer has loses its pin.
+
+A pinned card shows a picture of the top of its page, taken a moment after
+you open the document. Until then it says **Not opened yet**. When the
+document has been corrected since, the card keeps the picture and marks it
+**Picture of the version you last opened**; opening the document takes a new
+one. Pictures are kept on this computer only, in the `pictures` folder beside
+the app's settings, at most 64 of them; past that the oldest goes, a pinned
+document's last. They show the page in the theme it was opened in.
 
 An open report or Document, or a Response opened from a link, has a
 conversation with its author: a pill at the right end of the reader's toolbar. Choose it, or press **C**, to open it
@@ -979,6 +990,12 @@ choose that line to answer them in Waiting on You. A line under the fleet
 says which agents have not published a plan, by name while they are few and
 by number when they are many. Every state is said in words beside its mark,
 and the legend under the plans names the marks.
+
+A plan marks what its agent is on whether that agent is running or not, so
+the view asks the roster before it says an agent is working. While the agent
+is working, the item reads **Working** and its mark turns. While it is idle,
+waiting, offline or its state is unknown, the same item reads **Current**
+and its mark stands still.
 
 Choose an agent's **Focus in**, a direction or a work item to zoom in, or use
 **Fleet**, **Direction**, **Work** and **Steps** in the bar. An agent's plan

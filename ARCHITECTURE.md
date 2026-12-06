@@ -925,11 +925,28 @@ newest answers first reads the newest answer alone: while it is the one the
 last full read began with, that read is kept, since every answer and every
 correction is a new newest answer. The pane's polling worker keeps that
 read for its current request, and reads whole at least once a minute, on
-**Refresh**, and after a read a later page cut short. A response is its correction
+**Refresh** (shown only while nothing could be read), and after a read a
+later page cut short. A response is its correction
 chain, listed once at the answer no correction supersedes and keyed by its
-`conversation_id`, the chain's first answer. Read state is the shared
+`conversation_id`, the chain's first answer (the answer itself when it names
+none), with the time that answer was
+published: the service has begun its numbering again within one profile, so
+the number alone could give a new response an old one's pin. A correction
+takes that time from the first answer among the answers read, or else from
+one read of that answer alone (16 such reads at most per read of the list;
+an answer the service refuses ends only its own read, one it does not answer
+ends them all);
+where it cannot be read, the chain the pane last read that answer to belong
+to is kept (up to 4,096 answers), and an answer never named so is keyed by
+the number alone, which holds no pin or archive: its reader offers neither
+until a read names the chain. Read state is the shared
 per-revision seen store, so a correction reads as unread; pins and the
-archive are app-local sets of those keys alone. Unlike Documents', which
+archive are app-local sets of those keys alone. Marks kept before answers
+were named by their time hold the number alone (`response_marks`): the first
+unfiltered read of the newest answers in a run gives each such mark to the
+answer of that number, unless a mark lies past the newest number, which
+shows the numbering began again; then the numbered marks of all three
+stores are dropped once and the log says so. Unlike Documents', which
 keep each pinned or archived document's metadata, they list only chains among
 the answers read: a pinned or archived answer older than the newest 500 shows
 after **Older responses**. The search folds each answer's text to lower case
@@ -1120,6 +1137,29 @@ set rather than one page. **Older documents** reads the next five pages from
 where the list ended, and **Newer documents** goes back. A page after a cursor
 that lists a revision not older than the cursor is refused, so no document is
 listed twice.
+
+Pictures (`desktop::views::pictures`) are what a pinned document's card
+shows: one PNG of the top of the page per document, in `pictures/` beside
+`pins.json`, listed in `pictures.json` by profile and `document_id` with the
+`content_sha256` of the revision pictured. The reader's web view reports when
+its page has loaded (`artifact_web::Notice::Loaded`, from Wry's page-load
+handler); 700 ms later, so the page's own scripts have drawn, the reader asks
+the page how far it is scrolled and, only while it is at its top, the view
+for a snapshot of its top (`Surface::picture`: WebKit's
+`takeSnapshotWithConfiguration` on macOS, `webkit_web_view_get_snapshot`
+scaled through Cairo on Linux), 600 points wide and 0.6 times as high. A view
+that is hidden or covered then is tried twice more; a page already scrolled
+keeps the picture it has. The file is written off the main thread, for the
+person only (folder `0700`, file `0600`), then the list, at once; only once
+the list is written is the folder swept against it, so a replaced picture,
+one past the cap of 64 or one left by an interrupted write is removed, and a
+list that could not be written still names files that are there. Past the
+cap the oldest picture goes, any unpinned document's before a pinned one's,
+the new one among them: a document that is not pinned puts out no pinned
+one's picture. None larger than 4 MiB is kept. A picture is a copy of what was on screen: it
+is never sent to Backbone, and a card whose document has a newer revision
+keeps it with a note saying so. The list reads a file name from the list only
+when it is a plain picture name, so an edited list cannot point elsewhere.
 
 Archives (`desktop::views::archive`) live in `archive.json` beside `pins.json`,
 keyed the same way, one set for documents and one for workbooks. An archived
@@ -2051,8 +2091,10 @@ No spreadsheet widget or formula engine is added. An explicitly bound Reports
 pane opens Sheets with the same verified connection. List refreshes, navigation,
 exports and prepared feedback keep that original source and connection. While
 the list is shown and visible, it reads its first page every three seconds and
-reads the whole list again only when that page's workbooks or revisions differ
-from what it shows, since Backbone lists the most recently changed first. The
+reads the whole list again when that page's workbooks or revisions differ
+from what it shows, since Backbone lists the most recently changed first, and
+at least once a minute, so a change that moves nothing on the first page,
+such as an author's new name, still shows. The
 check reads the whole list only if the list is still shown and visible. Pinned
 workbooks preview their first tab's first rows from one bounded range read,
 kept until the workbook changes. A pin
@@ -2080,11 +2122,13 @@ last read and says so; a failed read of the plan in focus, or of a finished
 direction's work, keeps what was read and says so too. Finished directions
 read with their work are kept by node, and older pages while the first page
 still ends where they began: a direction finished since moves the pages, which
-are then read again. The roster's agents are read only to name those without
-a plan.
+are then read again. The roster's agents name those without a plan, and say
+which agents run: what a plan has on now is Working only while the agent
+registered now under the plan's `agent_name` runs, and Current otherwise, so
+a retired agent's plan is never Working under a name another agent took.
 `plan_tree` draws the fleet and the zoom (an agent's plan, a direction, a work
 item) and `plan_words` holds the words for each state and the dependency tags,
-from each node's `shown_as` alone. Focus and what the person unfolded are local
+from each node's `shown_as` and whether its agent runs (`AtWork`). Focus and what the person unfolded are local
 to the frame; a refresh keeps them while the nodes they name exist. A link to a
 plan node, from a tag or from Waiting on You, focuses it once the plan holding
 it is read whole, since the fleet holds no steps. Plans read through the pane,

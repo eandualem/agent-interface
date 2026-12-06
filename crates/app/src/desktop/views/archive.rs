@@ -5,8 +5,8 @@
 //!
 //! A document's archive follows its stable `document_id`, through every
 //! revision; a workbook's follows its sheet ID; a response's follows its
-//! first answer, through every correction. Each belongs to the profile the
-//! item came from.
+//! first answer, by number and time published, through every correction.
+//! Each belongs to the profile the item came from.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -96,6 +96,28 @@ fn key(origin: &Identity, id: &str) -> String {
 /// Archive (`true`) or restore (`false`) one document, workbook or response.
 pub(super) fn set(origin: &Identity, kind: Kind, id: &str, archived: bool, cx: &mut gpui::App) {
     if lock().put(kind, key(origin, id), archived) {
+        cx.default_global::<Archived>();
+        save();
+    }
+}
+
+/// The numbers of the responses `origin_key` archived by number alone.
+pub(super) fn numbered_responses(origin_key: &str) -> Vec<u64> {
+    super::response_marks::numbered(&lock().responses, origin_key)
+}
+
+/// Give each archive `origin_key` keeps by number alone to the chain of that
+/// number among `chains`, each with the time its first answer was published.
+pub(super) fn adopt_responses(origin_key: &str, chains: &[(&str, &str)], cx: &mut gpui::App) {
+    if super::response_marks::adopt(&mut lock().responses, origin_key, chains) {
+        cx.default_global::<Archived>();
+        save();
+    }
+}
+
+/// Drop every archive `origin_key` keeps for a response by number alone.
+pub(super) fn forget_numbered_responses(origin_key: &str, cx: &mut gpui::App) {
+    if super::response_marks::forget(&mut lock().responses, origin_key) {
         cx.default_global::<Archived>();
         save();
     }

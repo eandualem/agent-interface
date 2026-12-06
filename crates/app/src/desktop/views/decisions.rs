@@ -497,7 +497,7 @@ pub(super) fn body(
         .size_full()
         .flex()
         .flex_col()
-        .child(super::reports::controls(pane, &[], true, cx))
+        .child(super::reports::controls(pane, &[], false, cx))
         .child(content)
         .into_any_element()
 }
@@ -507,7 +507,7 @@ fn column() -> gpui::Div {
     let t = tokens();
     div()
         .w_full()
-        .max_w(px(t.size.decision_width))
+        .max_w(px(t.size.list_width))
         .mx_auto()
         .px(px(t.space.s24))
         .flex()
@@ -688,7 +688,7 @@ fn card(
             .text_color(c.muted),
         &t.text.status,
     )
-    .child(ui::agent_mark(&who, t.size.decision_mark))
+    .child(ui::agent_tile(&who, t.size.decision_mark))
     .child(
         div()
             .text_color(c.text)
@@ -702,7 +702,7 @@ fn card(
                 .px(px(t.space.s6))
                 .rounded(px(t.radius.key))
                 .border(px(t.size.hairline))
-                .border_color(c.line_strong),
+                .border_color(ui::rule_strong()),
             &t.text.meta,
         )
         .child("orchestrator"),
@@ -782,7 +782,7 @@ fn card(
         .child(
             act(SharedString::from(format!("waiting-chat-{id}")))
                 .child(ui::icon("message-square", t.size.icon - 1.0, c.text_2))
-                .child(format!("{who} in Interactions"))
+                .child(format!("Chat with {who}"))
                 .on_click(cx.listener(move |pane, _, window, cx| {
                     pane.chat_with(author_id.clone(), window, cx);
                 })),
@@ -798,7 +798,7 @@ fn card(
         .rounded(px(t.radius.popover))
         .bg(c.panel)
         .border(px(t.size.hairline))
-        .border_color(c.line)
+        .border_color(ui::rule())
         .child(head)
         .child(
             div()
@@ -1009,7 +1009,7 @@ fn option(
     } else {
         button
             .bg(c.field)
-            .border_color(c.line_strong)
+            .border_color(ui::rule_strong())
             .text_color(c.text)
             .hover(|el| el.border_color(c.muted))
             .child(label.to_owned())
@@ -1097,7 +1097,7 @@ fn details(pane: &ViewPane, decision: &Decision, cx: &mut Context<ViewPane>) -> 
         .gap(px(t.space.s16))
         .pt(px(t.space.s14))
         .border_t(px(t.size.hairline))
-        .border_color(c.line)
+        .border_color(ui::rule())
         .child(prose)
         .child(foot);
     if sources {
@@ -1174,7 +1174,7 @@ fn block_element(block: &Block) -> AnyElement {
             .rounded(px(t.radius.slot))
             .bg(c.field)
             .border(px(t.size.hairline))
-            .border_color(c.line_strong)
+            .border_color(ui::rule_strong())
             .child(
                 div()
                     .text_color(c.text)
@@ -1564,7 +1564,7 @@ fn submit_bar(
         .py(px(t.space.s10))
         .bg(c.panel)
         .border_t(px(t.size.hairline))
-        .border_color(c.line_strong)
+        .border_color(ui::rule_strong())
         .child(row)
 }
 
@@ -1837,7 +1837,7 @@ fn history(
         .child(
             act("waiting-agents".into())
                 .border(px(t.size.hairline))
-                .border_color(c.line_strong)
+                .border_color(ui::rule_strong())
                 .h(px(t.size.decision_note - 2.0))
                 .child(agent_label)
                 .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
@@ -1952,7 +1952,7 @@ fn history(
                 .overflow_y_scroll()
                 .child(list.child(paging)),
         )
-        .child(ui::view_footer(
+        .child(ui::column_footer(
             &[],
             "An answer cannot be edited here. To change your mind, tell the agent; the new decision is recorded beside the old one.",
         ))
@@ -1995,7 +1995,7 @@ fn answer_line(decision: &Decision) -> gpui::Div {
                     div()
                         .px(px(t.space.s6))
                         .rounded(px(t.radius.key))
-                        .bg(c.hover)
+                        .bg(c.selected)
                         .text_color(c.text),
                     &t.text.status,
                 )
@@ -2032,12 +2032,16 @@ fn answered(
         .id(SharedString::from(format!("waiting-answered-{id}")))
         .flex()
         .items_start()
-        .gap(px(t.space.s10))
-        .px(px(t.space.s16 - 4.0))
+        .gap(px(t.space.s12))
+        .px(px(t.space.s14))
         .py(px(t.space.s10))
         .rounded(px(t.radius.slot))
         .cursor_pointer()
-        .when(!open, |el| el.hover(|el| el.bg(c.hover)))
+        // Closed, its ground overhangs the column by its own inset, so its
+        // mark starts on the column's edge, under the heading.
+        .when(!open, |el| {
+            el.mx(px(-t.space.s14)).hover(|el| el.bg(c.hover))
+        })
         .child(div().pt(px(t.space.s2)).child(if done {
             ui::icon("check", t.size.icon, c.ok)
         } else {
@@ -2115,7 +2119,7 @@ fn answered(
                 })
         } else {
             chip.border(px(t.size.hairline))
-                .border_color(c.line_strong)
+                .border_color(ui::rule_strong())
                 .text_color(c.muted)
                 .child(choice.label.clone())
                 .when(choice.recommended, |el| {
@@ -2197,7 +2201,7 @@ fn answered(
         .rounded(px(t.radius.slot))
         .bg(c.field)
         .border(px(t.size.hairline))
-        .border_color(c.line)
+        .border_color(ui::rule())
         .child(
             div()
                 .id(SharedString::from(format!(
@@ -2268,7 +2272,7 @@ fn answered(
         .rounded(px(t.radius.popover))
         .bg(c.panel)
         .border(px(t.size.hairline))
-        .border_color(c.line_strong)
+        .border_color(ui::rule_strong())
         .child(row)
         .child(
             ui::text(

@@ -110,6 +110,11 @@ pub enum ReportContent {
         blocks: Vec<Block>,
         /// The plan item the answer belongs to, when its author named one.
         part_of: Option<Link>,
+        /// When the first answer of its correction chain was published,
+        /// which, with the chain's number, names the chain: the service has
+        /// begun its numbering again within one profile. `None` when the
+        /// first answer could not be read.
+        began: Option<String>,
     },
 }
 
@@ -340,15 +345,93 @@ fn read_responses(
         page.agents.extend(more.agents);
         page.next = more.next;
     }
+    begin(api, &mut page.items);
     Ok(page)
 }
 
 pub(super) fn read_response(api: &Api<'_>, id: u64) -> Result<ReportPage, &'static str> {
-    decode_response(&api.get(&format!("/api/responses/{id}"))?)
+    let mut page = decode_response(&api.get(&format!("/api/responses/{id}"))?)?;
+    begin(api, &mut page.items);
+    Ok(page)
+}
+
+/// The most first answers one read fetches alone, for corrections whose
+/// first answer it does not hold.
+const FIRST_ANSWERS: usize = 16;
+
+/// Give each correction the time its chain's first answer was published:
+/// from `items` when they hold that answer, else by reading it alone, up to
+/// [`FIRST_ANSWERS`] of them. One that cannot be read leaves its
+/// corrections without the time, and is not the binding's failure.
+fn begin(api: &Api<'_>, items: &mut [ReportItem]) {
+    // A first answer among them names when its own chain began.
+    let mut first: BTreeMap<String, Option<String>> = items
+        .iter()
+        .filter_map(|item| match &item.content {
+            ReportContent::Response {
+                began: Some(time), ..
+            } => Some((item.conversation_id.clone()?, Some(time.clone()))),
+            _ => None,
+        })
+        .collect();
+    let mut reads = 0;
+    for item in items {
+        let (ReportContent::Response { began, .. }, Some(chain)) =
+            (&mut item.content, &item.conversation_id)
+        else {
+            continue;
+        };
+        if began.is_some() {
+            continue;
+        }
+        if !first.contains_key(chain) {
+            if reads == FIRST_ANSWERS {
+                continue;
+            }
+            // A chain is named by a number: anything else names no answer.
+            let read = if chain.parse::<u64>().is_err() {
+                Err(super::UNAVAILABLE)
+            } else {
+                reads += 1;
+                match api.fetch(&format!("/api/responses/{chain}"), super::VIEW_LIMIT) {
+                    Ok(body) => decode_response(&body),
+                    // This answer alone could not be read: the others may be.
+                    Err(Some(_)) => Err(super::UNAVAILABLE),
+                    // The service did not answer: the rest would wait too.
+                    Err(None) => {
+                        reads = FIRST_ANSWERS;
+                        Err(super::UNAVAILABLE)
+                    }
+                }
+            };
+            if matches!(
+                api.error.get(),
+                Some(crate::profiles::Error::Invalid | crate::profiles::Error::Unavailable)
+            ) {
+                api.error.set(None);
+            }
+            // Only the chain's own first answer names when it began.
+            let time = read.ok().and_then(|page| {
+                let item = page.items.into_iter().next()?;
+                (item.conversation_id.as_deref() == Some(chain.as_str())
+                    && item.id.to_string() == *chain)
+                    .then_some(item.created_at)
+            });
+            first.insert(chain.clone(), time);
+        }
+        *began = first.get(chain).cloned().flatten();
+    }
 }
 
 fn response_item(record: Record<Response>) -> ReportItem {
     let text = record.content.response;
+    // A first answer is its own chain's beginning, as is an answer the
+    // service names no chain for.
+    let began = record
+        .conversation_id
+        .as_deref()
+        .is_none_or(|chain| chain == record.id.to_string())
+        .then(|| record.created_at.clone());
     ReportItem {
         id: record.id,
         registered: record.agent_name.is_some(),
@@ -363,6 +446,7 @@ fn response_item(record: Record<Response>) -> ReportItem {
             superseded_by: record.content.superseded_by,
             blocks: record.content.blocks,
             part_of: record.content.part_of,
+            began,
         },
     }
 }
@@ -533,6 +617,12 @@ mod tests {
         assert_eq!(page.items[0].author, "worker");
         assert!(!page.items[0].registered);
         assert!(!page.items[0].needs_owner());
+        // An answer the service names no chain for begins its own.
+        assert!(page.items[0].conversation_id.is_none());
+        assert!(matches!(
+            &page.items[0].content,
+            ReportContent::Response { began: Some(time), .. } if time == "2026-10-24T09:00:00Z"
+        ));
         let detail = decode_response(&serde_json::to_vec(&answers["items"][0]).unwrap()).unwrap();
         assert_eq!(detail.items, page.items);
         assert!(detail.next.is_none());

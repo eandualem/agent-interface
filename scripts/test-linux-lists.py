@@ -4,23 +4,29 @@
 Serves a fixture provider with documents and workbooks, some pinned, one
 archived, some read, and checks each list state by its words: pinned cards,
 the table with its filters, the archived view, the empty states, Undo after
-archiving a document and the question before archiving a sheet. Screenshots
+archiving a document, the question before archiving a sheet, and the bar, the
+content and the footer on one column in a wide window. Screenshots
 stay under target/linux-desktop-smoke/lists for comparing with the design boards.
 
-Run under xvfb-run + dbus-run-session as a normal user. Uses no live
-provider, real home, credentials or tmux server.
+Run under xvfb-run + dbus-run-session as a normal user, on a screen wider
+than 2100. Uses no live provider, real home, credentials or tmux server.
 """
 import csv
 import hashlib
 import http.server
 import io
 import json
+import struct
 import subprocess
 import tempfile
 import time
+import zlib
 
 from linux_smoke import (
     ROOT,
+    WIDE,
+    one_column,
+    pane_wide,
     prepare_output,
     prepare_profile_env,
     run_command,
@@ -64,11 +70,26 @@ ARCHIVED_DOCUMENTS = {19}
 READ_DOCUMENTS = {11, 13, 17, 18, 19}
 
 
+# What every fixture document holds, for the ones the check opens: a word
+# large enough to read in the picture on a card.
+PAGE = ("<!doctype html><html><body>"
+        "<h1 style=\"margin:40px;font:700 150px sans-serif\">PICTURED</h1></body></html>")
+
+
+def png(width, height, rgb):
+    """A plain picture of one colour."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = (b"\x00" + bytes(rgb) * width) * height
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
 def document(row):
     number, title, agent, ago, corrected = row
     return dict(id=number, document_id=uid(0x600 + number), author_id="a" * 32, author_name=agent,
-                agent_name=agent, title=title, created_at=stamp(ago), content_bytes=12,
-                content_sha256=hashlib.sha256(title.encode()).hexdigest(),
+                agent_name=agent, title=title, created_at=stamp(ago), content_bytes=len(PAGE.encode()),
+                content_sha256=hashlib.sha256(PAGE.encode()).hexdigest(),
                 supersedes_id=number - 10 if corrected else None, superseded_by=None)
 
 
@@ -132,6 +153,12 @@ with tempfile.TemporaryDirectory(prefix="lists-smoke-") as directory:
         "documents": [f"{origin}|{uid(0x600 + n)}" for n in sorted(ARCHIVED_DOCUMENTS)],
         "sheets": [f"{origin}|{uid(0x100 + n)}" for n in sorted(ARCHIVED_SHEETS)],
     }))
+    # One pinned document was pictured at an earlier revision.
+    (config / "pictures").mkdir()
+    (config / "pictures/earlier-1.png").write_bytes(png(600, 360, (58, 64, 78)))
+    (config / "pictures.json").write_text(json.dumps({"documents": {
+        f"{origin}|{uid(0x600 + 12)}": dict(sha256="f" * 64, file="earlier-1.png", at=1),
+    }}))
     seen = []
     for d in documents:
         if d["id"] in READ_DOCUMENTS:
@@ -155,6 +182,13 @@ with tempfile.TemporaryDirectory(prefix="lists-smoke-") as directory:
                 body = served
             elif path == "/api/documents":
                 body = dict(items=documents, has_more=False, next_before_id=None)
+            elif path.startswith("/api/documents/") and path.endswith("/revisions"):
+                body = dict(has_more=False, next_before_id=None, items=[
+                    dict(revision_id=str(d["id"]), label=f"rev {d['id']}", created_at=d["created_at"],
+                         author_id=d["author_id"], author_name=d["author_name"], agent_name=d["agent_name"])
+                    for d in documents if d["document_id"] == path.split("/")[3]])
+            elif path.startswith("/api/documents/"):
+                body = dict(next(d for d in documents if str(d["id"]) == path.split("/")[3]), html=PAGE)
             elif path == "/api/sheets":
                 body = dict(items=sheets, next_cursor=None)
             elif path.startswith("/api/sheets/") and "/range" in path:
@@ -233,12 +267,63 @@ with tempfile.TemporaryDirectory(prefix="lists-smoke-") as directory:
             click("Documents")
             shows("kept at the top until you unpin them", "Documents: pinned cards")
             shows("Not opened yet", "Documents: card never opened")
+            # The note on a picture is small type on the picture: read that
+            # spot of the card enlarged, above the card's title.
+            def note():
+                _, _, title = at("File")
+                place = f"340x40+{int(title['left']) - 14}+{int(title['top']) - 60}"
+                command("convert", str(OUTPUT / "current.png"), "-crop", place, "+repage",
+                        "-resize", "300%", str(OUTPUT / "note.png"))
+                return command("tesseract", str(OUTPUT / "note.png"), "stdout", "--psm", "7")
+
+            wait_for(lambda: "version you last opened" in note(),
+                     "Documents: a card whose picture is of an earlier version")
+            checks.append("Documents: a card whose picture is of an earlier version")
             shows("the latest version of each, newest first", "Documents: table count line")
             shows("New or updated", "Documents: toolbar filters")
             shows("archived", "Documents: archived count")
             shows("Never corrected", "Documents: row quiet line")
+            shows("Ctrl-Z", "Documents: the footer names this platform's undo key")
             move(10, 10)
             shot("documents")
+            # Wider than the views" column, the bar, the content and the footer
+            # still start and end on the same two edges.
+            def resize(width):
+                command("xdotool", "windowsize", "--sync", window, str(width), "1000")
+                time.sleep(0.6)
+
+            one_column(words, lambda: resize(WIDE), ["Documents", "Pinned", "sessions"], ["CHANGED", "themselves"])
+            checks.append("Wide: the bar, the content and the footer share one column")
+            shot("documents-wide")
+            resize(1440)
+            # An opened document fills the pane, so the bar and the toolbar
+            # over it run from edge to edge at any width.
+            click("interrupted")
+            shows("More from", "Documents: an opened document's toolbar")
+            pane_wide(words, lambda: resize(WIDE), ["Waiting", "interrupted"], ["More"])
+            checks.append("Wide: the bar and the toolbar over an opened document start on the pane's edge")
+            shot("document-open-wide")
+            resize(1440)
+            click("Documents", last=True)
+            shows("kept at the top until you unpin them", "Documents: back from an opened document")
+            # A pinned document opened once has a picture of its page on its
+            # card. The page is closed by then, so the word is the picture's.
+            click("Sandboxing")
+            shows("More from", "Documents: a pinned document opened")
+            pinned = f"{origin}|{next(d for d in documents if d['id'] == 14)['document_id']}"
+
+            def pictured():
+                listed = config / "pictures.json"
+                kept = json.loads(listed.read_text())["documents"].get(pinned) if listed.is_file() else None
+                return kept and (config / "pictures" / kept["file"]).read_bytes().startswith(b"\x89PNG")
+
+            wait_for(pictured, "a picture of the opened page is kept")
+            assert (config / "pictures/earlier-1.png").is_file(), "another document's picture was removed"
+            click("Documents", last=True)
+            shows("kept at the top until you unpin them", "Documents: back from the pinned document")
+            shows("PICTURED", "Documents: the opened document's picture is on its card")
+            wait_for(lambda: "Not opened yet" not in text(), "the card's picture replaces its note")
+            shot("documents-picture")
             # Hovering a card shows its pin and archive.
             x, y, _ = at("reviews")
             move(x, y)

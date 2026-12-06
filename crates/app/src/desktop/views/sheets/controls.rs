@@ -230,7 +230,7 @@ impl Sheets {
             .flex_col()
             .relative()
             .child(list)
-            .child(ui::view_footer(
+            .child(ui::column_footer(
                 &[
                     ("↵", "open"),
                     ("P", "pin or unpin"),
@@ -341,7 +341,8 @@ impl Sheets {
                     cx.notify();
                 })),
             );
-        for (agent, count) in &shown.agents {
+        let (agents, folded) = shown.chips(&self.list);
+        for (agent, count) in agents {
             let pick = agent.clone();
             chips = chips.child(
                 listing::filter_chip(
@@ -355,6 +356,14 @@ impl Sheets {
                     cx.notify();
                 })),
             );
+        }
+        if folded > 0 || self.list.every_agent {
+            chips = chips.child(listing::fold_chip("sheets-more-agents", folded).on_click(
+                cx.listener(|s, _, _, cx| {
+                    s.list.every_agent = !s.list.every_agent;
+                    cx.notify();
+                }),
+            ));
         }
         chips = chips.child(
             listing::filter_chip(
@@ -461,7 +470,7 @@ impl Sheets {
                     .items_center()
                     .gap(px(t.space.s8))
                     .child(listing::row_title(entry.title.clone()))
-                    .children(entry.tag.map(|tag| ui::tag(tag, ui::Tone::Tag)))
+                    .children(entry.tag.map(listing::tag))
                     // What it holds, else its tabs.
                     .child(listing::quiet(
                         entry.line.clone().unwrap_or_else(|| entry.about.clone()),
@@ -571,7 +580,7 @@ impl Sheets {
                     .pb(px(t.space.s12))
                     .child(listing::card_head(entry.title.clone(), entry.tag))
                     .children(listing::card_line(entry))
-                    .child(self.preview(record))
+                    .child(self.preview(record, cx))
                     .child(listing::byline(
                         entry.who.clone(),
                         format!("written {}", listing::age(entry.at)),
@@ -591,14 +600,14 @@ impl Sheets {
 
     /// The tabs drawn as tabs, the first one chosen, over its header row and
     /// first three rows, once they are read.
-    fn preview(&self, record: &Record) -> gpui::Div {
+    fn preview(&self, record: &Record, cx: &mut Context<Self>) -> gpui::Div {
         let (t, c) = (tokens(), colors());
         let mut tabs = div()
             .flex()
             .overflow_hidden()
             .bg(c.panel)
             .border_b(px(t.size.hairline))
-            .border_color(c.line);
+            .border_color(ui::rule());
         for (index, tab) in record.tabs.iter().enumerate() {
             tabs = tabs.child(
                 ui::text(
@@ -607,7 +616,7 @@ impl Sheets {
                         .px(px(t.space.s10))
                         .py(px(t.space.s4))
                         .border_r(px(t.size.hairline))
-                        .border_color(c.line)
+                        .border_color(ui::rule())
                         .whitespace_nowrap()
                         .when(index == 0, |el| {
                             el.bg(c.surface)
@@ -628,7 +637,7 @@ impl Sheets {
                 .px(px(t.space.s10))
                 .py(px(t.space.s4))
                 .when(!head, |el| {
-                    el.border_t(px(t.size.hairline)).border_color(c.line)
+                    el.border_t(px(t.size.hairline)).border_color(ui::rule())
                 });
             for (index, cell) in cells.iter().enumerate() {
                 line = line.child(
@@ -662,7 +671,7 @@ impl Sheets {
             .flex_col()
             .rounded(px(t.radius.row))
             .border(px(t.size.hairline))
-            .border_color(c.line)
+            .border_color(ui::rule())
             .bg(c.surface)
             .overflow_hidden()
             .child(tabs);
@@ -686,9 +695,19 @@ impl Sheets {
                 }
             }
             Some(super::PreviewRead::Failed) => {
-                frame = frame.child(note(
-                    "The first rows could not be read. Refresh to try again.",
-                ));
+                // The read is never tried again on its own: this line is the way.
+                frame = frame.child(
+                    note("The first rows could not be read. Try again")
+                        .id(SharedString::from(format!("sheet-preview-retry-{}", key.0)))
+                        .cursor_pointer()
+                        .text_color(c.muted)
+                        .hover(|el| el.text_color(colors().text))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.refresh(cx);
+                        })),
+                );
             }
             _ => frame = frame.child(note("Reading the first rows…")),
         }

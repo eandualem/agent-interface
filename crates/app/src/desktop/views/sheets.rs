@@ -147,6 +147,10 @@ pub(super) struct Sheets {
     polling: bool,
     /// Counts explicit shelf reads, so a check that began before one is dropped.
     shelf_reads: u64,
+    /// When the whole shelf was last read: a change on a later page moves
+    /// nothing on the first, so the check reads it all again past
+    /// [`SHELF_WHOLE`].
+    shelf_whole_at: Option<std::time::Instant>,
     /// Whether `error` says the last shelf read failed, which a check that
     /// reads the shelf clears.
     shelf_failed: bool,
@@ -173,6 +177,9 @@ pub(super) struct Sheets {
 
 /// How often the shown shelf checks for new and changed workbooks.
 const SHELF_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// How often the shown shelf is read whole, whatever its first page says.
+const SHELF_WHOLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Whether the first shelf page Backbone lists, most recently changed
 /// first, shows the workbooks and revisions already on the shelf.
@@ -268,6 +275,7 @@ impl Sheets {
             busy: false,
             polling: false,
             shelf_reads: 0,
+            shelf_whole_at: None,
             shelf_failed: false,
             error: None,
             notice: None,
@@ -466,6 +474,7 @@ impl Sheets {
                     Ok((client, records)) => {
                         s.client = Some(client);
                         s.shelf_failed = false;
+                        s.shelf_whole_at = Some(std::time::Instant::now());
                         s.catalog = records;
                         s.open = None;
                         s.history = None;
@@ -549,8 +558,8 @@ impl Sheets {
     }
 
     /// While the shelf is shown and can be seen, read its first page and,
-    /// when that differs from the shelf, the whole shelf again, leaving the
-    /// rest of the pane as it is.
+    /// when that differs from the shelf or [`SHELF_WHOLE`] has passed, the
+    /// whole shelf again, leaving the rest of the pane as it is.
     fn poll(&mut self, cx: &mut Context<Self>) {
         if self.polling || !self.shelf_shown() {
             return;
@@ -560,10 +569,17 @@ impl Sheets {
         let (client, source) = (self.client.clone(), self.source.clone());
         let shelf = self.catalog.clone();
         let reads = self.shelf_reads;
+        let due = self
+            .shelf_whole_at
+            .is_none_or(|at| at.elapsed() >= SHELF_WHOLE);
         let first = cx.background_executor().spawn(async move {
             let client = client.unwrap_or_else(|| source.connect());
+            // Due for a whole read, the first page tells nothing more.
+            if due {
+                return Ok::<_, api::Error>((false, client));
+            }
             let first = client.list(None, None)?;
-            Ok::<_, api::Error>((same_shelf(&shelf, &first), client))
+            Ok((same_shelf(&shelf, &first), client))
         });
         cx.spawn(async move |this, cx| {
             let first = first.await;
@@ -600,6 +616,7 @@ impl Sheets {
                 // A failed shelf read says so until a read of it succeeds.
                 let mut changed = std::mem::take(&mut s.shelf_failed) && s.error.take().is_some();
                 if let Some(records) = records {
+                    s.shelf_whole_at = Some(std::time::Instant::now());
                     s.catalog = records;
                     changed = true;
                 }

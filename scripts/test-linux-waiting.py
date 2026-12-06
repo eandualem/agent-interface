@@ -6,11 +6,12 @@ decision queue and its history, takes the submitted answers and refuses one
 as reworded. Checks each state by its words: the queue with its cards and
 submit bar, an option chosen, a note, details in place, a submission with
 its confirmation and refusal, the history with an answered decision open,
-and the empty queue. Screenshots stay under target/linux-desktop-smoke/waiting
+the empty queue, and the bar, the content and the footer on one column in a
+wide window. Screenshots stay under target/linux-desktop-smoke/waiting
 for comparing with the design boards.
 
-Run under xvfb-run + dbus-run-session as a normal user. Uses no live
-provider, real home, credentials or tmux server.
+Run under xvfb-run + dbus-run-session as a normal user, on a screen wider
+than 2100. Uses no live provider, real home, credentials or tmux server.
 """
 import csv
 import http.server
@@ -23,6 +24,8 @@ import time
 
 from linux_smoke import (
     ROOT,
+    WIDE,
+    one_column,
     prepare_output,
     prepare_profile_env,
     run_command,
@@ -161,11 +164,21 @@ with tempfile.TemporaryDirectory(prefix="waiting-smoke-") as directory:
             shows("Resume the paused builds tonight", "Queue: a card's question")
             shows("Recommended", "Queue: the recommended option")
             shows("say what to do instead", "Queue: the note field")
-            shows("orchestrator in Interactions", "Queue: the asking agent in Interactions")
+            shows("Chat with orchestrator", "Queue: a chat with the asking agent")
             shows("Nothing is sent until", "Submit bar: before any answer")
             shows("History", "Bar: Open and History")
             move(10, 10)
             shot("waiting")
+            # Wider than the views" column, the bar, the content and the footer
+            # still start and end on the same two edges.
+            def resize(width):
+                command("xdotool", "windowsize", "--sync", window, str(width), "1100")
+                time.sleep(0.6)
+
+            one_column(words, lambda: resize(WIDE), ["Waiting", "decisions", "Nothing"], ["History", "asked"])
+            checks.append("Wide: the bar, the content and the footer share one column")
+            shot("waiting-wide")
+            resize(1440)
             # Choosing an option makes the card ready and the bar counts it.
             # A chosen option is filled with the accent, which OCR cannot
             # read: later clicks reuse where it was found.
@@ -214,7 +227,7 @@ with tempfile.TemporaryDirectory(prefix="waiting-smoke-") as directory:
             click("History", last=False)
             shows("Answered", "History: heading")
             shows("You chose", "History: what was chosen")
-            shows("You wrote your own answer", "History: a note alone")
+            shows("You wrote your own", "History: a note alone")
             shows("Find a decision", "History: search")
             shows("An answer cannot be edited here", "History: footer")
             shot("history")

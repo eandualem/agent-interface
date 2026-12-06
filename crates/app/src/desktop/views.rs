@@ -62,6 +62,7 @@ mod inbox;
 mod interactions;
 mod listing;
 mod markdown;
+mod pictures;
 mod pins;
 mod plan_tree;
 mod plan_words;
@@ -70,6 +71,7 @@ mod policies;
 mod reader;
 mod reading;
 mod reports;
+mod response_marks;
 mod seen;
 mod selection;
 mod sheets;
@@ -638,6 +640,17 @@ impl ViewPane {
                 }
             }),
         );
+        // A picture taken of a document in any pane goes on its card.
+        pane._search
+            .push(cx.observe_global::<pictures::Taken>(|pane: &mut Self, cx| {
+                if pane.visible.get()
+                    && pane.view.kind == ViewKind::Reports
+                    && pane.shown == Shown::Records
+                    && pane.reports.open.is_none()
+                {
+                    cx.notify();
+                }
+            }));
         // A pin added or removed in any pane reorders the lists showing it.
         pane._search
             .push(cx.observe_global::<pins::Pinned>(|pane: &mut Self, cx| {
@@ -827,6 +840,7 @@ impl ViewPane {
                             .documents
                             .history_error
                             .filter(|_| pane.reports.open.is_some());
+                        let read = update.is_ok();
                         let changed =
                             read_keeping(&mut pane.error, kept, update, |error, update| {
                                 apply_read(
@@ -849,7 +863,7 @@ impl ViewPane {
                             && pane.reports.open.is_none()
                             && matches!(pane.reports.query, views::ReportQuery::Responses(_))
                         {
-                            inbox::refreshed(pane, cx);
+                            inbox::refreshed(pane, read, cx);
                         }
                         if pane.visible.get()
                             && pane.shown == Shown::Records
@@ -1811,7 +1825,7 @@ impl ViewPane {
                 conversation.update(cx, |c, cx| c.set_active(false, cx));
             }
             let frame = if view.read(cx).is_open() {
-                reports::plain_frame(self, None, view, cx)
+                reports::plain_frame(self, reports::Reach::Pane, None, view, cx)
             } else {
                 reports::section_frame(self, view, cx)
             };
@@ -1826,7 +1840,7 @@ impl ViewPane {
         }
         if let Some(sheets) = sheets {
             let frame = if sheets.read(cx).is_open() {
-                reports::plain_frame(self, None, sheets, cx)
+                reports::plain_frame(self, reports::Reach::Pane, None, sheets, cx)
             } else {
                 reports::section_frame(self, sheets, cx)
             };
@@ -2096,6 +2110,9 @@ fn apply_read(
     match update {
         Ok(mut new) => {
             settle(&mut new, data.as_ref());
+            if let Data::Reports(page) = &mut new {
+                reports.inbox.keep_chains(page);
+            }
             let observed = match &new {
                 Data::Reports(page) => reports.observe(page),
                 Data::Decisions(page) => reports.waiting.observe(page),

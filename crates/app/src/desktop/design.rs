@@ -274,7 +274,7 @@ group!(
         plan_dot: f32 = number, plan_card: f32 = number, plan_title: f32 = number, action: f32 = number, revision_step: f32 = number,
         sheet_tabs: f32 = number, sheet_header: f32 = number, sheet_row: f32 = number,
         sheet_number: f32 = number,
-        decision_width: f32 = number, decision_heading: f32 = number,
+        decision_heading: f32 = number,
         decision_mark: f32 = number, decision_option: f32 = number,
         decision_note: f32 = number, decision_note_min: f32 = number,
         decision_prose: f32 = number, decision_submit: f32 = number,

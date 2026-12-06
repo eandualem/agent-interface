@@ -5,15 +5,17 @@ Serves a fixture provider with Agent Backbone's protocol fixtures for agent
 plans: the fleet, one agent's plan read whole and none for the other. Checks
 each level by its words: the fleet with every agent's direction and who waits
 on whom, an agent's plan, a direction opened into its work, a work item into
-its steps, the finished direction looked back on and read with its work, a wait on
+its steps, a step on now said to be worked on only while the roster says its
+agent runs, the finished direction looked back on and read with its work, a wait on
 another agent followed to that agent's plan, Escape going out one level at a
-time, the agents without a plan, a failed read keeping the plans last read, and
-the empty fleet.
+time, the agents without a plan, a failed read keeping the plans last read,
+the empty fleet, and the bar, the path, the plans and the legend on one column
+in a wide window.
 Screenshots stay under target/linux-desktop-smoke/plans for comparing with
 the design boards.
 
-Run under xvfb-run + dbus-run-session as a normal user. Uses no live
-provider, real home, credentials or tmux server.
+Run under xvfb-run + dbus-run-session as a normal user, on a screen wider
+than 2100. Uses no live provider, real home, credentials or tmux server.
 """
 import csv
 import http.server
@@ -26,6 +28,8 @@ import time
 
 from linux_smoke import (
     ROOT,
+    WIDE,
+    one_column,
     prepare_output,
     prepare_profile_env,
     run_command,
@@ -50,7 +54,8 @@ def wait_for(check, label):
 with tempfile.TemporaryDirectory(prefix="plans-smoke-") as directory:
     root = Path(directory)
     env, served, socket_path = prepare_profile_env(root, include_xdg_cache=False)
-    state = dict(plans="full")
+    # What the roster says "builder" does: its plan marks one step as on now.
+    state = dict(plans="full", builder="idle")
     requests = []
 
     class Provider(http.server.BaseHTTPRequestHandler):
@@ -69,7 +74,9 @@ with tempfile.TemporaryDirectory(prefix="plans-smoke-") as directory:
             elif path == f"/api/agent-plans/{PLAN['author_id']}" and state["plans"] == "full":
                 body = PLAN
             elif path == "/api/agents":
-                body = dict(items=[dict(name=name, runtime="claude") for name in ("builder", "packager", "tester")])
+                body = dict(items=[
+                    dict(name=name, runtime="claude", state=state["builder"] if name == "builder" else "idle")
+                    for name in ("builder", "packager", "tester")])
             elif path == f"/api/agent-plans/{NODE['author_id']}/nodes/{NODE['node']['node_id']}":
                 body = NODE
             elif path.startswith("/api/agent-plans") or path.startswith("/api/conversations"):
@@ -162,6 +169,16 @@ with tempfile.TemporaryDirectory(prefix="plans-smoke-") as directory:
             shows("All agents", "Bar: the path")
             shows("tester has not published a plan yet", "Fleet: agents without a plan are named")
             shot("fleet")
+            # Wider than the views' column, the bar, the path, the plans and
+            # the legend still start on the same edge.
+            def resize(width):
+                command("xdotool", "windowsize", "--sync", window, str(width), "1100")
+                time.sleep(0.6)
+
+            one_column(words, lambda: resize(WIDE), ["Plans", "agents", "DIRECTION", "outline"], ["Fleet"])
+            checks.append("Wide: the bar, the path, the plans and the legend share one column")
+            shot("fleet-wide")
+            resize(1440)
             # The keyboard opens a plan: Down onto the first agent, Enter.
             command("xdotool", "key", "--clearmodifiers", "Down")
             command("xdotool", "key", "--clearmodifiers", "Return")
@@ -185,6 +202,15 @@ with tempfile.TemporaryDirectory(prefix="plans-smoke-") as directory:
             click("installer")
             shows("One piece of work opened", "Work: lede")
             shows("STEPS", "Work: its steps")
+            # The plan marks a step as on now; only the roster says its agent runs.
+            shows("The current step", "Work: a step on now is the current one while its agent is not running")
+            assert "Working on this now" not in text(), "an idle agent's step reads as worked on"
+            shows("agent not running", "Legend: the current mark")
+            shot("work-current")
+            state["builder"] = "busy"
+            shows("Working on this now", "Work: the step is worked on once the roster says its agent runs")
+            state["builder"] = "idle"
+            shows("The current step", "Work: and the current one again once it stops")
             shows("References and the context", "Work: its references are offered")
             hides("fresh context", "Work: references stay closed until asked for")
             click("References")

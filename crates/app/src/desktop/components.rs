@@ -807,7 +807,7 @@ pub fn tree_line(line: &super::agent_groups::Row) -> Option<(Div, Div)> {
 // keeps a press outside a menu from opening it again on its own button.
 
 /// A "● live from Agent Backbone · read 10:31" note for the right of a
-/// view's header, for records read at `at`; [`live_note`] has no time.
+/// view's header, for records read at `at`.
 pub fn live_read_note(at: &str) -> Div {
     let (t, c) = (tokens(), colors());
     text(
@@ -1076,6 +1076,58 @@ pub fn grouped_page(id: impl Into<SharedString>, column: Div) -> Stateful<Div> {
         )
 }
 
+/// A row across a view whose page is a [`grouped_page`], such as its header,
+/// a toolbar under it or its footer, with what it holds on the page's column:
+/// its first and last things stand on the column's two edges however wide the
+/// pane is, while its ground, its rule and its cursor still cross the pane.
+pub fn grouped_strip(strip: Div) -> Div {
+    let t = tokens();
+    on_column(
+        strip,
+        t.size.grouped_width + 2.0 * t.space.s20,
+        t.space.s20,
+        0.0,
+    )
+}
+
+/// [`grouped_strip`] for a header led by an icon button: the button overhangs
+/// the column by its own inset, so its glyph stands on the column's edge.
+pub fn grouped_header(header: Div) -> Div {
+    let t = tokens();
+    on_column(
+        header,
+        t.size.grouped_width + 2.0 * t.space.s20,
+        t.space.s20,
+        (t.size.icon_button - t.size.icon) / 2.0,
+    )
+}
+
+/// [`grouped_strip`] for a workspace view, whose column is the boards'.
+pub fn column_strip(strip: Div) -> Div {
+    let t = tokens();
+    on_column(strip, t.size.list_width, t.space.s24, 0.0)
+}
+
+/// `strip` in a centred column `width` wide with `margin` inside it at each
+/// side, less `lead` at its start.
+fn on_column(mut strip: Div, width: f32, margin: f32, lead: f32) -> Div {
+    let mut frame = div().flex().flex_shrink_0().justify_center();
+    // What crosses the pane moves to the frame; the row keeps the rest.
+    let (from, to) = (strip.style(), frame.style());
+    to.border_widths = std::mem::take(&mut from.border_widths);
+    to.border_color = from.border_color.take();
+    to.background = from.background.take();
+    to.mouse_cursor = from.mouse_cursor.take();
+    to.size.height = from.size.height.take();
+    frame.child(
+        strip
+            .w_full()
+            .max_w(px(width))
+            .pl(px(margin - lead))
+            .pr(px(margin)),
+    )
+}
+
 /// A major section of a grouped list: its title and, under it, one line
 /// saying what the section holds.
 pub fn group_title(title: impl Into<SharedString>, note: impl Into<SharedString>) -> Div {
@@ -1279,7 +1331,7 @@ pub fn view_toolbar() -> Div {
             .h(px(t.size.view_toolbar))
             .px(px(t.space.s12))
             .border_b(px(t.size.hairline))
-            .border_color(c.line)
+            .border_color(rule())
             .text_color(c.muted),
         &t.text.status,
     )
@@ -1287,6 +1339,42 @@ pub fn view_toolbar() -> Div {
 
 /// A view's bottom row: keys with what they do, then a note on the right.
 pub fn view_footer(hints: &[(&'static str, &'static str)], note: impl Into<SharedString>) -> Div {
+    let t = tokens();
+    footer_row(hints, note)
+        .px(px(t.space.s14))
+        .border_t(px(t.size.hairline))
+        .border_color(rule())
+}
+
+/// The widest what a workspace view shows grows: the boards' column less its
+/// margin at each side. The bar, the content, the footer and a bar kept in
+/// sight share that column, so all of them start and end on the same two
+/// edges however wide the pane is.
+pub fn column_inner() -> f32 {
+    let t = tokens();
+    t.size.list_width - 2.0 * t.space.s24
+}
+
+/// [`view_footer`] for a view drawn in one centred column: its hints and its
+/// note start and end on the column's two edges, however wide the pane is.
+pub fn column_footer(hints: &[(&'static str, &'static str)], note: impl Into<SharedString>) -> Div {
+    let t = tokens();
+    div()
+        .flex()
+        .flex_shrink_0()
+        .justify_center()
+        .border_t(px(t.size.hairline))
+        .border_color(rule())
+        .child(
+            footer_row(hints, note)
+                .w_full()
+                .max_w(px(t.size.list_width))
+                .px(px(t.space.s24)),
+        )
+}
+
+/// A footer's keys and its note, without its edge or its margins.
+fn footer_row(hints: &[(&'static str, &'static str)], note: impl Into<SharedString>) -> Div {
     let (t, c) = (tokens(), colors());
     let mut footer = text(
         div()
@@ -1295,9 +1383,6 @@ pub fn view_footer(hints: &[(&'static str, &'static str)], note: impl Into<Share
             .items_center()
             .gap(px(t.space.s16))
             .h(px(t.size.view_footer))
-            .px(px(t.space.s14))
-            .border_t(px(t.size.hairline))
-            .border_color(c.line)
             .text_color(c.muted)
             .overflow_hidden()
             .whitespace_nowrap(),
@@ -1307,13 +1392,20 @@ pub fn view_footer(hints: &[(&'static str, &'static str)], note: impl Into<Share
         footer = footer.child(
             div()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
-                .gap(px(t.space.s4))
-                .child(key_hint(*key).text_color(c.text_2))
+                .gap(px(t.space.s6))
+                .child(keycap(*key))
                 .child(*action),
         );
     }
-    footer.child(div().flex_1()).child(note.into())
+    footer.child(div().flex_1()).child(
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .child(note.into()),
+    )
 }
 
 /// A pill that filters a list; filled while it is on.
@@ -1379,13 +1471,22 @@ pub fn rule_strong() -> Rgba {
     }
 }
 
+/// The ground of a note laid over a picture: nearly solid, so the note reads
+/// on any page.
+pub fn over_picture() -> Rgba {
+    Rgba {
+        a: 0.86,
+        ..colors().ground
+    }
+}
+
 /// The edge of a chip said in `colour`: that colour at half strength, so the
 /// chip's words carry it and its edge only echoes it.
 pub fn tinted_edge(colour: Rgba) -> Rgba {
     Rgba { a: 0.5, ..colour }
 }
 
-/// A group of [`zoom_pill`]s choosing among a few, such as how far in a view is.
+/// A group of [`choice_pill`]s choosing among a few, such as how far in a view is.
 pub fn pill_group() -> Div {
     let (t, c) = (tokens(), colors());
     div()
@@ -1401,7 +1502,7 @@ pub fn pill_group() -> Div {
 }
 
 /// One choice as a pill: its ground lifts when it is the one chosen.
-pub fn zoom_pill(
+pub fn choice_pill(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     on: bool,
@@ -1608,6 +1709,31 @@ pub fn agent_mark(name: &str, size: f32) -> Div {
     )
     .font_weight(t.text.label.weight())
     .child(letter)
+}
+
+/// An agent's mark in the workspace views: the first letter of its name,
+/// upper case, on a square tile of the `selected` ground.
+pub fn agent_tile(name: &str, size: f32) -> Div {
+    let (t, c) = (tokens(), colors());
+    text(
+        div()
+            .flex_shrink_0()
+            .size(px(size))
+            .rounded(px(t.radius.icon_button))
+            .bg(c.selected)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(c.text)
+            .font_weight(t.text.label.weight()),
+        &t.text.label,
+    )
+    .child(
+        name.chars()
+            .next()
+            .map(|ch| ch.to_uppercase().to_string())
+            .unwrap_or_default(),
+    )
 }
 
 /// A view's bottom row with a note on the left and another, in mono, on the
@@ -1853,18 +1979,6 @@ pub fn fact(label: impl Into<SharedString>, value: impl IntoElement) -> Div {
 // Authored records from Agent Backbone: the rows that list them and the
 // pieces their readers are made of.
 
-/// A "● live from Agent Backbone" note for the right of a view's header.
-pub fn live_note() -> Div {
-    let (t, c) = (tokens(), colors());
-    div()
-        .flex()
-        .items_center()
-        .gap(px(t.space.s8))
-        .child(div().flex_1())
-        .child(dot(c.ok))
-        .child("live from Agent Backbone")
-}
-
 /// A selected row inside a card: the selected fill with an inset focus ring.
 fn card_selected<E: Styled>(element: E) -> E {
     let (t, c) = (tokens(), colors());
@@ -2039,6 +2153,8 @@ pub enum Step {
     Done,
     /// Being worked on now.
     Now,
+    /// What its agent is on, while that agent is not at work.
+    Current,
     /// Dropped: no longer planned.
     Dropped,
     /// A state this version does not know: no mark, in the mark's place.
@@ -2053,36 +2169,24 @@ pub enum Step {
     Outline,
 }
 
+/// [`step_dot`] that does not turn, for a key to the marks: the arc of a
+/// mark being worked on stands still, so a legend never redraws its view.
+pub fn step_dot_still(step: Step) -> Div {
+    step_mark(step, false)
+}
+
 /// A step's mark: a check in `ok` once done, the turning arc while now, a
+/// still accent ring around its dot while current and not worked on, a
 /// dash in a faint ring once dropped, a faint ring ahead, a dashed one in
 /// outline, "!" on the attention fill while it waits on the owner, a pause
 /// in an `info` ring while it waits on an agent, and nothing for a state
 /// this version does not know.
-/// [`step_dot`] that does not turn, for a key to the marks: a still accent
-/// ring with a dot while now, so a legend never redraws its view.
-pub fn step_dot_still(step: Step) -> Div {
-    let (t, c) = (tokens(), colors());
-    match step {
-        Step::Now => div()
-            .flex_shrink_0()
-            .size(px(t.size.plan_dot))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .border(px(t.size.minimap_stroke * 1.5))
-            .border_color(c.accent)
-            .child(
-                div()
-                    .size(px((t.size.plan_dot * 3.0 / 7.0).round()))
-                    .rounded_full()
-                    .bg(c.accent),
-            ),
-        _ => step_dot(step),
-    }
+pub fn step_dot(step: Step) -> Div {
+    step_mark(step, true)
 }
 
-pub fn step_dot(step: Step) -> Div {
+/// A step's mark, its arc turning or standing still.
+fn step_mark(step: Step, turning: bool) -> Div {
     let (t, c) = (tokens(), colors());
     let size = t.size.plan_dot;
     let frame = div()
@@ -2098,19 +2202,26 @@ pub fn step_dot(step: Step) -> Div {
             .border(px(t.size.minimap_stroke * 1.5))
             .border_color(color)
     };
+    let dot = |color| {
+        div()
+            .size(px((size * 3.0 / 7.0).round()))
+            .rounded_full()
+            .bg(color)
+    };
     match step {
         Step::Done => ring(frame, c.ok)
             .bg(gpui::Rgba { a: 0.14, ..c.ok })
             .child(icon("step-check", size * 2.0 / 3.0, c.ok)),
         // A dot at its centre, so it reads as working when the arc is still.
         Step::Now => ring(frame, gpui::Rgba { a: 0.3, ..c.accent })
-            .child(turning_arc(size))
-            .child(
-                div()
-                    .size(px((size * 3.0 / 7.0).round()))
-                    .rounded_full()
-                    .bg(c.accent),
-            ),
+            .child(if turning {
+                turning_arc(size)
+            } else {
+                still_arc(size)
+            })
+            .child(dot(c.accent)),
+        // The same dot in a whole ring: a place held, with nothing moving.
+        Step::Current => ring(frame, c.accent).child(dot(c.accent)),
         Step::Unmarked => frame,
         Step::Dropped => ring(frame, c.faint).child(
             div()
@@ -2144,6 +2255,14 @@ pub fn step_dot(step: Step) -> Div {
             .child("!"),
         ),
     }
+}
+
+/// The accent arc around a working mark of `size`, standing still.
+fn still_arc(size: f32) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .child(icon("agent-arc", size, colors().accent))
 }
 
 /// The accent arc that turns around a working mark of `size`.

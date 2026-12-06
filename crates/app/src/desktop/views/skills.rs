@@ -335,14 +335,14 @@ fn index(pane: &ViewPane, library: &SkillLibrary, cx: &mut Context<ViewPane>) ->
         .size_full()
         .flex()
         .flex_col()
-        .child(header)
+        .child(ui::grouped_header(header))
         .child(search)
-        .children(super::additions::note(pane, Kind::Skill))
+        .children(super::additions::note(pane, Kind::Skill).map(ui::grouped_strip))
         .child(ui::grouped_page("skill-rows", column))
-        .child(ui::view_footer(
+        .child(ui::grouped_strip(ui::view_footer(
             &[("click", "read the skill")],
             "a repository skill wins over a store skill of the same name",
-        ))
+        )))
         .into_any_element()
 }
 

@@ -84,6 +84,8 @@ pub(super) struct Filter {
     pub sort: Option<(Column, bool)>,
     /// The item the keyboard is on, by its key.
     pub cursor: Option<String>,
+    /// Every agent has its chip, not only the few with the most items.
+    pub every_agent: bool,
 }
 
 /// An author in the toolbar: its stable ID, and the name its chip shows.
@@ -218,7 +220,34 @@ impl Shown {
     pub fn order(&self) -> impl Iterator<Item = usize> + '_ {
         self.pinned.iter().chain(&self.rows).copied()
     }
+
+    /// The agents whose chips the toolbar shows, by name, and how many more
+    /// it folds into one chip. Past [`AGENT_CHIPS`] and one to spare, only
+    /// the agents with the most items show, and always the one chosen, so a
+    /// long roster keeps the toolbar on one row.
+    pub fn chips(&self, filter: &Filter) -> (Vec<&(Agent, usize)>, usize) {
+        if filter.every_agent || self.agents.len() <= AGENT_CHIPS + 1 {
+            return (self.agents.iter().collect(), 0);
+        }
+        let mut most: Vec<&(Agent, usize)> = self.agents.iter().collect();
+        // Stable: agents with as many items stay in name order.
+        most.sort_by_key(|agent| std::cmp::Reverse(agent.1));
+        most.truncate(AGENT_CHIPS);
+        let shown: Vec<&(Agent, usize)> = self
+            .agents
+            .iter()
+            .filter(|listed| {
+                most.iter().any(|kept| kept.0 == listed.0)
+                    || filter.agent.as_ref() == Some(&listed.0)
+            })
+            .collect();
+        let folded = self.agents.len() - shown.len();
+        (shown, folded)
+    }
 }
+
+/// The most agents with a chip of their own before the rest fold into one.
+pub(super) const AGENT_CHIPS: usize = 4;
 
 /// The key `by` places from `cursor` in `order`; from nothing, the first
 /// (or, going up, the last). It stops at either end.
@@ -232,13 +261,36 @@ pub(super) fn step(order: &[&str], cursor: Option<&str>, by: isize) -> Option<St
     Some(order[at].to_owned())
 }
 
-/// The age of `at` as a list says it: "4h ago".
+/// The age of `at` as a list says it: "4 h ago", "yesterday", "3 weeks ago".
 pub(super) fn age(at: f64) -> String {
-    let ago = super::since(Some(at).filter(|at| *at > 0.0));
-    if ago.is_empty() {
-        ago
-    } else {
-        format!("{ago} ago")
+    if at <= 0.0 {
+        return String::new();
+    }
+    // Keeps the label turning as it ages.
+    let _ = super::since(Some(at));
+    worded(agent_interface_roster::views::now() as f64 - at)
+}
+
+/// An age of `seconds` in words, in the one unit that reads best.
+fn worded(seconds: f64) -> String {
+    let seconds = seconds.max(0.0) as u64;
+    let days = seconds / 86_400;
+    let count = |n: u64, one: &str, many: &str| {
+        if n == 1 {
+            format!("1 {one} ago")
+        } else {
+            format!("{n} {many} ago")
+        }
+    };
+    match seconds {
+        0..60 => "just now".into(),
+        60..3_600 => format!("{} min ago", seconds / 60),
+        3_600..86_400 => format!("{} h ago", seconds / 3_600),
+        _ if days == 1 => "yesterday".into(),
+        _ if days < 14 => format!("{days} days ago"),
+        _ if days < 60 => format!("{} weeks ago", days / 7),
+        _ if days < 365 => format!("{} months ago", days / 30),
+        _ => count(days / 365, "year", "years"),
     }
 }
 
@@ -441,8 +493,12 @@ pub(super) fn card(id: impl Into<SharedString>, focused: bool) -> Stateful<Div> 
         .rounded(px(t.radius.popover))
         .bg(c.panel)
         .border(px(t.size.hairline))
-        .border_color(if focused { c.line_strong } else { c.line })
-        .hover(|el| el.border_color(colors().line_strong))
+        .border_color(if focused {
+            ui::rule_strong()
+        } else {
+            ui::rule()
+        })
+        .hover(|el| el.border_color(ui::rule_strong()))
         .cursor_pointer()
         .overflow_hidden()
 }
@@ -461,7 +517,28 @@ pub(super) fn card_head(title: impl Into<SharedString>, tag: Option<&'static str
             )
             .child(title.into()),
         )
-        .children(tag.map(|tag| ui::tag(tag, ui::Tone::Tag)))
+        .children(tag.map(self::tag))
+}
+
+/// "new" or "updated" on an item not opened since: a small accent tint,
+/// squarer than a pill so it reads as a mark on the title and not a button.
+pub(super) fn tag(label: &'static str) -> Div {
+    let (t, c) = (tokens(), colors());
+    text(
+        div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .h(px(t.size.chip - t.space.s4))
+            .px(px(t.space.s6))
+            .rounded(px(t.radius.key))
+            .bg(c.accent_soft)
+            .text_color(c.accent_text)
+            .whitespace_nowrap(),
+        &t.text.meta,
+    )
+    .font_weight(t.text.row_selected.weight())
+    .child(label)
 }
 
 /// An author's one-line text as one line: its whitespace collapsed, and
@@ -529,7 +606,7 @@ pub(super) fn action(
         .justify_center()
         .rounded(px(t.radius.icon_button))
         .cursor_pointer()
-        .hover(|el| el.bg(colors().line_strong))
+        .hover(|el| el.bg(ui::rule_strong()))
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(label)).into())
         .child(icon(name, t.size.icon, c.text_2))
@@ -569,13 +646,13 @@ pub(super) fn table<V: 'static>(width: &Width, owner: &Entity<V>) -> Div {
         .rounded(px(t.radius.popover))
         .bg(c.panel)
         .border(px(t.size.hairline))
-        .border_color(c.line)
+        .border_color(ui::rule())
         .overflow_hidden()
 }
 
 /// The toolbar's frame.
 pub(super) fn toolbar() -> Div {
-    let (t, c) = (tokens(), colors());
+    let t = tokens();
     div()
         .flex()
         .flex_wrap()
@@ -585,7 +662,7 @@ pub(super) fn toolbar() -> Div {
         .pl(px(t.space.s12))
         .pr(px(t.space.s10))
         .border_b(px(t.size.hairline))
-        .border_color(c.line)
+        .border_color(ui::rule())
 }
 
 /// The search field, with its hint while empty.
@@ -615,6 +692,25 @@ pub(super) fn filter_chip(
     count: usize,
     on: bool,
 ) -> Stateful<Div> {
+    let c = colors();
+    chip_frame(id, on).child(label.into()).child(
+        div()
+            .text_color(if on { c.accent_text } else { c.muted })
+            .child(count.to_string()),
+    )
+}
+
+/// The chip the agents past the first few fold into: how many more there
+/// are, or, once they all show, the way back to the few.
+pub(super) fn fold_chip(id: impl Into<SharedString>, folded: usize) -> Stateful<Div> {
+    chip_frame(id, false).child(if folded == 0 {
+        "Fewer agents".to_owned()
+    } else {
+        format!("{folded} more")
+    })
+}
+
+fn chip_frame(id: impl Into<SharedString>, on: bool) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     text(
         div()
@@ -636,16 +732,10 @@ pub(super) fn filter_chip(
             .text_color(c.accent_text)
     })
     .when(!on, |el| {
-        el.border_color(c.line_strong)
+        el.border_color(ui::rule_strong())
             .text_color(c.text_2)
             .hover(|el| el.bg(colors().selected))
     })
-    .child(label.into())
-    .child(
-        div()
-            .text_color(if on { c.accent_text } else { c.muted })
-            .child(count.to_string()),
-    )
 }
 
 /// "N archived" at the toolbar's right; filled while the archived view shows.
@@ -723,7 +813,7 @@ pub(super) fn row(id: impl Into<SharedString>, focused: bool) -> Stateful<Div> {
             .pl(px(t.space.s14))
             .pr(px(t.space.s10))
             .border_t(px(t.size.hairline))
-            .border_color(c.line)
+            .border_color(ui::rule())
             .cursor_pointer()
             .text_color(c.text_2)
             .when(focused, |el| el.bg(c.hover))
@@ -829,7 +919,7 @@ pub(super) fn restore(id: impl Into<SharedString>) -> Stateful<Div> {
             .px(px(t.space.s8))
             .rounded(px(t.radius.icon_button))
             .border(px(t.size.hairline))
-            .border_color(c.line_strong)
+            .border_color(ui::rule_strong())
             .cursor_pointer()
             .text_color(c.text)
             .hover(|el| el.bg(colors().selected))
@@ -879,7 +969,7 @@ pub(super) fn page(id: &'static str, column: Div, reveal: &Reveal) -> Stateful<D
         .child(
             column
                 .w_full()
-                .max_w(px(t.size.list_width))
+                .max_w(px(ui::column_inner()))
                 .flex()
                 .flex_col(),
         )
@@ -966,7 +1056,7 @@ pub(super) fn archived_note(title: &str, undo: Stateful<Div>) -> Stateful<Div> {
             .rounded(px(t.radius.slot))
             .bg(c.field)
             .border(px(t.size.hairline))
-            .border_color(c.line_strong)
+            .border_color(ui::rule_strong())
             .shadow(vec![gpui::BoxShadow {
                 color: c.shadow.into(),
                 offset: gpui::point(px(0.), px(t.space.s8)),
@@ -1039,7 +1129,7 @@ pub(super) fn question(
                 .rounded(px(t.radius.popover))
                 .bg(c.field)
                 .border(px(t.size.hairline))
-                .border_color(c.line_strong)
+                .border_color(ui::rule_strong())
                 .shadow(vec![gpui::BoxShadow {
                     color: c.shadow.into(),
                     offset: gpui::point(px(0.), px(t.size.popover_shadow_offset)),
@@ -1176,6 +1266,75 @@ mod tests {
             ..Filter::default()
         };
         assert_eq!(show(&entries, &filter).rows, vec![1]);
+    }
+
+    #[test]
+    fn a_long_roster_folds_into_the_agents_with_the_most_and_the_one_chosen() {
+        // Seven agents: g has most, then f, e, d; a, b and c have one each.
+        let mut entries = Vec::new();
+        for (who, count) in [
+            ("a", 1),
+            ("b", 1),
+            ("c", 1),
+            ("d", 2),
+            ("e", 3),
+            ("f", 4),
+            ("g", 5),
+        ] {
+            for n in 0..count {
+                entries.push(entry(&format!("{who}{n}"), who, 1.0));
+            }
+        }
+        let names = |shown: &Shown, filter: &Filter| {
+            let (chips, folded) = shown.chips(filter);
+            let names: Vec<&str> = chips.iter().map(|(agent, _)| agent.name.as_str()).collect();
+            (names.join(" "), folded)
+        };
+        let mut filter = Filter::default();
+        let shown = show(&entries, &filter);
+        assert_eq!(names(&shown, &filter), ("d e f g".to_owned(), 3));
+        // The chosen agent keeps its chip though it has few.
+        filter.agent = Some(Agent {
+            name: "b".into(),
+            id: "id-b".into(),
+        });
+        let shown = show(&entries, &filter);
+        assert_eq!(names(&shown, &filter), ("b d e f g".to_owned(), 2));
+        filter.every_agent = true;
+        assert_eq!(names(&shown, &filter), ("a b c d e f g".to_owned(), 0));
+        // One past the few is shown rather than folded alone.
+        let few: Vec<Entry> = entries
+            .iter()
+            .filter(|e| e.who.as_str() > "b")
+            .cloned()
+            .collect();
+        let filter = Filter::default();
+        let shown = show(&few, &filter);
+        assert_eq!(names(&shown, &filter), ("c d e f g".to_owned(), 0));
+    }
+
+    #[test]
+    fn an_age_is_said_in_words_in_one_unit() {
+        let day = 86_400.0;
+        for (seconds, said) in [
+            (-5.0, "just now"),
+            (59.0, "just now"),
+            (60.0, "1 min ago"),
+            (3_599.0, "59 min ago"),
+            (3_600.0, "1 h ago"),
+            (day - 1.0, "23 h ago"),
+            (day, "yesterday"),
+            (2.0 * day, "2 days ago"),
+            (13.0 * day, "13 days ago"),
+            (14.0 * day, "2 weeks ago"),
+            (59.0 * day, "8 weeks ago"),
+            (60.0 * day, "2 months ago"),
+            (364.0 * day, "12 months ago"),
+            (365.0 * day, "1 year ago"),
+            (800.0 * day, "2 years ago"),
+        ] {
+            assert_eq!(worded(seconds), said, "{seconds}");
+        }
     }
 
     #[test]

@@ -371,6 +371,7 @@ fn item() -> ReportItem {
             superseded_by: None,
             blocks: Vec::new(),
             part_of: None,
+            began: None,
         },
     }
 }

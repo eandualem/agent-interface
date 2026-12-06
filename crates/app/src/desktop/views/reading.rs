@@ -5,7 +5,7 @@
 
 use gpui::Rgba;
 
-use crate::desktop::design::colors;
+use crate::desktop::{components as ui, design::colors};
 
 /// The colours of each reading element in the theme in use.
 pub(super) struct Reading {
@@ -45,14 +45,14 @@ pub(super) fn look() -> Reading {
     Reading {
         tint,
         table_head: tint,
-        table_line: c.line,
+        table_line: ui::rule(),
         code_text: c.code,
         code_fill: tint,
         block_fill: c.ground,
-        block_line: c.line,
-        quote_bar: c.line_strong,
+        block_line: ui::rule(),
+        quote_bar: ui::rule_strong(),
         quote_text: c.muted,
-        rule: c.line,
+        rule: ui::rule(),
         link: c.accent_text,
         selection: Rgba {
             a: 0.35,
@@ -151,7 +151,7 @@ fn script(c: &crate::desktop::design::Colors, light: bool) -> String {
             "muted": hex(c.muted),
             "accent": hex(look.link),
             "line": hex(look.table_line),
-            "line-strong": hex(c.line_strong),
+            "line-strong": hex(look.quote_bar),
             "attention": hex(c.attention_text),
             "ok": hex(c.ok),
             "info": hex(c.info),
