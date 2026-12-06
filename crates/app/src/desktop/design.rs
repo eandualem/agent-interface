@@ -282,6 +282,8 @@ group!(
         decision_prose: f32 = number, decision_submit: f32 = number,
         decision_trace: f32 = number, decision_when: f32 = number,
         decision_find: f32 = number,
+        inbox_list: f32 = number,
+        inbox_lead: f32 = number,
         plan_edge: f32 = number, plan_arrow: f32 = number,
         interaction_rail: f32 = number,
         interaction_gutter: f32 = number,

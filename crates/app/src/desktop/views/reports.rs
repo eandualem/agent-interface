@@ -35,6 +35,8 @@ pub(super) struct State {
     pub(super) opening: Option<(u64, u64)>,
     /// Waiting on You's answers and history.
     pub(super) waiting: super::decisions::State,
+    /// The Responses inbox's tab, open response and Undo.
+    pub(super) inbox: super::inbox::State,
     /// Pinned documents not on the Documents list's first page, as last read.
     pub(super) pinned: Vec<agent_interface_roster::views::DocumentMetadata>,
     /// The check reading those, by number; a new list read drops it.
@@ -554,6 +556,7 @@ fn reader(
         line_height,
         gap: t.space.s8,
         compact: false,
+        quiet_head: false,
     };
     let body = look(&t.text.doc_body, 1.55);
     let authored = |text: &str, look: &markdown::Look, cx: &mut Context<ViewPane>| {
@@ -747,6 +750,9 @@ pub(super) fn body(
     }
     if matches!(pane.reports.query, ReportQuery::Documents(..)) {
         return super::document_list::body(pane, page, window, cx);
+    }
+    if matches!(pane.reports.query, ReportQuery::Responses(_)) {
+        return super::inbox::body(pane, page, window, cx);
     }
     let listed = listed(pane, page);
     let origin_key = pane

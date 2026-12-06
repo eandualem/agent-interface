@@ -913,6 +913,21 @@ roster is unavailable. Each row opens the complete authored record, including
 its sections and links. An open record keeps its contents through background refreshes.
 An open Response is polled by ID so its correction metadata stays current even
 after newer publications move it off its former list page.
+
+Responses are an inbox (`desktop/views/inbox.rs`): the list and the open
+response side by side, read as up to five pages of 100 from `/api/responses`
+(each page capped at 32 MiB), so the list holds the newest 500 answers and
+**Older responses** reads on from `before_id`. A response is its correction
+chain, listed once at the answer no correction supersedes and keyed by its
+`conversation_id`, the chain's first answer. Read state is the shared
+per-revision seen store, so a correction reads as unread; pins and the
+archive are app-local sets keyed by that first answer, like Documents', and
+the Archived tab therefore shows only archived chains among the answers read.
+Text blocks (`blocks`) are drawn through the Markdown renderer's block types
+as plain text, the leading `lead` block a step larger; an answer without
+blocks, from an older service, draws its Markdown. `part_of`, when it names a
+plan item, opens that agent's plan. A Response opened by a link from Waiting
+on You still opens in the record reader, with its conversation.
 Report tags explicitly identify the authored report status; the adjacent agent
 symbol comes from the shared live model. Authored status and blocker text do not
 change runtime state or grant approval.

@@ -58,6 +58,7 @@ mod conversation;
 pub(super) use conversation::ImageCover;
 mod document_list;
 mod documents;
+mod inbox;
 mod interactions;
 mod listing;
 mod markdown;
@@ -914,6 +915,11 @@ impl ViewPane {
         self.interactions_shown(false, cx);
         self.sheets_shown(false, cx);
         self.shown = Shown::Records;
+        if matches!(query, views::ReportQuery::Responses(_))
+            && !matches!(self.reports.query, views::ReportQuery::Responses(_))
+        {
+            self.reports.inbox.enter();
+        }
         self.reports.query = query;
         self.reports.previous.clear();
         self.leave_reader(cx);
@@ -1568,6 +1574,19 @@ impl ViewPane {
                 .is_some_and(|field| field.read(cx).focus.is_focused(window))
             && let Some(Data::Reports(page)) = self.data.clone()
             && document_list::key(self, &page, key, window, cx)
+        {
+            return true;
+        }
+        // The Responses inbox's keys, unless its search has them.
+        if self.shown == Shown::Records
+            && self.reports.open.is_none()
+            && matches!(self.reports.query, views::ReportQuery::Responses(_))
+            && !self
+                .find
+                .as_ref()
+                .is_some_and(|field| field.read(cx).focus.is_focused(window))
+            && let Some(Data::Reports(page)) = self.data.clone()
+            && inbox::key(self, &page, key, window, cx)
         {
             return true;
         }

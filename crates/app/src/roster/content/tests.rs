@@ -243,7 +243,7 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
         ),
         (
             ReportQuery::Responses(None),
-            "/api/responses?limit=20",
+            "/api/responses?limit=100",
             "&before_id=7",
         ),
         (
@@ -264,9 +264,11 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
                 &format!("{path}&agent=worker"),
                 json!({"items":[item],"has_more":true,"next_cursor":"next","next_before_id":7}),
             ));
-            // The Documents list reads on through its pages before the roster.
+            // The Documents and Responses lists read on through their pages
+            // before the roster.
             let documents = matches!(query, ReportQuery::Documents(..));
-            if !documents {
+            let whole = documents || matches!(query, ReportQuery::Responses(_));
+            if !whole {
                 replies.push(roster(label));
             }
             // The next page holds an older revision, as a real one does.
@@ -305,7 +307,10 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
                     .then_some(format!("sentinel-{label}").as_str())
             );
             assert!(format!("{:?}", page.items).contains(&format!("sentinel-{label}")));
-            if matches!(query, ReportQuery::Documents(..)) {
+            if matches!(
+                query,
+                ReportQuery::Documents(..) | ReportQuery::Responses(_)
+            ) {
                 // Both pages, read as one list.
                 assert_eq!((page.items.len(), page.next.is_none()), (2, true));
                 continue;

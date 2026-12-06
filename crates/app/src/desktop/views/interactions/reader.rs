@@ -70,6 +70,7 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
         line_height: 1.55,
         gap: t.space.s8,
         compact: false,
+        quiet_head: false,
     };
     let message = ui::message_frame(markdown::render_in(
         &markdown::authored(retained),

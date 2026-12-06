@@ -672,11 +672,28 @@ switches between **Waiting on You**, **Responses**, **Plans**, **Documents**
 and **Sheets**; the grid button at its left, or Escape at a view's top level,
 returns the pane to the new-pane chooser. When a conversation in the view has a draft or
 a message not yet delivered, the pane says so first; leave again to discard
-it. **Responses** shows questions,
-answers and their next actions; an answer's action text is not a pending
-approval. Choose a row to read it; use Back or Escape to return. **Show older** and
-**Newer** browse pages, and the refresh button returns to the newest page. Authored records cannot be
-edited in the reader.
+it. Authored records cannot be edited.
+
+### Responses
+
+**Responses** holds the answers agents gave to your questions: a list on the
+left, the answer you chose open beside it, each scrolling on its own.
+**Unread** lists the answers you have not read, pinned ones first, and keeps
+those you open until you leave; **All** lists every answer not archived,
+newest first; **Archived** lists the ones you archived. A corrected answer is
+listed once, at its correction, and is unread again. The search button, or
+`/`, finds answers by question, answer or agent.
+
+Opening an answer marks it read. The reader shows who answered and when, your
+question (a long one shows three lines until you choose **Show all of it**),
+the answer, the plan item it is part of (choose it to open that agent's
+plan), and what follows from it, which is not a pending approval. Pin an
+answer to keep it at the top, or archive it: the next answer opens, and
+**Undo**, or **⌘Z** (Ctrl-Z on Linux), brings it back. **Restore** returns an
+archived answer to the list. Pins and the archive are kept by this app on this
+computer; nothing leaves Agent Backbone. Up and Down move through the list, P
+pins or unpins and E archives. The list reads the newest 500 answers; **Older
+responses** reads further back.
 
 ### Waiting on You
 

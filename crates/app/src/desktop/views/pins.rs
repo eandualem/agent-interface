@@ -162,7 +162,7 @@ impl<'a> Lookup<'a> {
     }
 
     /// Whether the response whose first answer is `first` is pinned.
-    pub(super) fn response(&mut self, first: u64) -> bool {
+    pub(super) fn response(&mut self, first: &str) -> bool {
         self.fill_key(first);
         self.pins.responses.contains(&self.key)
     }
@@ -202,13 +202,13 @@ pub(super) fn forget_document(origin: &Identity, document_id: &str, cx: &mut gpu
 }
 
 /// Pin or unpin the response whose first answer is `first`.
-pub(super) fn toggle_response(origin: &Identity, first: u64, cx: &mut gpui::App) {
+pub(super) fn toggle_response(origin: &Identity, first: &str, cx: &mut gpui::App) {
     toggle_response_in(&mut lock(), origin, first);
     changed(cx);
 }
 
-fn toggle_response_in(pins: &mut Pins, origin: &Identity, first: u64) -> bool {
-    let key = key(origin, &first.to_string());
+fn toggle_response_in(pins: &mut Pins, origin: &Identity, first: &str) -> bool {
+    let key = key(origin, first);
     if pins.responses.remove(&key) {
         return false;
     }

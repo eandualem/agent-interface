@@ -146,6 +146,7 @@ impl Pane {
             line_height: 1.55,
             gap: t.space.s8,
             compact: true,
+            quiet_head: false,
         };
         card = card.child(
             div()

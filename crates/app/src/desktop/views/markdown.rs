@@ -33,6 +33,9 @@ pub(super) struct Look<'a> {
     /// Headings stay near the text's size, as in a message; a document's
     /// title and section headings are larger.
     pub compact: bool,
+    /// A table's header is small and muted, as an answer's tables are;
+    /// otherwise it is the text's size, in its colour.
+    pub quiet_head: bool,
 }
 
 /// An inline style over part of a run of text.
@@ -180,6 +183,60 @@ pub(super) fn document(text: &str) -> Rc<Vec<Block>> {
 /// `---` is a rule. Kept for the next frame.
 pub(super) fn authored(text: &str) -> Rc<Vec<Block>> {
     cached(text, false)
+}
+
+/// An answer's text blocks as blocks to draw, the opening first apart: it
+/// is drawn a step larger. Their text is plain, never Markdown.
+pub(super) fn text_blocks(
+    blocks: &[agent_interface_roster::views::decisions::Block],
+) -> (Option<String>, Vec<Block>) {
+    use agent_interface_roster::views::decisions::Block as Text;
+    let plain = |text: &str| Inline {
+        text: text.to_owned(),
+        ..Inline::default()
+    };
+    let mut lead = None;
+    let mut out = Vec::with_capacity(blocks.len());
+    for (index, block) in blocks.iter().enumerate() {
+        out.push(match block {
+            Text::Lead { text } if index == 0 => {
+                lead = Some(text.clone());
+                continue;
+            }
+            Text::Lead { text } | Text::Paragraph { text } => Block::Paragraph(plain(text)),
+            Text::Heading { text } => Block::Heading(2, plain(text)),
+            Text::List { ordered, items } => Block::List {
+                start: ordered.then_some(1),
+                items: items
+                    .iter()
+                    .map(|item| vec![Block::Paragraph(plain(item))])
+                    .collect(),
+            },
+            Text::Table { header, rows } => {
+                // The header in capitals, its quiet style the reader's.
+                let head: Vec<Inline> = header
+                    .iter()
+                    .map(|cell| plain(&cell.to_uppercase()))
+                    .collect();
+                let rows: Vec<Vec<Inline>> = rows
+                    .iter()
+                    .map(|row| row.iter().map(|cell| plain(cell)).collect())
+                    .collect();
+                // The first column, which names each row, takes 27 %.
+                let rest = head.len().saturating_sub(1).max(1) as f32;
+                let widths = (0..head.len())
+                    .map(|column| if column == 0 { 27.0 } else { 73.0 / rest })
+                    .collect();
+                Block::Table { head, rows, widths }
+            }
+            Text::Code { text, .. } => Block::Code(text.clone()),
+            Text::Option { title, text, .. } => {
+                Block::Paragraph(plain(&format!("{title}: {text}")))
+            }
+            Text::Unknown => Block::Paragraph(plain("A part this version cannot show.")),
+        });
+    }
+    (lead, out)
 }
 
 /// The blocks of a document, after any front matter between `---` lines.
@@ -573,6 +630,7 @@ pub(super) fn render<V: Selectable>(blocks: &[Block], pane: &V, cx: &mut Context
         line_height: 1.6,
         gap: t.space.s12,
         compact: false,
+        quiet_head: false,
     };
     render_in(blocks, &look, pane, cx)
 }
@@ -594,14 +652,20 @@ pub(super) fn render_in<V: Selectable>(
             .line_height(gpui::relative(look.line_height)),
         look.style,
     );
-    selection::area(document, cx).child(column(blocks, look.gap, look.compact, pane, cx))
+    selection::area(document, cx).child(column(
+        blocks,
+        look.gap,
+        (look.compact, look.quiet_head),
+        pane,
+        cx,
+    ))
 }
 
 /// `blocks` one under another, `gap` apart.
 fn column<V: Selectable>(
     blocks: &[Block],
     gap: f32,
-    compact: bool,
+    (compact, quiet_head): (bool, bool),
     pane: &V,
     cx: &mut Context<V>,
 ) -> gpui::Div {
@@ -658,12 +722,13 @@ fn column<V: Selectable>(
                                     .text_color(c.muted)
                                     .child(marker),
                             )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(column(item, t.space.s6, compact, pane, cx)),
-                            ),
+                            .child(div().flex_1().min_w_0().child(column(
+                                item,
+                                t.space.s6,
+                                (compact, quiet_head),
+                                pane,
+                                cx,
+                            ))),
                     );
                 }
                 list.into_any_element()
@@ -675,7 +740,7 @@ fn column<V: Selectable>(
                 .border_l(px(t.space.s2))
                 .border_color(look.quote_bar)
                 .text_color(look.quote_text)
-                .child(column(blocks, gap, compact, pane, cx))
+                .child(column(blocks, gap, (compact, quiet_head), pane, cx))
                 .into_any_element(),
             Block::Code(code) => ui::text(
                 div()
@@ -707,6 +772,9 @@ fn column<V: Selectable>(
                         .border_color(look.table_line)
                         .when(header, |el| {
                             el.border_t_0().bg(look.table_head).text_color(c.text)
+                        })
+                        .when(header && quiet_head, |el| {
+                            el.text_color(c.muted).text_size(t.text.label.size())
                         });
                     for (column, cell) in cells.iter().enumerate() {
                         let mut slot = div().flex_1().min_w_0();
@@ -714,7 +782,9 @@ fn column<V: Selectable>(
                         line = line.child(
                             slot.px(px(t.space.s10))
                                 .py(px(t.space.s6))
-                                .when(header, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                .when(header && !quiet_head, |el| {
+                                    el.font_weight(FontWeight::SEMIBOLD)
+                                })
                                 .child(styled(cell, pane, cx)),
                         );
                     }
