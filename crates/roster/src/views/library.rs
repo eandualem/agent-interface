@@ -540,6 +540,7 @@ impl PolicyLibrary {
                         1,
                         source.name.len()
                             + source.path.len()
+                            + source.scope.len()
                             + source.text.as_ref().map_or(0, |text| text.len()),
                     )
                 },
@@ -632,7 +633,17 @@ impl TagLibrary {
         }
         let mut global = Vec::new();
         let mut tag_policy: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for policy in items::<Listed>(&document(&api.get("/api/policies")?)?)? {
+        let policies = items::<Listed>(&document(&api.get("/api/policies")?)?)?;
+        // A policy's name is kept once per scope that gives it.
+        if !super::bounded_groups(policies.iter().map(|policy| {
+            (
+                policy.scopes.len().max(1),
+                policy.name.len() + policy.scopes.iter().map(String::len).max().unwrap_or(0),
+            )
+        })) {
+            return Err(super::POLICY_LIMIT);
+        }
+        for policy in policies {
             for scope in &policy.scopes {
                 let given = match Scope::of(scope) {
                     Scope::All => &mut global,
@@ -846,6 +857,36 @@ mod tests {
         assert!(first.starts_with("GET /api/agents/gone/instructions "));
         assert!(second.starts_with("GET /api/agents/kept/instructions "));
         assert_eq!((library.read, library.agents), (1, 2));
+    }
+
+    #[test]
+    fn tags_refuse_a_policy_given_to_more_tags_than_the_view_holds() {
+        use crate::transport::tests::{ok, serve_on, served_connection};
+        let (_directory, connection, listener) = served_connection();
+        let tags: Vec<String> = (0..4097).map(|n| format!("t{n}")).collect();
+        let policies = serde_json::json!({"items": [{"name": "wide", "scopes": tags}]});
+        let server = std::thread::spawn(move || {
+            for reply in [
+                r#"{"items":[]}"#.to_owned(),
+                r#"{"items":[]}"#.to_owned(),
+                policies.to_string(),
+            ] {
+                serve_on(
+                    listener.try_clone().unwrap(),
+                    None,
+                    ok(&reply),
+                    Duration::ZERO,
+                )
+                .join()
+                .unwrap();
+            }
+        });
+        let api = Api::new(&connection, &|| true);
+        assert_eq!(
+            TagLibrary::read(&api).unwrap_err(),
+            super::super::POLICY_LIMIT
+        );
+        server.join().unwrap();
     }
 
     #[test]

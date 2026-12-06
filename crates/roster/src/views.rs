@@ -1090,13 +1090,17 @@ pub struct Source {
 pub const POLICY_PLACE: &str = "{shared_policy}";
 
 impl Source {
-    /// What keys a source without a file: its name, or a brief's name in
-    /// braces, which no policy name can hold, so a policy named `base`
-    /// stays apart from the base brief.
+    /// What keys a source without a file: a policy's name, as the catalog
+    /// keys it; any other source's name in braces, with its kind for an
+    /// amendment or an unknown kind. No policy name can hold a brace, so a
+    /// policy named `base` stays apart from the base brief, and one named
+    /// like an amendment stays apart from it.
     fn key(&self) -> std::sync::Arc<str> {
         match self.kind {
+            SourceKind::Policy => self.name.clone(),
             SourceKind::Base | SourceKind::Setup => format!("{{{}}}", self.name).into(),
-            _ => self.name.clone(),
+            SourceKind::Amendment => format!("{{amendment:{}}}", self.name).into(),
+            SourceKind::Unknown => format!("{{other:{}}}", self.name).into(),
         }
     }
 
@@ -1506,13 +1510,24 @@ mod tests {
             br##"{"name":"worker","sources":[
             {"name":"base","kind":"base","path":null,"scope":"base","applied":true,"text":"Hi"},
             {"name":"base","kind":"policy","path":null,"scope":"all","applied":true,"text":"Rule"},
-            {"name":"rules","kind":"policy","path":"/t/rules.md","scope":"all","applied":true,"text":"R"}]}"##,
+            {"name":"rules","kind":"policy","path":"/t/rules.md","scope":"all","applied":true,"text":"R"},
+            {"name":"base","kind":"amendment","path":null,"scope":"runtime:claude","applied":true,"text":"A"},
+            {"name":"base","kind":"handoff","path":null,"scope":"","applied":true,"text":"H"}]}"##,
         )
         .unwrap();
         let paths: Vec<&str> = brief.sources.iter().map(|source| &*source.path).collect();
-        assert_eq!(paths, ["{base}", "base", "/t/rules.md"]);
+        assert_eq!(
+            paths,
+            [
+                "{base}",
+                "base",
+                "/t/rules.md",
+                "{amendment:base}",
+                "{other:base}"
+            ]
+        );
         let files: Vec<Option<&str>> = brief.sources.iter().map(Source::file).collect();
-        assert_eq!(files, [None, None, Some("/t/rules.md")]);
+        assert_eq!(files, [None, None, Some("/t/rules.md"), None, None]);
     }
 
     /// The service's own fixture, copied byte for byte from its protocol crate.
