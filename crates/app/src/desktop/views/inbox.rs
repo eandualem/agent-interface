@@ -366,10 +366,26 @@ fn open(pane: &mut ViewPane, item: ReportItem, cx: &mut Context<ViewPane>) {
 /// After a read: a correction to the open response, read while it is shown,
 /// is kept as the one open and marked read.
 pub(super) fn refreshed(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
-    let Some(Place {
-        open: Some(shown), ..
-    }) = place(pane)
-    else {
+    // The search keeps folded text only for the answers the pane holds.
+    if let Some(super::Data::Reports(page)) = &pane.data {
+        let held: HashSet<u64> = page
+            .items
+            .iter()
+            .chain(&pane.reports.inbox.opened)
+            .map(|item| item.id)
+            .collect();
+        pane.reports
+            .inbox
+            .folded
+            .get_mut()
+            .retain(|id, _| held.contains(id));
+    }
+    let Some(place) = place(pane) else {
+        return;
+    };
+    // A correction the tab or the search leaves out closes it.
+    let Some(shown) = place.open else {
+        pane.reports.inbox.close();
         return;
     };
     let Some(super::Data::Reports(page)) = &pane.data else {
@@ -463,6 +479,8 @@ fn undo(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> bool {
         return false;
     }
     archive::set(connection.identity(), Kind::Response, &key, false, cx);
+    // Unread lists it this visit, read or not, since its pin went with it.
+    pane.reports.inbox.visit.insert(key.clone());
     // Archived lists it no longer; it opens where it is listed.
     if pane.reports.inbox.tab == Tab::Archived {
         pane.reports.inbox.tab = Tab::All;
@@ -1027,7 +1045,7 @@ fn reader(
     }
     // A long question is clamped to three lines until asked for whole;
     // whole, it can be selected.
-    let long = question.chars().count() > 240;
+    let long = question.chars().count() > 240 || question.lines().count() > 3;
     let full = pane.reports.inbox.full;
     let question_look = look(&t.text.quote, 1.45);
     let mut asked = div()
@@ -1071,6 +1089,7 @@ fn reader(
         .flex_col()
         .gap(px(t.space.s14))
         .child(meta)
+        .children(corrected(pane, key).then(|| correction_note(cx)))
         .child(asked)
         .child(self::answer(pane, answer, blocks, cx));
     // The plan item it belongs to, by name: Current plans does not yet
@@ -1112,6 +1131,57 @@ fn reader(
         .pb(px(t.space.s28))
         .pl(px(if alone { t.space.s16 } else { t.space.s28 }))
         .child(column)
+}
+
+/// Whether the response `key` names was corrected on a page that does not
+/// hold the correction, as an older page does.
+fn corrected(pane: &ViewPane, key: &str) -> bool {
+    let Some(super::Data::Reports(page)) = &pane.data else {
+        return false;
+    };
+    newest(page, key).is_none()
+        && page.items.iter().any(|item| {
+            chain(item) == key
+                && matches!(
+                    item.content,
+                    ReportContent::Response {
+                        superseded_by: Some(_),
+                        ..
+                    }
+                )
+        })
+}
+
+/// The note over a corrected answer, with the way to the newest responses,
+/// where the correction opens in its place.
+fn correction_note(cx: &mut Context<ViewPane>) -> Div {
+    let (t, c) = (tokens(), colors());
+    ui::callout(
+        ui::Callout::Attention,
+        Some("Corrected since"),
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s6))
+            .child("Its author has published a correction to this answer.")
+            .child(
+                ui::text(
+                    div()
+                        .id("response-correction")
+                        .cursor_pointer()
+                        .text_color(c.accent_text),
+                    &t.text.meta,
+                )
+                .child("Read the correction")
+                .on_click(cx.listener(|pane, _, _, cx| {
+                    pane.reports.previous.clear();
+                    pane.reports.query =
+                        agent_interface_roster::views::ReportQuery::Responses(None);
+                    pane.reports.inbox.reveal.to_top();
+                    pane.refetch(true, cx);
+                })),
+            ),
+    )
 }
 
 /// Text without line breaks, on one line.

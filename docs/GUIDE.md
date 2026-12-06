@@ -693,7 +693,8 @@ the open answer take turns; the back button returns to the list. An answer
 stays open on its tab: another tab, another agent, another page of answers or a
 search that leaves it out closes it. In a narrow pane, Esc in an open answer
 goes back to the list. An answer corrected while you read it shows the
-correction, read. Pin an
+correction, read; on an older page that does not hold the correction, a note
+says so and **Read the correction** opens it. A wide table scrolls sideways. Pin an
 answer to keep it at the top, or archive it: the next answer opens, and
 **Undo**, or **⌘Z** (Ctrl-Z on Linux), brings it back. **Restore** returns an
 archived answer to the list. Pins and the archive are kept by this app on this

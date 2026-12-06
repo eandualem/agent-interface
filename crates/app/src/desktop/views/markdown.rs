@@ -798,8 +798,12 @@ fn column<V: Selectable>(
                     }
                     line
                 };
+                // Each column keeps a readable width; a table wider than
+                // its reader scrolls sideways.
+                let columns = head.len().max(rows.first().map_or(0, Vec::len));
                 let mut table = div()
                     .w_full()
+                    .min_w(px(columns as f32 * t.size.table_column))
                     .flex()
                     .flex_col()
                     .rounded(px(t.radius.slot))
@@ -812,7 +816,12 @@ fn column<V: Selectable>(
                 for cells in rows {
                     table = table.child(row(cells, false, cx));
                 }
-                table.into_any_element()
+                div()
+                    .id(("markdown-table", at))
+                    .w_full()
+                    .overflow_x_scroll()
+                    .child(table)
+                    .into_any_element()
             }
         });
     }

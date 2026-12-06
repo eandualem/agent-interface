@@ -916,9 +916,15 @@ correction metadata stays current even after newer publications move it off
 its former list page.
 
 Responses are an inbox (`desktop/views/inbox.rs`): the list and the open
-response side by side, read as up to five pages of 100 from `/api/responses`
-(each page capped at 32 MiB), so the list holds the newest 500 answers and
-**Older responses** reads on from `before_id`. A response is its correction
+response side by side, read as up to ten pages of 50 from `/api/responses`
+(each page capped at 32 MiB, which 50 of the longest answers fit), so the
+list holds the newest 500 answers and **Older responses** reads on from
+`before_id`; a later page refused ends the read there, and Older responses
+tries it again. A poll of the newest answers first reads the newest answer
+alone: while it is the one the last full read began with, that read is
+kept, since every answer and every correction is a new newest answer. The
+pane's polling worker keeps that read, and reads whole at least once a
+minute. A response is its correction
 chain, listed once at the answer no correction supersedes and keyed by its
 `conversation_id`, the chain's first answer. Read state is the shared
 per-revision seen store, so a correction reads as unread; pins and the

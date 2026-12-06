@@ -285,6 +285,7 @@ group!(
         inbox_list: f32 = number,
         inbox_lead: f32 = number,
         inbox_reader: f32 = number,
+        table_column: f32 = number,
         plan_edge: f32 = number, plan_arrow: f32 = number,
         interaction_rail: f32 = number,
         interaction_gutter: f32 = number,

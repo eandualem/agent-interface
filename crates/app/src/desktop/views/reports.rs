@@ -985,7 +985,12 @@ pub(super) fn controls(
             .when(records, |toolbar| {
                 toolbar.child(ui::icon_button("reports-refresh", "refresh-cw").on_click(
                     cx.listener(|pane, _, _, cx| {
-                        pane.reports.query = first(&pane.reports.query);
+                        let newest = first(&pane.reports.query);
+                        // Another page of responses: the one open is not on it.
+                        if newest != pane.reports.query {
+                            pane.reports.inbox.close();
+                        }
+                        pane.reports.query = newest;
                         pane.reports.previous.clear();
                         pane.reports.waiting.newest_page();
                         pane.refetch(true, cx);

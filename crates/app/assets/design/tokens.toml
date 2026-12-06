@@ -401,6 +401,7 @@ decision_when = 76.0        # the time column of what happened after an answer
 decision_find = 260.0       # the search over answered decisions
 inbox_list = 320.0          # the Responses list beside its reader
 inbox_lead = 14.5           # an answer's opening, a step larger than its body
+table_column = 96.0         # the narrowest a column of a drawn table gets
 inbox_reader = 360.0        # the narrowest the open response gets beside the list
 
 [motion]

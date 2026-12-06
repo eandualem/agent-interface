@@ -265,13 +265,44 @@ pub(super) fn read(
     Ok(page)
 }
 
-/// Responses read in one page: Agent Backbone's most.
-const RESPONSE_PAGE: usize = 100;
+/// Responses read in one page: 50 answers of 60,000 characters, each as
+/// text and as blocks, stay within [`RESPONSE_PAGE_LIMIT`].
+const RESPONSE_PAGE: usize = 50;
 /// Pages read at once, so the inbox holds the newest 500.
-const RESPONSE_PAGES: usize = 5;
-/// The most one page of responses is read up to: each holds up to about
-/// 130,000 characters, its answer as text and as blocks.
+const RESPONSE_PAGES: usize = 10;
+/// The most one page of responses is read up to: each answer holds up to
+/// about 130,000 characters, as text and as blocks.
 const RESPONSE_PAGE_LIMIT: usize = 32 * 1024 * 1024;
+
+/// [`read`], or, for the newest responses when the newest answer is still
+/// the one `known` begins with, `known` again: an answer and a correction
+/// are each a new newest answer, so nothing else in it has changed.
+pub(super) fn read_knowing(
+    api: &Api<'_>,
+    query: &ReportQuery,
+    agent: Option<&str>,
+    known: Option<&ReportPage>,
+) -> Result<ReportPage, &'static str> {
+    if let (ReportQuery::Responses(None), Some(known)) = (query, known)
+        && newest_response(api, query, agent)? == known.items.first().map(|item| item.id)
+    {
+        return Ok(known.clone());
+    }
+    read(api, query, agent)
+}
+
+/// The newest answer's ID, read alone.
+fn newest_response(
+    api: &Api<'_>,
+    query: &ReportQuery,
+    agent: Option<&str>,
+) -> Result<Option<u64>, &'static str> {
+    let path = query
+        .path(agent)
+        .replacen(&format!("limit={RESPONSE_PAGE}"), "limit=1", 1);
+    let page = decode(&api.get(&path)?, query)?;
+    Ok(page.items.first().map(|item| item.id))
+}
 
 /// Up to [`RESPONSE_PAGES`] pages of responses from `query`'s, as one page
 /// whose `next` reads on from the last.
@@ -290,7 +321,12 @@ fn read_responses(
         let Some(next) = page.next.take() else {
             break;
         };
-        let more = fetch(&next)?;
+        // A later page refused, as one past the limit, ends the read there:
+        // what was read shows, and Older responses tries it again.
+        let Ok(more) = fetch(&next) else {
+            page.next = Some(next);
+            break;
+        };
         page.items.extend(more.items);
         page.agents.extend(more.agents);
         page.next = more.next;
@@ -493,7 +529,7 @@ mod tests {
         assert!(detail.next.is_none());
         assert_eq!(
             page.next.unwrap().path(None),
-            "/api/responses?limit=100&before_id=7"
+            "/api/responses?limit=50&before_id=7"
         );
     }
 
@@ -510,7 +546,7 @@ mod tests {
             ),
             (
                 ReportQuery::Responses(Some(7)),
-                "/api/responses?limit=100&before_id=7",
+                "/api/responses?limit=50&before_id=7",
             ),
         ] {
             assert_eq!(

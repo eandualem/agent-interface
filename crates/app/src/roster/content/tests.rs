@@ -243,7 +243,7 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
         ),
         (
             ReportQuery::Responses(None),
-            "/api/responses?limit=100",
+            "/api/responses?limit=50",
             "&before_id=7",
         ),
         (
@@ -749,5 +749,39 @@ fn a_failed_document_read_retries_when_hidden_and_revealed() {
     assert!(source.is_explicit_satisfied());
     assert!(format!("{:?}", recovered.read.result).contains("sentinel-recovered"));
     drop(source);
+    server.join().unwrap();
+}
+
+#[test]
+fn an_unchanged_inbox_is_checked_by_its_newest_answer_alone() {
+    let page = |id: u64| {
+        let mut item = record("a");
+        item["id"] = json!(id);
+        json!({"items":[item],"has_more":false})
+    };
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply::ok("/api/responses?limit=50", page(7)),
+            roster("a"),
+            // The newest answer is the one already read: nothing more.
+            Reply::ok("/api/responses?limit=1", page(7)),
+            // A newer one: the inbox is read whole again.
+            Reply::ok("/api/responses?limit=1", page(9)),
+            Reply::ok("/api/responses?limit=50", page(9)),
+            roster("a"),
+        ],
+    );
+    let request = content::Request::Reports(ReportQuery::Responses(None), None);
+    assert!(request.reusable());
+    let first = content::read(&connection, &request, &|| true)
+        .result
+        .unwrap();
+    let again = content::read_knowing(&connection, &request, Some(&first), &|| true);
+    assert_eq!(again.result.unwrap(), first);
+    let newer = content::read_knowing(&connection, &request, Some(&first), &|| true);
+    assert!(format!("{:?}", newer.result.unwrap()).contains("id: 9"));
+    // An older page is never reused.
+    assert!(!content::Request::Reports(ReportQuery::Responses(Some(7)), None).reusable());
     server.join().unwrap();
 }
