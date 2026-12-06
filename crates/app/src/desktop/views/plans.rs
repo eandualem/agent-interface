@@ -394,8 +394,11 @@ impl Plans {
         let returning = shown && !self.shown;
         self.shown = shown;
         if !shown {
-            // A plan a link asked for opens only while Plans is shown.
+            // A plan or node a link asked for opens only while Plans is
+            // shown, and a lookup under way lands for nothing.
             self.reveal = None;
+            self.pending = None;
+            self.moves += 1;
         }
         if returning {
             self.refresh(cx);
@@ -435,7 +438,7 @@ impl Plans {
         self.frame.focus = focus;
         self.moves += 1;
         let unread = self.frame.unread_detail().is_some();
-        if (other || unread) && self.frame.focus.is_some() {
+        if other || unread {
             // Another read may be under way for the earlier focus; this one
             // is numbered after it, so it is the one kept.
             self.reading = false;
@@ -509,7 +512,11 @@ impl Plans {
                     Ok(Some(page)) => page,
                     Ok(None) => return,
                     Err(error) => {
-                        if plans.fail(Error::of(error)) {
+                        let error = Error::of(error);
+                        // A refusal is the profile's; any other failure is
+                        // only said while its agent is in focus.
+                        let here = plans.frame.focus.as_ref().map(|f| &f.author) == Some(&author);
+                        if (error == Error::Refused || here) && plans.fail(error) {
                             cx.notify();
                         }
                         return;
@@ -572,18 +579,36 @@ impl Plans {
         let find = cx.background_executor().spawn({
             let (author, node) = (author.clone(), node.clone());
             async move {
-                directions.into_iter().find_map(|direction| {
-                    let detail = content::plan_node(&connection, &author, &direction).ok()??;
-                    holds(&detail.node, &node).then_some(detail.node)
-                })
+                for direction in directions {
+                    match content::plan_node(&connection, &author, &direction) {
+                        Ok(Some(detail)) if holds(&detail.node, &node) => {
+                            return Ok(Some(detail.node));
+                        }
+                        // A refused profile stops the search; another
+                        // failure only skips that direction.
+                        Err(error) if Error::refused(&error) => return Err(Error::Refused),
+                        _ => {}
+                    }
+                }
+                Ok(None)
             }
         });
         cx.spawn(async move |this, cx| {
             let found = find.await;
             let _ = this.update(cx, |plans, cx| {
                 // Only where it was asked: the person has not moved since.
-                let Some(detail) = found.filter(|_| plans.moves == moves) else {
+                if plans.moves != moves {
                     return;
+                }
+                let detail = match found {
+                    Ok(Some(detail)) => detail,
+                    Ok(None) => return,
+                    Err(error) => {
+                        if plans.fail(error) {
+                            cx.notify();
+                        }
+                        return;
+                    }
                 };
                 plans.frame.keep_detail(&author, detail);
                 let Some(mut plan) = plans
@@ -745,6 +770,10 @@ impl Plans {
             Ok(read) if self.source.accepts(&read) => {
                 let asked = read.closed.clone();
                 let changed = self.frame.apply(read);
+                // A node asked for before this read: one that cannot be
+                // placed now is dropped, not kept for a later read to jump
+                // to. Taken first, as a reveal below may ask for another.
+                let pending = self.pending.take();
                 if let Some((author, node)) = self.reveal.take() {
                     match node {
                         Some(node) => self.go_to(author, node, cx),
@@ -754,7 +783,7 @@ impl Plans {
                 // A node asked for, in the plan now read whole, or in the work
                 // of one of its finished directions.
                 if let Some(plan) = self.frame.plan.clone()
-                    && let Some(node) = self.pending.take()
+                    && let Some(node) = pending
                 {
                     match place_of(&plan, &node) {
                         Some((focus, step)) => {
@@ -773,10 +802,16 @@ impl Plans {
                 }
                 changed
             }
-            Ok(_) => self.fail(Error::Refused),
-            Err(error) => {
-                // A failed read opens no plan later.
+            Ok(_) => {
+                // A refused read opens no plan or node later.
                 self.reveal = None;
+                self.pending = None;
+                self.fail(Error::Refused)
+            }
+            Err(error) => {
+                // A failed read opens no plan or node later.
+                self.reveal = None;
+                self.pending = None;
                 self.fail(error)
             }
         };
@@ -867,11 +902,11 @@ fn holds(direction: &Node, node: &str) -> bool {
 
 /// Give `plan`'s finished directions the work read for them.
 fn fill(plan: &mut Plan, details: &[Node]) {
+    // A direction read on its own is the fresher copy: its work, links and
+    // words replace what the pages hold.
     for node in &mut plan.closed.items {
-        if node.work.is_none()
-            && let Some(read) = details.iter().find(|read| read.node_id == node.node_id)
-        {
-            node.work = read.work.clone();
+        if let Some(read) = details.iter().find(|read| read.node_id == node.node_id) {
+            *node = read.clone();
         }
     }
 }
@@ -1103,6 +1138,14 @@ mod tests {
         assert_eq!(moved.closed.items.len(), plan.closed.items.len());
         assert_eq!(moved.closed.older.as_deref(), Some("page-2b"));
         assert!(frame.older.is_none());
+        // A direction read on its own replaces the pages' copy, even one
+        // that holds its work.
+        let mut fresher = first.clone();
+        fresher.title = "Read again".into();
+        frame.details = Some(Arc::new((plan.author_id.clone(), vec![fresher])));
+        let mut again = plan.clone();
+        frame.keep_read(&mut again);
+        assert_eq!(again.closed.items[0].title, "Read again");
     }
 
     #[test]

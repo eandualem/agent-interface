@@ -1121,8 +1121,10 @@ fn reader(
             div().id(SharedString::from(format!("response-part-of-{}", item.id))),
             &t.text.meta,
         );
-        let missing = link.state == agent_interface_roster::views::decisions::LinkState::Missing;
-        column = column.child(if missing || !super::decisions::opens(&link.target) {
+        use agent_interface_roster::views::decisions::{LinkState, Target};
+        // Only a plan item opens: Plans is where its failures show.
+        let plan_item = matches!(link.target, Target::PlanNode { .. });
+        column = column.child(if link.state == LinkState::Missing || !plan_item {
             line.text_color(c.muted)
                 .child(format!("Part of {}", link.title))
         } else {

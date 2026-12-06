@@ -168,6 +168,7 @@ impl State {
         self.trace = false;
         self.choosing_agent = false;
         self.failure = None;
+        self.link_failure = None;
         // A link chosen before opens nothing over the other list.
         self.links += 1;
         if !history {
@@ -1853,6 +1854,9 @@ fn history(
         .child(head);
     if let Some(failure) = waiting.failure.clone() {
         list = list.child(ui::notice("triangle-alert", failure, None));
+    }
+    if let Some(failure) = waiting.link_failure(super::Shown::Records) {
+        list = list.child(ui::notice("triangle-alert", failure.to_owned(), None));
     }
     if waiting.choosing_agent {
         let mut choices = div().flex().flex_col().pb(px(t.space.s8));

@@ -1511,6 +1511,12 @@ fn work_row(
         // The fleet's copy, until the plan is read whole.
         body = body
             .child(ui::text(div().text_color(c.muted), &t.text.status).child("Reading its steps…"));
+    } else if steps.is_empty() && work.shown_as.closed() {
+        // Finished or dropped with no steps written: it will not get any.
+        body = body.child(
+            ui::text(div().text_color(c.muted), &t.text.status)
+                .child("It was closed with no steps written under it."),
+        );
     } else if steps.is_empty() {
         let note = if work.outline_note.is_empty() {
             format!(
