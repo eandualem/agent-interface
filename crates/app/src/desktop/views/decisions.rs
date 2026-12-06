@@ -1,0 +1,1735 @@
+//! Waiting on You: the decisions an orchestrator puts to the owner, read
+//! from Agent Backbone's Decisions routes and answered in one submission,
+//! and the history of those answered.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use agent_interface_roster::views::{
+    decisions::{
+        self, AnswerDraft, Block, Decision, DecisionPage, DecisionQuery, DecisionState, Event,
+        Judged, Link, Target,
+    },
+    epoch_seconds,
+};
+use gpui::{
+    AnyElement, Context, Entity, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
+};
+
+use super::{ViewPane, ago_now, clock::Local};
+use crate::desktop::{
+    components as ui,
+    design::{colors, tokens},
+    name::{NameEvent, NameField},
+};
+
+/// The longest a note field takes: past the limit, so the person sees
+/// they went over rather than being cut short.
+const FIELD_LIMIT: usize = decisions::NOTE_LIMIT * 2;
+
+/// What the person chose for one decision before submitting.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Pick {
+    /// The wording they read, sent with the answer.
+    revision: u32,
+    option: Option<String>,
+}
+
+/// Waiting on You's own state: the answers being written and what came of
+/// the last submission.
+#[derive(Default)]
+pub(super) struct State {
+    /// History instead of the open queue.
+    pub history: bool,
+    /// The history's cursors: each page's `before`, the current one last.
+    pages: Vec<Option<String>>,
+    picks: HashMap<String, Pick>,
+    notes: HashMap<String, Entity<NameField>>,
+    /// Decisions whose details are open in place.
+    open: HashSet<String>,
+    /// Decisions whose sources are shown under their details.
+    sources: HashSet<String>,
+    /// Why an answer was refused, kept on its card until it changes.
+    refused: HashMap<String, &'static str>,
+    /// Whom the last submission went to, for its confirmation.
+    sent: Option<(String, bool)>,
+    /// A submission in flight, under its request ID; kept after an unknown
+    /// outcome so a retry reads the first result.
+    request: Option<(String, Vec<AnswerDraft>)>,
+    sending: bool,
+    /// Why the last submission failed whole.
+    failure: Option<String>,
+    /// The answered decision open in the history, and whether its trace is.
+    shown: Option<String>,
+    trace: bool,
+    find: Option<Entity<NameField>>,
+    query: String,
+    agent: Option<String>,
+    choosing_agent: bool,
+    _fields: Vec<Subscription>,
+}
+
+impl State {
+    /// What the pane reads for Waiting on You.
+    pub(super) fn request(&self) -> DecisionQuery {
+        if self.history {
+            DecisionQuery::History(self.pages.last().cloned().flatten())
+        } else {
+            DecisionQuery::Open
+        }
+    }
+
+    /// Keep only what still applies to the queue just read: answers for
+    /// decisions no longer open go. Whether that changed anything.
+    pub(super) fn observe(&mut self, page: &DecisionPage) -> bool {
+        if self.history {
+            return false;
+        }
+        let open: HashSet<&str> = page
+            .items
+            .iter()
+            .filter(|d| d.state == DecisionState::Open)
+            .map(|d| d.decision_id.as_str())
+            .collect();
+        let before = (self.picks.len(), self.notes.len(), self.refused.len());
+        // A submission in flight keeps its answers until it is judged.
+        if !self.sending {
+            self.picks.retain(|id, _| open.contains(id.as_str()));
+            self.notes.retain(|id, _| open.contains(id.as_str()));
+            self.refused.retain(|id, _| open.contains(id.as_str()));
+        }
+        before != (self.picks.len(), self.notes.len(), self.refused.len())
+    }
+
+    /// Show the open queue or the history.
+    pub(super) fn show_history(&mut self, history: bool) {
+        self.history = history;
+        self.pages.clear();
+        self.shown = None;
+        self.trace = false;
+        self.choosing_agent = false;
+        if !history {
+            self.sent = None;
+        }
+    }
+}
+
+/// One answer as the person wrote it, if they wrote one.
+fn answer(state: &State, decision: &Decision, cx: &gpui::App) -> Option<AnswerDraft> {
+    let pick = state.picks.get(&decision.decision_id);
+    let note = state
+        .notes
+        .get(&decision.decision_id)
+        .map(|field| field.read(cx).value().trim().to_owned())
+        .filter(|note| !note.is_empty() && decision.note_accepted);
+    let option = pick.and_then(|pick| pick.option.clone());
+    if option.is_none() && note.is_none() {
+        return None;
+    }
+    Some(AnswerDraft {
+        decision_id: decision.decision_id.clone(),
+        revision: pick.map_or(decision.revision, |pick| pick.revision),
+        option_id: option,
+        note,
+    })
+}
+
+/// "A (2) and B (1)": each agent the answers go to, with how many.
+fn routing(decisions: &[&Decision]) -> String {
+    let mut per: BTreeMap<String, usize> = BTreeMap::new();
+    let mut order = Vec::new();
+    for decision in decisions {
+        let to: Vec<&str> = if decision.deliver_to.is_empty() {
+            vec![decision.asked_by.name()]
+        } else {
+            decision.deliver_to.iter().map(|a| a.name()).collect()
+        };
+        for name in to {
+            let count = per.entry(name.to_owned()).or_insert(0);
+            if *count == 0 {
+                order.push(name.to_owned());
+            }
+            *count += 1;
+        }
+    }
+    let parts: Vec<String> = order
+        .iter()
+        .map(|name| format!("{name} ({})", per[name]))
+        .collect();
+    match parts.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// "asked 40 min ago".
+fn asked(at: &str) -> String {
+    let Some(at) = epoch_seconds(at) else {
+        return String::new();
+    };
+    let seconds = agent_interface_roster::views::now() as f64 - at;
+    // Keeps the label moving as it ages.
+    let _ = ago_now(seconds);
+    let seconds = seconds.max(0.0) as u64;
+    match seconds {
+        0..60 => "asked just now".into(),
+        60..3_600 => format!("asked {} min ago", seconds / 60),
+        3_600..86_400 => format!("asked {} h ago", seconds / 3_600),
+        _ => format!(
+            "asked {}",
+            plural((seconds / 86_400) as usize, "day ago", "days ago")
+        ),
+    }
+}
+
+/// Make the note field for `decision`, once.
+fn note_field(
+    pane: &mut ViewPane,
+    decision: &Decision,
+    window: &mut Window,
+    cx: &mut Context<ViewPane>,
+) -> Entity<NameField> {
+    if let Some(field) = pane.reports.waiting.notes.get(&decision.decision_id) {
+        return field.clone();
+    }
+    // A note keeps its line breaks: Enter starts a line, ⌘↵ submits.
+    let field = cx.new(|cx| NameField::feedback(window, cx).with_limit(FIELD_LIMIT));
+    let id = decision.decision_id.clone();
+    let revision = decision.revision;
+    let subscription = cx.subscribe(&field, move |pane, _, event: &NameEvent, cx| {
+        if let NameEvent::Save = event {
+            submit(pane, cx);
+        } else if let NameEvent::Changed(_) = event {
+            let waiting = &mut pane.reports.waiting;
+            // The wording read is the one the first touch saw.
+            waiting.picks.entry(id.clone()).or_insert(Pick {
+                revision,
+                option: None,
+            });
+            waiting.refused.remove(&id);
+            cx.notify();
+        }
+    });
+    let waiting = &mut pane.reports.waiting;
+    waiting._fields.push(subscription);
+    waiting
+        .notes
+        .insert(decision.decision_id.clone(), field.clone());
+    field
+}
+
+/// Waiting on You, open or answered.
+pub(super) fn body(
+    pane: &mut ViewPane,
+    page: &DecisionPage,
+    window: &mut Window,
+    cx: &mut Context<ViewPane>,
+) -> AnyElement {
+    let content = if pane.reports.waiting.history {
+        history(pane, page, window, cx)
+    } else {
+        queue(pane, page, window, cx)
+    };
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(super::reports::controls(pane, &[], true, cx))
+        .child(content)
+        .into_any_element()
+}
+
+/// The page's column: as wide as the boards allow, centred.
+fn column() -> gpui::Div {
+    let t = tokens();
+    div()
+        .w_full()
+        .max_w(px(t.size.decision_width))
+        .mx_auto()
+        .px(px(t.space.s24))
+        .flex()
+        .flex_col()
+}
+
+fn queue(
+    pane: &mut ViewPane,
+    page: &DecisionPage,
+    window: &mut Window,
+    cx: &mut Context<ViewPane>,
+) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    let open: Vec<&Decision> = page
+        .items
+        .iter()
+        .filter(|d| d.state == DecisionState::Open)
+        .collect();
+    let mut list = column()
+        .pt(px(t.space.s18))
+        .pb(px(t.space.s24))
+        .gap(px(t.space.s12))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .gap_x(px(t.space.s12))
+                .gap_y(px(t.space.s4))
+                .child(
+                    ui::text(div().text_color(c.text), &t.text.figure)
+                        .text_size(px(t.size.decision_heading))
+                        .child(if open.len() == 1 {
+                            "1 decision is waiting".to_owned()
+                        } else {
+                            format!("{} decisions are waiting", open.len())
+                        }),
+                )
+                .child(
+                    ui::text(div().flex_1().text_color(c.muted), &t.text.row)
+                        .child("Oldest first. Answer any, in any order, then submit once."),
+                ),
+        );
+    if let Some((to, moving)) = pane.reports.waiting.sent.clone() {
+        list = list.child(sent(&to, moving, cx));
+    }
+    if let Some(failure) = pane.reports.waiting.failure.clone() {
+        list = list.child(ui::notice("waiting-failure", failure, None));
+    }
+    if open.is_empty() {
+        list = list.child(
+            div()
+                .py(px(t.space.s28 * 2.0))
+                .px(px(t.space.s16))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(t.space.s6))
+                .child(
+                    ui::text(div().text_color(c.text), &t.text.empty_title)
+                        .child("Nothing is waiting on you"),
+                )
+                .child(
+                    ui::text(
+                        div()
+                            .max_w(px(t.size.empty_width))
+                            .text_center()
+                            .text_color(c.muted),
+                        &t.text.row,
+                    )
+                    .child("New decisions appear here the moment an agent raises one."),
+                ),
+        );
+    }
+    for decision in &open {
+        let field = decision
+            .note_accepted
+            .then(|| note_field(pane, decision, window, cx));
+        list = list.child(card(pane, decision, field, window, cx));
+    }
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .id("waiting-queue")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(list),
+        )
+        .child(submit_bar(pane, &open, cx))
+        .into_any_element()
+}
+
+/// The confirmation after a submission.
+fn sent(to: &str, moving: bool, cx: &mut Context<ViewPane>) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    let line = if moving {
+        format!("Sent to {to}. The plan items that waited on them are moving again.")
+    } else {
+        format!("Sent to {to}.")
+    };
+    ui::text(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(t.space.s12))
+            .gap_y(px(t.space.s6))
+            .px(px(t.space.s14))
+            .py(px(t.space.s10))
+            .rounded(px(t.radius.popover))
+            .bg(c.ok.opacity(0.1))
+            .border(px(t.size.hairline))
+            .border_color(c.ok.opacity(0.35)),
+        &t.text.row,
+    )
+    .child(ui::icon("check", t.size.icon, c.ok))
+    .child(div().flex_1().text_color(c.text).child(line))
+    .child(
+        ui::text(
+            div()
+                .id("waiting-see-history")
+                .cursor_pointer()
+                .underline()
+                .text_color(c.text_2),
+            &t.text.status,
+        )
+        .child("See them in History")
+        .on_click(cx.listener(|pane, _, _, cx| {
+            pane.reports.waiting.show_history(true);
+            pane.refetch(true, cx);
+        })),
+    )
+}
+
+/// A decision's card: who asks and about what, the question, its options
+/// and a note, then its details in place.
+fn card(
+    pane: &ViewPane,
+    decision: &Decision,
+    note: Option<Entity<NameField>>,
+    window: &Window,
+    cx: &mut Context<ViewPane>,
+) -> Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    let waiting = &pane.reports.waiting;
+    let id = decision.decision_id.clone();
+    let ready = answer(waiting, decision, cx).is_some();
+    let who = decision.asked_by.name().to_owned();
+    let open = waiting.open.contains(&id);
+    let head = ui::text(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(t.space.s8))
+            .gap_y(px(t.space.s6))
+            .text_color(c.muted),
+        &t.text.status,
+    )
+    .child(ui::agent_mark(&who, t.size.decision_mark))
+    .child(
+        div()
+            .text_color(c.text)
+            .font_weight(t.text.row_selected.weight())
+            .child(who.clone()),
+    )
+    // Only an orchestrator directly under the owner puts a decision.
+    .child(
+        ui::text(
+            div()
+                .px(px(t.space.s6))
+                .rounded(px(t.radius.key))
+                .border(px(t.size.hairline))
+                .border_color(c.line_strong),
+            &t.text.meta,
+        )
+        .child("orchestrator"),
+    )
+    .child(div().flex_1().child(format!("about {}", decision.about)))
+    .child(if ready {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s4 + 1.0))
+            .text_color(c.accent_text)
+            .child(ui::icon("check", t.size.icon - 2.0, c.accent_text))
+            .child("Ready to send")
+    } else {
+        div().child(asked(&decision.asked_at))
+    });
+    let mut options = div().flex().flex_wrap().gap(px(t.space.s8));
+    let chosen = waiting
+        .picks
+        .get(&id)
+        .and_then(|pick| pick.option.as_deref());
+    for choice in &decision.options {
+        options = options.child(option(
+            decision,
+            &choice.option_id,
+            &choice.label,
+            choice.recommended,
+            chosen == Some(choice.option_id.as_str()),
+            cx,
+        ));
+    }
+    let toggle = {
+        let id = id.clone();
+        cx.listener(move |pane, _, _, cx| {
+            let open = &mut pane.reports.waiting.open;
+            if !open.remove(&id) {
+                open.insert(id.clone());
+            }
+            cx.notify();
+        })
+    };
+    let author_id = decision.asked_by.author_id.clone();
+    let over = note
+        .as_ref()
+        .map(|field| field.read(cx).value().chars().count())
+        .filter(|&count| count > decisions::NOTE_LIMIT);
+    let actions = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(t.space.s6))
+        .children(note.map(|field| {
+            let focused = field.read(cx).focus.is_focused(window);
+            ui::field_frame(focused)
+                .flex_1()
+                .min_w(px(t.size.decision_note_min))
+                .min_h(px(t.size.decision_note))
+                .child(super::connections::hinted(
+                    &field,
+                    "Add a note, or say what to do instead",
+                    cx,
+                ))
+        }))
+        .when(!decision.note_accepted, |row| row.child(div().flex_1()))
+        .child(
+            act(SharedString::from(format!("waiting-details-{id}")))
+                .child(ui::icon(
+                    if open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    t.size.icon - 2.0,
+                    c.text_2,
+                ))
+                .child("Details")
+                .on_click(toggle),
+        )
+        .child(
+            act(SharedString::from(format!("waiting-chat-{id}")))
+                .child(ui::icon("message-square", t.size.icon - 1.0, c.text_2))
+                .child(format!("Chat with {who}"))
+                .on_click(cx.listener(move |pane, _, window, cx| {
+                    pane.chat_with(author_id.clone(), window, cx);
+                })),
+        );
+    let mut card = div()
+        .id(SharedString::from(format!("waiting-card-{id}")))
+        .flex()
+        .flex_col()
+        .gap(px(t.space.s10))
+        .px(px(t.space.s16))
+        .pt(px(t.space.s14))
+        .pb(px(t.space.s12))
+        .rounded(px(t.radius.popover))
+        .bg(c.panel)
+        .border(px(t.size.hairline))
+        .border_color(c.line)
+        .child(head)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s4))
+                .child(
+                    ui::text(div().text_color(c.text), &t.text.card_title)
+                        .child(decision.question.clone()),
+                )
+                .child(
+                    ui::text(div().text_color(c.text_2).line_clamp(2), &t.text.row)
+                        .child(decision.outline.clone()),
+                ),
+        )
+        .child(options)
+        .child(actions);
+    if let Some(count) = over {
+        card = card.child(
+            ui::text(div().text_color(c.attention_text), &t.text.status).child(format!(
+                "The note is {} characters over the limit of 2,000.",
+                count - decisions::NOTE_LIMIT
+            )),
+        );
+    }
+    if let Some(reason) = waiting.refused.get(&id) {
+        card =
+            card.child(ui::text(div().text_color(c.attention_text), &t.text.status).child(*reason));
+    }
+    if open {
+        card = card.child(details(pane, decision, cx));
+    }
+    card
+}
+
+/// A quiet button in a card's action row.
+fn act(id: SharedString) -> Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .id(id)
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s6))
+            .h(px(t.size.decision_note))
+            .px(px(t.space.s10))
+            .rounded(px(t.radius.row))
+            .text_color(c.text_2)
+            .cursor_pointer()
+            .hover(|el| el.bg(c.hover)),
+        &t.text.status,
+    )
+}
+
+/// One option: plain, recommended, or chosen. Choosing it again clears it.
+fn option(
+    decision: &Decision,
+    option_id: &str,
+    label: &str,
+    recommended: bool,
+    chosen: bool,
+    cx: &mut Context<ViewPane>,
+) -> Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    let id = decision.decision_id.clone();
+    let revision = decision.revision;
+    let option_id = option_id.to_owned();
+    let mut button = ui::text(
+        div()
+            .id(SharedString::from(format!(
+                "waiting-option-{id}-{option_id}"
+            )))
+            .min_h(px(t.size.decision_option))
+            .flex()
+            .items_center()
+            .gap(px(t.space.s8))
+            .px(px(t.space.s14))
+            .py(px(t.space.s6))
+            .rounded(px(t.radius.slot))
+            .border(px(t.size.hairline))
+            .cursor_pointer(),
+        &t.text.row,
+    );
+    button = if chosen {
+        button
+            .bg(c.accent)
+            .border_color(c.accent)
+            .text_color(c.on_accent)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(ui::icon("check", t.size.icon - 1.0, c.on_accent))
+            .child(label.to_owned())
+    } else if recommended {
+        button
+            .bg(c.accent.opacity(0.08))
+            .border_color(c.accent.opacity(0.5))
+            .text_color(c.text)
+            .hover(|el| el.border_color(c.accent))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(label.to_owned()),
+                    )
+                    .child(
+                        ui::text(div().text_color(c.accent_text), &t.text.meta)
+                            .child("Recommended"),
+                    ),
+            )
+    } else {
+        button
+            .bg(c.field)
+            .border_color(c.line_strong)
+            .text_color(c.text)
+            .hover(|el| el.border_color(c.muted))
+            .child(label.to_owned())
+    };
+    button.on_click(cx.listener(move |pane, _, _, cx| {
+        let waiting = &mut pane.reports.waiting;
+        let pick = waiting.picks.entry(id.clone()).or_insert(Pick {
+            revision,
+            option: None,
+        });
+        pick.option = if pick.option.as_deref() == Some(option_id.as_str()) {
+            None
+        } else {
+            Some(option_id.clone())
+        };
+        waiting.refused.remove(&id);
+        cx.notify();
+    }))
+}
+
+/// The second tier: what the agent wrote under the question, what the
+/// answer unblocks, and the sources it had.
+fn details(pane: &ViewPane, decision: &Decision, cx: &mut Context<ViewPane>) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    let id = decision.decision_id.clone();
+    let mut prose = ui::text(
+        div()
+            .max_w(px(t.size.decision_prose))
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s10))
+            .text_color(c.text_2),
+        &t.text.doc_body,
+    );
+    for block in &decision.details {
+        prose = prose.child(block_element(block));
+    }
+    let mut foot = ui::text(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(t.space.s16))
+            .gap_y(px(t.space.s6))
+            .text_color(c.muted),
+        &t.text.status,
+    );
+    for (i, link) in decision.holds_up.iter().enumerate() {
+        foot = foot.child(
+            div()
+                .id(SharedString::from(format!("waiting-unblocks-{id}-{i}")))
+                .flex()
+                .items_center()
+                .gap(px(t.space.s6))
+                .text_color(c.info)
+                .cursor_pointer()
+                .child(ui::icon("link", t.size.icon - 2.0, c.info))
+                .child(format!("Unblocks {}", node_title(decision, link)))
+                .on_click(cx.listener(|pane, _, _, cx| pane.show_plans(cx))),
+        );
+    }
+    let sources = pane.reports.waiting.sources.contains(&id);
+    foot = foot.child(div().flex_1()).child(
+        act(SharedString::from(format!("waiting-sources-{id}")))
+            .text_color(c.muted)
+            .child("Sources and context the agent had")
+            .on_click(cx.listener(move |pane, _, _, cx| {
+                let sources = &mut pane.reports.waiting.sources;
+                if !sources.remove(&id) {
+                    sources.insert(id.clone());
+                }
+                cx.notify();
+            })),
+    );
+    let mut tier = div()
+        .flex()
+        .flex_col()
+        .gap(px(t.space.s16))
+        .pt(px(t.space.s14))
+        .border_t(px(t.size.hairline))
+        .border_color(c.line)
+        .child(prose)
+        .child(foot);
+    if sources {
+        tier = tier.child(trace_rows(decision, cx));
+    }
+    tier
+}
+
+/// A plan item's title, with whose plan it is when that agent is named.
+fn node_title(decision: &Decision, link: &Link) -> String {
+    let Target::PlanNode { author_id, .. } = &link.target else {
+        return link.title.clone();
+    };
+    std::iter::once(&decision.concerns)
+        .chain(&decision.deliver_to)
+        .chain(std::iter::once(&decision.asked_by))
+        .find(|agent| agent.author_id == *author_id)
+        .map_or_else(
+            || link.title.clone(),
+            |agent| format!("{} · {}", agent.name(), link.title),
+        )
+}
+
+/// One text block, as plain text.
+fn block_element(block: &Block) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    match block {
+        Block::Heading { text } => ui::text(
+            div().pt(px(t.space.s8)).text_color(c.text),
+            &t.text.doc_heading,
+        )
+        .child(text.clone())
+        .into_any_element(),
+        Block::Lead { text } | Block::Paragraph { text } => {
+            div().child(text.clone()).into_any_element()
+        }
+        Block::List { ordered, items } => div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s6))
+            .children(items.iter().enumerate().map(|(i, item)| {
+                div()
+                    .flex()
+                    .gap(px(t.space.s8))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w(px(t.space.s16))
+                            .text_color(c.muted)
+                            .child(if *ordered {
+                                format!("{}.", i + 1)
+                            } else {
+                                "•".to_owned()
+                            }),
+                    )
+                    .child(div().flex_1().child(item.clone()))
+            }))
+            .into_any_element(),
+        Block::Option { title, text, .. } => div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s4))
+            .px(px(t.space.s14))
+            .pt(px(t.space.s10))
+            .pb(px(t.space.s12))
+            .rounded(px(t.radius.slot))
+            .bg(c.field)
+            .border(px(t.size.hairline))
+            .border_color(c.line_strong)
+            .child(
+                div()
+                    .text_color(c.text)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(title.clone()),
+            )
+            .child(div().child(text.clone()))
+            .into_any_element(),
+        Block::Table { header, rows } => div()
+            .flex()
+            .flex_col()
+            .children(
+                std::iter::once((true, header))
+                    .chain(rows.iter().map(|r| (false, r)))
+                    .map(|(head, row)| {
+                        div()
+                            .flex()
+                            .gap(px(t.space.s12))
+                            .when(head, |el| el.text_color(c.text))
+                            .children(row.iter().map(|cell| div().flex_1().child(cell.clone())))
+                    }),
+            )
+            .into_any_element(),
+        Block::Code { text, .. } => ui::text(
+            div()
+                .p(px(t.space.s10))
+                .rounded(px(t.radius.slot))
+                .bg(c.field)
+                .font_family(t.font.mono.clone()),
+            &t.text.status,
+        )
+        .child(text.clone())
+        .into_any_element(),
+        Block::Unknown => div()
+            .text_color(c.muted)
+            .child("A part this version cannot show.")
+            .into_any_element(),
+    }
+}
+
+/// What a link reads as on one line: the title the service gave it.
+fn link_text(link: &Link) -> String {
+    link.title.clone()
+}
+
+/// A link's web address, for an issue or a pull request.
+fn web(link: &Link) -> Option<String> {
+    match &link.target {
+        Target::Issue { repository, number } => {
+            Some(format!("https://github.com/{repository}/issues/{number}"))
+        }
+        Target::PullRequest { repository, number } => {
+            Some(format!("https://github.com/{repository}/pull/{number}"))
+        }
+        _ => None,
+    }
+}
+
+/// The links a decision was written with: its context, the work it
+/// concerns and the plan items it holds up.
+fn trace_rows(decision: &Decision, cx: &mut Context<ViewPane>) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    let mut rows = ui::text(div().flex().flex_col().gap(px(t.space.s6)), &t.text.row);
+    for (label, links) in [
+        ("Context the agent had", &decision.context),
+        ("Work it concerned", &decision.work),
+        ("Plan items it held up", &decision.holds_up),
+    ] {
+        if links.is_empty() {
+            continue;
+        }
+        let row = div()
+            .flex()
+            .flex_wrap()
+            .gap_x(px(t.space.s12))
+            .gap_y(px(t.space.s2))
+            .child(
+                ui::text(
+                    div()
+                        .flex_shrink_0()
+                        .w(px(t.size.decision_trace))
+                        .text_color(c.muted),
+                    &t.text.status,
+                )
+                .child(label),
+            );
+        let mut items = div().flex_1().flex().flex_col().gap(px(t.space.s2));
+        for (i, link) in links.iter().enumerate() {
+            let missing = link.state == decisions::LinkState::Missing;
+            let mut item = div()
+                .id(SharedString::from(format!(
+                    "waiting-link-{}-{label}-{i}",
+                    decision.decision_id
+                )))
+                .text_color(if missing { c.muted } else { c.text_2 })
+                .child(if missing {
+                    format!("{} (no longer found)", link_text(link))
+                } else {
+                    link_text(link)
+                });
+            if let Some(url) = web(link) {
+                item = item
+                    .cursor_pointer()
+                    .underline()
+                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)));
+            }
+            items = items.child(item);
+        }
+        rows = rows.child(row.child(items));
+    }
+    rows
+}
+
+/// The bar under the queue: what is ready, where it goes, and Submit.
+fn submit_bar(pane: &ViewPane, open: &[&Decision], cx: &mut Context<ViewPane>) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    let waiting = &pane.reports.waiting;
+    let ready: Vec<&Decision> = open
+        .iter()
+        .copied()
+        .filter(|d| answer(waiting, d, cx).is_some())
+        .collect();
+    let too_long = open.iter().any(|d| {
+        waiting
+            .notes
+            .get(&d.decision_id)
+            .is_some_and(|f| f.read(cx).value().trim().chars().count() > decisions::NOTE_LIMIT)
+    });
+    let n = ready.len();
+    let mut row = column()
+        .min_h(px(t.size.decision_submit))
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(t.space.s14))
+        .gap_y(px(t.space.s8));
+    if n == 0 {
+        row = row
+            .child(
+                ui::text(div().flex_1().text_color(c.muted), &t.text.row).child(
+                    "Nothing is sent until you submit. Pick an option or write a note on any card.",
+                ),
+            )
+            .child(submit_button("Submit", false));
+    } else {
+        let blocked = if waiting.sending {
+            Some("Sending…")
+        } else if too_long {
+            Some("A note is over 2,000 characters.")
+        } else if n > decisions::MOST_ANSWERS {
+            Some("At most 100 answers go at once.")
+        } else {
+            None
+        };
+        let label = if n == 1 {
+            "Submit 1 answer".to_owned()
+        } else {
+            format!("Submit {n} answers")
+        };
+        row = row
+            .child(
+                ui::text(div().flex_1().flex().flex_col(), &t.text.row)
+                    .child(
+                        div()
+                            .text_color(c.text)
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(if n == 1 {
+                                "1 answer ready".to_owned()
+                            } else {
+                                format!("{n} answers ready")
+                            }),
+                    )
+                    .child(ui::text(div().text_color(c.muted), &t.text.status).child(
+                        blocked.map_or_else(
+                            || format!("Goes to {}, one message each", routing(&ready)),
+                            str::to_owned,
+                        ),
+                    )),
+            )
+            .child(ui::keycap(if cfg!(target_os = "macos") {
+                "⌘↵"
+            } else {
+                "Ctrl↵"
+            }))
+            .child(
+                submit_button(label, blocked.is_none()).on_click(cx.listener(|pane, _, _, cx| {
+                    submit(pane, cx);
+                })),
+            );
+    }
+    div()
+        .flex_shrink_0()
+        .py(px(t.space.s10))
+        .bg(c.panel)
+        .border_t(px(t.size.hairline))
+        .border_color(c.line_strong)
+        .child(row)
+}
+
+fn submit_button(label: impl Into<SharedString>, enabled: bool) -> Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .id("waiting-submit")
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .h(px(t.size.decision_submit))
+            .px(px(t.space.s18))
+            .rounded(px(t.radius.slot))
+            .font_weight(gpui::FontWeight::SEMIBOLD),
+        &t.text.row,
+    )
+    .when(enabled, |el| {
+        el.bg(c.accent).text_color(c.on_accent).cursor_pointer()
+    })
+    .when(!enabled, |el| el.bg(c.hover).text_color(c.muted))
+    .child(label.into())
+}
+
+/// Submit every answer written, once; judged per answer. Accepted ones
+/// leave the queue, refused ones stay with their reason.
+pub(super) fn submit(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    let Some(connection) = pane.connection.clone() else {
+        return;
+    };
+    let waiting = &mut pane.reports.waiting;
+    if waiting.sending || waiting.history {
+        return;
+    }
+    let Some(super::Data::Decisions(page)) = &pane.data else {
+        return;
+    };
+    let open: Vec<Decision> = page
+        .items
+        .iter()
+        .filter(|d| d.state == DecisionState::Open)
+        .cloned()
+        .collect();
+    let answers: Vec<AnswerDraft> = open.iter().filter_map(|d| answer(waiting, d, cx)).collect();
+    if answers.is_empty()
+        || answers.len() > decisions::MOST_ANSWERS
+        || answers.iter().any(|a| {
+            a.note
+                .as_ref()
+                .is_some_and(|note| note.chars().count() > decisions::NOTE_LIMIT)
+        })
+    {
+        return;
+    }
+    // The same answers again, after an outcome that never came back, go
+    // under the first request's ID, so they are not taken twice.
+    let request_id = match &waiting.request {
+        Some((id, sent)) if *sent == answers => id.clone(),
+        _ => uuid::Uuid::now_v7().simple().to_string(),
+    };
+    waiting.request = Some((request_id.clone(), answers.clone()));
+    waiting.sending = true;
+    waiting.failure = None;
+    cx.notify();
+    let worker = cx.background_executor().spawn({
+        let answers = answers.clone();
+        async move { decisions::submit(&connection, &answers, &request_id) }
+    });
+    cx.spawn(async move |pane, cx| {
+        let result = worker.await;
+        let _ = pane.update(cx, |pane, cx| {
+            let waiting = &mut pane.reports.waiting;
+            waiting.sending = false;
+            match result {
+                Ok(judged) => {
+                    waiting.request = None;
+                    let mut accepted = Vec::new();
+                    for (answer, judged) in answers.iter().zip(judged) {
+                        match judged {
+                            Judged::Accepted(decision) => {
+                                waiting.picks.remove(&answer.decision_id);
+                                waiting.notes.remove(&answer.decision_id);
+                                waiting.open.remove(&answer.decision_id);
+                                accepted.push(*decision);
+                            }
+                            Judged::Refused { reason, decision } => {
+                                waiting
+                                    .refused
+                                    .insert(answer.decision_id.clone(), decisions::refusal_text(&reason));
+                                // Reworded since it was read: the choice is
+                                // made again, on the wording now shown.
+                                if let (Some(decision), Some(pick)) =
+                                    (decision, waiting.picks.get_mut(&answer.decision_id))
+                                    && decision.revision != pick.revision
+                                {
+                                    pick.revision = decision.revision;
+                                    pick.option = None;
+                                }
+                            }
+                        }
+                    }
+                    if !accepted.is_empty() {
+                        let sent: Vec<&Decision> = accepted.iter().collect();
+                        let moving = accepted.iter().any(|d| !d.holds_up.is_empty());
+                        waiting.sent = Some((routing(&sent), moving));
+                    }
+                }
+                Err(error) => {
+                    waiting.failure = Some(match error {
+                        agent_interface_roster::profiles::AddError::Refused(reason) => {
+                            format!("Nothing was sent: {reason}")
+                        }
+                        agent_interface_roster::profiles::AddError::Connection(_) => {
+                            "Agent Backbone did not confirm the answers. Submit again; they are taken once."
+                                .to_owned()
+                        }
+                    });
+                }
+            }
+            pane.refetch(false, cx);
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+/// The answered, withdrawn and replaced decisions, by the day they closed.
+fn history(
+    pane: &mut ViewPane,
+    page: &DecisionPage,
+    window: &mut Window,
+    cx: &mut Context<ViewPane>,
+) -> AnyElement {
+    let (t, c) = (tokens(), colors());
+    let find = match pane.reports.waiting.find.clone() {
+        Some(field) => field,
+        None => {
+            let field = cx.new(|cx| NameField::bare_filter(window, cx));
+            let subscription = cx.subscribe(&field, |pane, _, event: &NameEvent, cx| {
+                if let NameEvent::Changed(query) = event {
+                    pane.reports.waiting.query = query.clone();
+                    cx.notify();
+                }
+            });
+            pane.reports.waiting._fields.push(subscription);
+            pane.reports.waiting.find = Some(field.clone());
+            field
+        }
+    };
+    let waiting = &pane.reports.waiting;
+    let mut agents: Vec<String> = page
+        .items
+        .iter()
+        .map(|d| d.asked_by.name().to_owned())
+        .collect();
+    agents.sort();
+    agents.dedup();
+    let query = waiting.query.trim().to_lowercase();
+    let items: Vec<&Decision> = page
+        .items
+        .iter()
+        .filter(|d| {
+            waiting
+                .agent
+                .as_deref()
+                .is_none_or(|agent| d.asked_by.name() == agent)
+        })
+        .filter(|d| {
+            query.is_empty()
+                || [&d.question, &d.outline, &d.about]
+                    .iter()
+                    .any(|text| text.to_lowercase().contains(&query))
+        })
+        .collect();
+    let focused = find.read(cx).focus.is_focused(window);
+    let agent_label = waiting.agent.clone().unwrap_or_else(|| "All agents".into());
+    let head = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(t.space.s12))
+        .gap_y(px(t.space.s8))
+        .pb(px(t.space.s6))
+        .child(
+            ui::text(
+                div().flex_1().min_w(px(200.)).text_color(c.text),
+                &t.text.figure,
+            )
+            .text_size(px(t.size.decision_heading))
+            .child("Answered"),
+        )
+        .child(
+            ui::field_frame(focused)
+                .w(px(t.size.decision_find))
+                .flex_shrink(1.)
+                .h(px(t.size.decision_note - 2.0))
+                .child(ui::icon("search", t.size.icon - 1.0, c.muted))
+                .child(super::connections::hinted(&find, "Find a decision", cx)),
+        )
+        .child(
+            act("waiting-agents".into())
+                .border(px(t.size.hairline))
+                .border_color(c.line_strong)
+                .h(px(t.size.decision_note - 2.0))
+                .child(agent_label)
+                .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
+                .on_click(cx.listener(|pane, _, _, cx| {
+                    let waiting = &mut pane.reports.waiting;
+                    waiting.choosing_agent = !waiting.choosing_agent;
+                    cx.notify();
+                })),
+        );
+    let mut list = column()
+        .pt(px(t.space.s18))
+        .pb(px(t.space.s24))
+        .gap(px(t.space.s6))
+        .child(head);
+    if waiting.choosing_agent {
+        let mut choices = div().flex().flex_col().pb(px(t.space.s8));
+        for agent in std::iter::once(None).chain(agents.iter().cloned().map(Some)) {
+            let name = agent.clone().unwrap_or_else(|| "All agents".into());
+            choices = choices.child(
+                ui::row(
+                    SharedString::from(format!("waiting-agent-{name}")),
+                    waiting.agent == agent,
+                )
+                .child(name)
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    let waiting = &mut pane.reports.waiting;
+                    waiting.agent = agent.clone();
+                    waiting.choosing_agent = false;
+                    cx.notify();
+                })),
+            );
+        }
+        list = list.child(choices);
+    }
+    if items.is_empty() {
+        list = list.child(ui::group_note(if page.items.is_empty() {
+            "No decision has been answered yet."
+        } else {
+            "No answered decision matches."
+        }));
+    }
+    let now = Local::now();
+    let mut day: Option<Local> = None;
+    for decision in items {
+        let closed = decision
+            .closed_at()
+            .and_then(epoch_seconds)
+            .and_then(Local::at);
+        let new_day = match (&day, &closed) {
+            (Some(day), Some(closed)) => !day.same_day(closed),
+            (None, _) => true,
+            _ => false,
+        };
+        if new_day {
+            let label = match (&closed, &now) {
+                (Some(closed), Some(now)) => closed.day_name(now),
+                _ => "Undated".into(),
+            };
+            list = list.child(
+                ui::text(
+                    div()
+                        .pt(px(t.space.s12))
+                        .pb(px(t.space.s2))
+                        .text_color(c.muted),
+                    &t.text.label,
+                )
+                .child(label.to_uppercase()),
+            );
+            day = closed;
+        }
+        list = list.child(answered(pane, decision, closed, cx));
+    }
+    let mut paging = div()
+        .flex()
+        .justify_center()
+        .gap(px(t.space.s8))
+        .pt(px(t.space.s14));
+    if !pane.reports.waiting.pages.is_empty() {
+        paging = paging.child(
+            ui::chip("waiting-newer", "Newer", false).on_click(cx.listener(|pane, _, _, cx| {
+                pane.reports.waiting.pages.pop();
+                pane.refetch(true, cx);
+            })),
+        );
+    }
+    if let Some(older) = page.older.clone() {
+        paging = paging.child(ui::chip("waiting-older", "Show older", false).on_click(
+            cx.listener(move |pane, _, _, cx| {
+                pane.reports.waiting.pages.push(Some(older.clone()));
+                pane.refetch(true, cx);
+            }),
+        ));
+    }
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .id("waiting-history")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(list.child(paging)),
+        )
+        .child(ui::view_footer(
+            &[],
+            "An answer cannot be edited here. To change your mind, tell the agent; the new decision is recorded beside the old one.",
+        ))
+        .into_any_element()
+}
+
+/// What the person answered, on one line.
+fn answer_line(decision: &Decision) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    let line = ui::text(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(t.space.s6))
+            .text_color(c.muted),
+        &t.text.status,
+    );
+    let outcome = decision.timeline.iter().rev().find_map(|e| match &e.event {
+        Event::Outcome { text, .. } => Some(text.clone()),
+        _ => None,
+    });
+    match (decision.state, &decision.answer, decision.chosen()) {
+        (DecisionState::Withdrawn, ..) => {
+            let reason = decision.timeline.iter().rev().find_map(|e| match &e.event {
+                Event::Withdrawn { reason } => Some(reason.clone()),
+                _ => None,
+            });
+            line.child(match reason {
+                Some(reason) => format!("Withdrawn by the agent: {reason}"),
+                None => "Withdrawn by the agent".into(),
+            })
+        }
+        (DecisionState::Superseded, None, _) => {
+            line.child("Replaced by a newer question before you answered")
+        }
+        (_, Some(answer), Some(choice)) => {
+            let line = line.child("You chose").child(
+                ui::text(
+                    div()
+                        .px(px(t.space.s6))
+                        .rounded(px(t.radius.key))
+                        .bg(c.hover)
+                        .text_color(c.text),
+                    &t.text.status,
+                )
+                .child(choice.label.clone()),
+            );
+            match (&answer.note, outcome) {
+                (Some(note), _) => line.child(format!("and added a note: {note}")),
+                (None, Some(outcome)) => line.child(outcome),
+                (None, None) => line,
+            }
+        }
+        (_, Some(answer), None) => line.child(format!(
+            "You wrote your own answer: {}",
+            answer.note.clone().unwrap_or_default()
+        )),
+        _ => line.child("Closed"),
+    }
+}
+
+/// One closed decision; opened, the question as it was put, what happened
+/// next, and its trace.
+fn answered(
+    pane: &ViewPane,
+    decision: &Decision,
+    closed: Option<Local>,
+    cx: &mut Context<ViewPane>,
+) -> Stateful<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    let waiting = &pane.reports.waiting;
+    let id = decision.decision_id.clone();
+    let open = waiting.shown.as_deref() == Some(id.as_str());
+    let done = decision.state == DecisionState::Answered;
+    let row = div()
+        .id(SharedString::from(format!("waiting-answered-{id}")))
+        .flex()
+        .items_start()
+        .gap(px(t.space.s10))
+        .px(px(t.space.s16 - 4.0))
+        .py(px(t.space.s10))
+        .rounded(px(t.radius.slot))
+        .cursor_pointer()
+        .when(!open, |el| el.hover(|el| el.bg(c.hover)))
+        .child(div().pt(px(t.space.s2)).child(if done {
+            ui::icon("check", t.size.icon, c.ok)
+        } else {
+            ui::icon("minus", t.size.icon, c.muted)
+        }))
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s4))
+                .child(
+                    ui::text(
+                        div().text_color(c.text),
+                        if open {
+                            &t.text.card_title
+                        } else {
+                            &t.text.row
+                        },
+                    )
+                    .child(decision.question.clone()),
+                )
+                .child(answer_line(decision)),
+        )
+        .child(
+            ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(format!(
+                "{} · {}",
+                decision.asked_by.name(),
+                closed.map(|at| at.time()).unwrap_or_default()
+            )),
+        )
+        .on_click(cx.listener(move |pane, _, _, cx| {
+            let waiting = &mut pane.reports.waiting;
+            waiting.shown = if waiting.shown.as_deref() == Some(id.as_str()) {
+                None
+            } else {
+                Some(id.clone())
+            };
+            waiting.trace = false;
+            cx.notify();
+        }));
+    if !open {
+        return row;
+    }
+    let label = |text: &'static str| ui::text(div().text_color(c.muted), &t.text.label).child(text);
+    let mut options = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(t.space.s8))
+        .pt(px(t.space.s2));
+    for choice in &decision.options {
+        let chosen = decision.chosen().map(|c| &c.option_id) == Some(&choice.option_id);
+        let chip = ui::text(
+            div()
+                .min_h(px(t.size.decision_option - 10.0))
+                .flex()
+                .items_center()
+                .gap(px(t.space.s8))
+                .px(px(t.space.s12))
+                .py(px(t.space.s4))
+                .rounded(px(t.radius.slot)),
+            &t.text.row,
+        );
+        options = options.child(if chosen {
+            chip.bg(c.accent)
+                .text_color(c.on_accent)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(ui::icon("check", t.size.icon - 1.0, c.on_accent))
+                .child(choice.label.clone())
+                .when(choice.recommended, |el| {
+                    el.child(
+                        ui::text(div().font_weight(gpui::FontWeight::NORMAL), &t.text.meta)
+                            .child("recommended"),
+                    )
+                })
+        } else {
+            chip.border(px(t.size.hairline))
+                .border_color(c.line_strong)
+                .text_color(c.muted)
+                .child(choice.label.clone())
+                .when(choice.recommended, |el| {
+                    el.child(ui::text(div(), &t.text.meta).child("recommended"))
+                })
+        });
+    }
+    let mut next = div()
+        .flex()
+        .flex_col()
+        .gap(px(t.space.s6))
+        .child(label("WHAT HAPPENED NEXT"));
+    // What came after the answer; for one never answered, all of it.
+    let from = decision
+        .timeline
+        .iter()
+        .position(|e| e.event == Event::Answered)
+        .unwrap_or(0);
+    for (i, entry) in decision.timeline.iter().enumerate().skip(from) {
+        let Some(text) = event_text(decision, &entry.event) else {
+            continue;
+        };
+        let when = epoch_seconds(&entry.at)
+            .and_then(Local::at)
+            .map(|at| {
+                format!(
+                    "{} {}",
+                    at.date().split(' ').next().unwrap_or_default(),
+                    at.time()
+                )
+            })
+            .unwrap_or_default();
+        let unblocked = matches!(entry.event, Event::DependencyResolved { .. });
+        next = next.child(
+            ui::text(div().flex().gap(px(t.space.s12)), &t.text.row)
+                .child(
+                    ui::text(
+                        div()
+                            .flex_shrink_0()
+                            .w(px(t.size.decision_when))
+                            .text_color(c.muted),
+                        &t.text.status,
+                    )
+                    .child(when),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "waiting-event-{}-{i}",
+                            decision.decision_id
+                        )))
+                        .flex_1()
+                        .text_color(if unblocked { c.info } else { c.text_2 })
+                        .when(unblocked, |el| {
+                            el.cursor_pointer()
+                                .on_click(cx.listener(|pane, _, _, cx| pane.show_plans(cx)))
+                        })
+                        .child(text),
+                ),
+        );
+    }
+    let trace_open = waiting.trace;
+    let author_id = decision.asked_by.author_id.clone();
+    let mut trace = div()
+        .flex()
+        .flex_col()
+        .gap(px(t.space.s6))
+        .px(px(t.space.s12))
+        .py(px(t.space.s10))
+        .rounded(px(t.radius.slot))
+        .bg(c.field)
+        .border(px(t.size.hairline))
+        .border_color(c.line)
+        .child(
+            div()
+                .id(SharedString::from(format!(
+                    "waiting-trace-{}",
+                    decision.decision_id
+                )))
+                .flex()
+                .items_center()
+                .gap(px(t.space.s8))
+                .cursor_pointer()
+                .child(ui::icon(
+                    if trace_open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    t.size.icon - 2.0,
+                    c.muted,
+                ))
+                .child(div().flex_1().child(label("TRACE")))
+                .child(
+                    ui::text(div().text_color(c.muted), &t.text.meta)
+                        .child("links as they were when it was asked"),
+                )
+                .on_click(cx.listener(|pane, _, _, cx| {
+                    pane.reports.waiting.trace = !pane.reports.waiting.trace;
+                    cx.notify();
+                })),
+        );
+    if trace_open {
+        trace = trace.child(trace_rows(decision, cx)).child(
+            ui::text(div().flex().flex_wrap().gap_x(px(t.space.s12)), &t.text.row)
+                .child(
+                    ui::text(
+                        div()
+                            .flex_shrink_0()
+                            .w(px(t.size.decision_trace))
+                            .text_color(c.muted),
+                        &t.text.status,
+                    )
+                    .child("Messages"),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "waiting-messages-{}",
+                            decision.decision_id
+                        )))
+                        .cursor_pointer()
+                        .underline()
+                        .text_color(c.text_2)
+                        .child(format!("Open {} in Interactions", decision.asked_by.name()))
+                        .on_click(cx.listener(move |pane, _, window, cx| {
+                            pane.chat_with(author_id.clone(), window, cx);
+                        })),
+                ),
+        );
+    }
+    div()
+        .id(SharedString::from(format!(
+            "waiting-shown-{}",
+            decision.decision_id
+        )))
+        .flex()
+        .flex_col()
+        .pt(px(t.space.s2))
+        .pb(px(t.space.s14))
+        .rounded(px(t.radius.popover))
+        .bg(c.panel)
+        .border(px(t.size.hairline))
+        .border_color(c.line_strong)
+        .child(row)
+        .child(
+            ui::text(
+                div()
+                    .pl(px(t.space.s28 + t.space.s14))
+                    .pr(px(t.space.s16))
+                    .pt(px(t.space.s4))
+                    .flex()
+                    .flex_col()
+                    .gap(px(t.space.s16))
+                    .text_color(c.text_2),
+                &t.text.row,
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(t.space.s6))
+                    .child(label("AS IT WAS PUT TO YOU"))
+                    .child(div().child(decision.outline.clone()))
+                    .child(options),
+            )
+            .child(next)
+            .child(trace),
+        )
+}
+
+/// A timeline entry in words; none for one left out.
+fn event_text(decision: &Decision, event: &Event) -> Option<String> {
+    Some(match event {
+        Event::Posted => format!("{} asked.", decision.asked_by.name()),
+        Event::Revised { revision } => format!("Reworded (wording {revision})."),
+        Event::Answered => "You answered.".into(),
+        Event::Delivered { to } => format!("Your answer reached {}.", to.name()),
+        Event::DependencyResolved { node } => format!("Unblocked {}", node_title(decision, node)),
+        Event::Outcome { text, links } if links.is_empty() => text.clone(),
+        Event::Outcome { text, links } => format!(
+            "{text} ({})",
+            links.iter().map(link_text).collect::<Vec<_>>().join(", ")
+        ),
+        Event::Withdrawn { reason } => format!("Withdrawn: {reason}"),
+        Event::Superseded { .. } => "Replaced by a newer question.".into(),
+        Event::Unknown => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_interface_roster::views::decisions::Agent;
+
+    fn decision(id: &str, to: &[&str]) -> Decision {
+        let mut decision: Decision = serde_json::from_str(include_str!(
+            "../../../../roster/src/views/fixtures/decision.json"
+        ))
+        .unwrap();
+        decision.decision_id = id.into();
+        decision.deliver_to = to
+            .iter()
+            .map(|name| Agent {
+                author_id: format!("id-{name}"),
+                author_name: (*name).into(),
+                agent_name: Some((*name).into()),
+            })
+            .collect();
+        decision
+    }
+
+    #[test]
+    fn answers_go_to_each_agent_once_counted() {
+        let a = decision("a", &["orchestrator", "builder"]);
+        let b = decision("b", &["orchestrator"]);
+        assert_eq!(routing(&[&a, &b]), "orchestrator (2) and builder (1)");
+        let c = decision("c", &["writer"]);
+        assert_eq!(
+            routing(&[&a, &b, &c]),
+            "orchestrator (2), builder (1) and writer (1)"
+        );
+    }
+
+    #[test]
+    fn the_history_reads_from_its_cursor() {
+        let mut state = State::default();
+        assert_eq!(state.request(), DecisionQuery::Open);
+        state.show_history(true);
+        assert_eq!(state.request(), DecisionQuery::History(None));
+        state.pages.push(Some("older".into()));
+        assert_eq!(
+            state.request(),
+            DecisionQuery::History(Some("older".into()))
+        );
+        state.show_history(false);
+        assert_eq!(state.request(), DecisionQuery::Open);
+    }
+
+    #[test]
+    fn a_closed_decision_drops_its_answer() {
+        let mut state = State::default();
+        state.picks.insert(
+            "gone".into(),
+            Pick {
+                revision: 1,
+                option: Some("x".into()),
+            },
+        );
+        let page = DecisionPage {
+            items: vec![decision("kept", &[])],
+            older: None,
+        };
+        state.picks.insert("kept".into(), Pick::default());
+        assert!(state.observe(&page));
+        assert!(state.picks.contains_key("kept") && !state.picks.contains_key("gone"));
+    }
+
+    #[test]
+    fn every_timeline_entry_reads_but_the_unknown() {
+        let history: DecisionPage = serde_json::from_str(include_str!(
+            "../../../../roster/src/views/fixtures/decisions-history.json"
+        ))
+        .unwrap();
+        for decision in &history.items {
+            for entry in &decision.timeline {
+                assert!(event_text(decision, &entry.event).is_some());
+            }
+        }
+        assert!(event_text(&history.items[0], &Event::Unknown).is_none());
+    }
+}

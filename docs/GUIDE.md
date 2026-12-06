@@ -673,12 +673,33 @@ and **Sheets**; the grid button at its left, or Escape at a view's top level,
 returns the pane to the new-pane chooser. When a conversation in the view has a draft or
 a message not yet delivered, the pane says so first; leave again to discard
 it. **Responses** shows questions,
-answers and their next actions. **Waiting on You** shows owner blockers from
-each agent's latest report. A report's age does
-not resolve its blocker, and an answer's action text is not a pending approval.
-Choose a row to read it; use Back or Escape to return. **Show older** and
+answers and their next actions; an answer's action text is not a pending
+approval. Choose a row to read it; use Back or Escape to return. **Show older** and
 **Newer** browse pages, and the refresh button returns to the newest page. Authored records cannot be
 edited in the reader.
+
+### Waiting on You
+
+**Waiting on You** holds the decisions your orchestrators put to you, oldest
+first, as one queue. Each card says who asks and what it is about, the
+question and a short outline, and the options; the recommended one says so.
+Choose an option, write a note, or both; a note alone is your own answer.
+Choosing an option again clears it. Enter in a note starts a new line.
+**Details** opens what the agent wrote under the question in place, the plan
+item your answer unblocks, and the sources it had. **Chat with** opens the
+conversation with the asking agent in Interactions.
+
+Nothing is sent until you submit. The bar under the queue counts the answers
+ready and says which agents receive them, one message each; **Submit**, or
+**⌘↵** (Ctrl-Enter on Linux), sends them all at once, at most 100. Each answer
+is judged on its own: one Agent Backbone refuses stays on its card with the
+reason, for example a question reworded since you read it, which you choose
+again. A note over 2,000 characters holds Submit until it is shortened.
+
+**History**, at the right of the bar, lists the decisions answered, withdrawn
+or replaced, by the day they closed. Open one to see the question as it was
+put to you, what happened next, and its trace: the links the agent had when it
+asked. An answer cannot be edited; to change your mind, tell the agent.
 
 **Documents** shows lasting rich documents stored by Agent Backbone. Each row
 is the newest revision of one document. Use the same agent filter, or open a

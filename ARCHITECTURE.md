@@ -873,9 +873,26 @@ A saved view records the agent section it opens on (`view_section`); a pane
 saved by an earlier version as one agent's policies opens on that agent's
 Policies section and is written in the new form with the next change.
 
+Waiting on You reads Agent Backbone's Decisions routes (`views/decisions.rs`
+in the roster crate, `desktop/views/decisions.rs` in the app):
+`GET /api/decisions` for the open queue, whole, and
+`GET /api/decisions?state=closed` for the history, a page at a time on the
+service's opaque `older` cursor. Every set the contract may grow decodes an
+unknown value to its stated reading (an unknown state is closed, an unknown
+block or link kind is drawn as one this version cannot show), so a newer
+service never makes the queue unreadable. Answers go in one
+`POST /api/decisions/answers` under a request ID kept until the result is
+read, so submitting again after a lost reply is taken once; each answer names
+the revision it was given to and is judged on its own. Chosen options and
+notes live in the pane until they are sent; a decision that leaves the queue
+drops them. The queue is polled like the other feeds rather than followed on
+the stream's `decisions.changed`. The protocol fixtures under
+`crates/roster/src/views/fixtures` are Agent Backbone's, copied to test the
+decoding against.
+
 Reports use Backbone's existing read-only `/api/reports` and `/api/responses`
-feeds. The native pane keeps report history, latest owner blockers and retained
-answers distinct. Pagination follows each feed's cursor; Refresh starts at the
+feeds. The native pane keeps report history and retained answers distinct; a
+report opened from Interactions still opens over Waiting on You. Pagination follows each feed's cursor; Refresh starts at the
 newest page. An optional agent filter is sent to both feeds and retained across
 view changes and pagination; choosing another agent restarts at the newest page.
 The picker reads configured agents, with page authors as a fallback when the

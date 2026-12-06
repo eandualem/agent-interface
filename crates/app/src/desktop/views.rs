@@ -46,6 +46,7 @@ mod artifacts;
 mod bound_snapshot;
 mod clock;
 mod connections;
+mod decisions;
 /// The Connections pieces the panel draws its connection rows with.
 pub(super) mod peer_rows {
     pub(in crate::desktop) use super::connections::{
@@ -228,6 +229,10 @@ fn reports_request(reports: &reports::State) -> Request {
         }
         Some(item) if matches!(item.content, views::ReportContent::Response { .. }) => {
             Request::Response(item.id)
+        }
+        // Waiting on You reads the Decisions routes.
+        None if matches!(reports.query, views::ReportQuery::Latest(_)) => {
+            Request::Decisions(reports.waiting.request())
         }
         _ => Request::Reports(reports.query.clone(), reports.agent.clone()),
     }
@@ -994,6 +999,19 @@ impl ViewPane {
         }
     }
 
+    /// Open the conversation with the agent whose author ID is `author_id`,
+    /// in Interactions.
+    fn chat_with(&mut self, author_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_interactions(window, cx);
+        if let Some(view) = self
+            .interactions
+            .clone()
+            .filter(|_| self.shown == Shown::Interactions)
+        {
+            view.update(cx, |view, cx| view.open_agent(author_id, cx));
+        }
+    }
+
     fn show_interactions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(connection) = &self.connection else {
             return;
@@ -1441,6 +1459,19 @@ impl ViewPane {
         if self.selection.borrow_mut().key(key, cx) {
             return true;
         }
+        // ⌘↵ submits the answers written on Waiting on You.
+        if key.key == "enter"
+            && key.modifiers.secondary()
+            && !key.modifiers.shift
+            && !key.modifiers.alt
+            && self.shown == Shown::Records
+            && self.reports.open.is_none()
+            && matches!(self.reports.query, views::ReportQuery::Latest(_))
+            && !self.reports.waiting.history
+        {
+            decisions::submit(self, cx);
+            return true;
+        }
         if key.modifiers.modified() {
             return false;
         }
@@ -1850,6 +1881,7 @@ impl ViewPane {
                     Some(Data::Policies(data)) => policies::body(self, data, cx),
                     Some(Data::Tags(data)) => tags::body(self, data, cx),
                     Some(Data::Reports(data)) => reports::body(self, data, cx),
+                    Some(Data::Decisions(page)) => decisions::body(self, page, window, cx),
                     Some(Data::Document(_)) => unreachable!("document data has a selected reader"),
                 }
             };
@@ -1967,6 +1999,7 @@ fn apply_read(
             settle(&mut new, data.as_ref());
             let observed = match &new {
                 Data::Reports(page) => reports.observe(page),
+                Data::Decisions(page) => reports.waiting.observe(page),
                 _ => false,
             };
             let changed = observed || error.is_some() || data.as_ref() != Some(&new);

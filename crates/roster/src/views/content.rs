@@ -1,6 +1,6 @@
 //! Content read through one verified connection. It only reads.
 
-use super::{Api, DocumentRevision, ReportPage, ReportQuery, documents, reports};
+use super::{Api, DocumentRevision, ReportPage, ReportQuery, decisions, documents, reports};
 use crate::profiles::{Connection, Identity};
 
 /// Retained content and explicitly supported read-only observation views.
@@ -28,6 +28,8 @@ pub enum Request {
     Report(u64),
     /// An explicitly opened HTML revision.
     Document(u64),
+    /// The open decisions, or a page of the answered ones.
+    Decisions(decisions::DecisionQuery),
 }
 
 impl Request {
@@ -57,6 +59,8 @@ pub enum Data {
     Reports(ReportPage),
     /// Size- and digest-checked HTML from the originating connection.
     Document(DocumentRevision),
+    /// Decisions from the originating connection.
+    Decisions(decisions::DecisionPage),
 }
 
 /// A bounded failure with no credentials or provider-supplied error prose.
@@ -127,6 +131,7 @@ pub fn read(connection: &Connection, request: &Request, live: &dyn Fn() -> bool)
         Request::Response(id) => reports::read_response(&api, *id).map(Data::Reports),
         Request::Report(id) => reports::read_report(&api, *id).map(Data::Reports),
         Request::Document(id) => documents::read(&api, *id).map(Data::Document),
+        Request::Decisions(query) => decisions::read(&api, query).map(Data::Decisions),
     };
     let error = &api.error;
     // Enrichment is optional for ordinary HTTP refusals or unreadable metadata,

@@ -85,7 +85,8 @@ impl Source {
                 | content::Data::Policies(_)
                 | content::Data::Skills(_)
                 | content::Data::Usage(_)
-                | content::Data::Activity(_) => Err(content::Error::Content(views::UNREADABLE)),
+                | content::Data::Activity(_)
+                | content::Data::Decisions(_) => Err(content::Error::Content(views::UNREADABLE)),
             })
             .map_err(|error| match error {
                 content::Error::Content(message) => message,
@@ -603,7 +604,7 @@ impl Interactions {
         }
     }
 
-    fn open_agent(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(super) fn open_agent(&mut self, id: String, cx: &mut Context<Self>) {
         self.detail_generation += 1;
         self.detail_dirty = None;
         self.detail_error = None;

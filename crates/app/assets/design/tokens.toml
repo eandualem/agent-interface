@@ -376,6 +376,17 @@ sheet_tabs = 34.0           # a workbook's tab strip, under the grid
 sheet_header = 24.0         # the column letters over the grid
 sheet_row = 28.0            # a row of cells
 sheet_number = 40.0         # the row numbers' column
+decision_width = 1320.0     # the widest Waiting on You's column grows
+decision_heading = 18.0     # the count of decisions waiting, atop the queue
+decision_mark = 20.0        # the asking agent's mark on a decision's card
+decision_option = 44.0      # the least height of a decision's option
+decision_note = 32.0        # a decision's note field and its quiet buttons
+decision_note_min = 260.0   # the narrowest a note field gets before wrapping
+decision_prose = 980.0      # the widest a decision's details grow
+decision_submit = 36.0      # the Submit button under the queue
+decision_trace = 150.0      # the label column of a decision's trace
+decision_when = 76.0        # the time column of what happened after an answer
+decision_find = 260.0       # the search over answered decisions
 
 [motion]
 spinner_ms = 1100           # one turn of the working-agent arc

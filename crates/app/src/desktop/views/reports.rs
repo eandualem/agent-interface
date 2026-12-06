@@ -33,6 +33,8 @@ pub(super) struct State {
     /// A correction asked for from the open answer: that answer's number
     /// and the correction's. It lapses once another record is open.
     pub(super) opening: Option<(u64, u64)>,
+    /// Waiting on You's answers and history.
+    pub(super) waiting: super::decisions::State,
     /// Pinned documents not on the Documents list's first page, as last read.
     pub(super) pinned: Vec<agent_interface_roster::views::DocumentMetadata>,
     /// The check reading those, by number; a new list read drops it.
@@ -1025,7 +1027,7 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
 }
 
 /// The section bar, the agent filter and refresh.
-fn controls(
+pub(super) fn controls(
     pane: &ViewPane,
     agents: &[String],
     live: bool,
@@ -1042,8 +1044,12 @@ fn controls(
         },
     );
     let records = pane.shown == Shown::Records;
+    // Waiting on You has Open and History in place of the agent filter.
+    let waiting = records
+        && pane.reports.open.is_none()
+        && matches!(pane.reports.query, ReportQuery::Latest(_));
     // Current plans filter by agent too; their list refreshes on its own.
-    let by_agent = records || pane.shown == Shown::Plans;
+    let by_agent = (records && !waiting) || pane.shown == Shown::Plans;
     let toolbar =
         ui::view_toolbar()
             .h_auto()
@@ -1052,7 +1058,27 @@ fn controls(
             .flex_wrap()
             .child(bar(pane, cx))
             .child(div().flex_1())
-            .when(live, |toolbar| toolbar.child(ui::live_note()))
+            .when(live && !waiting, |toolbar| toolbar.child(ui::live_note()))
+            .when(waiting, |toolbar| {
+                let history = pane.reports.waiting.history;
+                toolbar.child(
+                    ui::segments()
+                        .child(
+                            ui::segment("waiting-open", "Open", !history).on_click(cx.listener(
+                                |pane, _, _, cx| {
+                                    pane.reports.waiting.show_history(false);
+                                    pane.refetch(true, cx);
+                                },
+                            )),
+                        )
+                        .child(ui::segment("waiting-history", "History", history).on_click(
+                            cx.listener(|pane, _, _, cx| {
+                                pane.reports.waiting.show_history(true);
+                                pane.refetch(true, cx);
+                            }),
+                        )),
+                )
+            })
             .when(by_agent, |toolbar| {
                 toolbar.child(
                     ui::chip("reports-agent", "", pane.reports.agent.is_some())
