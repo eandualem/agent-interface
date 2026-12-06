@@ -1294,6 +1294,15 @@ pub fn view_footer(hints: &[(&'static str, &'static str)], note: impl Into<Share
         .border_color(rule())
 }
 
+/// The widest what a workspace view shows grows: the boards' column less its
+/// margin at each side. The bar, the content, the footer and a bar kept in
+/// sight share that column, so all of them start and end on the same two
+/// edges however wide the pane is.
+pub fn column_inner() -> f32 {
+    let t = tokens();
+    t.size.list_width - 2.0 * t.space.s24
+}
+
 /// [`view_footer`] for a view drawn in one centred column: its hints and its
 /// note start and end on the column's two edges, however wide the pane is.
 pub fn column_footer(hints: &[(&'static str, &'static str)], note: impl Into<SharedString>) -> Div {
@@ -1307,7 +1316,7 @@ pub fn column_footer(hints: &[(&'static str, &'static str)], note: impl Into<Sha
         .child(
             footer_row(hints, note)
                 .w_full()
-                .max_w(px(t.size.list_width + 2.0 * t.space.s24))
+                .max_w(px(t.size.list_width))
                 .px(px(t.space.s24)),
         )
 }

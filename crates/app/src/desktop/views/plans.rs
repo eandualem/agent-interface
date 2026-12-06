@@ -1014,7 +1014,7 @@ pub(super) fn body(
         (true, _, focused) => {
             let mut column = div()
                 .w_full()
-                .max_w(px(t.size.list_width))
+                .max_w(px(ui::column_inner()))
                 .flex()
                 .flex_col()
                 .gap(px(t.space.s14));

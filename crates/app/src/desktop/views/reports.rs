@@ -241,7 +241,7 @@ fn bar_frame(row: gpui::Div) -> gpui::Div {
                 .gap_x(px(t.space.s8))
                 .gap_y(px(t.space.s6))
                 .w_full()
-                .max_w(px(t.size.list_width + 2.0 * t.space.s24))
+                .max_w(px(t.size.list_width))
                 .min_h(px(t.size.view_bar))
                 .py(px(t.space.s6))
                 .pl(px(t.space.s24 - inset))

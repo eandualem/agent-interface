@@ -644,7 +644,7 @@ pub(super) fn body(
         .flex_1()
         .min_h_0()
         .w_full()
-        .max_w(px(t.size.list_width + 2.0 * t.space.s24))
+        .max_w(px(t.size.list_width))
         .mx_auto()
         .px(px(t.space.s24))
         .flex()
@@ -937,7 +937,9 @@ fn row(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpui::
                 div()
                     .text_color(c.text)
                     .font_weight(t.text.row_selected.weight())
+                    // A question cut at two lines ends in an ellipsis.
                     .line_clamp(2)
+                    .text_ellipsis()
                     .child(line(entry.question)),
             )
             .child(ui::text(div().text_color(c.muted), &t.text.meta).child(meta)),

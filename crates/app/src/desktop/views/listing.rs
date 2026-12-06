@@ -969,7 +969,7 @@ pub(super) fn page(id: &'static str, column: Div, reveal: &Reveal) -> Stateful<D
         .child(
             column
                 .w_full()
-                .max_w(px(t.size.list_width))
+                .max_w(px(ui::column_inner()))
                 .flex()
                 .flex_col(),
         )

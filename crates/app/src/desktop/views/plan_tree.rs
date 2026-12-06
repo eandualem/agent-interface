@@ -371,7 +371,7 @@ pub(super) fn toolbar(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
             div()
                 .flex_1()
                 .min_w_0()
-                .max_w(px(t.size.list_width))
+                .max_w(px(ui::column_inner()))
                 .flex()
                 // In a narrow pane the zoom drops under the path.
                 .flex_wrap()
@@ -413,8 +413,11 @@ pub(super) fn legend() -> Div {
             .child(ui::step_dot_still(step))
             .child(label)
     };
-    ui::text(
+    // In the views' column, as the bar and the plans above it.
+    let row = ui::text(
         div()
+            .w_full()
+            .max_w(px(t.size.list_width))
             .flex()
             .flex_wrap()
             .items_center()
@@ -422,8 +425,6 @@ pub(super) fn legend() -> Div {
             .gap_y(px(t.space.s6))
             .px(px(t.space.s24))
             .py(px(t.space.s10))
-            .border_t(px(t.size.hairline))
-            .border_color(ui::rule())
             .text_color(c.muted),
         &t.text.meta,
     )
@@ -437,7 +438,14 @@ pub(super) fn legend() -> Div {
     .child(div().flex_1())
     .child(
         "In order, not on a calendar. An agent knows its direction, not how long each part takes.",
-    )
+    );
+    div()
+        .flex()
+        .flex_shrink_0()
+        .justify_center()
+        .border_t(px(t.size.hairline))
+        .border_color(ui::rule())
+        .child(row)
 }
 
 /// A strip with one segment per work item, coloured by its state.

@@ -507,7 +507,7 @@ fn column() -> gpui::Div {
     let t = tokens();
     div()
         .w_full()
-        .max_w(px(t.size.decision_width))
+        .max_w(px(t.size.list_width))
         .mx_auto()
         .px(px(t.space.s24))
         .flex()
