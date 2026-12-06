@@ -271,7 +271,7 @@ group!(
         conversation_width: f32 = number, conversation_header: f32 = number,
         composer_field: f32 = number, send_button: f32 = number, anchor: f32 = number,
         chooser_height: f32 = number,
-        plan_dot: f32 = number, plan_card: f32 = number, action: f32 = number, revision_step: f32 = number,
+        plan_dot: f32 = number, plan_card: f32 = number, plan_title: f32 = number, action: f32 = number, revision_step: f32 = number,
         sheet_tabs: f32 = number, sheet_header: f32 = number, sheet_row: f32 = number,
         sheet_number: f32 = number,
         decision_width: f32 = number, decision_heading: f32 = number,

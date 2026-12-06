@@ -260,8 +260,11 @@ pub(super) fn toolbar(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
         }
         zoom = zoom.child(segment);
     }
+    // The way out stays outside the path, which hides what does not fit.
+    let mut back = None;
     let mut path = div()
         .flex_1()
+        .flex_basis(px(t.size.plan_title))
         .min_w_0()
         .overflow_hidden()
         .flex()
@@ -279,8 +282,7 @@ pub(super) fn toolbar(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
             }),
             _ => None,
         };
-        path =
-            path.child(ui::icon_button("plans-out", "chevron-left").on_click(cx.listener(go(out))));
+        back = Some(ui::icon_button("plans-out", "chevron-left").on_click(cx.listener(go(out))));
         let mut crumbs: Vec<(String, Option<Focus>)> = vec![
             ("All agents".into(), None),
             (
@@ -361,7 +363,9 @@ pub(super) fn toolbar(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
     // The path and the zoom share the content's column.
     ui::view_toolbar()
         .border_color(ui::rule())
-        .h(px(t.size.view_toolbar + t.space.s4))
+        .h_auto()
+        .min_h(px(t.size.view_toolbar + t.space.s4))
+        .py(px(t.space.s4))
         .px(px(t.space.s24))
         .justify_center()
         .child(
@@ -370,8 +374,11 @@ pub(super) fn toolbar(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
                 .min_w_0()
                 .max_w(px(t.size.list_width))
                 .flex()
+                // In a narrow pane the zoom drops under the path.
+                .flex_wrap()
                 .items_center()
                 .gap(px(t.space.s8))
+                .children(back)
                 .child(path)
                 .child(zoom)
                 .child(
@@ -601,12 +608,16 @@ fn item_line(
                 .child(
                     div()
                         .flex()
+                        // The state drops under a title it cannot sit beside.
+                        .flex_wrap()
                         .items_start()
-                        .gap(px(t.space.s10))
+                        .gap_x(px(t.space.s10))
+                        .gap_y(px(t.space.s2))
                         .child(
                             ui::text(
                                 div()
                                     .flex_1()
+                                    .flex_basis(px(t.size.plan_title))
                                     .min_w_0()
                                     .text_color(if strong { c.text } else { c.text_2 })
                                     .when(strong, |el| {
@@ -1229,7 +1240,8 @@ fn direction_view(
         .into_any_element();
     }
     // The title, what it is for and how far it is, beside its mark.
-    let said = || {
+    // `marked` keeps its title in sight when the keyboard is on it.
+    let said = |marked: bool| {
         div()
             .flex_1()
             .min_w_0()
@@ -1239,11 +1251,21 @@ fn direction_view(
             .child(
                 div()
                     .flex()
+                    // The state drops under a title it cannot sit beside.
+                    .flex_wrap()
                     .items_start()
-                    .gap(px(t.space.s12))
+                    .gap_x(px(t.space.s12))
+                    .gap_y(px(t.space.s2))
+                    .when(marked && tree.keyed(id), |el| {
+                        el.relative().child(tree.sight.mark())
+                    })
                     .child(
                         ui::text(
-                            div().flex_1().min_w_0().text_color(c.text),
+                            div()
+                                .flex_1()
+                                .flex_basis(px(t.size.plan_title))
+                                .min_w_0()
+                                .text_color(c.text),
                             &t.text.group_title,
                         )
                         .child(direction.title.clone()),
@@ -1279,7 +1301,7 @@ fn direction_view(
                 .p(px(t.space.s10))
                 .on_click(cx.listener(go(Some(into))))
                 .child(mark())
-                .child(said())
+                .child(said(false))
                 .child(div().pt(px(t.space.s4)).child(ui::icon(
                     "chevron-right",
                     t.size.icon - 2.0,
@@ -1341,7 +1363,7 @@ fn direction_view(
         return card.into_any_element();
     }
     // In focus: an edge a step stronger, its explanation, then its work.
-    let mut head = said();
+    let mut head = said(true);
     if let Some(why) = why("WHY THESE, IN THIS ORDER", id, &direction.why, tree, cx) {
         head = head.child(why.pt(px(t.space.s8)));
     }
@@ -1365,7 +1387,6 @@ fn direction_view(
                 .flex()
                 .items_start()
                 .gap(px(t.space.s10))
-                .when(tree.keyed(id), |el| el.relative().child(tree.sight.mark()))
                 .px(px(t.space.s14))
                 .pt(px(t.space.s14))
                 .pb(px(t.space.s10))
@@ -1677,11 +1698,20 @@ fn work_row(
         .child(
             div()
                 .flex()
-                .items_baseline()
-                .gap(px(t.space.s12))
+                .flex_wrap()
+                .items_start()
+                .gap_x(px(t.space.s12))
+                .gap_y(px(t.space.s2))
+                // Its title is what is kept in sight: the card may be taller
+                // than the pane.
+                .when(tree.keyed(id), |el| el.relative().child(tree.sight.mark()))
                 .child(
                     ui::text(
-                        div().flex_1().min_w_0().text_color(c.text),
+                        div()
+                            .flex_1()
+                            .flex_basis(px(t.size.plan_title))
+                            .min_w_0()
+                            .text_color(c.text),
                         &t.text.group_title,
                     )
                     .child(work.title.clone()),
@@ -1690,6 +1720,7 @@ fn work_row(
                     ui::text(
                         div()
                             .flex_shrink_0()
+                            .pt(px(t.space.s2))
                             .whitespace_nowrap()
                             .text_color(state.1),
                         &t.text.status,
@@ -1729,9 +1760,6 @@ fn work_row(
                 .flex()
                 .items_start()
                 .gap(px(t.space.s10))
-                // Its head is what is kept in sight: the card may be taller
-                // than the pane.
-                .when(tree.keyed(id), |el| el.relative().child(tree.sight.mark()))
                 .child(
                     div()
                         .pt(px(t.space.s4))
