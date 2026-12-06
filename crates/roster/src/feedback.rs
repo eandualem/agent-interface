@@ -216,6 +216,7 @@ mod tests {
             content_sha256: "0".repeat(64),
             supersedes_id: None,
             superseded_by: None,
+            summary: None,
         });
         assert_eq!(bounds(&document).1, crate::views::DOCUMENT_WAIT);
         let progress = ReportContent::Progress {

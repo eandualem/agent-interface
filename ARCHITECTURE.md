@@ -1130,6 +1130,12 @@ leaves the pin as it was, so a restored item returns where it was. The shared
 list model (`desktop::views::listing`) filters and sorts entries from both
 lists the same way: pinned cards are never filtered by the search, agent counts
 come from the unpinned table, and the archived view shows no cards.
+Each entry carries its author's one-line text, a document revision's `summary`
+or a workbook's `description`, with its whitespace collapsed; both are
+optional, absent from an older service, and kept with a pinned or archived
+document's metadata as last read. A card shows it under the title on up to two
+lines, a row in place of its quiet line (a document's publication note, a
+workbook's tab names), and the search matches it.
 An open HTML reader remains uncached so native child creation is replayed when
 overlays close; native report lists retain their usual rendering cache.
 
