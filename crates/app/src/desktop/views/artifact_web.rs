@@ -732,10 +732,9 @@ fn linux_png(page: &gtk::cairo::Surface, shown: i32, width: i32, ratio: f64) -> 
     {
         let data = top.data().ok()?;
         for row in data.chunks(stride).take(height) {
-            for pixel in row[..width * 4].chunks_exact(4) {
+            for pixel in row[..width * 4].as_chunks::<4>().0 {
                 // Cairo keeps each pixel as one native-endian 0x00RRGGBB.
-                let [_, red, green, blue] =
-                    u32::from_ne_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]).to_be_bytes();
+                let [_, red, green, blue] = u32::from_ne_bytes(*pixel).to_be_bytes();
                 pixels.extend_from_slice(&[red, green, blue]);
             }
         }
