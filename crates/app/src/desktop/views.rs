@@ -71,6 +71,7 @@ mod policies;
 mod reader;
 mod reading;
 mod reports;
+mod response_marks;
 mod seen;
 mod selection;
 mod sheets;
@@ -839,6 +840,7 @@ impl ViewPane {
                             .documents
                             .history_error
                             .filter(|_| pane.reports.open.is_some());
+                        let read = update.is_ok();
                         let changed =
                             read_keeping(&mut pane.error, kept, update, |error, update| {
                                 apply_read(
@@ -861,7 +863,7 @@ impl ViewPane {
                             && pane.reports.open.is_none()
                             && matches!(pane.reports.query, views::ReportQuery::Responses(_))
                         {
-                            inbox::refreshed(pane, cx);
+                            inbox::refreshed(pane, read, cx);
                         }
                         if pane.visible.get()
                             && pane.shown == Shown::Records
@@ -2108,6 +2110,9 @@ fn apply_read(
     match update {
         Ok(mut new) => {
             settle(&mut new, data.as_ref());
+            if let Data::Reports(page) = &mut new {
+                reports.inbox.keep_chains(page);
+            }
             let observed = match &new {
                 Data::Reports(page) => reports.observe(page),
                 Data::Decisions(page) => reports.waiting.observe(page),

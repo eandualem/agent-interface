@@ -223,6 +223,26 @@ fn toggle_response_in(pins: &mut Pins, origin: &Identity, first: &str) -> bool {
     true
 }
 
+/// The numbers of the responses `origin_key` pinned by number alone.
+pub(super) fn numbered_responses(origin_key: &str) -> Vec<u64> {
+    super::response_marks::numbered(&lock().responses, origin_key)
+}
+
+/// Give each pin `origin_key` keeps by number alone to the chain of that
+/// number among `chains`, each with the time its first answer was published.
+pub(super) fn adopt_responses(origin_key: &str, chains: &[(&str, &str)], cx: &mut gpui::App) {
+    if super::response_marks::adopt(&mut lock().responses, origin_key, chains) {
+        changed(cx);
+    }
+}
+
+/// Drop every pin `origin_key` keeps for a response by number alone.
+pub(super) fn forget_numbered_responses(origin_key: &str, cx: &mut gpui::App) {
+    if super::response_marks::forget(&mut lock().responses, origin_key) {
+        changed(cx);
+    }
+}
+
 /// Pin or unpin a workbook.
 pub(super) fn toggle_sheet(origin: &Identity, sheet_id: &str, cx: &mut gpui::App) {
     lock().toggle_sheet(origin, sheet_id);

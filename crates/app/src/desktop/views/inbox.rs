@@ -18,7 +18,7 @@ use gpui::{
 use super::{
     ViewPane,
     archive::{self, Kind},
-    listing, markdown, pins, seen,
+    listing, markdown, pins, response_marks, seen,
 };
 use crate::desktop::{
     components as ui,
@@ -64,7 +64,14 @@ pub(super) struct State {
     /// Each answer's question and text in lower case, by its ID, for the
     /// search: authored text never changes, so it is folded once.
     folded: RefCell<HashMap<u64, String>>,
+    /// When each answer's chain began, by the answer's number, with the
+    /// time the answer was published, as a read last learned it: a later
+    /// read that cannot learn it again still names the same chain.
+    chains: HashMap<u64, (String, String)>,
 }
+
+/// The most answers whose chain is remembered beyond the page read.
+const CHAINS: usize = 4096;
 
 impl State {
     /// Entered again: Unread lists only what is unread now.
@@ -88,6 +95,35 @@ impl State {
         self.opened = None;
         self.full = false;
     }
+
+    /// As a read arrives: an answer whose chain this read could not name
+    /// keeps the name an earlier read learned, and what this read learned
+    /// is kept for the next. An answer is the same one only by its number
+    /// and the time it was published.
+    pub(super) fn keep_chains(&mut self, page: &mut ReportPage) {
+        for item in &mut page.items {
+            let ReportContent::Response { began, .. } = &mut item.content else {
+                continue;
+            };
+            match began {
+                Some(time) => {
+                    self.chains
+                        .insert(item.id, (item.created_at.clone(), time.clone()));
+                }
+                None => {
+                    *began = self
+                        .chains
+                        .get(&item.id)
+                        .filter(|(published, _)| *published == item.created_at)
+                        .map(|(_, time)| time.clone());
+                }
+            }
+        }
+        if self.chains.len() > CHAINS {
+            let held: HashSet<u64> = page.items.iter().map(|item| item.id).collect();
+            self.chains.retain(|id, _| held.contains(id));
+        }
+    }
 }
 
 /// One response as the list draws it.
@@ -100,11 +136,13 @@ struct Entry<'a> {
     archived: bool,
 }
 
-/// A response chain's key: the number of its first answer and, where the
+/// A response chain's key: the number of its first answer and, where a
 /// read learned it, when that answer was published. The number alone does
 /// not name a chain: the service has begun its numbering again within one
 /// profile, and a pin or an archive kept for the old number is not the new
-/// response's.
+/// response's. So a key of the number alone tells the list's rows apart
+/// and nothing more: no pin or archive is read or kept under it
+/// ([`named`]).
 fn chain(item: &ReportItem) -> String {
     let first = item
         .conversation_id
@@ -116,6 +154,12 @@ fn chain(item: &ReportItem) -> String {
         } => format!("{first}@{began}"),
         _ => first,
     }
+}
+
+/// Whether `key` names a chain by its first answer's number and time, so
+/// a pin or an archive can be kept for it.
+fn named(key: &str) -> bool {
+    key.contains('@')
 }
 
 /// Each response once, at its newest answer, as the page has it.
@@ -153,13 +197,13 @@ fn entries<'a>(pane: &ViewPane, page: &'a ReportPage) -> Vec<Entry<'a>> {
     let pinned: Vec<bool> = pins::lookup(&origin, |pins| {
         newest
             .iter()
-            .map(|(_, key, _)| pins.response(key))
+            .map(|(_, key, _)| named(key) && pins.response(key))
             .collect()
     });
     let archived: Vec<bool> = archive::lookup(&origin, |archive| {
         newest
             .iter()
-            .map(|(_, key, _)| archive.has(Kind::Response, key))
+            .map(|(_, key, _)| named(key) && archive.has(Kind::Response, key))
             .collect()
     });
     newest
@@ -332,9 +376,10 @@ fn place(pane: &ViewPane) -> Option<Place> {
     Some(Place { order, open })
 }
 
-/// Whether the response `key` names is pinned, and whether archived.
+/// Whether the response `key` names is pinned, and whether archived:
+/// neither while its chain is not [`named`].
 fn marks(pane: &ViewPane, key: &str) -> (bool, bool) {
-    let Some(origin) = origin(pane) else {
+    let Some(origin) = origin(pane).filter(|_| named(key)) else {
         return (false, false);
     };
     (
@@ -386,10 +431,52 @@ fn open(pane: &mut ViewPane, item: ReportItem, cx: &mut Context<ViewPane>) {
     pane.reports.inbox.opened = Some(item);
 }
 
-/// After each read: a correction to the open response, read while it is
-/// shown, is kept as the one open and marked read; one the list no longer
-/// shows, as archived or unpinned in another pane, is no longer open.
-pub(super) fn refreshed(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+/// The open response under the key its chain has now, when a read named
+/// the chain since it was opened: it stays open, and on Unread.
+fn follow_chain(pane: &mut ViewPane) {
+    let Some(super::Data::Reports(page)) = &pane.data else {
+        return;
+    };
+    let inbox = &pane.reports.inbox;
+    let (Some(key), Some(opened)) = (&inbox.selected, &inbox.opened) else {
+        return;
+    };
+    if named(key) || chain(opened) != *key {
+        return;
+    }
+    let Some(now) = page
+        .items
+        .iter()
+        .find(|item| item.id == opened.id && item.created_at == opened.created_at)
+        .filter(|item| named(&chain(item)))
+        .cloned()
+    else {
+        return;
+    };
+    let inbox = &mut pane.reports.inbox;
+    let (was, key) = (inbox.selected.take(), chain(&now));
+    if was.is_some_and(|was| inbox.visit.remove(&was)) {
+        inbox.visit.insert(key.clone());
+    }
+    inbox.selected = Some(key);
+    inbox.opened = Some(now);
+}
+
+/// After each read, `read` when it brought the page: a correction to the
+/// open response, read while it is shown, is kept as the one open and
+/// marked read; one the list no longer shows, as archived or unpinned in
+/// another pane, is no longer open.
+pub(super) fn refreshed(pane: &mut ViewPane, read: bool, cx: &mut Context<ViewPane>) {
+    // Marks kept by number alone go to the responses this read names.
+    if read
+        && let Some(super::Data::Reports(page)) = &pane.data
+        && let Some(origin) = origin(pane)
+    {
+        let newest = pane.reports.agent.is_none()
+            && pane.reports.query == agent_interface_roster::views::ReportQuery::Responses(None);
+        response_marks::settle(&origin, newest, &page.items, cx);
+    }
+    follow_chain(pane);
     // The search keeps folded text only for the answers the pane holds.
     if let Some(super::Data::Reports(page)) = &pane.data {
         let held: HashSet<u64> = page
@@ -464,7 +551,7 @@ fn archive_open(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     else {
         return;
     };
-    if open.archived {
+    if open.archived || !named(&open.key) {
         return;
     }
     let next = beside(&order, &open.key);
@@ -542,6 +629,7 @@ fn pin_open(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
         open: Some(open), ..
     }) = place(pane)
         && !open.archived
+        && named(&open.key)
     {
         pins::toggle_response(connection.identity(), &open.key, cx);
         // Unpinned, a read response leaves Unread, and is no longer open.
@@ -1106,6 +1194,12 @@ fn reader(
                 ui::button("response-restore", "Restore", ui::Button::Secondary)
                     .on_click(cx.listener(|pane, _, _, cx| restore_open(pane, cx))),
             );
+    } else if !named(key) {
+        // Its chain is not named, so no pin or archive can be kept for it.
+        meta = meta.child(
+            ui::text(div().text_color(c.muted), &t.text.status)
+                .child("Its first answer could not be read: no pin or archive yet"),
+        );
     } else {
         // Pinned, the pin itself is in the accent: no ground behind it.
         let pin = if pinned {

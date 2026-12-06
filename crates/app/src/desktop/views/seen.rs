@@ -72,6 +72,58 @@ impl Seen {
         }
         true
     }
+
+    /// The numbers of the responses `origin` has marks for by number alone,
+    /// as they were kept before a response was named by its number and the
+    /// time it was published.
+    fn numbered(&self, origin: &str) -> Vec<u64> {
+        let prefix = format!("{origin}|response|");
+        self.counts
+            .keys()
+            .filter_map(|key| key.strip_prefix(&prefix)?.parse().ok())
+            .collect()
+    }
+
+    /// Give each mark kept by number alone to the answer of that number
+    /// among `answers`, each with the time it was published, in the mark's
+    /// own place among the oldest. Whether any mark changed.
+    fn adopt(&mut self, origin: &str, answers: &[(u64, &str)]) -> bool {
+        let named: HashMap<String, String> = answers
+            .iter()
+            .map(|(id, at)| (format!("{origin}|response|{id}"), *at))
+            .filter(|(key, _)| self.counts.contains_key(key))
+            .map(|(key, at)| {
+                let named = format!("{key}@{at}");
+                (key, named)
+            })
+            .collect();
+        if named.is_empty() {
+            return false;
+        }
+        for key in &mut self.keys {
+            if let Some(named) = named.get(key) {
+                key.clone_from(named);
+            }
+        }
+        self.rebuild_counts();
+        true
+    }
+
+    /// Drop every mark `origin` keeps for a response by number alone.
+    /// Whether there was one.
+    fn forget_numbered(&mut self, origin: &str) -> bool {
+        let prefix = format!("{origin}|response|");
+        let before = self.keys.len();
+        self.keys.retain(|key| {
+            key.strip_prefix(&prefix)
+                .is_none_or(|number| number.parse::<u64>().is_err())
+        });
+        if self.keys.len() == before {
+            return false;
+        }
+        self.rebuild_counts();
+        true
+    }
 }
 
 static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(|| Mutex::new(load()));
@@ -237,6 +289,28 @@ pub(super) fn mark_keys(keys: &[String], cx: &mut gpui::App) {
     save();
 }
 
+/// The numbers of the responses `origin_key` has marks for by number alone.
+pub(super) fn numbered_responses(origin_key: &str) -> Vec<u64> {
+    lock().numbered(origin_key)
+}
+
+/// Give each mark `origin_key` keeps by number alone to the answer of that
+/// number among `answers`, each with the time it was published.
+pub(super) fn adopt_responses(origin_key: &str, answers: &[(u64, &str)], cx: &mut gpui::App) {
+    if lock().adopt(origin_key, answers) {
+        cx.default_global::<Opened>();
+        save();
+    }
+}
+
+/// Drop every mark `origin_key` keeps for a response by number alone.
+pub(super) fn forget_numbered_responses(origin_key: &str, cx: &mut gpui::App) {
+    if lock().forget_numbered(origin_key) {
+        cx.default_global::<Opened>();
+        save();
+    }
+}
+
 /// Remember that the person opened `item`.
 pub(super) fn mark(item: &ReportItem, origin: &Identity, cx: &mut gpui::App) {
     let (revision, thing) = keys(item, origin);
@@ -355,6 +429,42 @@ mod tests {
         let mut lookup = Lookup::new(&seen, &key);
         assert_eq!(lookup.item(&earlier), (true, false));
         assert_eq!(lookup.item(&later), (false, false));
+    }
+
+    #[test]
+    fn a_mark_kept_by_number_alone_goes_to_the_answer_of_that_number_or_is_dropped() {
+        let (a, b) = ("bound:[\"a\"]", "bound:[\"b\"]");
+        let mut seen = Seen::default();
+        seen.mark(&[
+            format!("{a}|response|3"),
+            format!("{a}|document|3"),
+            format!("{a}|response|7"),
+            format!("{a}|response|9@2026-12-01T10:00:00Z"),
+            format!("{b}|response|3"),
+        ]);
+        let mut numbered = seen.numbered(a);
+        numbered.sort_unstable();
+        assert_eq!(numbered, [3, 7]);
+        // The answer of that number takes the mark, in its place; a number
+        // no answer here has keeps its mark as it was.
+        assert!(seen.adopt(
+            a,
+            &[(3, "2026-11-20T10:00:00Z"), (5, "2026-11-21T10:00:00Z")]
+        ));
+        assert!(!seen.adopt(a, &[(3, "2026-11-20T10:00:00Z")]));
+        assert_eq!(seen.keys[0], format!("{a}|response|3@2026-11-20T10:00:00Z"));
+        assert!(seen.contains(&format!("{a}|response|3@2026-11-20T10:00:00Z")));
+        assert!(!seen.contains(&format!("{a}|response|3")));
+        assert_eq!(seen.numbered(a), [7]);
+        // Dropping them leaves every other mark: the named ones, the
+        // documents, and another profile's.
+        assert!(seen.forget_numbered(a));
+        assert!(!seen.forget_numbered(a));
+        assert!(seen.numbered(a).is_empty());
+        assert_eq!(seen.keys.len(), 4);
+        assert!(seen.contains(&format!("{a}|document|3")));
+        assert!(seen.contains(&format!("{a}|response|9@2026-12-01T10:00:00Z")));
+        assert_eq!(seen.numbered(b), [3]);
     }
 
     #[test]
