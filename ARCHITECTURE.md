@@ -937,8 +937,11 @@ once, by ID, since authored text never changes.
 A page of responses decodes up to that 32 MiB, past the 4 MiB other feeds
 stop at, since each answer comes as text and as blocks. Text blocks
 (`blocks`) are drawn through the Markdown renderer's block types as plain
-text, selectable, the leading `lead` block a step larger; an answer without
-blocks, from an older service, draws its Markdown. `part_of` is shown by its
+text, selectable, the leading `lead` block a step larger. A plain answer,
+which the service serves as one paragraph of its own text, or an answer
+without blocks from an older service, draws its Markdown, as answers always
+have. A correction an older page names opens by its number in the record
+reader, whatever page or search holds it. `part_of` is shown by its
 title until Current plans reads the structured plans it names. The open
 response is the one chosen while its tab and search list it; one a refresh
 no longer brings, as when a correction moves it off an older page, stays as

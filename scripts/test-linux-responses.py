@@ -55,6 +55,7 @@ LONG = ("Before the release goes out, can you check every place the old storage 
         "read, say which of them would break if the migration ran tonight, and whether any of "
         "them belong to a tool we no longer ship, so I know what to keep and what to remove "
         "before we tag it?")
+NIGHTLY = "It covers **formatting**, the linter and the tests.\n\n- Formatting\n- Linting\n- Tests"
 RESPONSES = [
     response(12, "builder", 1, "Is the rollout safe to resume tonight?",
              "The rollout is safe to resume.", "Resume it after the evening backup.",
@@ -75,9 +76,9 @@ RESPONSES = [
     response(9, "orchestrator", 5, LONG,
              "Three places still read it; none would break tonight.",
              "Remove the two in tools we no longer ship."),
-    response(8, "orchestrator", 30, "What does the nightly check cover?",
-             "It covers **formatting**, the linter and the tests.\n\n- Formatting\n- Linting\n- Tests",
-             "Nothing to change."),
+    # An older answer in Markdown, served as the one paragraph every plain answer is.
+    response(8, "orchestrator", 30, "What does the nightly check cover?", NIGHTLY,
+             "Nothing to change.", blocks=[dict(kind="paragraph", text=NIGHTLY)]),
     response(4, "writer", 50, "Which guide pages still mention the old installer?",
              "Only the quick start.", "Update the quick start.", superseded_by=11),
 ]
@@ -215,6 +216,8 @@ with tempfile.TemporaryDirectory(prefix="responses-smoke-") as directory:
             click("All")
             shows("Every response that is not archived", "All: the list note")
             shows("nightly check", "All: a read response")
+            click("nightly")
+            shows("covers formatting", "Reader: an older answer in Markdown is drawn as Markdown")
             click("Before")
             shows("Show all of it", "Reader: a long question is clamped")
             click("Show")

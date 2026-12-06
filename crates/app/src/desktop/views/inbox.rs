@@ -976,7 +976,7 @@ pub(super) fn answer<V: super::selection::Selectable>(
 ) -> Div {
     let t = tokens();
     let body = look(&t.text.doc_body, 1.6);
-    if blocks.is_empty() {
+    if plain(answer, blocks) {
         return div().w_full().child(markdown::render_in(
             &markdown::authored(answer),
             &body,
@@ -1107,7 +1107,12 @@ fn reader(
         .flex_col()
         .gap(px(t.space.s14))
         .child(meta)
-        .children(corrected(page, key).then(|| correction_note(cx)))
+        .children(
+            corrected(page, key)
+                .then(|| correction_of(page, key, item))
+                .flatten()
+                .map(|to| correction_note(item, to, cx)),
+        )
         .child(asked)
         .child(self::answer(pane, answer, blocks, cx));
     // The plan item it belongs to, by name: Current plans does not yet
@@ -1168,9 +1173,25 @@ fn corrected(page: &ReportPage, key: &str) -> bool {
         })
 }
 
-/// The note over a corrected answer, with the way to the newest responses,
-/// where the correction opens in its place.
-fn correction_note(cx: &mut Context<ViewPane>) -> Div {
+/// The correction of the answer shown for `key`: its own, or the one its
+/// chain names on this page.
+fn correction_of(page: &ReportPage, key: &str, item: &ReportItem) -> Option<u64> {
+    let of = |item: &ReportItem| match item.content {
+        ReportContent::Response { superseded_by, .. } => superseded_by,
+        _ => None,
+    };
+    of(item).or_else(|| {
+        page.items
+            .iter()
+            .filter(|other| chain(other) == key)
+            .find_map(of)
+    })
+}
+
+/// The note over a corrected answer, with the way to the correction: read
+/// by its number, whatever page or search it is on.
+fn correction_note(item: &ReportItem, to: u64, cx: &mut Context<ViewPane>) -> Div {
+    let item = item.clone();
     let (t, c) = (tokens(), colors());
     ui::callout(
         ui::Callout::Attention,
@@ -1189,15 +1210,26 @@ fn correction_note(cx: &mut Context<ViewPane>) -> Div {
                     &t.text.meta,
                 )
                 .child("Read the correction")
-                .on_click(cx.listener(|pane, _, _, cx| {
-                    pane.reports.previous.clear();
-                    pane.reports.query =
-                        agent_interface_roster::views::ReportQuery::Responses(None);
-                    pane.reports.inbox.reveal.to_top();
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    // The reader opens on this answer and turns to the
+                    // correction once it is read.
+                    pane.reports.open = Some(item.clone());
+                    pane.reports.opening = Some((item.id, to));
                     pane.refetch(true, cx);
                 })),
             ),
     )
+}
+
+/// Whether an answer was written as plain text: from a service older than
+/// blocks, or served as the one paragraph of its own text, as every plain
+/// answer is. Plain answers were written as Markdown, and drawn as it.
+fn plain(answer: &str, blocks: &[Block]) -> bool {
+    match blocks {
+        [] => true,
+        [Block::Paragraph { text }] => text.trim() == answer.trim(),
+        _ => false,
+    }
 }
 
 /// Text without line breaks, on one line.
@@ -1208,6 +1240,23 @@ fn line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plain_answer_served_as_one_paragraph_is_still_drawn_as_markdown() {
+        let paragraph = |text: &str| Block::Paragraph { text: text.into() };
+        let answer = "See [the guide](https://example.com).";
+        assert!(plain(answer, &[]));
+        assert!(plain(answer, &[paragraph(answer)]));
+        // Blocks of its own, even one paragraph that is not the answer's text.
+        assert!(!plain(answer, &[paragraph("Another text.")]));
+        assert!(!plain(answer, &[paragraph(answer), paragraph("More.")]));
+        assert!(!plain(
+            answer,
+            &[Block::Lead {
+                text: answer.into()
+            }]
+        ));
+    }
 
     fn response(id: u64, chain: u64, superseded_by: Option<u64>) -> ReportItem {
         ReportItem {
