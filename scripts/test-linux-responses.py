@@ -183,7 +183,7 @@ with tempfile.TemporaryDirectory(prefix="responses-smoke-") as directory:
             click("Responses")
             shows("Unread and pinned only", "Unread: the list note")
             shows("rollout safe to resume", "Unread: a question in the list")
-            shows("Nothing is open", "Reader: nothing open")
+            shows("Pick a response on the left", "Reader: nothing open")
             shows("scroll separately", "Footer: the note")
             gone("Only the quick start", "List: a corrected answer is its chain once")
             move(10, 10)

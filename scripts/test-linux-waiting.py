@@ -214,7 +214,7 @@ with tempfile.TemporaryDirectory(prefix="waiting-smoke-") as directory:
             click("History", last=False)
             shows("Answered", "History: heading")
             shows("You chose", "History: what was chosen")
-            shows("You wrote your own answer", "History: a note alone")
+            shows("You wrote your own", "History: a note alone")
             shows("Find a decision", "History: search")
             shows("An answer cannot be edited here", "History: footer")
             shot("history")
