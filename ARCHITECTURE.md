@@ -854,7 +854,15 @@ remain separate from its current-state labels.
 Team-wide libraries (`roster::views::library`) are gathered from per-agent
 reads, the store, each agent's skill preview and its brief, for at most 32
 agents per refresh, merged by file path so no row names an agent. Skill paths and
-tag membership use indexed lookup. Policy text and metadata share immutable
+tag membership use indexed lookup. The policies themselves are the provider's
+catalog, `GET /api/policies`: every policy with its scope words (`all`,
+`persistent`, `role:NAME`, `swarm`, `swarm-member`, `swarm-role:NAME`, any
+other word a tag), listed once under each scope it names in the order the
+service composes a brief's layers, and apart when it has none. The briefs
+supply only the base brief, told by each source's `kind`; an agent's own
+Policies section groups its sources by `kind` and by the widest scope that
+gives each, with the sizes the service reports. Tags reads the same scopes for
+what `all` and each tag bring. Policy metadata shares immutable
 allocations between groups. Expanded skill and policy groups are limited to 4,096
 rows and 16 MiB of display work; policy sources are bounded while decoding for
 both team and agent views, and each collected brief must fit the team's remaining
@@ -2538,7 +2546,7 @@ across the client's connections until it hears one.
 
 ### Bound native Policies
 
-Bound native Policies retain shared catalog IDs with the displayed instruction layers. Shared bodies come from the exact immutable provider revision, and discussions retain that artifact, revision and connection. Base and swarm briefs remain provider-owned read-only previews without artifact discussion authority. Catalog binding refusals invalidate the whole library; missing IDs cannot fall back to preview text or local paths. Reader completion tickets cancel closed openings and reject results after reopening the same path.
+Bound native Policies list the provider's catalog and retain each policy's catalog ID with its row. Shared bodies come from the exact immutable provider revision, and discussions retain that artifact, revision and connection. The base brief remains a provider-owned read-only preview without artifact discussion authority. Catalog binding refusals invalidate the whole library; missing IDs cannot fall back to preview text or local paths. Reader completion tickets cancel closed openings and reject results after reopening the same path.
 
 ### Bound native Team and Tags
 

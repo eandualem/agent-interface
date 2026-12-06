@@ -10,8 +10,8 @@ use agent_interface_roster::{
     Background, Waiting,
     profiles::runs::{Run, Runs},
     views::{
-        Agent, Instructions, Loadout, LocalSkill, Process, Reason, Received, Usage, epoch_seconds,
-        now,
+        Agent, Instructions, Layer, Loadout, LocalSkill, Process, Reason, Received, Scope, Source,
+        SourceKind, Usage, epoch_seconds, now,
     },
 };
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
@@ -336,17 +336,32 @@ pub(super) fn skills_section<V: 'static>(
     ui::grouped_page("agent-skills", column).into_any_element()
 }
 
-/// The group a source of a brief belongs to, as the design heads them.
-fn group(scope: &str) -> (&'static str, &'static str) {
-    let parts: Vec<&str> = scope.split(", ").collect();
-    if parts.contains(&"base") {
-        ("Base brief", "every agent starts with it")
-    } else if parts.contains(&"swarm") {
-        ("Swarm role", "only for swarm members")
-    } else if parts.contains(&"global") {
-        ("Global policies", "every agent, in this order")
-    } else {
-        ("Tag policies", "from the tags it carries")
+/// The group a source of a brief belongs to: what it is, and for a policy
+/// the widest of the scopes that give it, which is the layer the service
+/// composes it in.
+fn group(source: &Source) -> (&'static str, &'static str) {
+    match source.kind {
+        SourceKind::Base => ("Base brief", "every agent starts with it"),
+        SourceKind::Setup => (
+            "Setup brief",
+            "what a new profile's first agent starts with",
+        ),
+        SourceKind::Amendment => (
+            "Amendments",
+            "for one runtime or one model; one for another is listed and not applied",
+        ),
+        SourceKind::Policy | SourceKind::Unknown => {
+            match Scope::all_of(source).iter().map(Scope::layer).min() {
+                Some(Layer::Global) | None => (
+                    "For every agent",
+                    "given to all agents, or to all outside a swarm",
+                ),
+                Some(Layer::Role) => ("For its role", "given to the agents with its role"),
+                Some(Layer::Swarm) => ("For its swarm", "given to the agents of a swarm"),
+                Some(Layer::SwarmRole) => ("For its swarm role", "given to its role in the swarm"),
+                Some(Layer::Tag) => ("For its tags", "from the tags it carries"),
+            }
+        }
     }
 }
 
@@ -361,9 +376,15 @@ pub(super) fn policies_section<V: 'static>(
         Some(Err(error)) => return failed(error),
         Some(Ok(brief)) => brief,
     };
-    let mut column = div().child(ui::group_note(
-        "What it receives at its next start, in order. Each says why.",
-    ));
+    let mut column = div().child(ui::group_note(if brief.size.tokens > 0 {
+        format!(
+            "What it receives at its next start, in order. Each says why. About {} tokens \
+             in all.",
+            count(brief.size.tokens)
+        )
+    } else {
+        "What it receives at its next start, in order. Each says why.".to_owned()
+    }));
     if !brief.enabled {
         column = column.child(ui::group_note(
             "Agent Backbone does not inject a brief into this agent.",
@@ -372,7 +393,7 @@ pub(super) fn policies_section<V: 'static>(
     let mut card: Option<(Div, bool)> = None;
     let mut previous = "";
     for (at, source) in brief.sources.iter().enumerate() {
-        let (heading, note) = group(&source.scope);
+        let (heading, note) = group(source);
         if heading != previous {
             if let Some((done, _)) = card.take() {
                 column = column.child(done);
@@ -401,7 +422,10 @@ pub(super) fn policies_section<V: 'static>(
                             .text_ellipsis()
                             .child(policies::title(source)),
                     )
-                    .child(policies::scope(source)),
+                    .child(policies::scope(source))
+                    .when(source.size.tokens > 0, |facts| {
+                        facts.child(format!("{} tokens", count(source.size.tokens)))
+                    }),
             )
             .when(!source.applied, |el| el.opacity(0.45))
             .when_some(open, |row, open| {

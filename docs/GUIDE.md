@@ -251,6 +251,14 @@ retain their own tmux lifetime policy. In a profile's workspace, closing a pane 
 tab ends the shell the profile opened for each pane, and asks first while a command
 is still running in one.
 
+Policies lists the whole policy library by whom each policy is given to: the
+base brief every agent starts with, then the policies for every agent, for a
+role, for the agents of a swarm and for a tag, and last those given to no one.
+A policy given in several ways is listed under each and says the others. Tags
+shows what `all` and each tag bring, and an agent's Policies section shows what
+that agent receives at its next start, in order, with each text's size. Give a
+policy to more agents with `backbone templates give POLICY SCOPE`.
+
 The agent roster refreshes immediately, and at once when Agent Backbone reports
 a changed state. It is also read again two seconds after each completed request,
 or every 15 seconds while Agent Backbone's push stream is connected or no
@@ -827,7 +835,7 @@ its snapshot has been read from the profile, so you can work on it with an
 agent. Agent Backbone names a maintainer only when one has been set; until then,
 choose who to ask from the agents the skill reaches, the conversation's
 participants or the team. Skills kept in a repository or a CLI's own folder,
-base and swarm layers, and policies opened from an agent's brief have no
+the base brief, and policies opened from an agent's brief have no
 conversation.
 
 Opening a document loads that exact revision. While it is open and in view, the

@@ -211,6 +211,7 @@ pub(super) fn role_label(role: Role) -> &'static str {
         Role::Orchestrator => "Orchestrator",
         Role::Coordinator => "Coordinator",
         Role::Main => "Main agent",
+        Role::Reviewer => "Reviewer",
         Role::SwarmCoordinator => "Swarm coordinator",
         Role::SwarmMember => "Swarm member",
         Role::Unknown => "Role not known",

@@ -33,8 +33,8 @@ pub use documents::{
 pub use reports::{ReportContent, ReportItem, ReportPage, ReportQuery};
 
 pub use library::{
-    Loadout, LocalSkill, PREVIEW_LIMIT, Place, PolicyLibrary, Reason, SkillLibrary, TagCard,
-    TagLibrary, tag_carriers,
+    Layer, Loadout, LocalSkill, PREVIEW_LIMIT, Place, PolicyGroup, PolicyLibrary, Reason, Scope,
+    SkillLibrary, TagCard, TagLibrary, tag_carriers,
 };
 
 const VIEW_LIMIT: usize = 4 * 1024 * 1024;
@@ -1027,6 +1027,34 @@ pub struct Process {
     pub started_at: Option<String>,
 }
 
+/// What a source of a brief is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    /// The base brief.
+    Base,
+    /// What the first agent of a new profile is briefed with in its place.
+    Setup,
+    /// A policy.
+    #[default]
+    Policy,
+    /// A text for the launches of one runtime or one model.
+    Amendment,
+    /// A kind this version does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// How large a text is, as the service counts it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Size {
+    /// Its bytes.
+    pub bytes: u64,
+    /// About how many tokens it is.
+    pub tokens: u64,
+}
+
 /// One source of an agent's startup instructions.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -1034,18 +1062,27 @@ pub struct Source {
     /// Shared catalog identity attached by a bound library read, never a path lookup at open.
     #[serde(skip)]
     pub artifact_id: Option<String>,
-    /// The policy's name, or `base` or `swarm`.
+    /// Whether the library says it is Backbone's own text, not the owner's.
+    #[serde(skip)]
+    pub built_in: bool,
+    /// The policy's or amendment's name, or `base` or `setup`.
     pub name: std::sync::Arc<str>,
+    /// What it is.
+    pub kind: SourceKind,
     /// Its file, which also tells one source from another. A source the
     /// service keeps without a file carries its name here.
     #[serde(deserialize_with = "null_as_empty")]
     pub path: std::sync::Arc<str>,
-    /// Why the agent gets it: `base`, `global`, `tag:…` or `swarm`.
+    /// Why the agent gets it: `base` or `setup`; a policy's scope words that
+    /// match it, joined by `, `; an amendment's `runtime:NAME` or
+    /// `model:NAME`. In the library, every scope word of the policy.
     pub scope: std::sync::Arc<str>,
     /// Whether it is applied at the next start.
     pub applied: bool,
     /// The file's text, when Backbone could read it.
     pub text: Option<std::sync::Arc<str>>,
+    /// How large its text is; nothing for one that is not applied.
+    pub size: Size,
 }
 
 /// The instructions one agent receives at its next start, in order.
@@ -1065,6 +1102,8 @@ pub struct Instructions {
     pub sources: Vec<Source>,
     /// Backbone's notes about this preview.
     pub notices: Vec<String>,
+    /// How large the whole brief is.
+    pub size: Size,
 }
 
 impl Instructions {

@@ -46,6 +46,10 @@ pub struct Entry {
     pub path: String,
     /// Captured stable identity, when the provider has observed readable content.
     pub artifact: Option<Artifact>,
+    /// Whom a policy is given to, each a scope word; none for a skill.
+    pub scopes: Vec<String>,
+    /// Whether a policy's text is the provider's own default.
+    pub built_in: bool,
 }
 
 /// A stable artifact and its original connection, captured during catalog read.
@@ -173,6 +177,10 @@ pub fn list(
         #[serde(default)]
         path: Option<String>,
         artifact_id: Option<String>,
+        #[serde(default)]
+        scopes: Vec<String>,
+        #[serde(default)]
+        built_in: bool,
     }
     let listing: Listing = read(connection, kind.route(), live)?;
     if listing.items.len() > 4096 {
@@ -204,6 +212,8 @@ pub fn list(
                 path: row.path.unwrap_or_else(|| row.name.clone()),
                 name: row.name,
                 artifact,
+                scopes: row.scopes,
+                built_in: row.built_in,
             })
         })
         .collect()
