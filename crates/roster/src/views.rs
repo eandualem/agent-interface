@@ -1470,13 +1470,17 @@ mod tests {
     #[test]
     fn policies_decode() {
         let brief = Instructions::decode(
-            br##"{"name":"worker","runtime":"claude","mode":"system","enabled":true,
-            "sources":[{"name":"base","path":"/t/base.md","scope":"base","applied":true,"text":"# Base"},
-            {"name":"review","path":"/t/review.md","scope":"tag:review","applied":true,"text":null}],
-            "content":"...","notices":["note"]}"##,
+            br##"{"name":"worker","runtime":"claude","enabled":true,
+            "sources":[{"name":"setup","kind":"setup","path":null,"scope":"setup","applied":true,"text":"# Setup","size":{"bytes":7,"tokens":2}},
+            {"name":"later","kind":"handoff","path":null,"scope":"swarm:alpha","applied":true,"text":null,"size":{"bytes":0,"tokens":0}}],
+            "content":"...","notices":["note"],"size":{"bytes":7,"tokens":2}}"##,
         )
         .unwrap();
-        assert_eq!(brief.sources[1].scope.as_ref(), "tag:review");
+        assert_eq!(brief.sources[0].kind, SourceKind::Setup);
+        assert_eq!(brief.sources[0].size.tokens, 2);
+        // A kind this version does not know is read as unknown, not refused.
+        assert_eq!(brief.sources[1].kind, SourceKind::Unknown);
+        assert_eq!(brief.sources[1].scope.as_ref(), "swarm:alpha");
         assert_eq!(brief.sources[1].text, None);
     }
 

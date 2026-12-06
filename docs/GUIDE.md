@@ -259,7 +259,8 @@ Opening a policy reads its text. Opening the base brief shows its own words
 with the place where an agent's policies go marked between them; a base brief
 with no words of its own says so. Tags
 shows what `all` and each tag bring, and an agent's Policies section shows what
-that agent receives at its next start, in order, with each text's size. Give a
+that agent receives at its next start, in order, with each text's size; an
+amendment for another runtime or model is listed as not applied. Give a
 policy to more agents with `backbone templates give POLICY SCOPE`.
 
 The agent roster refreshes immediately, and at once when Agent Backbone reports

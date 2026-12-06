@@ -485,7 +485,9 @@ impl PolicyLibrary {
 
     /// Put each listed policy under every scope it names.
     fn place(&mut self, sources: Vec<Source>) {
-        let mut groups: Vec<PolicyGroup> = Vec::new();
+        // Each scope's policies, found by scope rather than by a walk of
+        // the groups so far.
+        let mut groups: BTreeMap<Scope, Vec<Source>> = BTreeMap::new();
         self.unassigned.clear();
         for source in sources {
             let mut scopes = Scope::all_of(&source);
@@ -496,54 +498,40 @@ impl PolicyLibrary {
                 continue;
             }
             for scope in scopes {
-                match groups.iter_mut().find(|group| group.scope == scope) {
-                    Some(group) => group.sources.push(source.clone()),
-                    None => groups.push(PolicyGroup {
-                        scope,
-                        sources: vec![source.clone()],
-                    }),
-                }
+                groups.entry(scope).or_default().push(source.clone());
             }
         }
+        let mut groups: Vec<PolicyGroup> = groups
+            .into_iter()
+            .map(|(scope, sources)| PolicyGroup { scope, sources })
+            .collect();
         groups.sort_by(|a, b| a.scope.place().cmp(&b.scope.place()));
         self.groups = groups;
     }
 
     pub(super) fn read(api: &Api<'_>, agents: &[Member]) -> Result<Self, &'static str> {
         let mut briefs = Vec::new();
-        let mut failure = None;
         for agent in sampled(api, agents) {
             match instructions(api, &agent.name) {
-                Ok(brief) => {
-                    // Check the cumulative budget before retaining this brief
-                    // or starting another request in the sampling loop.
-                    if !super::bounded_groups(
-                        briefs
-                            .iter()
-                            .chain(std::iter::once(&brief))
-                            .flat_map(|brief| &brief.sources)
-                            .map(|source| {
-                                (
-                                    source.scope.split(", ").count(),
-                                    source.name.len()
-                                        + source.path.len()
-                                        + source.scope.len()
-                                        + source.text.as_ref().map_or(0, |text| text.len()),
-                                )
-                            }),
-                    ) {
-                        return Err(super::POLICY_LIMIT);
-                    }
-                    briefs.push(brief);
-                }
+                // Only a brief's base or setup text is kept: the catalog
+                // gives the policies, so the rest of each brief is let go
+                // here and counts towards no limit but its own.
+                Ok(brief) => briefs.push(Instructions {
+                    sources: brief
+                        .sources
+                        .into_iter()
+                        .filter(|source| {
+                            matches!(source.kind, SourceKind::Base | SourceKind::Setup)
+                        })
+                        .collect(),
+                    ..Instructions::default()
+                }),
                 Err(error @ super::POLICY_LIMIT) => return Err(error),
-                // One agent's brief failing, or an agent removed since the
-                // roster was read, leaves the rest of the library.
-                Err(error) => failure = Some(error),
+                // One agent's brief failing, an agent removed since the
+                // roster was read, or every brief failing leaves the
+                // catalog: the base brief shows once a brief can be read.
+                Err(_) => {}
             }
-        }
-        if let Some(error) = failure.filter(|_| briefs.is_empty()) {
-            return Err(error);
         }
         Ok(Self::gather(&briefs, agents))
     }
@@ -579,12 +567,12 @@ impl PolicyLibrary {
     /// Every source once, in the order the view lists them: the base brief,
     /// each group's policies, then those given to no one.
     pub fn all(&self) -> Vec<&Source> {
-        let mut seen = BTreeSet::new();
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
         self.base
             .iter()
             .chain(self.groups.iter().flat_map(|group| &group.sources))
             .chain(&self.unassigned)
-            .filter(|source| seen.insert(source.path.clone()))
+            .filter(|source| seen.insert(&source.path))
             .collect()
     }
 }
@@ -732,14 +720,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn policy_collection_stops_requests_when_the_total_row_budget_is_exceeded() {
+    fn a_brief_past_the_limit_stops_the_reads_and_the_policies_briefs_carry_are_not_kept() {
         use std::io::{BufRead, BufReader, Write};
         use std::sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
         };
 
-        for counts in [[2049, 2049, 1], [1, 4097, 1]] {
+        // One brief past the row limit stops the reads; briefs within it
+        // are read whatever their policies add up to, since only a base or
+        // setup text is kept from them.
+        for (counts, requested, kept) in [([1, 4097, 1], 2, false), ([2049, 2049, 2049], 3, true)] {
             let (_directory, connection, listener) = crate::transport::tests::served_connection();
             listener.set_nonblocking(true).unwrap();
             let stop = Arc::new(AtomicBool::new(false));
@@ -790,8 +781,18 @@ mod tests {
             );
             stop.store(true, Ordering::Relaxed);
             let requests = server.join().unwrap();
-            assert_eq!(result.unwrap_err(), super::super::POLICY_LIMIT);
-            assert_eq!(requests, 2);
+            assert_eq!(requests, requested);
+            match result {
+                Ok(library) => {
+                    assert!(kept);
+                    assert_eq!(library.read, 3);
+                    assert!(library.base.is_empty() && library.groups.is_empty());
+                }
+                Err(error) => {
+                    assert!(!kept);
+                    assert_eq!(error, super::super::POLICY_LIMIT);
+                }
+            }
         }
     }
 
@@ -824,6 +825,27 @@ mod tests {
         assert!(first.starts_with("GET /api/agents/gone/instructions "));
         assert!(second.starts_with("GET /api/agents/kept/instructions "));
         assert_eq!((library.read, library.agents), (1, 2));
+    }
+
+    #[test]
+    fn no_brief_read_leaves_the_library_without_its_base_brief() {
+        use crate::transport::tests::{serve_on, served_connection};
+        let (_directory, connection, listener) = served_connection();
+        let failed =
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let server = serve_on(listener, None, failed.into(), Duration::ZERO);
+        let api = Api::new(&connection, &|| true);
+        let library = PolicyLibrary::read(&api, &[agent("one", &["web"])])
+            .expect("the catalog is still read");
+        assert!(
+            server
+                .join()
+                .unwrap()
+                .starts_with("GET /api/agents/one/instructions ")
+        );
+        assert_eq!((library.read, library.agents), (0, 1));
+        assert!(library.base.is_empty());
+        assert_eq!(library.carriers.get("web"), Some(&1));
     }
 
     fn source(name: &str, kind: SourceKind, scope: &str) -> Source {

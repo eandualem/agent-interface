@@ -859,17 +859,19 @@ catalog, `GET /api/policies`: every policy with its scope words (`all`,
 `persistent`, `role:NAME`, `swarm`, `swarm-member`, `swarm-role:NAME`, any
 other word a tag), listed once under each scope it names in the order the
 service composes a brief's layers, and apart when it has none. The briefs
-supply only the base brief, told by each source's `kind`. A base or setup
+supply only the base brief, told by each source's `kind`: the rest of each
+brief is let go as it is read, and a brief that cannot be read, even every
+one, leaves the catalog listed with the base brief shown once one can be. A base or setup
 brief is a frame: `Source::frame` splits it at the service's `{shared_policy}`
 placeholder (policies follow a frame without one), and the reader draws the
 frame's own words with that place marked instead of the placeholder. An agent's own
 Policies section groups its sources by `kind` and by the widest scope that
-gives each, with the sizes the service reports. Tags reads the same scopes for
+gives each, with the sizes the service reports; a source of a kind this version
+does not know is listed apart with its scope words as written. Tags reads the same scopes for
 what `all` and each tag bring. Policy metadata shares immutable
 allocations between groups. Expanded skill and policy groups are limited to 4,096
 rows and 16 MiB of display work; policy sources are bounded while decoding for
-both team and agent views, and each collected brief must fit the team's remaining
-budget. Excessive responses leave the last view stale. They poll
+both team and agent views, and a brief past that limit ends the read. Excessive responses leave the last view stale. They poll
 every 30 seconds, as do an agent view's Skills and Policies sections. An agent
 view reads only the part its shown section needs.
 The Activity timeline draws the last hour from `/api/agents/states`, the

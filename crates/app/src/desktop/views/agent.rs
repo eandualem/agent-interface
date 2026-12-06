@@ -352,18 +352,20 @@ fn group(source: &Source) -> (&'static str, &'static str) {
             "Amendments",
             "for one runtime or one model; one for another is listed and not applied",
         ),
-        SourceKind::Policy | SourceKind::Unknown => {
-            match Scope::all_of(source).iter().map(Scope::layer).min() {
-                Some(Layer::Global) | None => (
-                    "For every agent",
-                    "given to all agents, or to all outside a swarm",
-                ),
-                Some(Layer::Role) => ("For its role", "given to the agents with its role"),
-                Some(Layer::Swarm) => ("For its swarm", "given to the agents of a swarm"),
-                Some(Layer::SwarmRole) => ("For its swarm role", "given to its role in the swarm"),
-                Some(Layer::Tag) => ("For its tags", "from the tags it carries"),
-            }
-        }
+        SourceKind::Unknown => (
+            "Other texts",
+            "of a kind this version of the app does not know",
+        ),
+        SourceKind::Policy => match Scope::all_of(source).iter().map(Scope::layer).min() {
+            Some(Layer::Global) | None => (
+                "For every agent",
+                "given to all agents, or to all outside a swarm",
+            ),
+            Some(Layer::Role) => ("For its role", "given to the agents with its role"),
+            Some(Layer::Swarm) => ("For its swarm", "given to the agents of a swarm"),
+            Some(Layer::SwarmRole) => ("For its swarm role", "given to its role in the swarm"),
+            Some(Layer::Tag) => ("For its tags", "from the tags it carries"),
+        },
     }
 }
 
@@ -425,6 +427,10 @@ pub(super) fn policies_section<V: 'static>(
                             .child(policies::title(source)),
                     )
                     .child(policies::scope(source))
+                    // Said in words, not by the faded row alone.
+                    .when(!source.applied, |facts| {
+                        facts.child(ui::tag("not applied", Tone::Quiet))
+                    })
                     .when(source.size.tokens > 0, |facts| {
                         facts.child(format!("{} tokens", count(source.size.tokens)))
                     }),
@@ -1067,6 +1073,29 @@ fn model_label(model: Option<&str>, source: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_brief_groups_each_source_by_kind_and_its_widest_scope() {
+        let source = |kind, scope: &str| Source {
+            kind,
+            scope: scope.into(),
+            ..Source::default()
+        };
+        let heading = |kind, scope| group(&source(kind, scope)).0;
+        assert_eq!(heading(SourceKind::Base, "base"), "Base brief");
+        assert_eq!(
+            heading(SourceKind::Policy, "web, role:main"),
+            "For its role"
+        );
+        assert_eq!(heading(SourceKind::Policy, "persistent"), "For every agent");
+        assert_eq!(
+            heading(SourceKind::Amendment, "runtime:claude"),
+            "Amendments"
+        );
+        // A kind this version does not know is never placed among policies.
+        assert_eq!(heading(SourceKind::Unknown, ""), "Other texts");
+        assert_eq!(heading(SourceKind::Unknown, "web"), "Other texts");
+    }
 
     /// The service's fixture of its active runs, and of a run that ended.
     fn fixture_runs() -> (Vec<Run>, Run) {

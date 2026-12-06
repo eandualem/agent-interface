@@ -96,7 +96,7 @@ const VIEWS: [ViewChoice; 10] = [
     ViewChoice {
         glyph: "≡",
         label: "Policies",
-        description: "Base, global, tag and swarm layers, each readable in full",
+        description: "The base brief and every policy by whom it is given to, each readable in full",
         scope: "whole team",
         opens: Opens::View(ViewKind::Policies),
         monitoring: false,

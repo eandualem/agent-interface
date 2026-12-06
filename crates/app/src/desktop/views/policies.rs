@@ -50,14 +50,16 @@ pub(super) fn scope(source: &Source) -> Div {
     match source.kind {
         SourceKind::Base => pills.child(ui::tag("every agent", Tone::Plain)),
         SourceKind::Setup => pills.child(ui::tag("a new profile's first agent", Tone::Quiet)),
-        SourceKind::Amendment => pills.children(
+        // An amendment's runtime or model, and a kind this version does not
+        // know, say their scope words as the service wrote them.
+        SourceKind::Amendment | SourceKind::Unknown => pills.children(
             source
                 .scope
                 .split(", ")
                 .filter(|part| !part.is_empty())
                 .map(|part| ui::tag(part.replacen(':', " ", 1), Tone::Quiet)),
         ),
-        SourceKind::Policy | SourceKind::Unknown => {
+        SourceKind::Policy => {
             let scopes = Scope::all_of(source);
             if scopes.is_empty() {
                 pills.child(ui::tag("no one", Tone::Quiet))
