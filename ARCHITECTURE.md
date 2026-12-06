@@ -940,7 +940,7 @@ which the service serves as one paragraph of its own text, or an answer
 without blocks from an older service, draws its Markdown, as answers always
 have. A correction an older page names opens by its number in the record
 reader, whatever page or search holds it. `part_of` is shown by its
-title until Current plans reads the structured plans it names. The open
+title, and opens that plan node in Plans. The open
 response is the one chosen while its tab and search list it; one a refresh
 no longer brings, as when a correction moves it off an older page, stays as
 it was opened. A pane narrower than the list and the reader's minimum shows

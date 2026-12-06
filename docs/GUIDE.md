@@ -686,7 +686,8 @@ search, cleared when you go to another.
 
 Opening an answer marks it read. The reader shows who answered and when, your
 question (a long one shows three lines until you choose **Show all of it**),
-the answer, the plan item it is part of, and what follows from it, which is
+the answer, the plan item it is part of (choose it to open that item in
+Plans), and what follows from it, which is
 not a pending approval. When the pane is too narrow for both, the list and
 the open answer take turns; the back button returns to the list. An answer
 stays open on its tab: another tab, another agent, another page of answers or a

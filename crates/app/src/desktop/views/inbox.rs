@@ -1115,13 +1115,26 @@ fn reader(
         )
         .child(asked)
         .child(self::answer(pane, answer, blocks, cx));
-    // The plan item it belongs to, by name: Current plans does not yet
-    // read the plans these items are in.
+    // The plan item it belongs to, which opens in Plans.
     if let Some(link) = part_of {
-        column = column.child(
-            ui::text(div().text_color(c.info), &t.text.meta)
-                .child(format!("Part of {}", link.title)),
+        let line = ui::text(
+            div().id(SharedString::from(format!("response-part-of-{}", item.id))),
+            &t.text.meta,
         );
+        let missing = link.state == agent_interface_roster::views::decisions::LinkState::Missing;
+        column = column.child(if missing || !super::decisions::opens(&link.target) {
+            line.text_color(c.muted)
+                .child(format!("Part of {}", link.title))
+        } else {
+            let link = link.clone();
+            line.text_color(c.info)
+                .cursor_pointer()
+                .hover(|el| el.text_color(colors().text))
+                .child(format!("Part of {}", link.title))
+                .on_click(cx.listener(move |pane, _, window, cx| {
+                    super::decisions::open_link(pane, &link, window, cx);
+                }))
+        });
     }
     if !action.trim().is_empty() {
         let body = look(&t.text.doc_body, 1.6);
