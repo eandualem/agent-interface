@@ -20,6 +20,8 @@ or its packages, and neither the app nor `install.sh` runs Python.
 | `test-linux-access.py` | Opens the Access pane against the roster crate's access fixtures in a disposable Xvfb desktop, makes a refused and a granted change, takes a browser back and makes a new one, and captures the list, an agent's detail, both changes, the requests, the browsers, a browser's detail and the new browser before and after it is saved. `test-linux-desktop.py` runs it. |
 | `test-linux-agents.py` | Captures the agents tree in the panel and the new pane, and Connections opened from a connection row, against a stand-in profile with agents on three machines. `test-linux-desktop.py` runs it. |
 | `test-linux-interactions.py` | Checks that the Interactions view follows a window resize in a disposable Xvfb desktop. `test-linux-desktop.py` runs it. |
+| `test-linux-lists.py` | Draws the Documents and Sheets lists in every state against fixture records in a disposable Xvfb desktop. `test-linux-desktop.py` runs it. |
+| `test-linux-waiting.py` | Answers the Decisions fixtures in Waiting on You in a disposable Xvfb desktop: an option, a note, details, one submission with a refused answer, the history and the empty queue. `test-linux-desktop.py` runs it. |
 | `linux_smoke.py` | Shared isolated environment, stand-in `backbone` profile server, library, OCR command and cleanup helpers for the Linux smoke checks. |
 | `tests/test_install.py` | Tests `install.sh` with inert archives in private home folders. |
 | `tests/test_sweep_target.py` | Tests which artifacts `sweep_target.py` keeps. |

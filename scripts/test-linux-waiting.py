@@ -6,8 +6,8 @@ decision queue and its history, takes the submitted answers and refuses one
 as reworded. Checks each state by its words: the queue with its cards and
 submit bar, an option chosen, a note, details in place, a submission with
 its confirmation and refusal, the history with an answered decision open,
-and the empty queue. Screenshots stay under target/linux-waiting-smoke for
-comparing with the design boards.
+and the empty queue. Screenshots stay under target/linux-desktop-smoke/waiting
+for comparing with the design boards.
 
 Run under xvfb-run + dbus-run-session as a normal user. Uses no live
 provider, real home, credentials or tmux server.
@@ -32,7 +32,8 @@ from linux_smoke import (
     write_library,
 )
 
-OUTPUT = prepare_output(ROOT / "target/linux-waiting-smoke", clear_pngs=True)
+# Under the desktop check's folder, which CI keeps when a check fails.
+OUTPUT = prepare_output(ROOT / "target/linux-desktop-smoke/waiting", clear_pngs=True)
 FIXTURES = ROOT / "crates/roster/src/views/fixtures"
 QUEUE = json.loads((FIXTURES / "decisions.json").read_text())["items"]
 HISTORY = json.loads((FIXTURES / "decisions-history.json").read_text())
