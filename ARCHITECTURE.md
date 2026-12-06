@@ -2085,7 +2085,10 @@ no conversation panel of their own. Plan frames reject another profile's
 deferred result, and a read asked for an earlier focus. A link to a node in a
 finished direction's work is found by reading those directions' work, and a
 document or response link chosen in Plans opens only while Plans are still
-where it was chosen. The legend's marks stand still, so an idle Plans view does
+where it was chosen. A direction open from older pages stays in focus when a
+newly finished direction moves the pages, until they are read again. The item
+the keyboard is on, or a link opened, is scrolled into sight, and a finished
+or dropped node shows nothing it waits on. The legend's marks stand still, so an idle Plans view does
 not redraw.
 
 `roster::interactions` reads the versioned interaction summary, logical-message

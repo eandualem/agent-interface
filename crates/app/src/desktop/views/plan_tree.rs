@@ -113,6 +113,8 @@ pub(super) struct Tree<'a> {
     pub unfolded: &'a Unfolded,
     /// The item the keyboard is on: an agent, direction, work item or step.
     pub key: Option<&'a str>,
+    /// Keeps that item in sight.
+    pub sight: &'a super::listing::Reveal,
 }
 
 impl<'a> Tree<'a> {
@@ -734,7 +736,11 @@ fn agent_card(tree: &Tree<'_>, plan: &Plan, cx: &mut Context<ViewPane>) -> State
         ..Focus::default()
     };
     let mut card = card(SharedString::from(format!("plans-agent-{author}")))
-        .when(tree.keyed(&author), |el| el.border_color(c.accent))
+        .when(tree.keyed(&author), |el| {
+            el.border_color(c.accent)
+                .relative()
+                .child(tree.sight.mark())
+        })
         .flex_1()
         // As wide as it can be, from its own width down to the pane's.
         .flex_basis(px(t.size.plan_card))
@@ -1085,7 +1091,9 @@ fn direction_view(
             .px(px(t.space.s14))
             .py(px(t.space.s6))
             .rounded(px(t.radius.popover))
-            .when(tree.keyed(id), |el| el.bg(c.selected))
+            .when(tree.keyed(id), |el| {
+                el.bg(c.selected).relative().child(tree.sight.mark())
+            })
             .cursor_pointer()
             .on_click(cx.listener(go(Some(into))))
             .child(item_line(
@@ -1145,7 +1153,11 @@ fn direction_view(
                 .children(strip(direction)),
         );
     let mut card = card(SharedString::from(format!("plans-card-dir-{id}")))
-        .when(tree.keyed(id), |el| el.border_color(c.accent))
+        .when(tree.keyed(id), |el| {
+            el.border_color(c.accent)
+                .relative()
+                .child(tree.sight.mark())
+        })
         .child(head);
     let inset = || {
         div()
@@ -1448,7 +1460,9 @@ fn work_row(
     let head = div()
         .id(SharedString::from(format!("plans-row-{id}")))
         .rounded(px(t.radius.popover))
-        .when(tree.keyed(id), |el| el.bg(c.selected))
+        .when(tree.keyed(id), |el| {
+            el.bg(c.selected).relative().child(tree.sight.mark())
+        })
         .cursor_pointer()
         .on_click(cx.listener(go(Some(to))))
         .child(item_line(
@@ -1590,7 +1604,9 @@ fn step_row(tree: &Tree<'_>, step: &Node, cx: &mut Context<ViewPane>) -> Div {
         div()
             .id(SharedString::from(format!("plans-step-{id}")))
             .rounded(px(t.radius.popover))
-            .when(tree.keyed(&id), |el| el.bg(c.selected))
+            .when(tree.keyed(&id), |el| {
+                el.bg(c.selected).relative().child(tree.sight.mark())
+            })
             .cursor_pointer()
             .on_click(cx.listener(unfold({
                 let id = id.clone();

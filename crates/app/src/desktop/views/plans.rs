@@ -15,7 +15,7 @@ use agent_interface_roster::{
 use gpui::{AnyElement, Context, Entity, Task, Window, div, prelude::*, px};
 
 use super::{
-    ViewPane,
+    ViewPane, listing,
     plan_tree::{self, Focus, Tree, Unfolded},
     plan_words, reports,
 };
@@ -202,6 +202,8 @@ struct Frame {
     details: Option<Arc<(String, Vec<Node>)>>,
     /// The item the keyboard is on where the plans are.
     key: Option<String>,
+    /// Keeps that item in sight as the keyboard or a link moves to it.
+    sight: listing::Reveal,
 }
 
 /// Older pages of an agent's finished directions.
@@ -225,6 +227,7 @@ impl Frame {
             focus: self.focus.as_ref(),
             unfolded: &self.unfolded,
             key: self.key.as_deref(),
+            sight: &self.sight,
         }
     }
 
@@ -244,7 +247,8 @@ impl Frame {
     /// older pages of its finished directions, while the first page still
     /// ends where they began, and finished directions read with their work.
     fn keep_read(&mut self, plan: &mut Plan) {
-        let older = self.older.take().filter(|older| {
+        let taken = self.older.take();
+        let older = taken.clone().filter(|older| {
             older.author == plan.author_id && plan.closed.older.as_ref() == Some(&older.from)
         });
         if let Some(older) = &older {
@@ -260,7 +264,19 @@ impl Frame {
             }
             plan.closed.older = older.next.clone();
         }
-        // A direction finished since moved the pages: they are read again.
+        // A direction finished since moved the pages: they are read again,
+        // but one open from them stays in sight until then.
+        if older.is_none()
+            && let Some(taken) = taken.filter(|taken| taken.author == plan.author_id)
+            && let Some(id) = self
+                .focus
+                .as_ref()
+                .and_then(|focus| focus.direction.as_ref())
+            && !plan.closed.items.iter().any(|kept| &kept.node_id == id)
+            && let Some(node) = taken.items.iter().find(|node| &node.node_id == id)
+        {
+            plan.closed.items.push(node.clone());
+        }
         self.older = older;
         if let Some(details) = self
             .details
@@ -437,6 +453,8 @@ impl Plans {
             });
         self.frame.focus = focus;
         self.moves += 1;
+        // Each place in the plans starts at its top.
+        self.frame.sight.to_top();
         let unread = self.frame.unread_detail().is_some();
         if other || unread {
             // Another read may be under way for the earlier focus; this one
@@ -467,8 +485,7 @@ impl Plans {
             });
         match plan.and_then(|plan| place_of(plan, &node)) {
             Some((focus, step)) => {
-                self.focus(Some(focus), cx);
-                self.frame.unfolded.step = step;
+                self.land(focus, step, cx);
             }
             None => {
                 // Not in the plans as last read: focused once the plan is
@@ -626,8 +643,7 @@ impl Plans {
                 let place = place_of(&plan, &node);
                 plans.frame.plan = Some(Arc::new(plan));
                 if let Some((focus, step)) = place {
-                    plans.focus(Some(focus), cx);
-                    plans.frame.unfolded.step = step;
+                    plans.land(focus, step, cx);
                 }
                 cx.notify();
             });
@@ -677,6 +693,18 @@ impl Plans {
         cx.notify();
     }
 
+    /// Open the place a link names, with `step` opened under its work item,
+    /// and bring it into sight.
+    fn land(&mut self, focus: Focus, step: Option<String>, cx: &mut Context<Self>) {
+        let key = step.clone().or_else(|| focus.work.clone());
+        self.focus(Some(focus), cx);
+        self.frame.unfolded.step = step;
+        if key.is_some() {
+            self.frame.key = key;
+            self.frame.sight.request();
+        }
+    }
+
     /// Move the keyboard `by` items through what is shown; whether it moved.
     fn move_key(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
         let frame = &self.frame;
@@ -699,6 +727,7 @@ impl Plans {
             None => 0,
         };
         self.frame.key = Some(items[to].0.clone());
+        self.frame.sight.request();
         cx.notify();
         true
     }
@@ -787,8 +816,7 @@ impl Plans {
                 {
                     match place_of(&plan, &node) {
                         Some((focus, step)) => {
-                            self.focus(Some(focus), cx);
-                            self.frame.unfolded.step = step;
+                            self.land(focus, step, cx);
                         }
                         None => self.find_finished(node, cx),
                     }
@@ -1013,6 +1041,7 @@ pub(super) fn body(
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
+                        .track_scroll(frame.sight.handle())
                         .px(px(t.space.s24))
                         .pt(px(t.space.s14))
                         .pb(px(t.space.s24))
@@ -1146,6 +1175,34 @@ mod tests {
         let mut again = plan.clone();
         frame.keep_read(&mut again);
         assert_eq!(again.closed.items[0].title, "Read again");
+    }
+
+    #[test]
+    fn a_direction_open_from_older_pages_stays_when_the_pages_move() {
+        let plan: Plan = fixture("agent-plan.json");
+        let mut older = plan.closed.items[0].clone();
+        older.node_id = "older".into();
+        let mut frame = Frame {
+            focus: Some(Focus {
+                author: plan.author_id.clone(),
+                direction: Some("older".into()),
+                work: None,
+            }),
+            older: Some(Arc::new(Older {
+                author: plan.author_id.clone(),
+                from: "page-2".into(),
+                items: vec![older],
+                next: None,
+            })),
+            ..Frame::default()
+        };
+        // A direction finished since: the first page now ends elsewhere.
+        let mut moved = plan.clone();
+        moved.closed.older = Some("page-2b".into());
+        frame.keep_read(&mut moved);
+        assert!(frame.older.is_none());
+        assert_eq!(moved.closed.items.last().unwrap().node_id, "older");
+        assert_eq!(moved.closed.older.as_deref(), Some("page-2b"));
     }
 
     #[test]

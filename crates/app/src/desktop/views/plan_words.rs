@@ -222,8 +222,8 @@ pub(super) enum To {
     Nothing,
 }
 
-/// The tags of `node`'s open dependencies: what it waits on, then what it
-/// unblocks.
+/// The tags of `node`'s open dependencies: what it waits on, while it is
+/// open, then what it unblocks.
 pub(super) fn tags(fleet: &Fleet, node: &Node) -> Vec<Tag> {
     let open = |list: &'_ [agent_interface_roster::views::agent_plans::Dependency]| {
         list.iter()
@@ -232,7 +232,14 @@ pub(super) fn tags(fleet: &Fleet, node: &Node) -> Vec<Tag> {
             .collect::<Vec<_>>()
     };
     let mut tags = Vec::new();
-    for (waits, dependency) in open(&node.waits_on)
+    // A finished or dropped node waits on nothing, whatever its
+    // dependencies still say.
+    let waits_on = if node.shown_as.closed() {
+        Vec::new()
+    } else {
+        open(&node.waits_on)
+    };
+    for (waits, dependency) in waits_on
         .into_iter()
         .map(|d| (true, d))
         .chain(open(&node.unblocks).into_iter().map(|d| (false, d)))
@@ -447,5 +454,11 @@ mod tests {
             tags.iter()
                 .any(|tag| tag.text == "Unblocks packager · Publish the download page")
         );
+        // Finished, it waits on nothing; what it unblocks still shows.
+        let mut done = installer.clone();
+        done.shown_as = Shown::Done;
+        let tags = super::tags(&fleet, &done);
+        assert!(tags.iter().all(|tag| !tag.text.starts_with("Waiting on")));
+        assert!(tags.iter().any(|tag| tag.text.starts_with("Unblocks")));
     }
 }
