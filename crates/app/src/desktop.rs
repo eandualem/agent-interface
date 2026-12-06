@@ -47,6 +47,7 @@ mod profile_join;
 mod profile_management;
 mod profile_picker;
 mod profile_shells;
+mod recent_agents;
 mod settings;
 pub(crate) use settings::path as settings_path;
 mod settings_pro;
@@ -1475,6 +1476,10 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // An empty pane lists the quiet agents gone to last.
+        if let Some(profile) = target.origin.profile() {
+            recent_agents::went_to(profile, &target.name);
+        }
         let current = target.remote_profile.is_none() || self.remote_target_is_current(target);
         if current && self.select_agent_target(target) {
             self.save_notice = None;

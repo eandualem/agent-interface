@@ -1183,6 +1183,13 @@ is never sent to Backbone, and a card whose document has a newer revision
 keeps it with a note saying so. The list reads a file name from the list only
 when it is a plain picture name, so an edited list cannot point elsewhere.
 
+The agents the person went to last (`desktop::recent_agents`) live in
+`recent-agents.json` beside `seen.json`: at most 64 pairs of profile ID and
+agent name, newest last, written through the same atomic background writer.
+Choosing an agent or swarm member in a new pane and going to an agent from the
+panel, its menu or Jump each move it to the end. The new pane's first screen
+reads it to pick which three quiet agents it lists; nothing reads it otherwise.
+
 Archives (`desktop::views::archive`) live in `archive.json` beside `pins.json`,
 keyed the same way, one set for documents and one for workbooks. An archived
 document's metadata is kept with it, so one older than the documents the list

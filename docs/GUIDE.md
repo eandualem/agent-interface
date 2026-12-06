@@ -426,9 +426,11 @@ In a profile's workspace the empty pane starts with what you check every day:
 **Open terminal**, then the five workspace views under **WORKSPACE**, then
 **AGENTS**, then **Configure & monitor**, one row holding the ten configuration
 and monitoring views. While the prompt is empty, the number keys 1 to 9 choose
-the numbered rows. **AGENTS** lists every agent that needs you or is working
-and three of the others; its heading counts them all, and typing a name finds
-the rest. Press Tab on **Configure & monitor** to search inside it: the prompt
+the numbered rows. **AGENTS** lists every agent that needs you or is working,
+then the three others you went to last, from an empty pane or the panel; its
+heading counts them all, and typing a name finds the rest. The app keeps the
+last 64 agents you went to in `recent-agents.json` beside `settings.toml`; it
+never leaves your machine. Press Tab on **Configure & monitor** to search inside it: the prompt
 shows the group as a chip, the list shows its views under **CONFIGURATION**
 and **MONITORING**, and text filters those alone, with a last row that
 searches everything for the same text. Escape, or Backspace in an empty

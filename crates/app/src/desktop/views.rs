@@ -72,7 +72,7 @@ mod reader;
 mod reading;
 mod reports;
 mod response_marks;
-mod seen;
+pub(super) mod seen;
 mod selection;
 mod sheets;
 mod skills;

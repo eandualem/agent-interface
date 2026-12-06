@@ -286,37 +286,44 @@ fn capped(found: usize) -> String {
 }
 
 /// The agents the first screen lists, from the tree in groups: every one
-/// that needs you or works, then [`QUIET_AGENTS`] of the others, and a note
-/// counting them all.
-fn first_agents(groups: Vec<(u8, Vec<Row>)>) -> (Vec<Row>, String) {
-    let (mut needs, mut working, mut others) = (0, 0, 0);
+/// that needs you or works, in the tree's order, then the [`QUIET_AGENTS`]
+/// of the others gone to last, as `recent` names them, the one gone to last
+/// first; those never gone to follow in the tree's order. A note counts
+/// them all.
+fn first_agents(groups: Vec<(u8, Vec<Row>)>, recent: &[String]) -> (Vec<Row>, String) {
+    let (mut needs, mut working) = (0, 0);
     let mut shown = Vec::new();
+    // The others, each with how long ago it was gone to.
+    let mut quiet: Vec<(usize, Vec<Row>)> = Vec::new();
     for (_, rows) in groups {
-        let state = match rows.first() {
+        let agent = match rows.first() {
             Some(Row::Tree(row, ..)) => match row.as_ref() {
-                agent_groups::Row::Agent { state, .. } => Some(*state),
+                agent_groups::Row::Agent { name, state, .. } => Some((name.as_str(), *state)),
                 _ => None,
             },
             _ => None,
         };
-        let busy = match state {
-            Some(state) if state.needs_you() => {
-                needs += 1;
-                true
-            }
-            Some(state) if state.working() => {
-                working += 1;
-                true
-            }
+        match agent {
+            Some((_, state)) if state.needs_you() => needs += 1,
+            Some((_, state)) if state.working() => working += 1,
             _ => {
-                others += 1;
-                false
+                let ago = agent
+                    .and_then(|(name, _)| recent.iter().position(|gone| gone == name))
+                    .unwrap_or(usize::MAX);
+                quiet.push((ago, rows));
+                continue;
             }
-        };
-        if busy || others <= QUIET_AGENTS {
-            shown.extend(rows);
         }
+        shown.extend(rows);
     }
+    let others = quiet.len();
+    quiet.sort_by_key(|(ago, _)| *ago);
+    shown.extend(
+        quiet
+            .into_iter()
+            .take(QUIET_AGENTS)
+            .flat_map(|(_, rows)| rows),
+    );
     let mut note = Vec::new();
     match needs {
         0 => {}
@@ -1402,7 +1409,12 @@ impl NewPane {
         }
         rows.push(Row::Heading("WORKSPACE", "what you check every day".into()));
         rows.extend((0..SECTIONS.len()).map(Row::Section));
-        let (agents, note) = first_agents(self.agent_groups());
+        let recent = self
+            .origin
+            .connection()
+            .map(|connection| super::recent_agents::of(&connection.identity().profile_id))
+            .unwrap_or_default();
+        let (agents, note) = first_agents(self.agent_groups(), &recent);
         if !agents.is_empty() {
             rows.push(Row::Heading("AGENTS", note));
             rows.extend(agents);
@@ -1734,6 +1746,10 @@ impl NewPane {
             Row::Heading(..) | Row::Tree(_, false, _) => {}
             Row::Tree(row, true, _) => match *row {
                 agent_groups::Row::Agent { name, .. } | agent_groups::Row::Member { name, .. } => {
+                    // The first screen lists the quiet agents gone to last.
+                    if let Some(connection) = self.origin.connection() {
+                        super::recent_agents::went_to(&connection.identity().profile_id, &name);
+                    }
                     match self.remote(&name) {
                         Some(remote) => cx.emit(NewPaneEvent::Remote(name, remote)),
                         None => cx.emit(NewPaneEvent::Attach(name)),
@@ -3264,7 +3280,7 @@ mod tests {
     }
 
     #[test]
-    fn the_first_screen_lists_busy_agents_and_three_of_the_others() {
+    fn the_first_screen_lists_busy_agents_and_the_three_others_gone_to_last() {
         let agent = |name: &str, state| {
             (
                 0,
@@ -3282,29 +3298,48 @@ mod tests {
                 )],
             )
         };
-        let (shown, note) = first_agents(vec![
-            agent("asks", AgentState::NeedsYou),
-            agent("a", AgentState::Idle),
-            agent("b", AgentState::Idle),
-            agent("c", AgentState::Offline),
-            agent("d", AgentState::Idle),
-            agent("busy", AgentState::Working),
-        ]);
+        let tree = || {
+            vec![
+                agent("asks", AgentState::NeedsYou),
+                agent("a", AgentState::Idle),
+                agent("b", AgentState::Idle),
+                agent("c", AgentState::Offline),
+                agent("d", AgentState::Idle),
+                agent("busy", AgentState::Working),
+            ]
+        };
+        // Never gone to: the busy ones, then the first three others in the
+        // tree's order.
+        let (shown, note) = first_agents(tree(), &[]);
         assert_eq!(
             keys(&shown),
             [
                 "agent:asks:",
+                "agent:busy:",
                 "agent:a:",
                 "agent:b:",
-                "agent:c:",
-                "agent:busy:"
+                "agent:c:"
             ]
         );
         assert_eq!(
             note,
             "1 needs you · 1 working · 4 others · type a name for the rest"
         );
-        let (shown, note) = first_agents(vec![agent("a", AgentState::Idle)]);
+        // The others gone to last come first, the one gone to last first;
+        // a busy agent gone to stays among the busy ones.
+        let recent = ["d", "busy", "b"].map(str::to_owned);
+        let (shown, _) = first_agents(tree(), &recent);
+        assert_eq!(
+            keys(&shown),
+            [
+                "agent:asks:",
+                "agent:busy:",
+                "agent:d:",
+                "agent:b:",
+                "agent:a:"
+            ]
+        );
+        let (shown, note) = first_agents(vec![agent("a", AgentState::Idle)], &recent);
         assert_eq!((shown.len(), note.as_str()), (1, "1 other"));
     }
 
