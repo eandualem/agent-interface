@@ -324,8 +324,16 @@ Drag a tab in the sidebar above or below another tab, or a workspace in the
 switcher before or after another, to move it there: a line shows where it will
 land, and Escape lets go with nothing moved. The order is saved, and the
 selection stays where it was.
-The existing pane remains intact and the new pane asks what it should run: Open
-terminal, or pick a tmux session from its list. New tabs
+The existing pane remains intact and the new pane asks what it should run,
+with one prompt over one list. Enter alone opens a terminal, the first row.
+Type to search everything the pane can open at once: a view, an agent, a
+connection or a tmux session, each kind under its own heading, the kind with
+the best match first and at most five rows of a kind (the heading says so,
+as `5 of 12`; sessions are all listed). Up and Down move through the rows and
+come round at either end, Enter opens the chosen row, and Command-Enter
+(Control-Enter on Linux) opens a terminal whatever is chosen. Escape empties
+the prompt. The end of the prompt says what Enter will do. Nothing is created
+until you choose. New tabs
 use the launch directory, or your home folder when the app was opened from the
 Dock or Finder; splits inherit the ordinary shell’s remembered directory.
 The new arrangement appears after saving. Navigation made while saving stays local;
@@ -397,7 +405,8 @@ the app cannot verify it as the original there. Move the copied library
 folder to a different path and run the command above with the new and former
 paths. To start fresh shells for the copy, choose **Open terminal**.
 
-Pick a session from the list in an empty pane, or press Command-Shift-A, to
+Pick a session in an empty pane (without a profile they are listed; with one,
+type its name), or press Command-Shift-A, to
 choose an existing source session. Type to filter names, use Up/Down and Enter,
 or click a row. Escape or Cancel closes the chooser. It retains its destination
 when focus moves within the tab; a changed or hidden empty destination must be
@@ -411,19 +420,32 @@ without optional agent metadata. In a profile's workspace it leaves out run view
 which open from their agent's card, and the shells the profile opened for panes,
 which belong to their panes.
 
-In a profile's workspace the empty pane lists the profile's agents first, with
-what each one started folded under it: its reviews and other runs with a
+In a profile's workspace the empty pane starts with what you check every day:
+**Open terminal**, then the five workspace views under **WORKSPACE**, then
+**AGENTS**, then **Configure & monitor**, one row holding the ten configuration
+and monitoring views. While the prompt is empty, the number keys 1 to 9 choose
+the numbered rows. **AGENTS** lists every agent that needs you or is working
+and three of the others; its heading counts them all, and typing a name finds
+the rest. Press Tab on **Configure & monitor** to search inside it: the prompt
+shows the group as a chip, the list shows its views under **CONFIGURATION**
+and **MONITORING**, and text filters those alone, with a last row that
+searches everything for the same text. Escape, or Backspace in an empty
+prompt, goes back to everything. Choosing **Agent** there asks which agent
+the same way. Each agent shows with
+what it started folded under it: its reviews and other runs with a
 view, its browser and its swarms,
 whose members show by their short names. Right arrow opens the selected agent
 or swarm; Left arrow closes it, or from a row under another goes up to that
-row. Once the filter holds text, the arrows move its caret instead, and the
+row. Once the prompt holds text, the arrows move its caret instead, and the
 list shows every matching row under its agent, so typing `coder` finds the
 swarm members named so. Enter attaches the selected agent or member in the
 pane, opens a browser's view, opens a swarm's members together as a tab, or
 shows a run's output, read-only, when the service names a view for it; a
-review without one, or a run whose agent runs on another machine, cannot be chosen. **CONNECTIONS** follows, one row per
-connection of the profile and then **All connections**, each opening
-Connections in the pane. The number keys choose top-level rows only.
+review without one, or a run whose agent runs on another machine, cannot be chosen. Connections and the tmux sessions that
+belong to no agent are answers to a search: type a connection's name, or
+`connections`, for a row per connection of the profile and **All
+connections**, each opening Connections in the pane. The number keys choose
+top-level rows only.
 
 Attached sessions reconnect automatically when the saved session returns on its
 source server. Attempts run at the two-second window-refresh interval and never
@@ -600,7 +622,7 @@ Agent Backbone release.
 
 **Access** shows what each agent in a profile may reach, who it answers to,
 and what it has asked for. Open it from Jump (type `access` or `browsers`) or
-in an empty pane under **Configure & monitor**. Jump shows the workspace's
+in an empty pane, by typing its name or under **Configure & monitor**. Jump shows the workspace's
 Access pane if it has one, else takes an empty pane in the current tab, else
 opens a new tab, as Access needs the room. Tabs in its header switch
 between **Agents**, **Requests** (with how many wait) and **Browsers**.
@@ -677,7 +699,7 @@ and key-release events are not yet wired into the product UI.
 
 ## Read answers and interactive artifacts
 
-In a workspace with a profile, choose **Workspace** in an empty pane to read
+In a workspace with a profile, choose a workspace view in an empty pane to read
 what Agent Backbone keeps for you. A bar at the top of every workspace view
 switches between **Waiting on You**, **Responses**, **Plans**, **Documents**
 and **Sheets**; the grid button at its left, or Escape at a view's top level,

@@ -469,9 +469,16 @@ pub(in crate::desktop) fn hinted(
                         .flex()
                         .items_center()
                         .text_color(c.muted)
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .child(hint),
+                        // A hint wider than the field ends in an ellipsis.
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(hint),
+                        ),
                 )
             },
         )

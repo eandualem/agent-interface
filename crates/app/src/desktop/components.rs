@@ -1927,6 +1927,7 @@ pub fn hint_bar(
             .items_center()
             .justify_center()
             .gap(px(t.space.s16))
+            .px(px(t.space.s10))
             .h(px(t.size.hint_bar))
             .border_t(px(t.size.hairline))
             .border_color(c.line)
@@ -1939,6 +1940,7 @@ pub fn hint_bar(
         bar = bar.child(
             div()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
                 .gap(px(t.space.s4))
                 .when(*accent, |hint| hint.text_color(c.accent_text))
@@ -1946,7 +1948,14 @@ pub fn hint_bar(
                 .child(action.clone()),
         );
     }
-    bar.child(note.into())
+    // The note gives way first, so a narrow pane keeps the keys.
+    bar.child(
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .child(note.into()),
+    )
 }
 
 /// A label and its value, one line of an agent's facts.

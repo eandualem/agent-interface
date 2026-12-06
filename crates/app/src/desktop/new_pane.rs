@@ -281,7 +281,7 @@ const VIEWS: [ViewChoice; 10] = [
         monitoring: true,
     },
     ViewChoice {
-        glyph: "⚿",
+        glyph: "▣",
         label: "Agent",
         description: "One agent: overview and connections",
         opens: Opens::View(ViewKind::Agent),
@@ -1735,15 +1735,18 @@ impl Render for NewPane {
                     .map(|scope| ui::tag(scope.label(), ui::Tone::Tag)),
             )
             .child(peer_rows::hinted(&self.field, placeholder, cx).font_family(t.font.mono.clone()))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s6))
-                    .child(ui::keycap("↵"))
-                    .child(meta(enter, c.muted)),
-            );
+            // Enter does nothing while no row is chosen.
+            .when(!enter.is_empty(), |prompt| {
+                prompt.child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s6))
+                        .child(ui::keycap("↵"))
+                        .child(meta(enter, c.muted)),
+                )
+            });
         let mut hints: Vec<(&'static str, SharedString, bool)> = vec![
             ("↑↓", "move".into(), false),
             ("↵", "open here".into(), false),
@@ -1758,15 +1761,13 @@ impl Render for NewPane {
                 inside.is_some(),
             ));
         }
-        hints.push((
-            "esc",
-            if self.scope.is_some() && !searching {
-                "back to everything".into()
-            } else {
-                "clear".into()
-            },
-            false,
-        ));
+        // Escape clears the text, then leaves the group: with neither it
+        // has nothing to do here.
+        if searching {
+            hints.push(("esc", "clear".into(), false));
+        } else if self.scope.is_some() {
+            hints.push(("esc", "back to everything".into(), false));
+        }
         div()
             .size_full()
             .flex()
@@ -1938,6 +1939,11 @@ fn tree_key(row: &agent_groups::Row, machine: &str) -> String {
             format!("browser:{}/{agent}", swarm.as_deref().unwrap_or_default())
         }
     }
+}
+
+/// An agent's runtime beside its name; none while it is not known.
+fn runtime_badge(member: &Member) -> Option<Div> {
+    (!member.runtime.is_empty()).then(|| ui::badge(member.runtime.clone()))
 }
 
 /// What Enter does on a selected row under an agent.
@@ -2113,7 +2119,7 @@ impl NewPane {
                         status.stale,
                     ))))
                     .child(mono(name.clone()).flex_shrink_0().text_color(c.text))
-                    .children(member.map(|member| ui::badge(member.runtime.clone())))
+                    .children(member.and_then(runtime_badge))
                     .child(
                         ui::text(
                             div()
@@ -2150,10 +2156,7 @@ impl NewPane {
                     self.agents.get(name).stale,
                 )))
                 .child(mono(short.clone()).flex_shrink_0().text_color(c.text))
-                .children(
-                    self.member(name)
-                        .map(|member| ui::badge(member.runtime.clone())),
-                )
+                .children(self.member(name).and_then(runtime_badge))
                 .children(tag(machine))
                 .child(fill())
                 // Only a member's row says what Enter does, as the board shows.

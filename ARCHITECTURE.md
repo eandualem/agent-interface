@@ -641,7 +641,7 @@ feed section is chosen again. The choosers redraw only when a session or
 Team read changes what they list. A window hidden
 that way keeps its panes' Document and artifact pages. A pane the layout hides
 keeps its open Document's page hidden and lets its artifact pages go. Revealing a
-chooser refreshes session availability and Team data, preserving its filter and
+chooser refreshes session availability and Team data, preserving its text and
 selection while those reads finish. Agent Usage refreshes every 15 seconds, like
 the team-wide Usage view. Skill previews keep their 256 KiB limit.
 
@@ -2864,7 +2864,9 @@ navigation. Bound choices omit unregistered or malformed targets. Row keys inclu
 registration identity, so a refreshed same-name replacement disarms selection and
 cannot inherit a previously rendered number key or click target. The chooser
 exposes only the supported bound agent card; it never builds a
-name-only bound Agent view.
+name-only bound Agent view. Its prompt searches in the app, over what the
+chooser already holds: the fixed list of views, the Team read, the session
+list and the connections the sidebar reads. Typing sends no request.
 
 Profile first-agent setup uses setup schema 3's request model. Preparation
 captures a served profile's ID and immutable agent choices, each checked as the

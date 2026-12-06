@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory(prefix="interactions-smoke-", dir="/tmp") as di
 
     server = start_unix_server(socket_path, Provider)
     # One workspace whose only pane is empty: the new pane, which opens
-    # Interactions from its Configure & monitor list.
+    # Interactions once its name is typed.
     leaf = dict(id="000000000003", agent=None, empty=True)
     model = dict(version=2, focus=False, selected="000000000001", workspaces=[
         dict(id="000000000001", name="Fixture", profile_id=PROFILE, selected="000000000002", tabs=[
@@ -100,10 +100,10 @@ with tempfile.TemporaryDirectory(prefix="interactions-smoke-", dir="/tmp") as di
             # window is captured at fixed times after each resize, well within
             # the view's 20 s refresh, and read afterwards, so a slow reading
             # cannot stretch the wait.
-            # A click while the pane is still settling can be lost, so press
+            # A key while the pane is still settling can be lost, so type
             # again until the history's footer shows. The chooser's own
             # description also says Recorded, so the footer counts only once
-            # the chooser's Configure button is gone.
+            # the chooser's prompt is gone.
             def click(word):
                 command("xdotool", "mousemove", "--window", window,
                         str(int(word["left"]) + int(word["width"]) // 2),
@@ -115,14 +115,25 @@ with tempfile.TemporaryDirectory(prefix="interactions-smoke-", dir="/tmp") as di
             def footer():
                 words = read()
                 texts = {word["text"].strip().rstrip(".,:;&") for word in words}
-                return "Recorded" in texts and "Configure" not in texts
+                return "Recorded" in texts and "choose" not in texts
 
             for attempt in range(4):
                 if footer():
                     break
-                click(wait_for(lambda: find("Configure"), "the Configure & monitor button"))
-                click(wait_for(lambda: find("Interactions"), "the Interactions entry"))
                 try:
+                    # The prompt is found by its hint, which shows while it
+                    # is empty; after a first try it already takes the keys.
+                    # Escape empties what that try left, the text names one
+                    # view, and Enter opens it.
+                    hint = find("Type")
+                    if hint:
+                        click(hint)
+                    command("xdotool", "key", "Escape")
+                    command("xdotool", "type", "--delay", "60", "interactions")
+                    # The row names its group; the heading's small capitals
+                    # are not read reliably.
+                    wait_for(lambda: find("Monitoring"), "the view answering the prompt", 30)
+                    command("xdotool", "key", "Return")
                     wait_for(footer, "the Interactions footer", 30)
                     break
                 except AssertionError:
