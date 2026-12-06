@@ -171,7 +171,7 @@ fn entry(label: &str) -> Value {
     json!({"id":7,"kind":"message","text":format!("sentinel-{label}"),"created_at":"2026-11-02T10:00:00Z","author":{"type":"owner"}})
 }
 fn page(label: &str) -> Value {
-    json!({"kind":"report","artifact_id":"7","responsible":{"agent_id":"worker-id","name":"worker","status":"active"},
+    json!({"kind":"response","artifact_id":"7","responsible":{"agent_id":"worker-id","name":"worker","status":"active"},
         "total":1,"unread":1,"entries":[entry(label)],"older":"older"})
 }
 fn accepted(label: &str) -> Value {
@@ -192,14 +192,18 @@ fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_b
     assert_eq!(body.get("request_id"), None);
     let sent = |reply: Value| Step {
         request_id: Some("019a8f3e7c2b7d4e9a1f2b3c4d5e6f71"),
-        ..Step::post("/api/conversations/report/7/messages", body.clone(), reply)
+        ..Step::post(
+            "/api/conversations/response/7/messages",
+            body.clone(),
+            reply,
+        )
     };
     let (arrived, reading) = mpsc::channel();
     let (release, delayed) = mpsc::channel();
     let (_dir_a, a, server_a) = provider(
         "a",
         vec![
-            Step::get("/api/conversations/report/7?limit=50", page("a")),
+            Step::get("/api/conversations/response/7?limit=50", page("a")),
             Step {
                 reply: None,
                 delay: Some((arrived, delayed)),
@@ -207,14 +211,14 @@ fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_b
             },
             sent(accepted("a")),
             Step::post(
-                "/api/conversations/report/7/read",
+                "/api/conversations/response/7/read",
                 json!({"read_through":7}),
                 json!({"read_through":7,"total":1,"unread":0}),
             ),
             Step {
                 request_id: Some("019a8f3e7c2b7d4e9a1f2b3c4d5e6f72"),
                 ..Step::post(
-                    "/api/conversations/report/7/messages/7/redeliver",
+                    "/api/conversations/response/7/messages/7/redeliver",
                     json!({}),
                     json!({"result":"already_pending"}),
                 )
@@ -227,7 +231,7 @@ fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_b
                 ..sent(json!({}))
             },
             Step::get(
-                "/api/conversations/report/7?limit=50&before=older",
+                "/api/conversations/response/7?limit=50&before=older",
                 page("a"),
             ),
             Step {
@@ -240,20 +244,20 @@ fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_b
     let (_dir_b, b, server_b) = provider(
         "b",
         vec![
-            Step::get("/api/conversations/report/7?limit=50", page("b")),
+            Step::get("/api/conversations/response/7?limit=50", page("b")),
             sent(accepted("b")),
             Step::get(
-                "/api/conversations/report/7?limit=50&before=older",
+                "/api/conversations/response/7?limit=50&before=older",
                 page("b"),
             ),
         ],
     );
     assert!(matches!(
-        Client::new(a.clone(), b.identity(), Kind::Report, "7".into()),
+        Client::new(a.clone(), b.identity(), Kind::Response, "7".into()),
         Err(conversations::Error::Connection(Error::BindingMismatch))
     ));
-    let client_a = Client::new(a.clone(), a.identity(), Kind::Report, "7".into()).unwrap();
-    let client_b = Client::new(b.clone(), b.identity(), Kind::Report, "7".into()).unwrap();
+    let client_a = Client::new(a.clone(), a.identity(), Kind::Response, "7".into()).unwrap();
+    let client_b = Client::new(b.clone(), b.identity(), Kind::Response, "7".into()).unwrap();
     let first = client_a.show(&Page::Newest).unwrap();
     assert!(format!("{:?}", first.entries).contains("sentinel-a"));
     let pending = client_a.clone();

@@ -183,10 +183,8 @@ pub(crate) fn provider_with_tmux(
 }
 
 pub(crate) fn record(label: &str) -> Value {
-    let section = json!({"text":format!("sentinel-{label}"),"links":[]});
     json!({"id":7,"author_id":"b".repeat(32),"author_name":"worker","agent_name":"worker",
         "created_at":"2026-11-02T10:00:00Z","conversation_id":"7",
-        "report":{"status":"active","goal":section,"progress":section,"blockers":section,"next":section},
         "response":{"question":"Question","answer":format!("sentinel-{label}"),"action":"Action"}})
 }
 
@@ -235,16 +233,6 @@ fn a_documents_page_that_repeats_its_cursor_is_refused() {
 fn same_ids_keep_content_pagination_and_details_on_each_origin() {
     let feeds = [
         (
-            ReportQuery::Latest(None),
-            "/api/reports?limit=20&history=false",
-            "&cursor=next",
-        ),
-        (
-            ReportQuery::Recent(None),
-            "/api/reports?limit=20&history=true",
-            "&cursor=next",
-        ),
-        (
             ReportQuery::Responses(None),
             "/api/responses?limit=50",
             "&before_id=7",
@@ -258,23 +246,18 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
     let replies = |label| {
         let mut replies = Vec::new();
         for (query, path, cursor) in &feeds {
-            let item = match query {
-                ReportQuery::Latest(_) | ReportQuery::Recent(_) => json!({"record":record(label)}),
-                ReportQuery::Responses(_) => record(label),
-                ReportQuery::Documents(..) => document(label),
+            let documents = matches!(query, ReportQuery::Documents(..));
+            let item = if documents {
+                document(label)
+            } else {
+                record(label)
             };
             replies.push(Reply::ok(
                 &format!("{path}&agent=worker"),
-                json!({"items":[item],"has_more":true,"next_cursor":"next","next_before_id":7}),
+                json!({"items":[item],"has_more":true,"next_before_id":7}),
             ));
-            // The Documents and Responses lists read on through their pages
-            // before the roster.
-            let documents = matches!(query, ReportQuery::Documents(..));
-            let whole = documents || matches!(query, ReportQuery::Responses(_));
-            if !whole {
-                replies.push(roster(label));
-            }
-            // The next page holds an older revision, as a real one does.
+            // Both lists read on through their pages before the roster. The
+            // next page holds an older revision, as a real one does.
             let mut older = item.clone();
             if documents {
                 older["id"] = json!(6);
@@ -287,7 +270,6 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
             replies.push(roster(label));
         }
         replies.extend([
-            Reply::ok("/api/reports/7", record(label)),
             Reply::ok("/api/responses/7", record(label)),
             Reply::ok("/api/documents/7", document(label)),
         ]);
@@ -310,30 +292,11 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
                     .then_some(format!("sentinel-{label}").as_str())
             );
             assert!(format!("{:?}", page.items).contains(&format!("sentinel-{label}")));
-            if matches!(
-                query,
-                ReportQuery::Documents(..) | ReportQuery::Responses(_)
-            ) {
-                // Both pages, read as one list.
-                assert_eq!((page.items.len(), page.next.is_none()), (2, true));
-                continue;
-            }
-            let request = content::Request::Reports(page.next.unwrap(), Some("worker".into()));
-            let content::Data::Reports(next) = content::read(connection, &request, &|| true)
-                .result
-                .unwrap()
-            else {
-                panic!()
-            };
-            assert!(next.next.is_none());
-            assert!(format!("{:?}", next.items).contains(&format!("sentinel-{label}")));
+            // Both pages, read as one list.
+            assert_eq!((page.items.len(), page.next.is_none()), (2, true));
         }
     }
-    for request in [
-        content::Request::Report(7),
-        content::Request::Response(7),
-        content::Request::Document(7),
-    ] {
+    for request in [content::Request::Response(7), content::Request::Document(7)] {
         for (connection, label) in [(&a, "a"), (&b, "b")] {
             let read = content::read(connection, &request, &|| true);
             assert_eq!(&read.identity, connection.identity());
@@ -345,12 +308,28 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
 }
 
 #[test]
+fn waiting_on_you_is_never_read_as_a_feed() {
+    // The provider answers nothing past the connection's own checks.
+    let (_dir, connection, server) = provider("a", Vec::new());
+    for agent in [None, Some("worker".to_owned())] {
+        let request = content::Request::Reports(ReportQuery::Waiting, agent);
+        assert_eq!(
+            content::read(&connection, &request, &|| true).result,
+            Err(content::Error::Content(
+                agent_interface_roster::views::UNREADABLE
+            ))
+        );
+    }
+    server.join().unwrap();
+}
+
+#[test]
 fn replacement_refusals_survive_optional_enrichment_and_document_fetch() {
     let (_dir, connection, server) = provider(
         "a",
         vec![
             Reply::ok(
-                "/api/reports?limit=20&history=true",
+                "/api/responses?limit=50",
                 json!({"items":[],"has_more":false}),
             ),
             Reply::refusal("/api/agents", "binding_mismatch"),
@@ -368,7 +347,7 @@ fn replacement_refusals_survive_optional_enrichment_and_document_fetch() {
     );
     for (request, error) in [
         (
-            content::Request::Reports(ReportQuery::Recent(None), None),
+            content::Request::Reports(ReportQuery::Responses(None), None),
             profiles::Error::BindingMismatch,
         ),
         (

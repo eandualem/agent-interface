@@ -91,7 +91,7 @@ with independent navigation and terminal connections. Closing one leaves the
 other windows open. Command-O (Ctrl+Shift+O on Linux), or **Open another** in
 Settings, chooses another folder containing `layouts.db`.
 
-Text in Skills, policies, agent briefs and report readers supports drag selection,
+Text in Skills, policies, agent briefs and record readers supports drag selection,
 double-click word selection, and Command-C to copy (Control-C on Linux).
 Command-A selects the document text (Control-A on Linux). **Copy Markdown** in
 a skill or policy copies its whole text. The Edit menu offers Copy and Select All; on macOS
@@ -255,7 +255,7 @@ The agent roster refreshes immediately, and at once when Agent Backbone reports
 a changed state. It is also read again two seconds after each completed request,
 or every 15 seconds while Agent Backbone's push stream is connected or no
 workspace window can be seen (a Settings window does not count). Team, Activity
-and the report, answer and document lists are read again three seconds after
+and the answer and document lists are read again three seconds after
 each read, Usage after 15 seconds, and Skills, Policies and Tags after 30; an
 open Document is read again only when you refresh it, but checks every three
 seconds for a newer revision. Plans and Interactions are read every 20
@@ -433,7 +433,7 @@ If that fails, **Open terminal** tries again. Starting a new shell does not
 restore a lost shell's process state.
 Command-Shift-X
 (Ctrl+Shift+X on Linux; with no shortcut set, **Detach** in tab options) works with attached sessions, ordinary terminals and
-native views such as skills and reports. Detaching keeps the pane and its saved
+native views such as Skills and Workspace. Detaching keeps the pane and its saved
 directory, so you can choose new content or reopen the existing terminal. The
 change takes effect after saving; it sends no session-termination command.
 
@@ -663,7 +663,7 @@ The list follows tmux within a few seconds of a change. Custom tmux
 prefix bindings, terminal input methods
 and key-release events are not yet wired into the product UI.
 
-## Read reports and interactive artifacts
+## Read answers and interactive artifacts
 
 In a workspace with a profile, choose **Workspace** in an empty pane to read
 what Agent Backbone keeps for you. A bar at the top of every workspace view
@@ -774,7 +774,7 @@ one. Pictures are kept on this computer only, in the `pictures` folder beside
 the app's settings, at most 64 of them; past that the oldest goes, a pinned
 document's last. They show the page in the theme it was opened in.
 
-An open report or Document, or a Response opened from a link, has a
+An open Document, or a Response opened from a link, has a
 conversation with its author: a pill at the right end of the reader's toolbar. Choose it, or press **C**, to open it
 as a card beside the record; choose the card's minimize button, or press **C**
 or Esc in the message field, to close it again, keeping the draft. Enter sends
@@ -837,7 +837,7 @@ only revision metadata; the notice that a newer one is published then offers
 revision when no correction is linked yet. Its refresh button rereads the
 revision and its correction information.
 An update never silently replaces the revision being read. Documents remain
-stored across agent restarts and ordinary report retention. A pane keeps the
+stored across agent restarts and ordinary record retention. A pane keeps the
 open document, its scroll and its inline controls while you switch to another
 tab or workspace and back, as it does when the window is hidden, minimised or
 covered; closing the document resets them. A document's conversation opens or
@@ -1035,7 +1035,9 @@ Agent Backbone supports discussing it. Choose a message to read it. When Agent
 Backbone supports a discussion for that message, **Discuss** and **Ask about
 this message** open the conversation panel to discuss it; for a message with
 another agent, **Center …’s messages** shows that agent's messages in the same
-time window. New messages wait behind **N new since …** until you choose it,
+time window. A message's links open what they name; a link to a progress
+report, or to a conversation about a report or a plan, which Agent Backbone
+no longer keeps, shows as a plain label. New messages wait behind **N new since …** until you choose it,
 so the list does not move while you read. Delivery and state updates for the
 messages shown refresh on their own when no new messages arrive; otherwise
 they wait with them. States shown along the timeline are what was observed: a
@@ -1047,7 +1049,7 @@ quiet stretch does not mean the agent was inactive.
 Use Sheets for research comparisons, budgets, opportunity trackers and test results.
 Agents create and update the workbooks through Agent Backbone. In the app, readers
 inspect the results and send feedback. Documents hold the longer explanation,
-Reports record progress, and Responses answer specific questions; link to the
+Plans record progress, and Responses answer specific questions; link to the
 workbook from those artifacts so readers can inspect the underlying data.
 
 Open **Workspace → Sheets**, choose a workbook, then a tab. The workspace's
@@ -1069,7 +1071,7 @@ Row and column paging keep large
 workbooks bounded; labels retain canonical A1 coordinates under saved views.
 
 The workbook's conversation with its author sits on the right, as it does
-beside Documents and Reports. Open it, write your message and press Enter.
+beside Documents and Responses. Open it, write your message and press Enter.
 The composer shows the cells it refers to, such as `Runs!C4`. Each message includes the
 displayed revision and selected cells (up to 100); without a selection it
 refers to the tab and whole workbook revision. Closing the conversation keeps
