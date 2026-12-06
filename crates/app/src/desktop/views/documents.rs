@@ -779,6 +779,10 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                 pane.documents.clear();
                 pane.reports.open = None;
                 pane.reports.agent = None;
+                // The list then shows one author: no agent chip narrows it.
+                pane.reports.list.agent = None;
+                pane.reports.list.cursor = None;
+                pane.reports.list.archived = false;
                 pane.reports.query = ReportQuery::Documents(None, Some(author_id.clone()));
                 pane.reports.previous.clear();
                 pane.refetch(true, cx);

@@ -104,6 +104,9 @@ impl Sheets {
         if self.open.is_some() {
             self.latest(cx);
         } else {
+            // Previews that could not be read are tried again.
+            self.previews
+                .retain(|_, read| !matches!(read, super::PreviewRead::Failed));
             self.catalog(cx);
         }
     }
@@ -113,120 +116,718 @@ impl Sheets {
         self.open.is_some()
     }
 
-    pub(super) fn catalog_body(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let (t, c) = (tokens(), colors());
-        let body = div().flex_1().min_h_0().flex().flex_col();
+    /// Whether the archive question is showing, which Escape closes first.
+    pub fn is_asking(&self) -> bool {
+        self.asking.is_some()
+    }
+
+    /// Each workbook as the list shows it, with what this person pinned,
+    /// archived and opened.
+    fn entries(&self) -> Vec<super::super::listing::Entry> {
+        use super::super::{archive, listing};
         let origin_key = super::super::seen::origin_key(self.source.identity());
-        let pinned_flags: Vec<bool> = super::super::pins::lookup(&origin_key, |pins| {
-            self.catalog
-                .iter()
-                .map(|record| pins.sheet(&record.sheet_id))
-                .collect()
+        let flags: Vec<(bool, bool)> = super::super::pins::lookup(&origin_key, |pins| {
+            archive::lookup(&origin_key, |archived| {
+                self.catalog
+                    .iter()
+                    .map(|record| {
+                        (
+                            pins.sheet(&record.sheet_id),
+                            archived.has(archive::Kind::Sheet, &record.sheet_id),
+                        )
+                    })
+                    .collect()
+            })
         });
-        let seen_flags: Vec<(bool, bool)> = super::super::seen::lookup(&origin_key, |seen| {
+        let seen: Vec<(bool, bool)> = super::super::seen::lookup(&origin_key, |seen| {
             self.catalog
                 .iter()
                 .map(|record| seen.sheet(&record.revision_id, &record.sheet_id))
                 .collect()
         });
-        let mut records: Vec<_> = self
-            .catalog
+        self.catalog
             .iter()
-            .zip(pinned_flags)
-            .zip(seen_flags)
-            .map(|((record, pinned), (seen_revision, known_thing))| {
-                let id = record.sheet_id.to_string();
-                let order = shelf_order(pinned, seen_revision, &record.updated_at, &id);
-                (order, seen_revision, known_thing, record)
-            })
-            .collect();
-        records.sort_by(|(a, ..), (b, ..)| compare_shelf_order(a, b));
-        let pinned = records.iter().take_while(|(order, ..)| order.0).count();
-        let mut page = div();
-        for (name, note, group) in [
-            (
-                "Pinned",
-                "kept at the top until you unpin them",
-                &records[..pinned],
-            ),
-            (
-                "Workbooks",
-                "unread first · newest updates first · read-only",
-                &records[pinned..],
-            ),
-        ] {
-            // Workbooks is drawn when empty only to say the shelf is.
-            if group.is_empty() && (name == "Pinned" || pinned > 0) {
-                continue;
-            }
-            let mut shelf = ui::shelf();
-            for ((pinned, ..), seen_revision, known_thing, record) in group {
-                shelf =
-                    shelf.child(self.shelf_card(record, *pinned, *seen_revision, *known_thing, cx));
-            }
-            page = page
-                .child(ui::group_label(
-                    div()
-                        .text_color(c.text_2)
-                        .font_weight(t.text.row_selected.weight())
-                        .child(name),
-                    note,
-                ))
-                .child(shelf);
-        }
-        let mut list = ui::grouped_page("sheet-catalog", page);
-        if self.catalog.is_empty() && !self.busy {
-            list = list.child(
-                ui::text(div().p(px(t.space.s12)).text_color(c.muted), &t.text.body)
-                    .child("No Sheets yet. Ask an agent to publish a workbook."),
-            );
-        }
-        body.child(list).into_any_element()
+            .zip(flags)
+            .zip(seen)
+            .map(
+                |((record, (pinned, archived)), (seen_revision, known))| listing::Entry {
+                    key: record.sheet_id.to_string(),
+                    title: record.title.clone(),
+                    who: who(record).to_owned(),
+                    author: record.author_id.clone(),
+                    at: agent_interface_roster::views::epoch_seconds(&record.updated_at)
+                        .filter(|at| at.is_finite())
+                        .unwrap_or(0.0),
+                    tag: (!seen_revision).then_some(if known { "updated" } else { "new" }),
+                    pinned,
+                    archived,
+                    rows: Some(record.tabs.iter().map(|tab| tab.row_count).sum()),
+                    about: tab_names(record),
+                },
+            )
+            .collect()
     }
 
-    fn shelf_card(
+    pub(super) fn catalog_body(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        use super::super::listing;
+        let entries = self.entries();
+        let shown = listing::show(&entries, &self.list);
+        self.read_previews(&shown.pinned, cx);
+        let mut page = div();
+        if !shown.pinned.is_empty() {
+            let cards = shown
+                .pinned
+                .iter()
+                .map(|&i| {
+                    let focused = self.list.cursor.as_deref() == Some(entries[i].key.as_str());
+                    self.card(&self.catalog[i], &entries[i], focused, cx)
+                        .into_any_element()
+                })
+                .collect();
+            page = page
+                .child(listing::label(
+                    "Pinned",
+                    "kept at the top until you unpin them",
+                ))
+                .child(listing::grid(&self.width, cards));
+        }
+        let (name, note) = if self.list.archived {
+            (
+                "Archived by you",
+                "every row is kept; restore any of them".to_owned(),
+            )
+        } else if shown.filtered {
+            (
+                "All sheets",
+                format!("{} of {} shown", shown.rows.len(), shown.total),
+            )
+        } else {
+            (
+                "All sheets",
+                format!(
+                    "{} {}, newest writing first",
+                    shown.total,
+                    if shown.total == 1 { "sheet" } else { "sheets" }
+                ),
+            )
+        };
+        page = page.child(listing::label(name, note)).child(self.table(
+            &entries,
+            &shown,
+            self.search.read(cx).focus.is_focused(window),
+            cx,
+        ));
+        let list = listing::page("sheet-catalog", page, &self.reveal).relative();
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .relative()
+            .child(list)
+            .child(ui::view_footer(
+                &[
+                    ("↵", "open"),
+                    ("P", "pin or unpin"),
+                    ("/", "find"),
+                    ("esc", "sessions and all views"),
+                ],
+                "A sheet is never hidden or archived because of its age. Archiving always asks first.",
+            ))
+            .children(self.asking.clone().map(|(id, title)| self.question(id, title, cx)))
+            .into_any_element()
+    }
+
+    /// The list's keys: arrows move over cards then rows, Enter opens,
+    /// P pins or unpins and / goes to the search. Whether the key was used.
+    pub(in crate::desktop::views) fn list_key(
+        &mut self,
+        key: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use super::super::listing;
+        if key.modifiers.modified()
+            || self.open.is_some()
+            || self.history.is_some()
+            || self.asking.is_some()
+        {
+            return false;
+        }
+        if key.key == "/" {
+            let focus = self.search.read(cx).focus.clone();
+            window.focus(&focus, cx);
+            self.reveal.request_search();
+            cx.notify();
+            return true;
+        }
+        let entries = self.entries();
+        let shown = listing::show(&entries, &self.list);
+        let order: Vec<&str> = shown.order().map(|i| entries[i].key.as_str()).collect();
+        let cursor = self.list.cursor.clone();
+        // Only an item the list shows takes a key: one filtered or archived
+        // out of sight keeps the cursor but nothing acts on it.
+        let current = cursor
+            .as_deref()
+            .filter(|cursor| order.contains(cursor))
+            .and_then(|cursor| entries.iter().position(|entry| entry.key == cursor));
+        match key.key.as_str() {
+            "down" | "up" => {
+                self.list.cursor = listing::step(
+                    &order,
+                    cursor.as_deref(),
+                    if key.key == "up" { -1 } else { 1 },
+                );
+                self.reveal.request();
+            }
+            "enter" => {
+                let Some(i) = current else {
+                    return false;
+                };
+                let record = self.catalog[i].clone();
+                self.open_record(record, None, 0, 0, cx);
+            }
+            "p" => {
+                // An archived workbook keeps its pin as it was.
+                let Some(i) = current.filter(|&i| !entries[i].archived) else {
+                    return false;
+                };
+                super::super::pins::toggle_sheet(self.source.identity(), &entries[i].key, cx);
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    /// The table under its toolbar: search, a chip per agent, new or
+    /// updated, and the archived ones.
+    fn table(
+        &self,
+        entries: &[super::super::listing::Entry],
+        shown: &super::super::listing::Shown,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        use super::super::listing::{self, Column, Part};
+        let mut toolbar = listing::toolbar().child(listing::search(
+            &self.search,
+            "Find a sheet",
+            focused,
+            &self.reveal,
+            cx,
+        ));
+        let mut chips = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tokens().space.s6))
+            .child(
+                listing::filter_chip(
+                    "sheets-all-agents",
+                    "All agents",
+                    shown.total,
+                    self.list.agent.is_none(),
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.list.agent = None;
+                    cx.notify();
+                })),
+            );
+        for (agent, count) in &shown.agents {
+            let pick = agent.clone();
+            chips = chips.child(
+                listing::filter_chip(
+                    SharedString::from(format!("sheets-agent-chip-{}", agent.id)),
+                    agent.name.clone(),
+                    *count,
+                    self.list.agent.as_ref() == Some(agent),
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.list.agent = Some(pick.clone());
+                    cx.notify();
+                })),
+            );
+        }
+        chips = chips.child(
+            listing::filter_chip(
+                "sheets-changed",
+                "New or updated",
+                shown.changed,
+                self.list.changed,
+            )
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.list.changed = !s.list.changed;
+                cx.notify();
+            })),
+        );
+        toolbar = toolbar.child(chips).child(
+            listing::archived_button("sheets-archived", shown.archived, self.list.archived)
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.list.archived = !s.list.archived;
+                    s.asking = None;
+                    cx.notify();
+                })),
+        );
+        let mut table = listing::table(&self.width, &cx.entity()).child(toolbar);
+        let compact = self.width.compact();
+        if shown.rows.is_empty() {
+            let (title, line) = listing::empty_reason(
+                shown,
+                self.list.archived,
+                "sheet",
+                "Ask an agent to publish a workbook.",
+            );
+            return table.child(listing::empty(title, line));
+        }
+        let sort = self.list.sort;
+        let mut header = listing::header_row();
+        for (id, name, column, part) in [
+            ("sheets-sort-title", "SHEET", Column::Title, Part::Name),
+            ("sheets-sort-who", "KEPT BY", Column::Who, Part::Who),
+            ("sheets-sort-rows", "ROWS", Column::Rows, Part::Rows),
+            ("sheets-sort-at", "LAST WRITTEN", Column::At, Part::When),
+        ] {
+            if compact && matches!(part, Part::Who | Part::Rows) {
+                continue;
+            }
+            header = header.child(part.frame().child(
+                listing::header(id, name, column, sort).on_click(cx.listener(
+                    move |s, _, _, cx| {
+                        s.list.cycle(column);
+                        cx.notify();
+                    },
+                )),
+            ));
+        }
+        table = table.child(header.child(Part::Actions.frame()));
+        for &i in &shown.rows {
+            let focused = self.list.cursor.as_deref() == Some(entries[i].key.as_str());
+            table = table.child(self.list_row(&self.catalog[i], &entries[i], focused, compact, cx));
+        }
+        table
+    }
+
+    /// A workbook's row: its title, its tag and its tabs, who keeps it, its
+    /// rows and when it was last written; pin and archive, or Restore.
+    fn list_row(
         &self,
         record: &Record,
-        pinned: bool,
-        seen_revision: bool,
-        known_thing: bool,
+        entry: &super::super::listing::Entry,
+        focused: bool,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let mut tags = Vec::new();
-        if !seen_revision {
-            let label = if known_thing { "updated" } else { "new" };
-            tags.push(ui::tag(label, ui::Tone::Tag).into_any_element());
+        use super::super::listing::{self, Part};
+        let (t, c) = (tokens(), colors());
+        let id = entry.key.clone();
+        let group = SharedString::from(format!("sheet-row-{id}"));
+        let open = record.clone();
+        let actions = if entry.archived {
+            let restore = id.clone();
+            Part::Actions.frame().child(
+                listing::restore(SharedString::from(format!("sheet-restore-{id}"))).on_click(
+                    cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        super::super::archive::set(
+                            s.source.identity(),
+                            super::super::archive::Kind::Sheet,
+                            &restore,
+                            false,
+                            cx,
+                        );
+                    }),
+                ),
+            )
+        } else {
+            Part::Actions.frame().child(listing::row_actions(
+                group.clone(),
+                focused,
+                self.actions(record, entry, "row", cx),
+            ))
+        };
+        listing::row(group.clone(), focused)
+            .children(focused.then(|| self.reveal.mark()))
+            .child(
+                Part::Name
+                    .frame()
+                    .items_center()
+                    .gap(px(t.space.s8))
+                    .child(listing::row_title(entry.title.clone()))
+                    .children(entry.tag.map(|tag| ui::tag(tag, ui::Tone::Tag)))
+                    .child(listing::quiet(entry.about.clone())),
+            )
+            .when(!compact, |row| {
+                row.child(
+                    Part::Who.frame().child(
+                        ui::text(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .font_family(t.font.mono.clone()),
+                            &t.text.status,
+                        )
+                        .child(entry.who.clone()),
+                    ),
+                )
+                .child(
+                    Part::Rows.frame().child(
+                        ui::text(
+                            div().font_family(t.font.mono.clone()).text_color(c.text),
+                            &t.text.status,
+                        )
+                        .child(entry.rows.unwrap_or(0).to_string()),
+                    ),
+                )
+            })
+            .child(
+                Part::When.frame().child(
+                    ui::text(div(), &t.text.status).child(super::super::listing::age(entry.at)),
+                ),
+            )
+            .child(actions)
+            .on_click(cx.listener(move |s, _, _, cx| s.open_record(open.clone(), None, 0, 0, cx)))
+    }
+
+    /// Pin or unpin, and archive (which asks first).
+    fn actions(
+        &self,
+        record: &Record,
+        entry: &super::super::listing::Entry,
+        place: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::Stateful<gpui::Div>> {
+        use super::super::listing;
+        let id = entry.key.clone();
+        let (pin, ask) = (id.clone(), (id.clone(), record.title.clone()));
+        vec![
+            if entry.pinned {
+                listing::action(
+                    SharedString::from(format!("sheet-{place}-unpin-{id}")),
+                    "pin-off",
+                    "Unpin",
+                )
+            } else {
+                listing::action(
+                    SharedString::from(format!("sheet-{place}-pin-{id}")),
+                    "pin",
+                    "Pin",
+                )
+            }
+            .on_click(cx.listener(move |s, _, _, cx| {
+                cx.stop_propagation();
+                super::super::pins::toggle_sheet(s.source.identity(), &pin, cx);
+            })),
+            listing::action(
+                SharedString::from(format!("sheet-{place}-archive-{id}")),
+                "archive",
+                "Archive. It asks first",
+            )
+            .on_click(cx.listener(move |s, _, _, cx| {
+                cx.stop_propagation();
+                s.asking = Some(ask.clone());
+                cx.notify();
+            })),
+        ]
+    }
+
+    /// A pinned workbook's card: its title and tag, a preview of its first
+    /// tab with every tab's name drawn as a tab, then who keeps it, when it
+    /// was written and how many rows it has.
+    fn card(
+        &self,
+        record: &Record,
+        entry: &super::super::listing::Entry,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        use super::super::listing;
+        let (t, c) = (tokens(), colors());
+        let id = SharedString::from(format!("sheet-card-{}", entry.key));
+        let open = record.clone();
+        let rows = entry.rows.unwrap_or(0);
+        listing::card(id.clone(), focused)
+            .children(focused.then(|| self.reveal.mark()))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(t.space.s8))
+                    .pt(px(t.space.s14))
+                    .px(px(t.space.s14))
+                    .pb(px(t.space.s12))
+                    .child(listing::card_head(entry.title.clone(), entry.tag))
+                    .child(self.preview(record))
+                    .child(listing::byline(
+                        entry.who.clone(),
+                        format!("written {}", listing::age(entry.at)),
+                        [div()
+                            .child(format!("{rows} {}", if rows == 1 { "row" } else { "rows" }))
+                            .into_any_element()],
+                    )),
+            )
+            .child(listing::card_actions(
+                id,
+                focused,
+                self.actions(record, entry, "card", cx),
+            ))
+            .on_click(cx.listener(move |s, _, _, cx| s.open_record(open.clone(), None, 0, 0, cx)))
+            .text_color(c.text_2)
+    }
+
+    /// The tabs drawn as tabs, the first one chosen, over its header row and
+    /// first three rows, once they are read.
+    fn preview(&self, record: &Record) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        let mut tabs = div()
+            .flex()
+            .overflow_hidden()
+            .bg(c.panel)
+            .border_b(px(t.size.hairline))
+            .border_color(c.line);
+        for (index, tab) in record.tabs.iter().enumerate() {
+            tabs = tabs.child(
+                ui::text(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(t.space.s10))
+                        .py(px(t.space.s4))
+                        .border_r(px(t.size.hairline))
+                        .border_color(c.line)
+                        .whitespace_nowrap()
+                        .when(index == 0, |el| {
+                            el.bg(c.surface)
+                                .text_color(c.text)
+                                .font_weight(t.text.row_selected.weight())
+                        })
+                        .when(index > 0, |el| el.text_color(c.muted)),
+                    &t.text.meta,
+                )
+                .child(tab.name.clone()),
+            );
         }
-        let tabs = record.tabs.len();
-        let id = record.sheet_id.to_string();
-        let record = record.clone();
-        let card = SharedString::from(format!("sheet-{id}"));
-        tags.push(
-            ui::pin_button(SharedString::from(format!("sheet-pin-{id}")), pinned)
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    cx.stop_propagation();
-                    super::super::pins::toggle_sheet(s.source.identity(), &id, cx);
-                }))
-                .into_any_element(),
-        );
-        ui::shelf_card(
-            card,
-            "sheet",
-            tags,
-            record.title.clone(),
-            record
-                .agent_name
-                .clone()
-                .unwrap_or_else(|| record.author_name.clone()),
-            format!(
-                "{} ago",
-                super::super::since(agent_interface_roster::views::epoch_seconds(
-                    &record.updated_at
-                ))
+        let key = (record.sheet_id.to_string(), record.revision_id.to_string());
+        let line = |cells: &[String], head: bool| {
+            let mut line = div()
+                .flex()
+                .gap(px(t.space.s10))
+                .px(px(t.space.s10))
+                .py(px(t.space.s4))
+                .when(!head, |el| {
+                    el.border_t(px(t.size.hairline)).border_color(c.line)
+                });
+            for (index, cell) in cells.iter().enumerate() {
+                line = line.child(
+                    ui::text(
+                        div()
+                            .flex_1()
+                            .when(index == 0, |el| el.flex_grow(1.8))
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_color(if index == 0 && !head {
+                                c.text_2
+                            } else {
+                                c.muted
+                            }),
+                        if head { &t.text.label } else { &t.text.key },
+                    )
+                    .when(!head, |el| el.font_family(t.font.mono.clone()))
+                    .child(if head {
+                        cell.to_uppercase()
+                    } else {
+                        cell.clone()
+                    }),
+                );
+            }
+            line
+        };
+        let mut frame = div()
+            .flex()
+            .flex_col()
+            .rounded(px(t.radius.row))
+            .border(px(t.size.hairline))
+            .border_color(c.line)
+            .bg(c.surface)
+            .overflow_hidden()
+            .child(tabs);
+        let note = |text: &'static str| {
+            ui::text(
+                div()
+                    .px(px(t.space.s10))
+                    .py(px(t.space.s8))
+                    .text_color(c.faint),
+                &t.text.meta,
+            )
+            .child(text)
+        };
+        match self.previews.get(&key) {
+            Some(super::PreviewRead::Shown(preview)) => {
+                if let Some(header) = &preview.header {
+                    frame = frame.child(line(header, true));
+                }
+                for row in &preview.rows {
+                    frame = frame.child(line(row, false));
+                }
+            }
+            Some(super::PreviewRead::Failed) => {
+                frame = frame.child(note(
+                    "The first rows could not be read. Refresh to try again.",
+                ));
+            }
+            _ => frame = frame.child(note("Reading the first rows…")),
+        }
+        frame
+    }
+
+    /// Read the first rows of each pinned workbook whose revision has none
+    /// yet, once. Only the pinned workbooks' current revisions are kept.
+    fn read_previews(&mut self, pinned: &[usize], cx: &mut Context<Self>) {
+        // The archived view shows no cards: what was read is kept for them.
+        if self.list.archived {
+            return;
+        }
+        let current: std::collections::HashSet<(String, String)> = pinned
+            .iter()
+            .map(|&i| {
+                let record = &self.catalog[i];
+                (record.sheet_id.to_string(), record.revision_id.to_string())
+            })
+            .collect();
+        self.previews.retain(|key, _| current.contains(key));
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let mut jobs = Vec::new();
+        for &i in pinned {
+            let record = &self.catalog[i];
+            let key = (record.sheet_id.to_string(), record.revision_id.to_string());
+            if self.previews.contains_key(&key) {
+                continue;
+            }
+            // A workbook with no tab has no rows to show.
+            let Some(tab) = record.tabs.first() else {
+                self.previews.insert(
+                    key,
+                    super::PreviewRead::Shown(Preview {
+                        header: None,
+                        rows: Vec::new(),
+                    }),
+                );
+                continue;
+            };
+            self.previews
+                .insert(key.clone(), super::PreviewRead::Reading);
+            let query = RangeQuery {
+                sheet_id: record.sheet_id.clone(),
+                revision_id: record.revision_id.clone(),
+                tab_id: tab.tab_id.clone(),
+                row_offset: 0,
+                row_limit: 4,
+                column_offset: 0,
+                column_limit: 4,
+                order: Order::View,
+            };
+            jobs.push((key, tab.view.header_row_id.clone(), query));
+        }
+        if jobs.is_empty() {
+            return;
+        }
+        // Previews are read one at a time, so a workbook the person opens
+        // never waits behind a crowd of them on the background threads.
+        cx.spawn(async move |this, cx| {
+            for (key, header_row, query) in jobs {
+                let client = client.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { client.range(&query) })
+                    .await;
+                let applied = this.update(cx, |s, cx| {
+                    // A result for a revision no longer shown is dropped.
+                    let Some(entry) = s.previews.get_mut(&key) else {
+                        return;
+                    };
+                    *entry = match result {
+                        Ok(grid) => {
+                            let line = |row: &Row| {
+                                grid.columns
+                                    .iter()
+                                    .map(|column| {
+                                        grid.cell(&row.row_id, &column.column_id)
+                                            .map(|cell| cell.display.clone())
+                                            .unwrap_or_default()
+                                    })
+                                    .collect::<Vec<_>>()
+                            };
+                            let headed = header_row.as_ref().is_some_and(|header| {
+                                grid.rows.first().is_some_and(|row| &row.row_id == header)
+                            });
+                            let header = headed.then(|| line(&grid.rows[0]));
+                            let rows = grid.rows[usize::from(headed)..]
+                                .iter()
+                                .take(3)
+                                .map(line)
+                                .collect();
+                            super::PreviewRead::Shown(Preview { header, rows })
+                        }
+                        Err(_) => super::PreviewRead::Failed,
+                    };
+                    if s.shown && s.visible.get() {
+                        cx.notify();
+                    }
+                });
+                if applied.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The question before a workbook is archived.
+    fn question(
+        &self,
+        id: String,
+        title: String,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        use super::super::listing;
+        listing::question(
+            format!("Archive “{title}”?"),
+            "It leaves this list and keeps every row and its history. Agents can still write to it. You can restore it from Archived whenever you like.",
+            ui::button("sheet-archive-cancel", "Cancel", ui::Button::Secondary).on_click(
+                cx.listener(|s, _, _, cx| {
+                    s.asking = None;
+                    cx.notify();
+                }),
             ),
-            format!("{tabs} {}", if tabs == 1 { "tab" } else { "tabs" }),
+            ui::button(
+                "sheet-archive-confirm",
+                "Archive sheet",
+                ui::Button::Primary,
+            )
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.asking = None;
+                super::super::archive::set(
+                    s.source.identity(),
+                    super::super::archive::Kind::Sheet,
+                    &id,
+                    true,
+                    cx,
+                );
+                cx.notify();
+            })),
         )
-        .on_click(cx.listener(move |s, _, _, cx| s.open_record(record.clone(), None, 0, 0, cx)))
     }
 
     fn load_history(&mut self, cursor: Option<String>, cx: &mut Context<Self>) {
@@ -426,27 +1027,19 @@ impl Sheets {
     }
 }
 
-/// Pinned workbooks lead, newest update first; then unread revisions, with
-/// the newest update first in each group.
-fn shelf_order(pinned: bool, seen: bool, updated: &str, id: &str) -> (bool, bool, f64, String) {
-    (
-        pinned,
-        seen && !pinned,
-        agent_interface_roster::views::epoch_seconds(updated)
-            .filter(|time| time.is_finite())
-            .unwrap_or(0.0),
-        id.into(),
-    )
+/// Who keeps a workbook: its owner's current name, or the one it had.
+fn who(record: &Record) -> &str {
+    record.agent_name.as_deref().unwrap_or(&record.author_name)
 }
 
-fn compare_shelf_order(
-    a: &(bool, bool, f64, String),
-    b: &(bool, bool, f64, String),
-) -> std::cmp::Ordering {
-    b.0.cmp(&a.0)
-        .then_with(|| a.1.cmp(&b.1))
-        .then_with(|| b.2.total_cmp(&a.2))
-        .then_with(|| a.3.cmp(&b.3))
+/// A workbook's tab names, as its row's quiet line.
+fn tab_names(record: &Record) -> String {
+    record
+        .tabs
+        .iter()
+        .map(|tab| tab.name.as_str())
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 pub(super) fn prepare_feedback(
@@ -472,56 +1065,4 @@ pub(super) fn prepare_feedback(
         anchor,
     );
     client.prepare_feedback(&record.sheet_id, &feedback)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unread_workbooks_lead_and_each_group_is_newest_first() {
-        let mut rows = [
-            shelf_order(false, true, "2026-10-28T12:00:00Z", "seen"),
-            shelf_order(false, false, "2026-10-28T10:00:00Z", "older unread"),
-            shelf_order(false, false, "2026-10-28T11:00:00Z", "newer unread"),
-        ];
-        rows.sort_by(compare_shelf_order);
-        assert_eq!(
-            rows.map(|row| row.3),
-            ["newer unread", "older unread", "seen"]
-        );
-    }
-
-    #[test]
-    fn same_second_updates_preserve_fractional_order_before_id() {
-        let mut rows = [
-            shelf_order(false, false, "2026-10-28T12:00:00.123456Z", "a-older"),
-            shelf_order(false, false, "2026-10-28T12:00:00.123457Z", "z-newer"),
-            shelf_order(false, false, "2026-10-28T12:00:00.123457Z", "b-same-time"),
-        ];
-        rows.sort_by(compare_shelf_order);
-        assert_eq!(rows.map(|row| row.3), ["b-same-time", "z-newer", "a-older"]);
-    }
-
-    #[test]
-    fn pinned_workbooks_lead_newest_first_whether_read_or_not() {
-        let mut rows = [
-            shelf_order(false, false, "2026-10-28T13:00:00Z", "unread"),
-            shelf_order(true, true, "2026-10-28T10:00:00Z", "older pinned read"),
-            shelf_order(true, false, "2026-10-28T09:00:00Z", "oldest pinned unread"),
-            shelf_order(true, true, "2026-10-28T11:00:00Z", "newer pinned read"),
-            shelf_order(false, true, "2026-10-28T12:00:00Z", "read"),
-        ];
-        rows.sort_by(compare_shelf_order);
-        assert_eq!(
-            rows.map(|row| row.3),
-            [
-                "newer pinned read",
-                "older pinned read",
-                "oldest pinned unread",
-                "unread",
-                "read"
-            ]
-        );
-    }
 }

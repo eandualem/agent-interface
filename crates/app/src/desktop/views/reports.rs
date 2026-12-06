@@ -1,7 +1,7 @@
 //! Read authored updates and answers in the same native pane as other views.
 
 use agent_interface_roster::views::{
-    DocumentMetadata, ReportContent, ReportItem, ReportPage, ReportQuery, epoch_seconds,
+    ReportContent, ReportItem, ReportPage, ReportQuery, epoch_seconds,
 };
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 
@@ -9,7 +9,7 @@ use super::{
     Shown, ViewPane,
     additions::{self, Kind},
     clock::Local,
-    line, markdown, pins, seen, since,
+    line, markdown, seen, since,
 };
 use crate::desktop::{
     components as ui,
@@ -41,6 +41,16 @@ pub(super) struct State {
     /// A pin check requested while one was in flight, replayed on completion
     /// while the visible Documents list is still shown.
     pub(super) pin_check_again: bool,
+    /// The Documents list's filters and sort; its search is the pane's.
+    pub(super) list: super::listing::Filter,
+    /// The width the Documents cards were last drawn at.
+    pub(super) width: super::listing::Width,
+    /// The document archived last, and its title, while Undo is offered.
+    pub(super) undo: Option<(String, String)>,
+    /// Counts archives, so each Undo offer ends on its own timer.
+    pub(super) undo_serial: u64,
+    /// Keeps the Documents item the keyboard is on in sight.
+    pub(super) reveal: super::listing::Reveal,
 }
 
 impl State {
@@ -368,15 +378,9 @@ fn plural(count: usize, one: &'static str, many: &'static str) -> &'static str {
     if count == 1 { one } else { many }
 }
 
-fn document(item: &ReportItem) -> Option<&DocumentMetadata> {
-    match &item.content {
-        ReportContent::Document(metadata) => Some(metadata),
-        _ => None,
-    }
-}
-
-fn open_record(pane: &mut ViewPane, item: ReportItem, cx: &mut Context<ViewPane>) {
+pub(super) fn open_record(pane: &mut ViewPane, item: ReportItem, cx: &mut Context<ViewPane>) {
     pane.reports.dismiss_agents();
+    pane.reports.undo = None;
     if let Some(connection) = &pane.connection {
         seen::mark(&item, connection.identity(), cx);
     }
@@ -728,10 +732,18 @@ fn reader(
     reader_frame(pane, reader_toolbar(pane, page, item, cx), content, cx)
 }
 
-pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane>) -> AnyElement {
+pub(super) fn body(
+    pane: &ViewPane,
+    page: &ReportPage,
+    window: &gpui::Window,
+    cx: &mut Context<ViewPane>,
+) -> AnyElement {
     let (t, c) = (tokens(), colors());
     if let Some(item) = &pane.reports.open {
         return reader(pane, page, item, cx);
+    }
+    if matches!(pane.reports.query, ReportQuery::Documents(..)) {
+        return super::document_list::body(pane, page, window, cx);
     }
     let listed = listed(pane, page);
     let origin_key = pane
@@ -812,150 +824,7 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
                 column = column.child(rows(&items, cx));
             }
         }
-        ReportQuery::Documents(ref before, ref author) => {
-            let (listed_pinned, unlisted_pinned) = match origin_key.as_deref() {
-                Some(origin) => pins::lookup(origin, |pins| {
-                    let listed_pinned: Vec<bool> = listed
-                        .iter()
-                        .map(|item| document(item).is_some_and(|m| pins.document(&m.document_id)))
-                        .collect();
-                    let unlisted_pinned: Vec<bool> = if before.is_none() {
-                        pane.reports
-                            .pinned
-                            .iter()
-                            .map(|metadata| pins.document(&metadata.document_id))
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                    (listed_pinned, unlisted_pinned)
-                }),
-                None => (vec![false; listed.len()], Vec::new()),
-            };
-            // Pinned documents lead the first page, wherever they are in
-            // date order, and are left out of its date groups. Older pages
-            // show them in place.
-            let unlisted: Vec<ReportItem> = if before.is_none() {
-                let listed_ids: std::collections::HashSet<&str> = listed
-                    .iter()
-                    .filter_map(|item| document(item).map(|m| m.document_id.as_str()))
-                    .collect();
-                pane.reports
-                    .pinned
-                    .iter()
-                    .zip(unlisted_pinned)
-                    .filter(|(_, is_pinned)| *is_pinned)
-                    .map(|(metadata, _)| metadata)
-                    .filter(|metadata| author.as_ref().is_none_or(|a| *a == metadata.author_id))
-                    .filter(|metadata| {
-                        pane.reports
-                            .agent
-                            .as_ref()
-                            .is_none_or(|agent| metadata.agent_name.as_ref() == Some(agent))
-                    })
-                    .filter(|metadata| !listed_ids.contains(metadata.document_id.as_str()))
-                    .map(|metadata| super::documents::item(metadata.clone()))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let (listed_seen, unlisted_seen) = match origin_key.as_deref() {
-                Some(origin) => seen::lookup(origin, |seen| {
-                    let listed_seen: Vec<(bool, bool)> =
-                        listed.iter().map(|item| seen.item(item)).collect();
-                    let unlisted_seen: Vec<(bool, bool)> =
-                        unlisted.iter().map(|item| seen.item(item)).collect();
-                    (listed_seen, unlisted_seen)
-                }),
-                None => (
-                    vec![(false, false); listed.len()],
-                    vec![(false, false); unlisted.len()],
-                ),
-            };
-            let (mut top, dated): (Vec<(&ReportItem, bool, bool, bool)>, Vec<_>) = listed
-                .iter()
-                .copied()
-                .zip(listed_pinned)
-                .zip(listed_seen)
-                .map(|((item, is_pinned), (seen_revision, known_thing))| {
-                    (item, is_pinned, seen_revision, known_thing)
-                })
-                .partition(|(_, is_pinned, _, _)| before.is_none() && *is_pinned);
-            top.extend(unlisted.iter().zip(unlisted_seen).map(
-                |(item, (seen_revision, known_thing))| (item, true, seen_revision, known_thing),
-            ));
-            top.sort_by_key(|(item, ..)| std::cmp::Reverse(item.id));
-            let now = agent_interface_roster::views::now() as f64;
-            let (recent, earlier): (Vec<_>, Vec<_>) = dated.into_iter().partition(|(item, ..)| {
-                epoch_seconds(&item.created_at).is_some_and(|at| now - at < 7.0 * 86_400.0)
-            });
-            for (name, note, items) in [
-                ("Pinned", "kept at the top until you unpin them", top),
-                ("This week", "latest revision of each document", recent),
-                ("Earlier", "", earlier),
-            ] {
-                if items.is_empty() {
-                    continue;
-                }
-                let count = items.len();
-                let note = if note.is_empty() {
-                    format!("{count} {}", plural(count, "document", "documents"))
-                } else {
-                    note.to_owned()
-                };
-                column = column.child(ui::group_label(
-                    div()
-                        .text_color(c.text_2)
-                        .font_weight(t.text.row_selected.weight())
-                        .child(name),
-                    note,
-                ));
-                let mut shelf = ui::shelf();
-                for (item, is_pinned, seen_revision, known_thing) in items {
-                    let ReportContent::Document(metadata) = &item.content else {
-                        continue;
-                    };
-                    let open = item.clone();
-                    let mut tags = Vec::new();
-                    if !seen_revision {
-                        let label = if known_thing { "updated" } else { "new" };
-                        tags.push(ui::tag(label, ui::Tone::Tag).into_any_element());
-                    }
-                    let pin = metadata.clone();
-                    tags.push(
-                        ui::pin_button(
-                            SharedString::from(format!("document-pin-{}", item.id)),
-                            is_pinned,
-                        )
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            cx.stop_propagation();
-                            if let Some(connection) = &pane.connection {
-                                pins::toggle_document(connection.identity(), &pin, cx);
-                            }
-                        }))
-                        .into_any_element(),
-                    );
-                    shelf = shelf.child(
-                        ui::shelf_card(
-                            SharedString::from(format!("document-{}", item.id)),
-                            "file-text",
-                            tags,
-                            metadata.title.clone(),
-                            metadata.author().to_owned(),
-                            format!("{} ago", since(epoch_seconds(&item.created_at))),
-                            format!("{} KB", metadata.content_bytes.div_ceil(1024)),
-                        )
-                        .on_click(
-                            cx.listener(move |pane, _, _, cx| open_record(pane, open.clone(), cx)),
-                        ),
-                    );
-                }
-                column = column.child(shelf);
-            }
-            if listed.is_empty() && unlisted.is_empty() {
-                column = column.child(ui::group_note("No documents on this page."));
-            }
-        }
+        ReportQuery::Documents(..) => unreachable!("documents have their own list"),
         ReportQuery::Recent(_) | ReportQuery::Responses(_) => {
             let (one, many) = if matches!(pane.reports.query, ReportQuery::Responses(_)) {
                 ("answer", "answers")
@@ -1004,28 +873,24 @@ pub(super) fn body(pane: &ViewPane, page: &ReportPage, cx: &mut Context<ViewPane
             )),
         );
     }
-    let documents = matches!(pane.reports.query, ReportQuery::Documents(..));
     let note = match pane.reports.query {
         ReportQuery::Latest(_) => "latest authored owner blockers · age is not resolution",
         ReportQuery::Recent(_) => "authored progress reports · newest first · unread in bold",
         ReportQuery::Responses(_) => "your questions, newest answer first · unread in bold",
-        ReportQuery::Documents(..) => "new and updated revisions are marked until you open them",
+        ReportQuery::Documents(..) => unreachable!("documents have their own list"),
     };
     div()
         .size_full()
         .flex()
         .flex_col()
         .child(controls(pane, &page.agents, true, cx))
-        .when(documents, |list| {
-            list.children(additions::note(pane, Kind::Document))
-        })
         .child(ui::grouped_page("reports-rows", column.child(paging)))
         .child(ui::view_footer(&[], note))
         .into_any_element()
 }
 
 /// The section bar, the agent filter and refresh.
-fn controls(
+pub(super) fn controls(
     pane: &ViewPane,
     agents: &[String],
     live: bool,
@@ -1043,7 +908,9 @@ fn controls(
     );
     let records = pane.shown == Shown::Records;
     // Current plans filter by agent too; their list refreshes on its own.
-    let by_agent = records || pane.shown == Shown::Plans;
+    // Documents filter by agent in their own table.
+    let documents = matches!(pane.reports.query, ReportQuery::Documents(..));
+    let by_agent = (records && !documents) || pane.shown == Shown::Plans;
     let toolbar =
         ui::view_toolbar()
             .h_auto()
