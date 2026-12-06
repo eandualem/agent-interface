@@ -240,6 +240,7 @@ with tempfile.TemporaryDirectory(prefix="lists-smoke-") as directory:
             shows("New or updated", "Documents: toolbar filters")
             shows("archived", "Documents: archived count")
             shows("Never corrected", "Documents: row quiet line")
+            shows("Ctrl-Z", "Documents: the footer names this platform's undo key")
             move(10, 10)
             shot("documents")
             # Wider than the views" column, the bar, the content and the footer

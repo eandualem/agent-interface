@@ -299,7 +299,14 @@ pub(super) fn body(
                 ("↵", "open"),
                 ("P", "pin or unpin"),
                 ("E", "archive"),
-                ("⌘Z", "undo"),
+                (
+                    if cfg!(target_os = "macos") {
+                        "⌘Z"
+                    } else {
+                        "Ctrl-Z"
+                    },
+                    "undo",
+                ),
                 ("esc", "sessions and all views"),
             ],
             "Documents never archive themselves. Age changes nothing; only you move one.",
