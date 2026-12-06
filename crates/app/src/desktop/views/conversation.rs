@@ -528,32 +528,6 @@ impl Conversation {
         conversation
     }
 
-    /// A plan conversation retains the provider, author and observed step.
-    pub fn about_plan(
-        target: &super::plans::ConversationTarget,
-        visible: Rc<Cell<bool>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut conversation = Self::create("about this plan", window, cx);
-        conversation.visible = visible;
-        conversation.agent = target.agent.clone();
-        conversation.anchor = target.anchor.label.clone();
-        conversation.plan_anchor = Some(target.anchor.clone());
-        conversation.open = true;
-        let bound = match target.bound_client() {
-            Ok(client) => client,
-            Err(error) => {
-                conversation.read_error = Some(error);
-                conversation.blocked = true;
-                return conversation;
-            }
-        };
-        conversation.stored = Some(Stored::new(bound, Kind::Plan));
-        conversation.start_polling(cx);
-        conversation
-    }
-
     /// Open the discussion named by an explicit recorded link.
     pub fn about_reference(
         target: ReferenceTarget,
@@ -691,11 +665,6 @@ impl Conversation {
                 cx.background_executor().timer(wait).await;
             }
         }));
-    }
-
-    /// Keep the observed plans reachable while a draft or delivery needs work.
-    pub fn holds_plan(&self, cx: &App) -> bool {
-        self.plan_anchor.is_some() && (!self.draft(cx).is_empty() || !self.disposable())
     }
 
     /// A draft, or a message still sending or awaiting a retry: closing

@@ -1784,39 +1784,6 @@ pub fn fact(label: impl Into<SharedString>, value: impl IntoElement) -> Div {
 // Authored records from Agent Backbone: the rows that list them and the
 // pieces their readers are made of.
 
-/// Where an agent stopped: a still accent ring around a square, the working
-/// mark without its turning arc.
-pub fn stopped_symbol() -> Div {
-    let (t, c) = (tokens(), colors());
-    let size = t.size.agent_symbol;
-    div()
-        .flex_shrink_0()
-        .size(px(size))
-        .rounded_full()
-        .border(px(t.size.minimap_stroke * 1.5))
-        .border_color(c.accent)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(div().size(px(size / 3.0)).rounded(px(1.0)).bg(c.accent))
-}
-
-/// A finished record's mark: an `ok` ring with a check. Other report states
-/// use [`agent_symbol`].
-pub fn done_symbol() -> Div {
-    let (t, c) = (tokens(), colors());
-    div()
-        .flex_shrink_0()
-        .size(px(t.size.agent_symbol))
-        .rounded_full()
-        .border(px(t.size.minimap_stroke * 1.5))
-        .border_color(c.ok)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(icon("step-check", t.size.agent_symbol * 9.0 / 16.0, c.ok))
-}
-
 /// A "● live from Agent Backbone" note for the right of a view's header.
 pub fn live_note() -> Div {
     let (t, c) = (tokens(), colors());
@@ -1995,8 +1962,7 @@ pub fn unseen_mark(unseen: bool) -> Div {
         .when(unseen, |el| el.bg(c.accent))
 }
 
-// A plan: one card per agent on the list, its steps on a track and what
-// they wait on as short tags; an opened plan draws the same steps as a graph.
+// A plan's marks: where each direction, work item and step stands.
 
 /// Where a step stands in its plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2004,17 +1970,49 @@ pub enum Step {
     Done,
     /// Being worked on now.
     Now,
-    /// Where the agent stopped: the step it was on while it is not working.
-    Stopped,
-    /// Waiting on someone or something.
+    /// Dropped: no longer planned.
+    Dropped,
+    /// A state this version does not know: no mark, in the mark's place.
+    Unmarked,
+    /// Waiting on someone or something: in a plan, on the owner.
     Waits,
+    /// Waiting on another agent.
+    WaitsOnAgent,
     /// Still to come.
     Ahead,
+    /// Planned only in outline: nothing below it yet.
+    Outline,
 }
 
 /// A step's mark: a check in `ok` once done, the turning arc while now, a
-/// still accent ring with a square where the agent stopped, a faint ring
-/// ahead, and "!" on the attention fill while it waits.
+/// dash in a faint ring once dropped, a faint ring ahead, a dashed one in
+/// outline, "!" on the attention fill while it waits on the owner, a pause
+/// in an `info` ring while it waits on an agent, and nothing for a state
+/// this version does not know.
+/// [`step_dot`] that does not turn, for a key to the marks: a still accent
+/// ring with a dot while now, so a legend never redraws its view.
+pub fn step_dot_still(step: Step) -> Div {
+    let (t, c) = (tokens(), colors());
+    match step {
+        Step::Now => div()
+            .flex_shrink_0()
+            .size(px(t.size.plan_dot))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .border(px(t.size.minimap_stroke * 1.5))
+            .border_color(c.accent)
+            .child(
+                div()
+                    .size(px(t.size.plan_dot / 3.0))
+                    .rounded_full()
+                    .bg(c.accent),
+            ),
+        _ => step_dot(step),
+    }
+}
+
 pub fn step_dot(step: Step) -> Div {
     let (t, c) = (tokens(), colors());
     let size = t.size.plan_dot;
@@ -2034,10 +2032,29 @@ pub fn step_dot(step: Step) -> Div {
     match step {
         Step::Done => ring(frame, c.ok).child(icon("step-check", size * 2.0 / 3.0, c.ok)),
         Step::Now => ring(frame, c.accent_soft).child(turning_arc(size)),
-        Step::Stopped => {
-            ring(frame, c.accent).child(div().size(px(size / 3.0)).rounded(px(1.0)).bg(c.accent))
-        }
+        Step::Unmarked => frame,
+        Step::Dropped => ring(frame, c.faint).child(
+            div()
+                .w(px(size / 2.0))
+                .h(px(1.5))
+                .rounded(px(1.0))
+                .bg(c.muted),
+        ),
         Step::Ahead => ring(frame, c.faint),
+        Step::Outline => ring(frame, c.faint).border_dashed(),
+        Step::WaitsOnAgent => {
+            let bar = || {
+                div()
+                    .w(px(1.5))
+                    .h(px(size / 3.0))
+                    .rounded(px(1.0))
+                    .bg(c.info)
+            };
+            ring(frame, c.info)
+                .gap(px(size / 8.0))
+                .child(bar())
+                .child(bar())
+        }
         Step::Waits => frame.bg(c.attention).child(
             text(
                 div()
@@ -2118,129 +2135,6 @@ fn turn_arcs_in(view: gpui::EntityId, cx: &mut gpui::App) {
         }
     })
     .detach();
-}
-
-/// One step on a plan card's track: its mark and name, done in `muted`, now
-/// on the accent tint, stopped in `accent_text`, ahead in `text_2`, waiting
-/// in a dashed attention outline, and ringed while selected. A long name ends
-/// in an ellipsis rather than wrapping the track.
-pub fn plan_step(label: impl Into<SharedString>, step: Step, selected: bool) -> Div {
-    let (t, c) = (tokens(), colors());
-    let pill = text(
-        div()
-            .flex()
-            .min_w_0()
-            .items_center()
-            .gap(px(t.space.s6))
-            .h(px(t.size.plan_step))
-            .pl(px(t.space.s6))
-            .pr(px(t.space.s8 + 1.0))
-            .rounded(px(t.size.plan_step / 2.0))
-            .border(px(t.size.hairline))
-            .border_color(gpui::transparent_black())
-            .relative()
-            .cursor_pointer(),
-        &t.text.status,
-    );
-    let pill = match step {
-        Step::Done => pill.text_color(c.muted),
-        Step::Now => pill
-            .bg(c.accent_soft)
-            .text_color(c.accent_text)
-            .font_weight(t.text.row_selected.weight()),
-        Step::Stopped => pill
-            .border_color(c.accent)
-            .text_color(c.accent_text)
-            .font_weight(t.text.row_selected.weight()),
-        Step::Ahead => pill.text_color(c.text_2),
-        Step::Waits => pill
-            .border_dashed()
-            .border_color(c.attention)
-            .text_color(c.attention_text),
-    };
-    pill.child(step_dot(step))
-        .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(label.into()),
-        )
-        .when(selected, |el| {
-            el.child(selection_ring(t.size.plan_step / 2.0, t.size.hairline))
-        })
-}
-
-/// The line from one step on a track to the next: `muted` once the step
-/// before it is done, else `line_strong`.
-pub fn plan_link(done: bool) -> Div {
-    let (t, c) = (tokens(), colors());
-    div()
-        .flex_1()
-        .min_w(px(t.space.s10))
-        .h(px(t.size.hairline))
-        .bg(if done { c.muted } else { c.line_strong })
-}
-
-/// What a step waits on, under a card's track: who in bold, then what, then
-/// the step it holds, such as "**You** · scope decision → Publish". Waiting
-/// on the person takes the attention tint.
-pub fn waits_tag(
-    who: impl Into<SharedString>,
-    what: Option<SharedString>,
-    step: impl Into<SharedString>,
-    you: bool,
-) -> Div {
-    let (t, c) = (tokens(), colors());
-    let tag = text(
-        div()
-            .flex()
-            .min_w_0()
-            .items_center()
-            .gap(px(t.space.s4 + 1.0))
-            .h(px(t.size.plan_tag))
-            .px(px(t.space.s8))
-            .rounded(px(t.radius.pill))
-            .border(px(t.size.hairline))
-            .whitespace_nowrap()
-            .overflow_hidden(),
-        &t.text.meta,
-    );
-    let (tag, strong) = if you {
-        (
-            tag.bg(c.attention_soft)
-                .border_color(gpui::transparent_black())
-                .text_color(c.attention_text),
-            c.attention_text,
-        )
-    } else {
-        (
-            tag.border_color(c.line_strong).text_color(c.muted),
-            c.text_2,
-        )
-    };
-    let mut said = String::new();
-    if let Some(what) = what {
-        said.push_str(" · ");
-        said.push_str(&what);
-    }
-    said.push_str(" → ");
-    said.push_str(&step.into());
-    tag.child(
-        div()
-            .flex_shrink_0()
-            .font_weight(t.text.row_selected.weight())
-            .text_color(strong)
-            .child(who.into()),
-    )
-    .child(
-        div()
-            .min_w_0()
-            .overflow_hidden()
-            .text_ellipsis()
-            .child(said),
-    )
 }
 
 /// A plan's card on the list: hovered, and ringed while selected.
@@ -2378,126 +2272,6 @@ pub fn selection_ring(radius: f32, edge: f32) -> Div {
         .rounded(px(radius))
         .border(px(t.size.focus_ring))
         .border_color(c.focus)
-}
-
-/// A node of an opened plan's graph, at its place in the graph: a mark, a
-/// key such as DONE or NOW, the step's name over at most two lines and a
-/// short note. The caller positions it.
-pub fn plan_node(
-    id: impl Into<SharedString>,
-    step: Step,
-    key: impl Into<SharedString>,
-    title: impl Into<SharedString>,
-    note: Option<SharedString>,
-    selected: bool,
-) -> Stateful<Div> {
-    let (t, c) = (tokens(), colors());
-    let frame = text(
-        div()
-            .id(id.into())
-            .absolute()
-            .w(px(t.size.plan_node_width))
-            .h(px(t.size.plan_node_height))
-            .flex()
-            .items_start()
-            .gap(px(t.space.s8))
-            .px(px(t.space.s12))
-            .py(px(t.space.s10))
-            .rounded(px(t.radius.popover))
-            .border(px(t.size.hairline))
-            .line_height(px(16.0))
-            .cursor_pointer(),
-        &t.text.body,
-    );
-    let (frame, mark, key_color) = match step {
-        Step::Done => (
-            frame.bg(c.panel).border_color(c.line).text_color(c.text_2),
-            done_symbol(),
-            c.ok,
-        ),
-        Step::Now => (
-            frame
-                .bg(c.accent_soft)
-                .border(px(t.size.minimap_stroke * 1.5))
-                .border_color(c.accent)
-                .text_color(c.text),
-            agent_symbol(AgentState::Working),
-            c.accent_text,
-        ),
-        Step::Stopped => (
-            frame
-                .bg(c.surface)
-                .border(px(t.size.minimap_stroke * 1.5))
-                .border_color(c.accent)
-                .text_color(c.text),
-            stopped_symbol(),
-            c.accent_text,
-        ),
-        Step::Ahead => (
-            frame
-                .bg(c.surface)
-                .border_color(c.line_strong)
-                .text_color(c.text),
-            agent_symbol(AgentState::Idle),
-            c.muted,
-        ),
-        Step::Waits => (
-            frame
-                .bg(c.attention_soft)
-                .border_dashed()
-                .border_color(c.attention)
-                .text_color(c.text),
-            agent_symbol(AgentState::NeedsYou),
-            c.attention_text,
-        ),
-    };
-    let mut words = div()
-        .flex()
-        .flex_col()
-        .min_w_0()
-        .child(
-            text(div().text_color(key_color), &t.text.step_key)
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .text_ellipsis()
-                .child(key.into()),
-        )
-        .child(
-            div()
-                .font_weight(t.text.workspace.weight())
-                .line_clamp(2)
-                .text_ellipsis()
-                .child(title.into()),
-        );
-    if let Some(note) = note {
-        words = words.child(
-            text(div().text_color(c.muted), &t.text.meta)
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .text_ellipsis()
-                .child(note),
-        );
-    }
-    frame.child(mark).child(words).when(selected, |el| {
-        el.child(selection_ring(t.radius.popover, t.size.hairline))
-    })
-}
-
-/// The arrow from one step of an opened plan's graph to the next: from
-/// `(x, y)` rightwards for `length`, its head at the end, in `color`.
-pub fn plan_edge(x: f32, y: f32, length: f32, color: Rgba) -> Div {
-    let t = tokens();
-    let (w, head) = (t.size.plan_edge, t.size.plan_arrow);
-    div()
-        .absolute()
-        .left(px(x))
-        .top(px(y - head / 2.0))
-        .w(px(length))
-        .h(px(head))
-        .flex()
-        .items_center()
-        .child(div().flex_1().h(px(w)).bg(color))
-        .child(icon("arrow-head", head, color))
 }
 
 // A reader's bar: the revision being read, and actions with a label.

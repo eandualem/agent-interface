@@ -147,7 +147,7 @@ on every system). Each `text` style is a `size` and a `weight`:
 | `key` | Keycaps and numbers, in `mono` |
 | `empty_title`, `body` | Empty and error states; explanatory text |
 | `figure` | The headline number in a view |
-| `card_title`, `step_key`, `step_mark` | A plan's title on its card; the status label above each step in an opened plan, such as DONE, NOW or NEXT; the `!` in a waiting step's mark |
+| `card_title`, `step_key`, `step_mark` | An agent's name and current direction on its card in Plans; a small uppercase status label; the `!` in a waiting mark |
 | `scene_title`, `scene_line` | The app's name and the line beneath it in the opening scene, then every first-run screen's title and line |
 
 ### Spacing, radii and sizes (`space`, `radius`, `size`)

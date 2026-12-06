@@ -231,8 +231,7 @@ fn top_bar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
         .child(bar(pane, cx))
 }
 
-/// A section with its own view, such as Sheets or Plans: the same bar
-/// above it.
+/// A section with its own view, such as Sheets: the same bar above it.
 pub(super) fn section_frame(
     pane: &ViewPane,
     section: impl IntoElement,
@@ -923,10 +922,9 @@ pub(super) fn controls(
     let waiting = records
         && pane.reports.open.is_none()
         && matches!(pane.reports.query, ReportQuery::Latest(_));
-    // Current plans filter by agent too; their list refreshes on its own.
     // Documents filter by agent in their own table.
     let documents = matches!(pane.reports.query, ReportQuery::Documents(..));
-    let by_agent = (records && !waiting && !documents) || pane.shown == Shown::Plans;
+    let by_agent = records && !waiting && !documents;
     let toolbar =
         ui::view_toolbar()
             .h_auto()

@@ -17,7 +17,6 @@ pub mod interactions;
 pub mod joining;
 pub mod library_snapshots;
 pub mod lifecycle;
-pub mod plans;
 pub mod pro;
 pub mod profiles;
 pub mod sheets;

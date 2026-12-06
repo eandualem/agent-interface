@@ -420,7 +420,7 @@ fn decode(body: &[u8]) -> Result<DecisionPage, &'static str> {
 }
 
 /// Percent-escape everything but unreserved characters.
-fn escape(text: &str) -> String {
+pub(super) fn escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {

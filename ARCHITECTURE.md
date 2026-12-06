@@ -634,9 +634,7 @@ polling and explicit Refresh still forces a fresh body read; an open workbook
 draws what it already has until refreshed. A pane's view source starts paused and reads
 first in the frame that places the pane, so a pane made in a hidden window
 reads nothing until it shows. A Reports pane's source also pauses while Sheets,
-Plans or Interactions draws over its record feed. Plans show
-its agent filter, so a pane that opens on them reads the feed once for the
-filter's choices, redrawing only if they change. The feed reads at once when a
+Plans or Interactions draws over its record feed. The feed reads at once when a
 feed section is chosen again. The choosers redraw only when a session or
 Team read changes what they list. A window hidden
 that way keeps its panes' Document and artifact pages. A pane the layout hides
@@ -942,7 +940,7 @@ which the service serves as one paragraph of its own text, or an answer
 without blocks from an older service, draws its Markdown, as answers always
 have. A correction an older page names opens by its number in the record
 reader, whatever page or search holds it. `part_of` is shown by its
-title until Current plans reads the structured plans it names. The open
+title, and opens that plan node in Plans. The open
 response is the one chosen while its tab and search list it; one a refresh
 no longer brings, as when a correction moves it off an older page, stays as
 it was opened. A pane narrower than the list and the reader's minimum shows
@@ -2060,35 +2058,44 @@ for a workbook the list does not list is kept but not drawn, since a list read
 that began before the workbook existed does not prove it is gone.
 Read markers and retained workbook conversations include the profile and machine IDs. Workspace routing supplies the verified connection when a profile workspace opens.
 
-`roster::plans::Client` and `roster::interactions::Client` retain a verified
-profile connection for all list, history and detail pages. Bound interaction
-snapshots retain that client for later detail reads. Every bound request names
-the profile. Binding refusal from optional state-history enrichment invalidates
-the whole snapshot, while a failed state-history read remains an optional error.
-Plan pagination captures its connection once per complete read.
-Native profile panes consume these clients through their retained connection.
+`roster::interactions::Client` retains a verified profile connection for all
+list, history and detail pages. Bound interaction snapshots retain that client
+for later detail reads. Every bound request names the profile. Binding refusal
+from optional state-history enrichment invalidates the whole snapshot, while a
+failed state-history read remains an optional error. Native profile panes
+consume these clients through their retained connection.
 
-`roster::plans` reads Backbone's `/api/current-plans` list over the same
-authenticated local transport as Sheets, on a worker, every 20 seconds while
-the Plans section is open. It is read-only: it publishes, approves and
-changes nothing. A missing list is reported as unavailable, and a failed
-reread keeps the plans last read. Each refresh also reads the agents' runtime
-metadata; failure of either read preserves the last complete snapshot and shows
-the read-error notice in both the list and opened plan. Working states
-come from the shared live roster, independently of the plan refresh.
-Explicitly bound panes read plans and runtime metadata through the same captured
-connection. Plan frames reject another profile's deferred result, and discussions
-retain the connection, author, observed revision and step. Their draft keys include
-the profile and machine IDs. Refreshing or switching
-sections cannot redirect an existing discussion. Workspace selection supplies the connection without rewriting an existing pane.
-The section draws through the pane, like the record readers, so
-an opened plan's text can be selected and copied. Its selected step uses the shared
-conversation panel, addressed by the plan author's stable identity. Drafts are
-kept by provider, author, observed revision and step; changing steps or refreshing
-a plan cannot retarget them. Messages and retries retain that revision and item
-anchor. Plan refresh pauses while a draft or unresolved delivery exists, keeping
-its step reachable until the person finishes it. The panel requires stored conversation support and never falls back to
-unanchored feedback for plans.
+Plans reads Backbone's agent plans (`roster::views::agent_plans`) over the
+same authenticated local transport as Sheets, on a worker, every 20 seconds
+while the section is shown: `/api/agent-plans` for every agent's plan, without
+steps or finished directions, and, for the agent in focus, its plan whole from
+`/api/agent-plans/{author_id}`. A finished direction comes without its work,
+so the one in focus is read from `/api/agent-plans/{author_id}/nodes/{node_id}`,
+and **Older finished directions** follows `closed.older`. It is read-only: it
+publishes, approves and changes nothing. A refused profile binding refuses the
+whole read, whichever part it came from. A failed fleet read keeps the plans
+last read and says so; a failed read of the plan in focus, or of a finished
+direction's work, keeps what was read and says so too. Finished directions
+read with their work are kept by node, and older pages while the first page
+still ends where they began: a direction finished since moves the pages, which
+are then read again. The roster's agents are read only to name those without
+a plan.
+`plan_tree` draws the fleet and the zoom (an agent's plan, a direction, a work
+item) and `plan_words` holds the words for each state and the dependency tags,
+from each node's `shown_as` alone. Focus and what the person unfolded are local
+to the frame; a refresh keeps them while the nodes they name exist. A link to a
+plan node, from a tag or from Waiting on You, focuses it once the plan holding
+it is read whole, since the fleet holds no steps. Plans read through the pane,
+like the record readers, so their text can be selected and copied; they have
+no conversation panel of their own. Plan frames reject another profile's
+deferred result, and a read asked for an earlier focus. A link to a node in a
+finished direction's work is found by reading those directions' work, and a
+document or response link chosen in Plans opens only while Plans are still
+where it was chosen. A direction open from older pages stays in focus when a
+newly finished direction moves the pages, until they are read again. The item
+the keyboard is on, or a link opened, is scrolled into sight, and a finished
+or dropped node shows nothing it waits on. The legend's marks stand still, so an idle Plans view does
+not redraw.
 
 `roster::interactions` reads the versioned interaction summary, logical-message
 history, standalone originals and paged delivery evidence over the authenticated

@@ -75,6 +75,9 @@ pub(super) struct State {
     sending: bool,
     /// Why the last submission was refused whole.
     failure: Option<String>,
+    /// Why the last link chosen could not be opened, said in the section it
+    /// was chosen in.
+    link_failure: Option<(super::Shown, String)>,
     /// The answered decision open in the history, and whether its trace is.
     shown: Option<String>,
     trace: bool,
@@ -165,12 +168,22 @@ impl State {
         self.trace = false;
         self.choosing_agent = false;
         self.failure = None;
+        self.link_failure = None;
         // A link chosen before opens nothing over the other list.
         self.links += 1;
         if !history {
             self.sent = None;
             self.gone.clear();
         }
+    }
+
+    /// Show the open queue with `id`'s details open, as a plan item waiting
+    /// on it asks.
+    pub(super) fn point_at(&mut self, id: &str) {
+        if self.history {
+            self.show_history(false);
+        }
+        self.open.insert(id.to_owned());
     }
 
     /// The person took `id`'s answer up on the wording its card shows,
@@ -220,6 +233,15 @@ impl State {
     /// A link chosen and not yet open opens nothing: the pane has moved on.
     pub(super) fn drop_links(&mut self) {
         self.links += 1;
+        self.link_failure = None;
+    }
+
+    /// Why a link chosen in `shown` could not be opened.
+    pub(super) fn link_failure(&self, shown: super::Shown) -> Option<&str> {
+        self.link_failure
+            .as_ref()
+            .filter(|(from, _)| *from == shown)
+            .map(|(_, failure)| failure.as_str())
     }
 
     /// After a change to `id`'s answer: one emptied is no answer at all, so
@@ -541,6 +563,9 @@ fn queue(
     }
     if let Some(failure) = pane.reports.waiting.failure.clone() {
         list = list.child(ui::notice("triangle-alert", failure, None));
+    }
+    if let Some(failure) = pane.reports.waiting.link_failure(super::Shown::Records) {
+        list = list.child(ui::notice("triangle-alert", failure.to_owned(), None));
     }
     if open.is_empty() {
         list = list.child(
@@ -1046,9 +1071,10 @@ fn details(pane: &ViewPane, decision: &Decision, cx: &mut Context<ViewPane>) -> 
                 .child(ui::icon("link-2", t.size.icon - 2.0, tone))
                 .child(format!("Unblocks {}", node_title(decision, link)))
                 .when_some(plan, |el, plan| {
-                    el.cursor_pointer().on_click(
-                        cx.listener(move |pane, _, _, cx| pane.show_plan_of(plan.clone(), cx)),
-                    )
+                    el.cursor_pointer()
+                        .on_click(cx.listener(move |pane, _, _, cx| {
+                            pane.show_plan_of(plan.0.clone(), Some(plan.1.clone()), cx)
+                        }))
                 }),
         );
     }
@@ -1081,9 +1107,9 @@ fn details(pane: &ViewPane, decision: &Decision, cx: &mut Context<ViewPane>) -> 
 }
 
 /// Whose plan a link names, when it names a plan item.
-fn plan_of(link: &Link) -> Option<String> {
+fn plan_of(link: &Link) -> Option<(String, String)> {
     match &link.target {
-        Target::PlanNode { author_id, .. } => Some(author_id.clone()),
+        Target::PlanNode { author_id, node_id } => Some((author_id.clone(), node_id.clone())),
         _ => None,
     }
 }
@@ -1230,7 +1256,7 @@ fn web_target(target: &Target) -> Option<String> {
 /// Whether a link to `target` opens anything: records in the app, plans,
 /// and issues and pull requests on GitHub. Another decision, or a kind this
 /// version does not know, shows its title alone.
-fn opens(target: &Target) -> bool {
+pub(super) fn opens(target: &Target) -> bool {
     match target {
         Target::Document { .. }
         | Target::Response { .. }
@@ -1242,11 +1268,19 @@ fn opens(target: &Target) -> bool {
 }
 
 /// Open what a link names: a document, response or sheet in its section,
-/// a plan in Current plans, an issue or pull request on GitHub. Drafts stay;
+/// a plan node in Plans, an issue or pull request on GitHub. Drafts stay;
 /// Waiting on You's tab brings them back.
-fn open_link(pane: &mut ViewPane, link: &Link, window: &mut Window, cx: &mut Context<ViewPane>) {
+pub(super) fn open_link(
+    pane: &mut ViewPane,
+    link: &Link,
+    window: &mut Window,
+    cx: &mut Context<ViewPane>,
+) {
+    let from = pane.shown;
+    let moves = plan_moves(pane, cx);
     let waiting = &mut pane.reports.waiting;
     waiting.failure = None;
+    waiting.link_failure = None;
     waiting.links += 1;
     let chosen = waiting.links;
     if let Some(url) = web_target(&link.target) {
@@ -1254,7 +1288,7 @@ fn open_link(pane: &mut ViewPane, link: &Link, window: &mut Window, cx: &mut Con
         return;
     }
     match link.target.clone() {
-        Target::PlanNode { author_id, .. } => pane.show_plan_of(author_id, cx),
+        Target::PlanNode { author_id, node_id } => pane.show_plan_of(author_id, Some(node_id), cx),
         Target::Sheet { sheet_id } => {
             pane.show_sheets(window, cx);
             if pane.shown == super::Shown::Sheets
@@ -1278,7 +1312,7 @@ fn open_link(pane: &mut ViewPane, link: &Link, window: &mut Window, cx: &mut Con
             cx.spawn(async move |pane, cx| {
                 let result = read.await;
                 let _ = pane.update(cx, |pane, cx| {
-                    if !still_waiting(pane, chosen) {
+                    if !still_waiting(pane, chosen, from, moves, cx) {
                         return;
                     }
                     let opened = match result {
@@ -1286,8 +1320,8 @@ fn open_link(pane: &mut ViewPane, link: &Link, window: &mut Window, cx: &mut Con
                         _ => false,
                     };
                     if !opened {
-                        pane.reports.waiting.failure =
-                            Some("That response could not be opened.".into());
+                        pane.reports.waiting.link_failure =
+                            Some((from, "That response could not be opened.".into()));
                     }
                     cx.notify();
                 });
@@ -1307,7 +1341,7 @@ fn open_link(pane: &mut ViewPane, link: &Link, window: &mut Window, cx: &mut Con
             cx.spawn(async move |pane, cx| {
                 let result = read.await;
                 let _ = pane.update(cx, |pane, cx| {
-                    if !still_waiting(pane, chosen) {
+                    if !still_waiting(pane, chosen, from, moves, cx) {
                         return;
                     }
                     match result {
@@ -1316,12 +1350,14 @@ fn open_link(pane: &mut ViewPane, link: &Link, window: &mut Window, cx: &mut Con
                             super::documents::open(pane, metadata, cx);
                         }
                         Ok(None) => {
-                            pane.reports.waiting.failure =
-                                Some("That document is no longer in Agent Backbone.".into());
+                            pane.reports.waiting.link_failure = Some((
+                                from,
+                                "That document is no longer in Agent Backbone.".into(),
+                            ));
                         }
                         Err(_) => {
-                            pane.reports.waiting.failure =
-                                Some("That document could not be opened.".into());
+                            pane.reports.waiting.link_failure =
+                                Some((from, "That document could not be opened.".into()));
                         }
                     }
                     cx.notify();
@@ -1333,13 +1369,30 @@ fn open_link(pane: &mut ViewPane, link: &Link, window: &mut Window, cx: &mut Con
     }
 }
 
-/// Whether the pane still shows Waiting on You as when link `chosen` was
-/// chosen, the last one chosen.
-fn still_waiting(pane: &ViewPane, chosen: u64) -> bool {
-    pane.shown == super::Shown::Records
-        && pane.reports.open.is_none()
-        && matches!(pane.reports.query, views::ReportQuery::Latest(_))
-        && pane.reports.waiting.links == chosen
+/// Whether the link `chosen` from the section `from` still waits to open:
+/// none chosen since, and the section still shown as it was, Plans still at
+/// the place `moves` counts.
+fn still_waiting(
+    pane: &ViewPane,
+    chosen: u64,
+    from: super::Shown,
+    moves: Option<u64>,
+    cx: &Context<ViewPane>,
+) -> bool {
+    pane.reports.waiting.links == chosen
+        && pane.shown == from
+        && plan_moves(pane, cx) == moves
+        && (from != super::Shown::Records
+            || (pane.reports.open.is_none()
+                && matches!(pane.reports.query, views::ReportQuery::Latest(_))))
+}
+
+/// How often Plans changed focus, while they are shown.
+fn plan_moves(pane: &ViewPane, cx: &Context<ViewPane>) -> Option<u64> {
+    pane.plans
+        .as_ref()
+        .filter(|_| pane.shown == super::Shown::Plans)
+        .map(|plans| plans.read(cx).moves())
 }
 
 /// The links a decision was written with: its context, the work it
@@ -1802,6 +1855,9 @@ fn history(
     if let Some(failure) = waiting.failure.clone() {
         list = list.child(ui::notice("triangle-alert", failure, None));
     }
+    if let Some(failure) = waiting.link_failure(super::Shown::Records) {
+        list = list.child(ui::notice("triangle-alert", failure.to_owned(), None));
+    }
     if waiting.choosing_agent {
         let mut choices = div().flex().flex_col().pb(px(t.space.s8));
         for agent in std::iter::once(None).chain(agents.iter().cloned().map(Some)) {
@@ -2123,7 +2179,7 @@ fn answered(
                         .when_some(unblocked, |el, plan| {
                             el.cursor_pointer()
                                 .on_click(cx.listener(move |pane, _, _, cx| {
-                                    pane.show_plan_of(plan.clone(), cx)
+                                    pane.show_plan_of(plan.0.clone(), Some(plan.1.clone()), cx)
                                 }))
                         })
                         .child(text),

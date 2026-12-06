@@ -177,7 +177,7 @@ weight = 500
 size = 14.0
 weight = 600
 
-[text.step_key]             # the status label above each step in an opened plan
+[text.step_key]             # a small uppercase status label
 size = 10.5
 weight = 600
 
@@ -352,14 +352,8 @@ composer_field = 56.0       # the message field in a conversation
 send_button = 30.0
 anchor = 18.0               # what a message refers to: a revision or cells
 chooser_height = 84.0       # the most the recipient chooser takes before it scrolls
-plan_step = 24.0            # a step on a plan card's track
-plan_dot = 12.0             # the mark beside that step
-plan_tag = 20.0             # what a step waits on, under the track
-plan_node_width = 152.0     # a step in an opened plan's graph
-plan_node_height = 84.0
-plan_column = 200.0         # from one step of the graph to the next
-plan_edge = 2.0             # the lines between steps
-plan_arrow = 8.0            # the head on those lines
+plan_dot = 12.0             # the mark beside a direction, work item or step
+plan_card = 340.0           # an agent's card in the fleet of plans, before it shrinks to fit
 
 # Interactions: row-aligned timeline and message reader.
 interaction_rail = 84.0
