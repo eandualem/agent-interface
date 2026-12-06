@@ -1,10 +1,11 @@
 //! The new-pane chooser: what an empty pane offers before anything runs.
 //!
-//! Buttons open a terminal and, in a workspace with a profile, the Reports &
-//! updates sections or the other Backbone views. Under a filter, the sessions list shows Backbone agents
-//! first, needing you first, then the other tmux sessions; the other lists show
-//! what a pane can display instead of a terminal. Nothing is created until a choice is made, and the owner makes
-//! it from the [`NewPaneEvent`] this emits.
+//! One prompt over one list. Without text the list holds Open terminal and,
+//! in a workspace with a profile, the workspace views, the agents that need
+//! you or work, and a row holding the other views. Text searches everything
+//! at once, grouped by kind with the best group first; Tab on a group's row
+//! searches inside it. Nothing is created until a choice is made, and the
+//! owner makes it from the [`NewPaneEvent`] this emits.
 
 use std::{collections::HashSet, path::PathBuf};
 
@@ -56,15 +57,124 @@ pub(super) enum NewPaneEvent {
     Connections(Option<Selection>),
 }
 
+/// A group the prompt searches inside, named by the chip in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mode {
-    Sessions,
-    /// The five workspace views.
-    Workspace,
-    /// Configuration and monitoring views.
-    Views,
+enum Scope {
+    /// The configuration and monitoring views.
+    More,
     /// Choosing the agent for an agent view.
-    Agents,
+    Agent,
+}
+
+impl Scope {
+    fn label(self) -> &'static str {
+        match self {
+            Self::More => MORE,
+            Self::Agent => "Agent",
+        }
+    }
+
+    fn placeholder(self) -> &'static str {
+        match self {
+            Self::More => "Filter these views by name",
+            Self::Agent => "Filter agents by name",
+        }
+    }
+}
+
+/// The row that opens a terminal, and the one holding the other views.
+const TERMINAL: &str = "Open terminal";
+const TERMINAL_DESCRIPTION: &str = "a shell in this tab's folder";
+const MORE: &str = "Configure & monitor";
+const MORE_DESCRIPTION: &str =
+    "Policies, Skills, Tags, Access, Settings, Interactions, Activity, Usage, Team, Agent";
+
+/// How many rows a group shows under a search of everything, and how many
+/// agents that neither need you nor work the first screen lists.
+const GROUP_ROWS: usize = 5;
+const QUIET_AGENTS: usize = 3;
+
+/// How well a row answers the prompt's `query`, lower is better: its label
+/// starts with it, a word of its label does, its label holds it, or
+/// something `also` said of it does, as its group's name. `query` is in
+/// lower case; none answers every row.
+fn score(label: &str, also: &[&str], query: &str) -> Option<u8> {
+    let label = label.to_lowercase();
+    if label.starts_with(query) {
+        Some(0)
+    } else if label
+        .split(|c: char| c.is_whitespace() || matches!(c, ':' | '&' | '-' | '/' | '_' | '.'))
+        .any(|word| word.starts_with(query))
+    {
+        Some(1)
+    } else if label.contains(query) {
+        Some(2)
+    } else {
+        also.iter()
+            .any(|text| text.to_lowercase().contains(query))
+            .then_some(3)
+    }
+}
+
+/// The note of a group's heading when it shows fewer rows than it found.
+fn capped(found: usize) -> String {
+    if found > GROUP_ROWS {
+        format!("{GROUP_ROWS} of {found}")
+    } else {
+        String::new()
+    }
+}
+
+/// The agents the first screen lists, from the tree in groups: every one
+/// that needs you or works, then [`QUIET_AGENTS`] of the others, and a note
+/// counting them all.
+fn first_agents(groups: Vec<(u8, Vec<Row>)>) -> (Vec<Row>, String) {
+    let (mut needs, mut working, mut others) = (0, 0, 0);
+    let mut shown = Vec::new();
+    for (_, rows) in groups {
+        let state = match rows.first() {
+            Some(Row::Tree(row, ..)) => match row.as_ref() {
+                agent_groups::Row::Agent { state, .. } => Some(*state),
+                _ => None,
+            },
+            _ => None,
+        };
+        let busy = match state {
+            Some(state) if state.needs_you() => {
+                needs += 1;
+                true
+            }
+            Some(state) if state.working() => {
+                working += 1;
+                true
+            }
+            _ => {
+                others += 1;
+                false
+            }
+        };
+        if busy || others <= QUIET_AGENTS {
+            shown.extend(rows);
+        }
+    }
+    let mut note = Vec::new();
+    match needs {
+        0 => {}
+        1 => note.push("1 needs you".to_owned()),
+        count => note.push(format!("{count} need you")),
+    }
+    if working > 0 {
+        note.push(format!("{working} working"));
+    }
+    match others {
+        0 => {}
+        1 => note.push("1 other".to_owned()),
+        count => note.push(format!("{count} others")),
+    }
+    if others > QUIET_AGENTS {
+        note.push("type a name for the rest".to_owned());
+    }
+    (shown, note.join(" · "))
 }
 
 /// What a configuration or monitoring entry opens.
@@ -82,10 +192,24 @@ struct ViewChoice {
     glyph: &'static str,
     label: &'static str,
     description: &'static str,
-    scope: &'static str,
     opens: Opens,
     /// Listed under Monitoring rather than Configuration.
     monitoring: bool,
+}
+
+impl ViewChoice {
+    fn group(&self) -> &'static str {
+        if self.monitoring {
+            "Monitoring"
+        } else {
+            "Configuration"
+        }
+    }
+
+    /// Whether choosing it asks which agent first.
+    fn asks(&self) -> bool {
+        matches!(self.opens, Opens::View(ViewKind::Agent))
+    }
 }
 
 /// The heading over each group of [`VIEWS`].
@@ -97,7 +221,6 @@ const VIEWS: [ViewChoice; 10] = [
         glyph: "≡",
         label: "Policies",
         description: "The base brief and every policy by whom it is given to, each readable in full",
-        scope: "whole team",
         opens: Opens::View(ViewKind::Policies),
         monitoring: false,
     },
@@ -105,7 +228,6 @@ const VIEWS: [ViewChoice; 10] = [
         glyph: "◆",
         label: "Skills",
         description: "Every skill by layer: store, repositories, user-level, and its tags",
-        scope: "whole team",
         opens: Opens::View(ViewKind::Skills),
         monitoring: false,
     },
@@ -113,7 +235,6 @@ const VIEWS: [ViewChoice; 10] = [
         glyph: "#",
         label: "Tags",
         description: "What each tag gives the agents that carry it",
-        scope: "whole team",
         opens: Opens::View(ViewKind::Tags),
         monitoring: false,
     },
@@ -121,7 +242,6 @@ const VIEWS: [ViewChoice; 10] = [
         glyph: "⚷",
         label: "Access",
         description: "Sandboxing, what each agent may reach, requests and browsers",
-        scope: "this profile",
         opens: Opens::View(ViewKind::Access),
         monitoring: false,
     },
@@ -129,7 +249,6 @@ const VIEWS: [ViewChoice; 10] = [
         glyph: "◐",
         label: "Settings",
         description: "Themes, keys and profiles",
-        scope: "this app",
         opens: Opens::Settings,
         monitoring: false,
     },
@@ -137,7 +256,6 @@ const VIEWS: [ViewChoice; 10] = [
         glyph: "⇄",
         label: "Interactions",
         description: "Recorded messages between agents and you, with delivery history",
-        scope: "one agent at a time",
         opens: Opens::Section(Section::Interactions),
         monitoring: true,
     },
@@ -145,7 +263,6 @@ const VIEWS: [ViewChoice; 10] = [
         glyph: "∿",
         label: "Activity",
         description: "State timeline, deliveries, held and expired messages",
-        scope: "whole team",
         opens: Opens::View(ViewKind::Activity),
         monitoring: true,
     },
@@ -153,7 +270,6 @@ const VIEWS: [ViewChoice; 10] = [
         glyph: "Σ",
         label: "Usage",
         description: "Tokens by agent, CLI session and model",
-        scope: "whole team",
         opens: Opens::View(ViewKind::Usage),
         monitoring: true,
     },
@@ -161,7 +277,6 @@ const VIEWS: [ViewChoice; 10] = [
         glyph: "⌥",
         label: "Team",
         description: "Agents by repository, tag or swarm",
-        scope: "whole team",
         opens: Opens::View(ViewKind::Team),
         monitoring: true,
     },
@@ -169,7 +284,6 @@ const VIEWS: [ViewChoice; 10] = [
         glyph: "⚿",
         label: "Agent",
         description: "One agent: overview and connections",
-        scope: "pick an agent",
         opens: Opens::View(ViewKind::Agent),
         monitoring: true,
     },
@@ -180,7 +294,6 @@ struct SectionChoice {
     glyph: &'static str,
     label: &'static str,
     description: &'static str,
-    scope: &'static str,
     section: Section,
 }
 
@@ -189,41 +302,42 @@ const SECTIONS: [SectionChoice; 5] = [
         glyph: "!",
         label: "Waiting on You",
         description: "Decisions waiting for your answer",
-        scope: "needs you first",
         section: Section::Waiting,
     },
     SectionChoice {
         glyph: "↳",
         label: "Responses",
         description: "Answers to questions you asked an agent",
-        scope: "newest first",
         section: Section::Responses,
     },
     SectionChoice {
         glyph: "⇢",
         label: "Plans",
         description: "Where each agent is heading, what it is on now, and what follows",
-        scope: "one per agent",
         section: Section::Plans,
     },
     SectionChoice {
         glyph: "¶",
         label: "Documents",
         description: "Authored documents with their revisions and a conversation beside each",
-        scope: "by author",
         section: Section::Documents,
     },
     SectionChoice {
         glyph: "▦",
         label: "Sheets",
         description: "Tables agents keep up to date, with a conversation about the cells",
-        scope: "by author",
         section: Section::Sheets,
     },
 ];
 
 enum Row {
-    Heading(&'static str, &'static str),
+    Heading(&'static str, String),
+    /// A terminal in this pane.
+    Terminal,
+    /// The row holding the configuration and monitoring views.
+    More,
+    /// Inside a group: search everything for the text instead.
+    Everything,
     /// A line of the agents tree; whether it can be chosen, as a review
     /// whose output this pane cannot show cannot; and the ID of the machine
     /// of the agent it names, so a same-name agent listed again on another
@@ -284,28 +398,35 @@ fn agent_rows(
     kept
 }
 
-/// Whether a tree row `matches` the filter: an agent by its name, folder,
-/// tags or machine tag; what it started by what its row shows.
-fn tree_matches<'a>(
+/// How well a tree row answers the prompt: an agent by its name, else its
+/// CLI, folder, tags or machine tag; what it started by what its row shows.
+fn tree_score<'a>(
     row: &agent_groups::Row,
     member: impl Fn(&str) -> Option<&'a Member>,
-    matches: impl Fn(&str) -> bool,
-) -> bool {
+    query: &str,
+) -> Option<u8> {
     match row {
         agent_groups::Row::Agent { name, machine, .. } => {
-            matches(name)
-                || machine.as_ref().is_some_and(|m| matches(&m.name))
-                || member(name).is_some_and(|member| {
-                    matches(&member.repo) || member.tags.iter().any(|tag| matches(tag))
-                })
+            let mut also = vec!["agents"];
+            also.extend(machine.as_ref().map(|m| m.name.as_str()));
+            if let Some(member) = member(name) {
+                also.extend([member.repo.as_str(), member.runtime.as_str()]);
+                also.extend(member.tags.iter().map(String::as_str));
+            }
+            score(name, &also, query)
         }
         // A member's whole name holds its short one; its machine, its tag.
         agent_groups::Row::Member { name, machine, .. } => {
-            matches(name) || machine.as_ref().is_some_and(|m| matches(&m.name))
+            let also: Vec<&str> = machine
+                .as_ref()
+                .map(|m| m.name.as_str())
+                .into_iter()
+                .collect();
+            score(name, &also, query)
         }
-        agent_groups::Row::Swarm { name, .. } => matches(name),
-        agent_groups::Row::Review { review, .. } => matches(&review.reviewer),
-        agent_groups::Row::Browser { label, .. } => matches(label),
+        agent_groups::Row::Swarm { name, .. } => score(name, &[], query),
+        agent_groups::Row::Review { review, .. } => score(&review.reviewer, &[], query),
+        agent_groups::Row::Browser { label, .. } => score(label, &[], query),
     }
 }
 
@@ -318,20 +439,31 @@ fn choosable(row: &agent_groups::Row, local: impl Fn(&str) -> bool) -> bool {
     }
 }
 
-/// The connection rows that `matches` the filter, then "All connections".
-fn connection_rows(entries: &[peer_rows::Entry], matches: impl Fn(&str) -> bool) -> Vec<Row> {
-    let mut rows: Vec<Row> = entries
+/// The connections that answer the prompt and "All connections", best first.
+fn connection_rows(entries: &[peer_rows::Entry], query: &str) -> Vec<(u8, Row)> {
+    let mut rows: Vec<(u8, Row)> = entries
         .iter()
-        .filter(|entry| matches(peer_rows::display_name(entry.name.as_deref())))
-        .map(|entry| Row::Connection(Some(entry.selection.clone())))
+        .filter_map(|entry| {
+            let name = peer_rows::display_name(entry.name.as_deref());
+            Some((
+                score(name, &["connections"], query)?,
+                Row::Connection(Some(entry.selection.clone())),
+            ))
+        })
         .collect();
-    if matches(ALL_CONNECTIONS) {
-        rows.push(Row::Connection(None));
+    if let Some(score) = score(
+        ALL_CONNECTIONS,
+        &["connections", ALL_CONNECTIONS_DESCRIPTION],
+        query,
+    ) {
+        rows.push((score, Row::Connection(None)));
     }
+    rows.sort_by_key(|(score, _)| *score);
     rows
 }
 
 const ALL_CONNECTIONS: &str = "All connections";
+const ALL_CONNECTIONS_DESCRIPTION: &str = "Requests, review gates and this profile's connection ID";
 
 /// What a row's folder text shows: its repository, else its tags. Its
 /// machine is a tag of its own.
@@ -426,11 +558,11 @@ fn apply(
     }
 }
 
-/// Whether `key` folds the list, and which way: → and ← do in the agents
-/// list while the filter is empty; once it holds text, they move its caret.
-fn folding(mode: Mode, query: &str, key: &str) -> Option<bool> {
+/// Whether `key` folds the list, and which way: → and ← do while the prompt
+/// is empty and searches no group; once it holds text, they move its caret.
+fn folding(scope: Option<Scope>, query: &str, key: &str) -> Option<bool> {
     match key {
-        "right" | "left" if mode == Mode::Sessions && query.is_empty() => Some(key == "right"),
+        "right" | "left" if scope.is_none() && query.is_empty() => Some(key == "right"),
         _ => None,
     }
 }
@@ -472,28 +604,46 @@ fn reconcile_selection_keyed(
             *selected = None;
             *disarmed = true;
         }
-    } else if !*disarmed && !reading {
+    } else if !*disarmed {
         // Until every read has landed, rows change kind and place: a session
         // becomes an agent, a member listed alone folds under its agent.
-        // The first choice waits; a person's own choice never does. Under a
-        // filter it takes the first row that matches by itself, not one
-        // kept above a match to show its place.
+        // The first choice waits unless it is a row no read changes; a
+        // person's own choice never does. Under a search it takes the first
+        // row that answers by itself, not one kept above another to show
+        // its place.
         let mut first = choices.clone().filter(|&(idx, row)| own(idx, row));
         *selected = first
             .next()
             .or_else(|| choices.next())
+            .filter(|(_, row)| !reading || settled(row))
             .map(|(idx, _)| keys[idx].clone());
     }
 }
 
-/// Whether the list is still being read: until its sessions, its team and,
-/// for a profile, its roster with the swarms have each landed once. A read
-/// that failed has landed.
-fn reading(mode: Mode, sessions: bool, team: bool, roster: Option<bool>) -> bool {
-    match mode {
-        Mode::Sessions => sessions || team || roster == Some(false),
-        Mode::Agents => team,
-        Mode::Workspace | Mode::Views => false,
+/// Whether a row is there whatever is still being read.
+fn settled(row: &Row) -> bool {
+    matches!(
+        row,
+        Row::Terminal | Row::More | Row::Everything | Row::View(_) | Row::Section(_)
+    )
+}
+
+/// Whether the list is still being read: under a search of everything,
+/// until its sessions, its team and, for a profile, its roster with the
+/// swarms have each landed once; choosing an agent, until its team has. A
+/// read that failed has landed. The first screen opens on a row no read
+/// changes.
+fn reading(
+    scope: Option<Scope>,
+    searching: bool,
+    sessions: bool,
+    team: bool,
+    roster: Option<bool>,
+) -> bool {
+    match scope {
+        None => searching && (sessions || team || roster == Some(false)),
+        Some(Scope::Agent) => team,
+        Some(Scope::More) => false,
     }
 }
 
@@ -546,7 +696,8 @@ pub(super) struct NewPane {
     field: Entity<NameField>,
     query: String,
     query_lower: String,
-    mode: Mode,
+    /// The group the prompt searches inside, if any.
+    scope: Option<Scope>,
     /// The chosen row by identity, so refreshes that reorder or remove rows
     /// never move Enter onto another session.
     selected: Option<String>,
@@ -671,7 +822,7 @@ impl NewPane {
             field,
             query: String::new(),
             query_lower: String::new(),
-            mode: Mode::Sessions,
+            scope: None,
             selected: None,
             presented: Vec::new(),
             disarmed: false,
@@ -755,10 +906,6 @@ impl NewPane {
         }
     }
 
-    fn matches(&self, text: &str) -> bool {
-        self.query_lower.is_empty() || text.to_lowercase().contains(&self.query_lower)
-    }
-
     /// Build separate indexes for all team names (to exclude from "other tmux
     /// sessions") and the first listed member per name (preserving served order).
     fn index_team_members(
@@ -775,149 +922,301 @@ impl NewPane {
         index_members(members, &self.sessions, &self.origin)
     }
 
-    /// Local sessions and remote agent streams, needing attention first.
-    fn rows(&self) -> Vec<Row> {
-        let mut rows = Vec::new();
-        match self.mode {
-            Mode::Sessions => {
-                let (all_team_names, listed_first, listed_order) = self.index_team_members();
-                let entries: Vec<(String, AgentState)> = listed_order
-                    .iter()
-                    .map(|member| (member.name.clone(), self.agents.get(&member.name).state))
-                    .collect();
-                let mut browsers_by_agent: std::collections::HashMap<&str, &str> =
-                    std::collections::HashMap::with_capacity(self.browsers.len());
-                for (agent, host) in &self.browsers {
-                    browsers_by_agent
-                        .entry(agent.as_str())
-                        .or_insert(host.as_str());
-                }
-                let local = |name: &str| {
+    /// The agents tree in groups, one for each top-level agent with what
+    /// shows under it, and how well each answers the prompt: the best of
+    /// its rows. Without text, every agent as folded.
+    fn agent_groups(&self) -> Vec<(u8, Vec<Row>)> {
+        let (_, listed_first, listed_order) = self.index_team_members();
+        let entries: Vec<(String, AgentState)> = listed_order
+            .iter()
+            .map(|member| (member.name.clone(), self.agents.get(&member.name).state))
+            .collect();
+        let mut browsers_by_agent: std::collections::HashMap<&str, &str> =
+            std::collections::HashMap::with_capacity(self.browsers.len());
+        for (agent, host) in &self.browsers {
+            browsers_by_agent
+                .entry(agent.as_str())
+                .or_insert(host.as_str());
+        }
+        let local = |name: &str| {
+            listed_first
+                .get(name)
+                .is_some_and(|member| self.origin.remote_profile(member).is_none())
+        };
+        let local_machine = self.agents.local_machine_id();
+        let (machines, machines_read) = self.agents.machines();
+        let rank = |row: &agent_groups::Row| {
+            tree_score(
+                row,
+                |name| listed_first.get(name).copied(),
+                &self.query_lower,
+            )
+        };
+        let matches = |row: &agent_groups::Row| rank(row).is_some();
+        let tree = agent_rows(
+            &entries,
+            &self.agents.swarms(),
+            |name| agent_groups::Started {
+                reviews: self
+                    .agents
+                    .activity(name)
+                    .map(|activity| activity.reviews.clone())
+                    .unwrap_or_default(),
+                browser: if local(name) {
+                    browsers_by_agent.get(name).map(|host| (*host).to_owned())
+                } else {
+                    None
+                },
+            },
+            |name| {
+                agent_groups::machine_tag(
+                    local_machine.as_deref(),
+                    &machines,
+                    machines_read,
+                    listed_first.get(name)?.machine.as_ref(),
+                )
+            },
+            (&self.expanded, &self.collapsed_swarms),
+            (!self.query_lower.is_empty())
+                .then_some(&matches as &dyn Fn(&agent_groups::Row) -> bool),
+        );
+        let mut groups: Vec<(u8, Vec<Row>)> = Vec::new();
+        for row in tree {
+            let score = rank(&row).unwrap_or(u8::MAX);
+            let top = row.depth() == 0;
+            let choosable = choosable(&row, local);
+            let machine = match &row {
+                agent_groups::Row::Agent { name, .. } | agent_groups::Row::Member { name, .. } => {
                     listed_first
-                        .get(name)
-                        .is_some_and(|member| self.origin.remote_profile(member).is_none())
-                };
-                let local_machine = self.agents.local_machine_id();
-                let (machines, machines_read) = self.agents.machines();
-                let matches = |row: &agent_groups::Row| {
-                    tree_matches(
-                        row,
-                        |name| listed_first.get(name).copied(),
-                        |text| self.matches(text),
-                    )
-                };
-                let tree = agent_rows(
-                    &entries,
-                    &self.agents.swarms(),
-                    |name| agent_groups::Started {
-                        reviews: self
-                            .agents
-                            .activity(name)
-                            .map(|activity| activity.reviews.clone())
-                            .unwrap_or_default(),
-                        browser: if local(name) {
-                            browsers_by_agent.get(name).map(|host| (*host).to_owned())
-                        } else {
-                            None
-                        },
-                    },
-                    |name| {
-                        agent_groups::machine_tag(
-                            local_machine.as_deref(),
-                            &machines,
-                            machines_read,
-                            listed_first.get(name)?.machine.as_ref(),
-                        )
-                    },
-                    (&self.expanded, &self.collapsed_swarms),
-                    (!self.query_lower.is_empty())
-                        .then_some(&matches as &dyn Fn(&agent_groups::Row) -> bool),
-                );
-                let others: Vec<String> = self
-                    .sessions
-                    .iter()
-                    .filter(|name| !all_team_names.contains(name.as_str()))
-                    .filter(|name| self.matches(name))
-                    .cloned()
-                    .collect();
-                if !tree.is_empty() {
-                    rows.push(Row::Heading("AGENT BACKBONE AGENTS", "needs you first"));
-                    rows.extend(tree.into_iter().map(|row| {
-                        let choosable = choosable(&row, local);
-                        let machine = match &row {
-                            agent_groups::Row::Agent { name, .. }
-                            | agent_groups::Row::Member { name, .. } => listed_first
-                                .get(name.as_str())
-                                .and_then(|member| member.machine.as_ref())
-                                .map(|machine| machine.id.clone())
-                                .unwrap_or_default(),
-                            _ => String::new(),
-                        };
-                        Row::Tree(Box::new(row), choosable, machine)
-                    }));
-                }
-                if self.origin.has_provider() {
-                    let connections = connection_rows(&self.connections, |text| self.matches(text));
-                    if !connections.is_empty() {
-                        rows.push(Row::Heading("CONNECTIONS", "other profiles"));
-                        rows.extend(connections);
-                    }
-                }
-                if !others.is_empty() {
-                    rows.push(Row::Heading(
-                        if self.team.is_some() {
-                            "OTHER TMUX SESSIONS"
-                        } else {
-                            "TMUX SESSIONS"
-                        },
-                        "",
-                    ));
-                    rows.extend(others.into_iter().map(Row::Session));
-                }
-            }
-            Mode::Workspace => {
-                rows.extend(
-                    SECTIONS
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, section)| self.matches(section.label))
-                        .map(|(index, _)| Row::Section(index)),
-                );
-            }
-            Mode::Views => {
-                let mut group = None;
-                for (index, view) in VIEWS.iter().enumerate() {
-                    if !self.origin.has_provider() || !self.matches(view.label) {
-                        continue;
-                    }
-                    if group != Some(view.monitoring) {
-                        group = Some(view.monitoring);
-                        let (label, note) = if view.monitoring {
-                            MONITORING
-                        } else {
-                            CONFIGURATION
-                        };
-                        rows.push(Row::Heading(label, note));
-                    }
-                    rows.push(Row::View(index));
-                }
-            }
-            Mode::Agents => {
-                let mut views: Vec<View> = self
-                    .team
-                    .iter()
-                    .flat_map(|team| team.members.iter())
-                    .filter(|member| self.matches(&member.name))
-                    .filter_map(|member| self.origin.agent_view(member))
-                    .collect();
-                views.sort_by_cached_key(|view| {
-                    view.agent
-                        .as_deref()
+                        .get(name.as_str())
+                        .and_then(|member| member.machine.as_ref())
+                        .map(|machine| machine.id.clone())
                         .unwrap_or_default()
-                        .to_ascii_lowercase()
-                });
-                rows.extend(views.into_iter().map(Row::Pick));
+                }
+                _ => String::new(),
+            };
+            let row = Row::Tree(Box::new(row), choosable, machine);
+            match groups.last_mut() {
+                Some((best, rows)) if !top => {
+                    *best = (*best).min(score);
+                    rows.push(row);
+                }
+                _ => groups.push((score, vec![row])),
             }
+        }
+        groups
+    }
+
+    /// The tmux sessions that are no agent's and answer the prompt, best first.
+    fn other_sessions(&self) -> Vec<(u8, Row)> {
+        let (team_names, ..) = self.index_team_members();
+        let mut found: Vec<(u8, Row)> = self
+            .sessions
+            .iter()
+            .filter(|name| !team_names.contains(name.as_str()))
+            .filter_map(|name| {
+                Some((
+                    score(name, &["tmux sessions"], &self.query_lower)?,
+                    Row::Session(name.clone()),
+                ))
+            })
+            .collect();
+        found.sort_by_key(|(score, _)| *score);
+        found
+    }
+
+    fn sessions_heading(&self) -> &'static str {
+        if self.team.is_some() {
+            "OTHER TMUX SESSIONS"
+        } else {
+            "TMUX SESSIONS"
+        }
+    }
+
+    /// The list: the first screen, a search of everything, or a group.
+    fn rows(&self) -> Vec<Row> {
+        match self.scope {
+            Some(Scope::More) => self.more_rows(),
+            Some(Scope::Agent) => self.pick_rows(),
+            None if self.query_lower.is_empty() => self.first_rows(),
+            None => self.found_rows(),
+        }
+    }
+
+    /// Without text: a terminal first, so Enter alone opens one; then what
+    /// is checked every day, the agents that need you or work, and the rest
+    /// behind one row. Without a profile, the tmux sessions.
+    fn first_rows(&self) -> Vec<Row> {
+        let mut rows = vec![Row::Terminal];
+        if !self.origin.has_provider() {
+            let sessions = self.other_sessions();
+            if !sessions.is_empty() {
+                rows.push(Row::Heading(self.sessions_heading(), String::new()));
+                rows.extend(sessions.into_iter().map(|(_, row)| row));
+            }
+            return rows;
+        }
+        rows.push(Row::Heading("WORKSPACE", "what you check every day".into()));
+        rows.extend((0..SECTIONS.len()).map(Row::Section));
+        let (agents, note) = first_agents(self.agent_groups());
+        if !agents.is_empty() {
+            rows.push(Row::Heading("AGENTS", note));
+            rows.extend(agents);
+        }
+        rows.push(Row::Heading("MORE", String::new()));
+        rows.push(Row::More);
+        rows
+    }
+
+    /// The views that answer the prompt, best first: the workspace views,
+    /// the row holding the others, and the others.
+    fn found_views(&self) -> Vec<(u8, Row)> {
+        let query = &self.query_lower;
+        let mut found: Vec<(u8, Row)> = Vec::new();
+        found.extend(SECTIONS.iter().enumerate().filter_map(|(index, section)| {
+            Some((
+                score(section.label, &["workspace"], query)?,
+                Row::Section(index),
+            ))
+        }));
+        found.extend(score(MORE, &["more"], query).map(|score| (score, Row::More)));
+        found.extend(VIEWS.iter().enumerate().filter_map(|(index, view)| {
+            Some((score(view.label, &[view.group()], query)?, Row::View(index)))
+        }));
+        found.sort_by_key(|(score, _)| *score);
+        found
+    }
+
+    /// Text searches everything at once: a group for each kind that holds
+    /// an answer, the group with the best answer first.
+    fn found_rows(&self) -> Vec<Row> {
+        let query = &self.query_lower;
+        let bound = self.origin.has_provider();
+        let mut groups: Vec<(u8, &'static str, String, Vec<Row>)> = Vec::new();
+        let group = |groups: &mut Vec<_>, heading, found: Vec<(u8, Row)>, cap: usize| {
+            let Some(best) = found.first().map(|(best, _)| *best) else {
+                return;
+            };
+            let note = if found.len() > cap {
+                capped(found.len())
+            } else {
+                String::new()
+            };
+            let rows: Vec<Row> = found.into_iter().take(cap).map(|(_, row)| row).collect();
+            groups.push((best, heading, note, rows));
+        };
+        group(
+            &mut groups,
+            "TERMINAL",
+            score(TERMINAL, &["terminal", TERMINAL_DESCRIPTION], query)
+                .map(|score| (score, Row::Terminal))
+                .into_iter()
+                .collect(),
+            GROUP_ROWS,
+        );
+        if bound {
+            group(&mut groups, "VIEWS", self.found_views(), GROUP_ROWS);
+        }
+        let mut agents = self.agent_groups();
+        agents.sort_by_key(|(score, _)| *score);
+        if let Some((best, _)) = agents.first() {
+            let (best, note) = (*best, capped(agents.len()));
+            let rows = agents
+                .into_iter()
+                .take(GROUP_ROWS)
+                .flat_map(|(_, rows)| rows)
+                .collect();
+            groups.push((best, "AGENTS", note, rows));
+        }
+        if bound {
+            group(
+                &mut groups,
+                "CONNECTIONS",
+                connection_rows(&self.connections, query),
+                GROUP_ROWS,
+            );
+        }
+        // The last group, so it lists every session that answers.
+        group(
+            &mut groups,
+            self.sessions_heading(),
+            self.other_sessions(),
+            usize::MAX,
+        );
+        groups.sort_by_key(|(best, ..)| *best);
+        let mut rows = Vec::new();
+        for (_, heading, note, found) in groups {
+            rows.push(Row::Heading(heading, note));
+            rows.extend(found);
+        }
+        rows
+    }
+
+    /// Inside Configure & monitor: its two groups, or those that answer.
+    fn more_rows(&self) -> Vec<Row> {
+        let mut rows = Vec::new();
+        if self.query_lower.is_empty() {
+            let mut group = None;
+            for (index, view) in VIEWS.iter().enumerate() {
+                if group != Some(view.monitoring) {
+                    group = Some(view.monitoring);
+                    let (label, note) = if view.monitoring {
+                        MONITORING
+                    } else {
+                        CONFIGURATION
+                    };
+                    rows.push(Row::Heading(label, note.into()));
+                }
+                rows.push(Row::View(index));
+            }
+            return rows;
+        }
+        let mut found: Vec<(u8, Row)> = VIEWS
+            .iter()
+            .enumerate()
+            .filter_map(|(index, view)| {
+                Some((
+                    score(view.label, &[view.group()], &self.query_lower)?,
+                    Row::View(index),
+                ))
+            })
+            .collect();
+        found.sort_by_key(|(score, _)| *score);
+        rows.push(Row::Heading(
+            "CONFIGURE & MONITOR",
+            format!("{} of {}", found.len(), VIEWS.len()),
+        ));
+        rows.extend(found.into_iter().map(|(_, row)| row));
+        rows.push(Row::Everything);
+        rows
+    }
+
+    /// Choosing the agent an agent view opens on: by name, best first.
+    fn pick_rows(&self) -> Vec<Row> {
+        let mut found: Vec<(u8, View)> = self
+            .team
+            .iter()
+            .flat_map(|team| team.members.iter())
+            .filter_map(|member| {
+                Some((
+                    score(&member.name, &[], &self.query_lower)?,
+                    self.origin.agent_view(member)?,
+                ))
+            })
+            .collect();
+        found.sort_by_cached_key(|(score, view)| {
+            (
+                *score,
+                view.agent
+                    .as_deref()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase(),
+            )
+        });
+        let mut rows = vec![Row::Heading("AGENTS", "whose card opens here".into())];
+        rows.extend(found.into_iter().map(|(_, view)| Row::Pick(view)));
+        if !self.query_lower.is_empty() {
+            rows.push(Row::Everything);
         }
         rows
     }
@@ -926,9 +1225,49 @@ impl NewPane {
         !matches!(row, Row::Heading(..) | Row::Tree(_, false, _))
     }
 
-    /// Whether number keys reach the row: only top-level rows.
+    /// Whether number keys reach the row: top-level rows after the terminal,
+    /// which Enter alone opens.
     fn numbered(row: &Row) -> bool {
-        Self::selectable(row) && !matches!(row, Row::Tree(row, ..) if row.depth() > 0)
+        Self::selectable(row)
+            && !matches!(row, Row::Terminal | Row::Everything)
+            && !matches!(row, Row::Tree(row, ..) if row.depth() > 0)
+    }
+
+    /// The group Tab searches inside from this row.
+    fn inside(row: &Row) -> Option<Scope> {
+        match row {
+            Row::More => Some(Scope::More),
+            Row::View(index) if VIEWS[*index].asks() => Some(Scope::Agent),
+            _ => None,
+        }
+    }
+
+    /// What Enter does on this row, as the prompt says at its end.
+    fn enter_label(&self, row: &Row) -> SharedString {
+        match row {
+            Row::Heading(..) => "".into(),
+            Row::Terminal => "open terminal".into(),
+            Row::More => "look inside".into(),
+            Row::Everything => "search everything".into(),
+            Row::Tree(row, ..) => match row.as_ref() {
+                agent_groups::Row::Agent { name, .. } | agent_groups::Row::Member { name, .. } => {
+                    if self.remote(name).is_some() {
+                        "open remote terminal".into()
+                    } else {
+                        format!("attach {name}").into()
+                    }
+                }
+                agent_groups::Row::Browser { .. } => "open its browser".into(),
+                agent_groups::Row::Swarm { .. } => "open all as a tab".into(),
+                agent_groups::Row::Review { .. } => "watch it here".into(),
+            },
+            Row::Connection(_) => "open Connections".into(),
+            Row::Session(name) => format!("attach {name}").into(),
+            Row::View(index) if VIEWS[*index].asks() => "choose an agent".into(),
+            Row::View(index) => VIEWS[*index].label.into(),
+            Row::Section(index) => SECTIONS[*index].label.into(),
+            Row::Pick(_) => "open its card".into(),
+        }
     }
 
     /// The listed team member of this name.
@@ -982,14 +1321,16 @@ impl NewPane {
         choices.iter().position(|row| row_key(row) == selected)
     }
 
-    /// Move the selection by `offset` choices and scroll it into view.
+    /// Move the selection by `offset` choices, round the ends, and scroll it
+    /// into view.
     pub fn move_by(&mut self, offset: isize, cx: &mut Context<Self>) {
         let choices = self.choices();
         if choices.is_empty() {
             return;
         }
+        // Past either end it comes round to the other.
         let next = match self.selected_index(&choices) {
-            Some(at) => (at as isize + offset).clamp(0, choices.len() as isize - 1) as usize,
+            Some(at) => (at as isize + offset).rem_euclid(choices.len() as isize) as usize,
             None => 0,
         };
         self.selected = Some(row_key(&choices[next]));
@@ -998,32 +1339,46 @@ impl NewPane {
         cx.notify();
     }
 
-    fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        self.mode = mode;
-        self.selected = None;
-        self.disarmed = false;
-        // A filter typed for one list means nothing in the next.
+    /// Empty the prompt, with the first row chosen again.
+    fn clear(&mut self, cx: &mut Context<Self>) {
         self.query.clear();
         self.query_lower.clear();
         self.field.update(cx, |field, cx| field.clear(cx));
+        self.restart(cx);
+    }
+
+    /// Choose the first row of a list that just changed, at its top.
+    fn restart(&mut self, cx: &mut Context<Self>) {
+        self.selected = None;
+        self.disarmed = false;
+        self.scroll.scroll_to_item(0);
         cx.notify();
     }
 
-    /// Move through sessions, the workspace views and the others, forward or back;
-    /// the agent list counts as the views.
-    pub fn toggle(&mut self, back: bool, cx: &mut Context<Self>) {
-        if !self.origin.has_provider() {
-            return;
-        }
-        self.set_mode(cycle(self.mode, back), cx);
+    /// Search inside `scope`: a text typed for everything means nothing there.
+    fn enter(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        self.scope = Some(scope);
+        self.clear(cx);
     }
 
-    /// Show `mode`'s list, with keys going to it rather than a terminal beside it.
-    fn show(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = self.field.read(cx).focus.clone();
-        window.focus(&focus, cx);
-        if self.mode != mode {
-            self.set_mode(mode, cx);
+    /// Back to everything, searching it for the text when `keep`.
+    fn leave(&mut self, keep: bool, cx: &mut Context<Self>) {
+        self.scope = None;
+        if keep {
+            self.restart(cx);
+        } else {
+            self.clear(cx);
+        }
+    }
+
+    /// Tab: search inside the selected row's group, if it is one.
+    fn look_inside(&mut self, cx: &mut Context<Self>) {
+        let choices = self.choices();
+        if let Some(scope) = self
+            .selected_index(&choices)
+            .and_then(|at| Self::inside(&choices[at]))
+        {
+            self.enter(scope, cx);
         }
     }
 
@@ -1037,8 +1392,11 @@ impl NewPane {
         }
     }
 
-    /// Choose the numbered row, 1 to 9.
+    /// Choose the numbered row, 1 to 9: the first screen's rows have numbers.
     pub fn choose_number(&mut self, number: usize, cx: &mut Context<Self>) {
+        if self.scope.is_some() || !self.query.is_empty() {
+            return;
+        }
         self.refresh(cx);
         if let Some(row) = numbered_row(&self.presented, number, self.choices()) {
             self.choose(row, cx);
@@ -1075,8 +1433,11 @@ impl NewPane {
             },
             Row::Connection(selection) => cx.emit(NewPaneEvent::Connections(selection)),
             Row::Session(name) => cx.emit(NewPaneEvent::Attach(name)),
+            Row::Terminal => cx.emit(NewPaneEvent::OpenTerminal),
+            Row::More => self.enter(Scope::More, cx),
+            Row::Everything => self.leave(true, cx),
             Row::View(index) => match VIEWS[index].opens {
-                Opens::View(ViewKind::Agent) => self.set_mode(Mode::Agents, cx),
+                Opens::View(ViewKind::Agent) => self.enter(Scope::Agent, cx),
                 Opens::View(kind) => cx.emit(NewPaneEvent::OpenView(View::of(kind))),
                 Opens::Section(section) => cx.emit(NewPaneEvent::OpenSection(section)),
                 Opens::Settings => cx.emit(NewPaneEvent::Settings),
@@ -1111,32 +1472,32 @@ impl Render for NewPane {
             .map(|(_, key)| key.clone())
             .collect();
         let count = rows.iter().filter(|row| Self::selectable(row)).count();
+        let searching = !self.query_lower.is_empty();
+        let bound = self.origin.has_provider();
         let reading = reading(
-            self.mode,
+            self.scope,
+            searching,
             self.loading,
             self.team_loading,
-            self.origin.has_provider().then(|| self.agents.observed()),
+            bound.then(|| self.agents.observed()),
         );
-        let (_, listed_first, _) = if self.mode == Mode::Sessions {
-            self.index_team_members()
+        // A row kept above another to show its place is not an answer.
+        let own_flags: Vec<bool> = if searching {
+            let (_, listed_first, _) = self.index_team_members();
+            rows.iter()
+                .map(|row| match row {
+                    Row::Tree(line, ..) => tree_score(
+                        line,
+                        |name| listed_first.get(name).copied(),
+                        &self.query_lower,
+                    )
+                    .is_some(),
+                    _ => true,
+                })
+                .collect()
         } else {
-            (HashSet::new(), std::collections::HashMap::new(), Vec::new())
+            vec![true; rows.len()]
         };
-        let own_flags: Vec<bool> = rows
-            .iter()
-            .map(|row| match row {
-                Row::Tree(line, ..) => {
-                    self.query_lower.is_empty()
-                        || tree_matches(
-                            line,
-                            |name| listed_first.get(name).copied(),
-                            |text| self.matches(text),
-                        )
-                }
-                _ => true,
-            })
-            .collect();
-        drop(listed_first);
         reconcile_selection_keyed(
             &rows,
             &keys,
@@ -1145,62 +1506,8 @@ impl Render for NewPane {
             reading,
             |idx, _| own_flags[idx],
         );
-        let views = matches!(self.mode, Mode::Views | Mode::Agents);
-        let buttons = div()
-            .flex()
-            .flex_wrap()
-            .flex_shrink_0()
-            .gap(px(t.space.s10))
-            .child(
-                ui::choice_button(
-                    "new-pane-terminal",
-                    "terminal",
-                    "Open terminal",
-                    if cfg!(target_os = "macos") {
-                        "⌘↵"
-                    } else {
-                        "Ctrl+↵"
-                    },
-                    false,
-                )
-                .on_click(cx.listener(|_, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(NewPaneEvent::OpenTerminal);
-                })),
-            )
-            .when(self.origin.has_provider(), |buttons| {
-                buttons
-                    .child(
-                        ui::choice_button(
-                            "new-pane-reports",
-                            "message-square",
-                            "Workspace",
-                            "⇥",
-                            self.mode == Mode::Workspace,
-                        )
-                        .on_click(cx.listener(|chooser, _, window, cx| {
-                            cx.stop_propagation();
-                            chooser.show(Mode::Workspace, window, cx);
-                        })),
-                    )
-                    .child(
-                        ui::choice_button(
-                            "new-pane-views",
-                            "layout-grid",
-                            "Configure & monitor",
-                            "⇧⇥",
-                            views,
-                        )
-                        .on_click(cx.listener(|chooser, _, window, cx| {
-                            cx.stop_propagation();
-                            let mode = match chooser.mode {
-                                Mode::Agents => Mode::Agents,
-                                _ => Mode::Views,
-                            };
-                            chooser.show(mode, window, cx);
-                        })),
-                    )
-            });
+        // The first screen: its rows have number keys.
+        let plain = self.scope.is_none() && !searching;
         let mut list = div()
             .id(SharedString::from(format!("new-pane-rows-{}", self.pane)))
             .flex_1()
@@ -1208,32 +1515,9 @@ impl Render for NewPane {
             .flex()
             .flex_col()
             .gap(px(t.space.s2))
+            .pb(px(t.space.s12))
             .overflow_y_scroll()
             .track_scroll(&self.scroll);
-        if self.mode == Mode::Workspace {
-            list = list.child(
-                ui::view_heading("WORKSPACE", "what you check every day").child(back(
-                    &self.pane,
-                    "← back to sessions",
-                    Mode::Sessions,
-                    cx,
-                )),
-            );
-        } else if self.mode == Mode::Views {
-            list = list.child(ui::view_heading("CONFIGURE & MONITOR", "").child(back(
-                &self.pane,
-                "← back to sessions",
-                Mode::Sessions,
-                cx,
-            )));
-        } else if self.mode == Mode::Agents {
-            list = list.child(ui::view_heading("WHICH AGENT?", "").child(back(
-                &self.pane,
-                "← views",
-                Mode::Views,
-                cx,
-            )));
-        }
         let connections_by_selection: std::collections::HashMap<
             (u8, &str, &str),
             &peer_rows::Entry,
@@ -1245,42 +1529,91 @@ impl Render for NewPane {
             map
         };
         let mut number = 0;
-        let mut selected_remote = false;
-        // Children before the rows: the list's heading in the views lists.
-        for ((child, row), chosen) in (usize::from(self.mode != Mode::Sessions)..)
-            .zip(rows)
-            .zip(keys)
-        {
+        // What Enter does on the selected row, and the group Tab looks inside.
+        let mut enter = SharedString::default();
+        let mut inside = None;
+        for ((child, row), chosen) in (0..).zip(rows).zip(keys) {
             let selectable = Self::selectable(&row);
             let selected = selectable && self.selected.as_deref() == Some(chosen.as_str());
-            let numbered = Self::numbered(&row);
+            let numbered = plain && Self::numbered(&row);
             if numbered {
                 number += 1;
             }
-            let key = if numbered && number <= 9 {
+            let key = if selected {
+                "↵".to_owned()
+            } else if numbered && number <= 9 {
                 number.to_string()
             } else {
                 String::new()
             };
-            if selected && std::mem::take(&mut self.reveal) {
-                self.scroll.scroll_to_item(child);
+            if selected {
+                if std::mem::take(&mut self.reveal) {
+                    self.scroll.scroll_to_item(child);
+                }
+                enter = self.enter_label(&row);
+                inside = Self::inside(&row);
             }
             let id = SharedString::from(format!("new-pane-{}-{number}-{chosen}", self.pane));
+            // The button at a group row's end that searches inside it.
+            let peek = |scope: Scope, cx: &mut Context<Self>| {
+                ui::choice_peek_slot().child(
+                    ui::icon_button(
+                        format!("new-pane-peek-{}-{}", self.pane, scope.label()),
+                        "chevron-right",
+                    )
+                    .on_click(cx.listener(move |chooser, _, window, cx| {
+                        cx.stop_propagation();
+                        let focus = chooser.field.read(cx).focus.clone();
+                        window.focus(&focus, cx);
+                        chooser.enter(scope, cx);
+                    })),
+                )
+            };
             let element = match &row {
-                Row::Heading(label, note) => ui::view_heading(*label, *note).into_any_element(),
+                Row::Heading(label, note) => {
+                    ui::view_heading(*label, note.clone()).into_any_element()
+                }
+                Row::Terminal => ui::choice_frame(id, selected)
+                    .child(ui::choice_tile(">_", selected, false))
+                    .child(ui::choice_label(TERMINAL))
+                    .child(ui::choice_description(TERMINAL_DESCRIPTION))
+                    .child(ui::key_hint(if cfg!(target_os = "macos") {
+                        "⌘↵"
+                    } else {
+                        "Ctrl+↵"
+                    }))
+                    .child(ui::choice_key(key))
+                    .child(ui::choice_peek_slot())
+                    .into_any_element(),
+                Row::More => view_row(
+                    id,
+                    ("⋯", MORE.into(), MORE_DESCRIPTION),
+                    "10 views",
+                    key,
+                    selected,
+                )
+                .child(peek(Scope::More, cx))
+                .into_any_element(),
+                Row::Everything => view_row(
+                    id,
+                    (
+                        "↑",
+                        format!("Search everything for “{}”", self.query.trim()).into(),
+                        "",
+                    ),
+                    "",
+                    key,
+                    selected,
+                )
+                .child(ui::choice_peek_slot())
+                .into_any_element(),
                 Row::Tree(line, choosable, _) => {
-                    if selected
-                        && let agent_groups::Row::Agent { name, .. }
-                        | agent_groups::Row::Member { name, .. } = line.as_ref()
-                    {
-                        selected_remote = self.remote(name).is_some();
-                    }
                     let depth = line.depth();
-                    // A top-level row has the chevron's slot before its symbol.
+                    // A top-level row's symbol sits in the middle of its tile's column.
                     ui::nested(
                         depth,
                         self.tree_row(id, line, (key, chosen.clone(), *choosable), selected, cx),
-                        t.space.s20 + t.space.s10,
+                        (t.size.choice_tile - t.size.agent_symbol) / 2.0,
                         // Every level's line goes on through the gap above.
                         (t.space.s2, depth),
                     )
@@ -1293,44 +1626,53 @@ impl Render for NewPane {
                         .into_any_element()
                 }
                 Row::Session(name) => ui::choice_frame(id, selected)
-                    .child(ui::icon("terminal", t.size.icon, c.muted))
+                    .child(tile_slot(ui::icon("terminal", t.size.icon, c.muted)))
                     .child(mono(name.clone()).flex_1().text_color(c.text))
                     .child(ui::choice_key(key))
+                    .child(ui::choice_peek_slot())
                     .into_any_element(),
                 Row::View(view) => {
                     let view = &VIEWS[*view];
-                    ui::view_choice(
+                    // Among everything, a view says which group it is from.
+                    let note = if self.scope.is_none() {
+                        view.group()
+                    } else {
+                        ""
+                    };
+                    let row = view_row(
                         id,
-                        view.glyph,
-                        view.label,
-                        view.description,
-                        view.scope,
+                        (view.glyph, view.label.into(), view.description),
+                        note,
                         key,
                         selected,
-                    )
-                    .into_any_element()
+                    );
+                    if view.asks() {
+                        row.child(peek(Scope::Agent, cx)).into_any_element()
+                    } else {
+                        row.child(ui::choice_peek_slot()).into_any_element()
+                    }
                 }
                 Row::Section(section) => {
                     let section = &SECTIONS[*section];
-                    ui::view_choice(
+                    view_row(
                         id,
-                        section.glyph,
-                        section.label,
-                        section.description,
-                        section.scope,
+                        (section.glyph, section.label.into(), section.description),
+                        if searching { "Workspace" } else { "" },
                         key,
                         selected,
                     )
+                    .child(ui::choice_peek_slot())
                     .into_any_element()
                 }
                 Row::Pick(view) => ui::choice_frame(id, selected)
-                    .child(ui::icon("user", t.size.icon, c.muted))
+                    .child(tile_slot(ui::icon("user", t.size.icon, c.muted)))
                     .child(
                         mono(view.agent.clone().unwrap_or_default())
                             .flex_1()
                             .text_color(c.text),
                     )
                     .child(ui::choice_key(key))
+                    .child(ui::choice_peek_slot())
                     .into_any_element(),
             };
             list = list.child(if selectable {
@@ -1350,20 +1692,15 @@ impl Render for NewPane {
                 element
             });
         }
-        let status = if self.mode == Mode::Sessions {
-            if let Some(error) = &self.sessions_error {
-                Some(error.clone())
-            } else if self.loading {
-                Some("Looking for sessions…".to_owned())
-            } else if count == 0 {
-                Some("No session matches the filter.".to_owned())
-            } else {
-                None
+        let status = match (&self.sessions_error, self.scope) {
+            (Some(error), None) => Some(error.clone()),
+            _ if count == 0 && reading => Some("Looking…".to_owned()),
+            _ if count == 0 && self.scope == Some(Scope::Agent) => {
+                Some("No agent to choose. Agent Backbone may not have answered yet.".to_owned())
             }
-        } else if self.mode == Mode::Agents && count == 0 {
-            Some("No agent matches. Agent Backbone may not have answered yet.".to_owned())
-        } else {
-            None
+            _ if count == 0 => Some("Nothing matches.".to_owned()),
+            _ if self.loading && plain && !bound => Some("Looking for sessions…".to_owned()),
+            _ => None,
         };
         if let Some(status) = status {
             list = list.child(
@@ -1377,24 +1714,59 @@ impl Render for NewPane {
                 .child(status),
             );
         }
-        let (enter, tab): (SharedString, SharedString) = match self.mode {
-            Mode::Sessions if selected_remote => {
-                ("open remote terminal".into(), "workspace".into())
-            }
-            Mode::Sessions => ("attach here".into(), "workspace".into()),
-            Mode::Workspace => ("open here".into(), "configure & monitor".into()),
-            Mode::Views => ("open view here".into(), "back to sessions".into()),
-            Mode::Agents => ("open its card here".into(), "back to sessions".into()),
+        let placeholder = match self.scope {
+            Some(scope) => scope.placeholder(),
+            None if bound => "Type a view, an agent, a connection or a session",
+            None => "Type a session's name",
         };
-        let mut hints = vec![("↑↓", SharedString::from("move"))];
-        if self.origin.has_provider() && self.mode == Mode::Sessions {
-            hints.push(("→", "expand".into()));
-            hints.push(("←", "collapse".into()));
+        let prompt = ui::prompt_frame()
+            .child(
+                ui::text(
+                    div()
+                        .flex_shrink_0()
+                        .font_family(t.font.mono.clone())
+                        .text_color(c.accent_text),
+                    &t.text.row_selected,
+                )
+                .child("›"),
+            )
+            .children(
+                self.scope
+                    .map(|scope| ui::tag(scope.label(), ui::Tone::Tag)),
+            )
+            .child(peer_rows::hinted(&self.field, placeholder, cx).font_family(t.font.mono.clone()))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s6))
+                    .child(ui::keycap("↵"))
+                    .child(meta(enter, c.muted)),
+            );
+        let mut hints: Vec<(&'static str, SharedString, bool)> = vec![
+            ("↑↓", "move".into(), false),
+            ("↵", "open here".into(), false),
+        ];
+        if bound {
+            hints.push((
+                "⇥",
+                match inside {
+                    Some(scope) => format!("search inside {}", scope.label()).into(),
+                    None => "search inside a group".into(),
+                },
+                inside.is_some(),
+            ));
         }
-        hints.push(("↵", enter));
-        if self.origin.has_provider() {
-            hints.push(("⇥", tab));
-        }
+        hints.push((
+            "esc",
+            if self.scope.is_some() && !searching {
+                "back to everything".into()
+            } else {
+                "clear".into()
+            },
+            false,
+        ));
         div()
             .size_full()
             .flex()
@@ -1405,30 +1777,27 @@ impl Render for NewPane {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .flex_col()
-                    .gap(px(t.space.s12))
-                    .pt(px(t.space.s20))
-                    .px(px(t.space.s28))
-                    .child(buttons)
-                    .child(ui::filter_frame().child(
-                        if self.mode == Mode::Sessions && self.origin.has_provider() {
-                            peer_rows::hinted(
-                                &self.field,
-                                "Filter agents, what they started, connections and sessions",
-                                cx,
-                            )
-                        } else {
-                            div().flex_1().min_w_0().child(self.field.clone())
-                        },
-                    ))
-                    .child(list),
+                    .justify_center()
+                    .pt(px(t.space.s28))
+                    .px(px(t.space.s24))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(t.size.prompt_column))
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(t.space.s10))
+                            .child(prompt)
+                            .child(list),
+                    ),
             )
             .child(ui::hint_bar(&hints, "Nothing is created until you choose."))
             .capture_key_down(cx.listener(|chooser, event: &gpui::KeyDownEvent, _, cx| {
                 if chooser.field.read(cx).composing() {
                     return;
                 }
-                if chooser.key(&event.keystroke, false, cx) {
+                if chooser.key(&event.keystroke, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -1437,11 +1806,12 @@ impl Render for NewPane {
 
 impl NewPane {
     /// Handle a chooser key; returns whether it was one. The window also sends
-    /// these while navigation has focus and this pane is selected.
-    /// Number keys choose only from navigation; in the filter they are text.
-    pub fn key(&mut self, key: &gpui::Keystroke, navigating: bool, cx: &mut Context<Self>) -> bool {
+    /// these while navigation has focus and this pane is selected. Number
+    /// keys choose a row of the first screen; once the prompt holds text or
+    /// searches a group they are text.
+    pub fn key(&mut self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
         let m = &key.modifiers;
-        // The command key on macOS, Control elsewhere, as the button says.
+        // The command key on macOS, Control elsewhere, as the row says.
         let (command, other) = if cfg!(target_os = "macos") {
             (m.platform, m.control)
         } else {
@@ -1451,55 +1821,30 @@ impl NewPane {
             cx.emit(NewPaneEvent::OpenTerminal);
             return true;
         }
-        if key.key == "tab" && m.shift && !m.control && !m.alt && !m.platform && !m.function {
-            self.toggle(true, cx);
-            return true;
-        }
         if m.modified() {
             return false;
         }
-        if let Some(open) = folding(self.mode, &self.query, &key.key) {
+        if let Some(open) = folding(self.scope, &self.query, &key.key) {
             self.fold(open, cx);
             return true;
         }
+        let empty = self.query.is_empty();
         match key.key.as_str() {
             "up" => self.move_by(-1, cx),
             "down" => self.move_by(1, cx),
-            "tab" => self.toggle(false, cx),
+            "tab" => self.look_inside(cx),
             "enter" => self.activate(cx),
-            digit if navigating && digit.len() == 1 => match digit.parse::<usize>() {
-                Ok(number) if number > 0 => self.choose_number(number, cx),
-                _ => return false,
-            },
+            "escape" if !empty => self.clear(cx),
+            "escape" | "backspace" if empty && self.scope.is_some() => self.leave(false, cx),
+            digit if empty && self.scope.is_none() && digit.len() == 1 => {
+                match digit.parse::<usize>() {
+                    Ok(number) if number > 0 => self.choose_number(number, cx),
+                    _ => return false,
+                }
+            }
             _ => return false,
         }
         true
-    }
-}
-
-fn back(
-    pane: &str,
-    label: &'static str,
-    to: Mode,
-    cx: &mut Context<NewPane>,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(SharedString::from(format!("new-pane-back-{pane}")))
-        .cursor_pointer()
-        .text_color(colors().accent_text)
-        .child(label)
-        .on_click(cx.listener(move |chooser, _, _, cx| {
-            cx.stop_propagation();
-            chooser.set_mode(to, cx);
-        }))
-}
-
-/// The list Tab moves to from `mode`, or Shift-Tab when `back`.
-fn cycle(mode: Mode, back: bool) -> Mode {
-    match (mode, back) {
-        (Mode::Sessions, false) | (Mode::Views | Mode::Agents, true) => Mode::Workspace,
-        (Mode::Workspace, false) | (Mode::Sessions, true) => Mode::Views,
-        (Mode::Views | Mode::Agents, false) | (Mode::Workspace, true) => Mode::Sessions,
     }
 }
 
@@ -1539,9 +1884,12 @@ fn selection_key(selection: &Selection) -> (u8, &str, &str) {
 
 fn row_key(row: &Row) -> String {
     match row {
-        Row::Heading(label, _) => (*label).to_owned(),
+        // tmux names hold no colon, so no session takes any of these.
+        Row::Heading(label, _) => format!("heading:{label}"),
+        Row::Terminal => "terminal:open".to_owned(),
+        Row::More => "views:more".to_owned(),
+        Row::Everything => "search:everything".to_owned(),
         Row::Tree(row, _, machine) => tree_key(row, machine),
-        // tmux names hold no colon, so no session takes this.
         Row::Connection(None) => "connections:all".to_owned(),
         Row::Connection(Some(Selection::Peer(generation))) => {
             format!("connection:{}", generation.generation)
@@ -1553,8 +1901,8 @@ fn row_key(row: &Row) -> String {
             view.agent.as_deref().unwrap_or_default(),
             view.registration_id.as_deref().unwrap_or_default()
         ),
-        Row::View(index) => VIEWS[*index].label.to_owned(),
-        Row::Section(index) => SECTIONS[*index].label.to_owned(),
+        Row::View(index) => format!("view:{}", VIEWS[*index].label),
+        Row::Section(index) => format!("view:{}", SECTIONS[*index].label),
     }
 }
 
@@ -1633,13 +1981,38 @@ fn quiet_frame(id: SharedString) -> gpui::Stateful<Div> {
         .relative()
 }
 
-/// The slot before a top-level row's symbol, holding its chevron.
-fn chevron_slot() -> Div {
+/// The column a row's symbol sits in, as wide as a view's tile, so every
+/// label starts on one line.
+fn tile_slot(symbol: impl IntoElement) -> Div {
     div()
         .flex_shrink_0()
-        .w(px(tokens().space.s20))
+        .size(px(tokens().size.choice_tile))
         .flex()
+        .items_center()
         .justify_center()
+        .child(symbol)
+}
+
+/// The room at a row's end, holding its chevron when it folds.
+fn fold_slot() -> Div {
+    ui::choice_peek_slot().flex().justify_center()
+}
+
+/// A one-line row of a view: its glyph tile, label, a description that
+/// gives way first, a note and its key.
+fn view_row(
+    id: SharedString,
+    (glyph, label, description): (&'static str, SharedString, &'static str),
+    note: &'static str,
+    key: String,
+    selected: bool,
+) -> gpui::Stateful<Div> {
+    ui::choice_frame(id, selected)
+        .child(ui::choice_tile(glyph, selected, false))
+        .child(ui::choice_label(label))
+        .child(ui::choice_description(description))
+        .child(meta(note, colors().muted))
+        .child(ui::choice_key(key))
 }
 
 /// A fold's chevron as a button.
@@ -1715,8 +2088,8 @@ impl NewPane {
                 // A filter shows what matches and never folds: there the
                 // chevron only shows the state.
                 let filtered = !self.query.is_empty();
-                let slot = chevron_slot()
-                    .when(*children && filtered, |slot| slot.child(chevron_mark(open)));
+                let slot =
+                    fold_slot().when(*children && filtered, |slot| slot.child(chevron_mark(open)));
                 let slot = slot.when(*children && !filtered, |slot| {
                     slot.child(
                         chevron(format!("new-pane-fold-{}-{name}", self.pane), open).on_click(
@@ -1735,8 +2108,10 @@ impl NewPane {
                     )
                 });
                 ui::choice_frame(id, selected)
-                    .child(slot)
-                    .child(ui::agent_symbol(ui::shown_state(*state, status.stale)))
+                    .child(tile_slot(ui::agent_symbol(ui::shown_state(
+                        *state,
+                        status.stale,
+                    ))))
                     .child(mono(name.clone()).flex_shrink_0().text_color(c.text))
                     .children(member.map(|member| ui::badge(member.runtime.clone())))
                     .child(
@@ -1759,6 +2134,7 @@ impl NewPane {
                         &t.text.meta,
                     ))
                     .child(ui::choice_key(key))
+                    .child(slot)
                     .into_any_element()
             }
             agent_groups::Row::Member {
@@ -1860,10 +2236,10 @@ impl NewPane {
         selected: bool,
     ) -> gpui::Stateful<Div> {
         let (t, c) = (tokens(), colors());
-        let row = ui::choice_frame(id, selected).child(chevron_slot());
+        let row = ui::choice_frame(id, selected);
         let Some(entry) = entry else {
             return row
-                .child(ui::icon_slot("link-2"))
+                .child(tile_slot(ui::icon_slot("link-2")))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -1881,14 +2257,15 @@ impl NewPane {
                             .text_color(c.text_2),
                         &t.text.meta,
                     )
-                    .child("Requests, review gates and this profile's connection ID"),
+                    .child(ALL_CONNECTIONS_DESCRIPTION),
                 )
-                .child(ui::choice_key(key));
+                .child(ui::choice_key(key))
+                .child(ui::choice_peek_slot());
         };
-        row.child(peer_rows::peer_mark(
+        row.child(tile_slot(peer_rows::peer_mark(
             entry.name.as_deref(),
             t.size.agent_symbol,
-        ))
+        )))
         .child(
             div()
                 .flex_shrink_0()
@@ -1904,6 +2281,7 @@ impl NewPane {
                 .map(|(label, badge)| peer_rows::badge(label, *badge)),
         )
         .child(ui::choice_key(key))
+        .child(ui::choice_peek_slot())
     }
 }
 
@@ -2001,6 +2379,10 @@ mod tests {
         .collect()
     }
 
+    fn answers(found: Vec<(u8, Row)>) -> Vec<Row> {
+        found.into_iter().map(|(_, row)| row).collect()
+    }
+
     fn keys(rows: &[Row]) -> Vec<String> {
         rows.iter().map(row_key).collect()
     }
@@ -2091,8 +2473,7 @@ mod tests {
     fn a_filter_shows_matching_rows_under_their_agents_and_keeps_the_folds() {
         let (expanded, collapsed) = (HashSet::new(), HashSet::new());
         let filtered = |query: &str| {
-            let matches =
-                |row: &agent_groups::Row| tree_matches(row, |_| None, |text| text.contains(query));
+            let matches = |row: &agent_groups::Row| tree_score(row, |_| None, query).is_some();
             agent_rows(
                 &entries(),
                 &[fix_swarm()],
@@ -2153,20 +2534,20 @@ mod tests {
         };
         let connections = [entry("r1", Some("Example")), entry("r2", None)];
         assert_eq!(
-            keys(&connection_rows(&connections, |_| true)),
+            keys(&answers(connection_rows(&connections, ""))),
             ["request:r1", "request:r2", "connections:all"]
         );
         // An unnamed connection matches by the name it shows.
         assert_eq!(
-            keys(&connection_rows(&connections, |text| text.contains("Unnamed"))),
+            keys(&answers(connection_rows(&connections, "unnamed"))),
             ["request:r2"]
         );
         let build = || {
-            let mut rows = vec![Row::Heading("AGENT BACKBONE AGENTS", "")];
+            let mut rows = vec![Row::Terminal, Row::Heading("AGENTS", String::new())];
             rows.extend(shown(&["lead"], &[]));
-            rows.push(Row::Heading("CONNECTIONS", ""));
-            rows.extend(connection_rows(&connections[..1], |_| true));
-            rows.push(Row::Heading("OTHER TMUX SESSIONS", ""));
+            rows.push(Row::Heading("CONNECTIONS", String::new()));
+            rows.extend(answers(connection_rows(&connections[..1], "")));
+            rows.push(Row::Heading("OTHER TMUX SESSIONS", String::new()));
             rows.push(Row::Session("scratch".into()));
             rows
         };
@@ -2245,7 +2626,7 @@ mod tests {
         // The filter finds a member by its machine's tag.
         let on_box: Vec<_> = rows
             .iter()
-            .filter(|row| tree_matches(row, |_| None, |text| text.contains("build-box")))
+            .filter(|row| tree_score(row, |_| None, "build-box").is_some())
             .collect();
         assert!(
             matches!(&on_box[..], [agent_groups::Row::Member { name, .. }] if name == "fix-coder")
@@ -2254,12 +2635,12 @@ mod tests {
 
     #[test]
     fn arrows_fold_only_the_agents_list_with_an_empty_filter() {
-        assert_eq!(folding(Mode::Sessions, "", "right"), Some(true));
-        assert_eq!(folding(Mode::Sessions, "", "left"), Some(false));
+        assert_eq!(folding(None, "", "right"), Some(true));
+        assert_eq!(folding(None, "", "left"), Some(false));
         // With text, the filter's caret moves; elsewhere they do nothing.
-        assert_eq!(folding(Mode::Sessions, "co", "right"), None);
-        assert_eq!(folding(Mode::Views, "", "left"), None);
-        assert_eq!(folding(Mode::Sessions, "", "down"), None);
+        assert_eq!(folding(None, "co", "right"), None);
+        assert_eq!(folding(Some(Scope::More), "", "left"), None);
+        assert_eq!(folding(None, "", "down"), None);
     }
 
     #[test]
@@ -2284,20 +2665,27 @@ mod tests {
     fn the_first_choice_waits_until_every_read_has_landed() {
         // (a) Sessions and team read, the roster with the swarms not yet:
         // a member is still listed alone and the connections are there.
-        assert!(reading(Mode::Sessions, false, false, Some(false)));
+        assert!(reading(None, true, false, false, Some(false)));
         // (b) The team and roster read, the sessions not yet: only remote
         // agents are listed, some of them members of a local initiator.
-        assert!(reading(Mode::Sessions, true, false, Some(true)));
-        assert!(reading(Mode::Sessions, false, true, Some(true)));
-        assert!(!reading(Mode::Sessions, false, false, Some(true)));
+        assert!(reading(None, true, true, false, Some(true)));
+        assert!(reading(None, true, false, true, Some(true)));
+        assert!(!reading(None, true, false, false, Some(true)));
         // Without a profile there is no roster to wait for.
-        assert!(!reading(Mode::Sessions, false, false, None));
-        assert!(reading(Mode::Agents, false, true, Some(true)));
-        assert!(!reading(Mode::Views, true, true, Some(false)));
+        assert!(!reading(None, true, false, false, None));
+        assert!(reading(Some(Scope::Agent), false, false, true, Some(true)));
+        assert!(!reading(Some(Scope::More), true, true, true, Some(false)));
+        // The first screen opens on the terminal, which no read changes:
+        // Enter alone opens one at once.
+        assert!(!reading(None, false, true, true, Some(false)));
+        let first = [Row::Terminal, Row::Session("scratch".into())];
+        let (mut selected, mut disarmed) = (None, false);
+        reconcile_selection(&first, &mut selected, &mut disarmed, true, |_| true);
+        assert_eq!(selected.as_deref(), Some("terminal:open"));
 
         // While reading, no row of any kind is chosen for the person.
         let mut rows = shown(&[], &[]);
-        rows.push(Row::Heading("CONNECTIONS", ""));
+        rows.push(Row::Heading("CONNECTIONS", String::new()));
         rows.push(Row::Connection(None));
         rows.push(Row::Session("scratch".into()));
         let (mut selected, mut disarmed) = (None, false);
@@ -2317,9 +2705,7 @@ mod tests {
     #[test]
     fn under_a_filter_the_first_choice_is_the_match_not_the_rows_above_it() {
         let (expanded, collapsed) = (HashSet::new(), HashSet::new());
-        let matches = |row: &agent_groups::Row| {
-            tree_matches(row, |_| None, |text| text.contains("fix-coder"))
-        };
+        let matches = |row: &agent_groups::Row| tree_score(row, |_| None, "fix-coder").is_some();
         let rows: Vec<Row> = agent_rows(
             &entries(),
             &[fix_swarm()],
@@ -2423,13 +2809,85 @@ mod tests {
     }
 
     #[test]
-    fn tab_moves_through_sessions_sections_and_views_both_ways() {
-        let order = [Mode::Sessions, Mode::Workspace, Mode::Views];
-        for (at, mode) in order.into_iter().enumerate() {
-            assert_eq!(cycle(mode, false), order[(at + 1) % 3]);
-            assert_eq!(cycle(mode, true), order[(at + 2) % 3]);
-        }
-        assert_eq!(cycle(Mode::Agents, false), Mode::Sessions);
+    fn text_ranks_a_row_by_where_its_label_holds_it() {
+        assert_eq!(score("Sheets", &[], "sh"), Some(0));
+        assert_eq!(score("Feynman", &[], "fey"), Some(0));
+        // A word of the label, however the label joins its words.
+        assert_eq!(score("Waiting on You", &[], "you"), Some(1));
+        assert_eq!(score("agent-interface", &[], "inter"), Some(1));
+        assert_eq!(score("Usage", &[], "sag"), Some(2));
+        // Its group's name finds it last, so "config" lists that group.
+        assert_eq!(score("Policies", &["Configuration"], "config"), Some(3));
+        assert_eq!(score("Policies", &["Configuration"], "sheet"), None);
+        // No text answers every row alike, so the list keeps its order.
+        assert_eq!(score("Plans", &[], ""), Some(0));
+        assert_eq!(capped(GROUP_ROWS), "");
+        assert_eq!(capped(9), "5 of 9");
+    }
+
+    #[test]
+    fn tab_looks_inside_a_group_row_and_no_other() {
+        assert_eq!(NewPane::inside(&Row::More), Some(Scope::More));
+        let agent = VIEWS.iter().position(ViewChoice::asks).unwrap();
+        assert_eq!(NewPane::inside(&Row::View(agent)), Some(Scope::Agent));
+        assert_eq!(NewPane::inside(&Row::View(0)), None);
+        assert_eq!(NewPane::inside(&Row::Section(3)), None);
+        assert_eq!(NewPane::inside(&Row::Terminal), None);
+        // Enter alone opens the terminal, so it takes no number; nor does
+        // the row that leaves a group.
+        assert!(NewPane::selectable(&Row::Terminal) && !NewPane::numbered(&Row::Terminal));
+        assert!(!NewPane::numbered(&Row::Everything));
+        assert!(NewPane::numbered(&Row::Section(0)) && NewPane::numbered(&Row::More));
+        // A session named as a view is still another row.
+        assert_ne!(
+            row_key(&Row::Session("Plans".into())),
+            row_key(&Row::Section(2))
+        );
+    }
+
+    #[test]
+    fn the_first_screen_lists_busy_agents_and_three_of_the_others() {
+        let agent = |name: &str, state| {
+            (
+                0,
+                vec![Row::Tree(
+                    Box::new(agent_groups::Row::Agent {
+                        name: name.into(),
+                        state,
+                        machine: None,
+                        counts: agent_groups::Counts::default(),
+                        children: false,
+                        expanded: false,
+                    }),
+                    true,
+                    String::new(),
+                )],
+            )
+        };
+        let (shown, note) = first_agents(vec![
+            agent("asks", AgentState::NeedsYou),
+            agent("a", AgentState::Idle),
+            agent("b", AgentState::Idle),
+            agent("c", AgentState::Offline),
+            agent("d", AgentState::Idle),
+            agent("busy", AgentState::Working),
+        ]);
+        assert_eq!(
+            keys(&shown),
+            [
+                "agent:asks:",
+                "agent:a:",
+                "agent:b:",
+                "agent:c:",
+                "agent:busy:"
+            ]
+        );
+        assert_eq!(
+            note,
+            "1 needs you · 1 working · 4 others · type a name for the rest"
+        );
+        let (shown, note) = first_agents(vec![agent("a", AgentState::Idle)]);
+        assert_eq!((shown.len(), note.as_str()), (1, "1 other"));
     }
 
     #[test]
@@ -2466,7 +2924,10 @@ mod tests {
 
     #[test]
     fn row_reconciliation_keeps_a_choice_made_while_reading() {
-        let rows = vec![Row::Heading("SESSIONS", ""), Row::Session("worker".into())];
+        let rows = vec![
+            Row::Heading("SESSIONS", String::new()),
+            Row::Session("worker".into()),
+        ];
         let (mut selected, mut disarmed) = (None, false);
         reconcile_selection(&rows, &mut selected, &mut disarmed, true, |_| true);
         assert!(selected.is_none());
