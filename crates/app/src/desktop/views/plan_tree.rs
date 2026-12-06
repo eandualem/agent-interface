@@ -264,7 +264,6 @@ pub(super) fn toolbar(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
     let mut back = None;
     let mut path = div()
         .flex_1()
-        .flex_basis(px(t.size.plan_title))
         .min_w_0()
         .overflow_hidden()
         .flex()
@@ -378,8 +377,18 @@ pub(super) fn toolbar(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
                 .flex_wrap()
                 .items_center()
                 .gap(px(t.space.s8))
-                .children(back)
-                .child(path)
+                .child(
+                    // The way out and the path stay on one line together.
+                    div()
+                        .flex_1()
+                        .flex_basis(px(t.size.plan_title))
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(t.space.s8))
+                        .children(back)
+                        .child(path),
+                )
                 .child(zoom)
                 .child(
                     ui::icon_button("plans-refresh", "refresh-cw").on_click(cx.listener(
@@ -570,8 +579,10 @@ fn more_line(id: impl Into<SharedString>, icon: &'static str, text: String) -> S
             .flex()
             .items_center()
             .gap(px(t.space.s8))
+            .max_w_full()
             .min_h(px(t.size.view_footer))
             .px(px(t.space.s8))
+            .py(px(t.space.s4))
             .rounded(px(t.radius.row))
             .text_color(c.muted)
             .cursor_pointer()
@@ -579,7 +590,7 @@ fn more_line(id: impl Into<SharedString>, icon: &'static str, text: String) -> S
         &t.text.status,
     )
     .child(ui::icon(icon, t.size.icon - 2.0, c.muted))
-    .child(text)
+    .child(div().min_w_0().child(text))
 }
 
 /// A line with a mark: a work item or a direction, its title with its state
@@ -762,6 +773,7 @@ pub(super) fn fleet(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
                 ui::text(
                     hit(tree, id, None)
                         .flex_1()
+                        .flex_basis(px(t.size.plan_title))
                         .min_w_0()
                         .px(px(t.space.s6))
                         .py(px(t.space.s4))
@@ -774,8 +786,11 @@ pub(super) fn fleet(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
                 between.child(
                     div()
                         .flex()
+                        // In a narrow pane each side takes a line of its own.
+                        .flex_wrap()
                         .items_center()
-                        .gap(px(t.space.s8))
+                        .gap_x(px(t.space.s8))
+                        .gap_y(px(t.space.s2))
                         .py(px(t.space.s6))
                         .border_t(px(t.size.hairline))
                         .border_color(ui::rule())
@@ -1218,25 +1233,21 @@ fn direction_view(
         .child(plan_words::direction_state(direction))
     };
     if level > 1 && !in_focus {
-        return ui::text(
-            hit(
-                tree,
-                SharedString::from(format!("plans-slim-{id}")),
-                Some(id),
-            )
-            .flex()
-            .items_center()
-            .gap(px(t.space.s10))
-            .min_h(px(t.size.view_footer + t.space.s4))
-            .px(px(t.space.s14))
-            .py(px(t.space.s4))
-            .text_color(c.text_2),
-            &t.text.row,
+        return hit(
+            tree,
+            SharedString::from(format!("plans-slim-{id}")),
+            Some(id),
         )
+        .px(px(t.space.s14))
+        .py(px(t.space.s8))
         .on_click(cx.listener(go(Some(into))))
-        .child(ui::step_dot(plan_words::mark(direction)))
-        .child(div().flex_1().min_w_0().child(direction.title.clone()))
-        .child(state())
+        .child(item_line(
+            plan_words::mark(direction),
+            direction.title.clone(),
+            false,
+            None,
+            Some((plan_words::direction_state(direction), c.muted)),
+        ))
         .into_any_element();
     }
     // The title, what it is for and how far it is, beside its mark.
@@ -1912,6 +1923,8 @@ fn references(
     }
     let shown = tree.unfolded.references.contains(id);
     let mut column = div()
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_col()
         .items_start()
@@ -1940,6 +1953,8 @@ fn references(
             .flex()
             .flex_col()
             .gap(px(t.space.s2))
+            .max_w_full()
+            .min_w_0()
             .mx(px(t.space.s6))
             .px(px(t.space.s10))
             .py(px(t.space.s8))
