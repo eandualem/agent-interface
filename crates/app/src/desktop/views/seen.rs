@@ -139,9 +139,20 @@ fn keys(item: &ReportItem, origin: &Identity) -> (String, Option<String>) {
     };
     let base = format!("{}|{kind}", origin_key(origin));
     (
-        format!("{base}|{}", item.id),
+        format!("{base}|{}", revision(item)),
         thing.map(|thing| format!("{base}-thing|{thing}")),
     )
+}
+
+/// What names one revision of `item` within its kind. A response is named by
+/// its number and the time it was published: the service has begun its
+/// numbering again within one profile, and a number used a second time is
+/// another response, not one already opened.
+fn revision(item: &ReportItem) -> String {
+    match &item.content {
+        ReportContent::Response { .. } => format!("{}@{}", item.id, item.created_at),
+        _ => item.id.to_string(),
+    }
 }
 
 /// Scoped batch lookup against [`Seen`] for one precomputed profile origin key.
@@ -174,7 +185,7 @@ impl<'a> Lookup<'a> {
             ReportContent::Response { .. } => ("response", None),
             ReportContent::Document(metadata) => ("document", Some(metadata.document_id.as_str())),
         };
-        let seen = self.contains_parts(kind, item.id);
+        let seen = self.contains_parts(kind, revision(item));
         let known = if seen {
             false
         } else {
@@ -304,6 +315,44 @@ mod tests {
         assert!(seen.mark(std::slice::from_ref(&bound)));
         assert!(seen.contains(&bound));
         assert!(!seen.contains(&keys(&item, &restored).0));
+    }
+
+    #[test]
+    fn a_response_number_used_again_is_unread() {
+        let origin = Identity {
+            profile_id: "a".into(),
+            installation_id: "i".into(),
+            lifecycle_id: "l".into(),
+        };
+        let response = |created_at: &str| ReportItem {
+            id: 1,
+            author: "worker".into(),
+            author_id: Some("b".repeat(32)),
+            registered: true,
+            created_at: created_at.into(),
+            conversation_id: Some("1".into()),
+            content: ReportContent::Response {
+                question: "Q".into(),
+                answer: "A".into(),
+                action: String::new(),
+                superseded_by: None,
+                blocks: Vec::new(),
+                part_of: None,
+            },
+        };
+        let (earlier, later) = (
+            response("2026-11-01T00:00:00Z"),
+            response("2026-12-06T10:56:36.686Z"),
+        );
+        let mut seen = Seen::default();
+        // A mark as it was kept before, by the number alone, and the earlier
+        // response opened since.
+        seen.mark(&[format!("{}|response|1", origin_key(&origin))]);
+        seen.mark(&[keys(&earlier, &origin).0]);
+        let key = origin_key(&origin);
+        let mut lookup = Lookup::new(&seen, &key);
+        assert_eq!(lookup.item(&earlier), (true, false));
+        assert_eq!(lookup.item(&later), (false, false));
     }
 
     #[test]
