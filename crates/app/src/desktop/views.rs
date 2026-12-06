@@ -914,11 +914,20 @@ impl ViewPane {
         self.plans_shown(false, cx);
         self.interactions_shown(false, cx);
         self.sheets_shown(false, cx);
+        let section = std::mem::discriminant(&query);
+        let entered =
+            self.shown != Shown::Records || std::mem::discriminant(&self.reports.query) != section;
         self.shown = Shown::Records;
-        if matches!(query, views::ReportQuery::Responses(_))
-            && !matches!(self.reports.query, views::ReportQuery::Responses(_))
-        {
+        if entered && matches!(query, views::ReportQuery::Responses(_)) {
             self.reports.inbox.enter();
+        }
+        // Each list's search is its own: another list starts without it.
+        if std::mem::discriminant(&self.reports.query) != section {
+            self.reports.list.query.clear();
+            self.reports.inbox.finding = false;
+            if let Some(field) = &self.find {
+                field.update(cx, |field, cx| field.clear(cx));
+            }
         }
         self.reports.query = query;
         self.reports.previous.clear();
@@ -1585,8 +1594,7 @@ impl ViewPane {
                 .find
                 .as_ref()
                 .is_some_and(|field| field.read(cx).focus.is_focused(window))
-            && let Some(Data::Reports(page)) = self.data.clone()
-            && inbox::key(self, &page, key, window, cx)
+            && inbox::key(self, key, window, cx)
         {
             return true;
         }

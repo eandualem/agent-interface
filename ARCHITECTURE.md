@@ -923,11 +923,18 @@ chain, listed once at the answer no correction supersedes and keyed by its
 per-revision seen store, so a correction reads as unread; pins and the
 archive are app-local sets keyed by that first answer, like Documents', and
 the Archived tab therefore shows only archived chains among the answers read.
-Text blocks (`blocks`) are drawn through the Markdown renderer's block types
-as plain text, the leading `lead` block a step larger; an answer without
-blocks, from an older service, draws its Markdown. `part_of`, when it names a
-plan item, opens that agent's plan. A Response opened by a link from Waiting
-on You still opens in the record reader, with its conversation.
+A page of responses decodes up to that 32 MiB, past the 4 MiB other feeds
+stop at, since each answer comes as text and as blocks. Text blocks
+(`blocks`) are drawn through the Markdown renderer's block types as plain
+text, selectable, the leading `lead` block a step larger; an answer without
+blocks, from an older service, draws its Markdown. `part_of` is shown by its
+title until Current plans reads the structured plans it names. The open
+response is the one chosen while its tab and search list it; one a refresh
+no longer brings, as when a correction moves it off an older page, stays as
+it was opened. A pane narrower than the list and the reader's minimum shows
+one at a time. A Response opened by a link from Waiting on You still opens
+in the record reader, with its conversation, and draws its blocks the same
+way.
 Report tags explicitly identify the authored report status; the adjacent agent
 symbol comes from the shared live model. Authored status and blocker text do not
 change runtime state or grant approval.

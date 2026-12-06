@@ -371,7 +371,11 @@ fn decode_response(body: &[u8]) -> Result<ReportPage, &'static str> {
 }
 
 fn decode(body: &[u8], query: &ReportQuery) -> Result<ReportPage, &'static str> {
-    let doc = document(body)?;
+    // A page of responses carries each answer twice, as text and as blocks.
+    let doc = match query {
+        ReportQuery::Responses(_) => super::document_up_to(body, RESPONSE_PAGE_LIMIT)?,
+        _ => document(body)?,
+    };
     let has_more: bool = doc
         .get("has_more")
         .and_then(|value| serde_json::from_str(value.get()).ok())
@@ -435,6 +439,21 @@ fn decode(body: &[u8], query: &ReportQuery) -> Result<ReportPage, &'static str> 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_page_of_long_answers_decodes_past_the_view_limit() {
+        // Over the 4 MiB other feeds stop at, within a page of responses.
+        let answer = "a".repeat(5 * 1024 * 1024);
+        let page = json!({"items":[{
+            "id":3,"author_name":"worker","agent_name":"worker","created_at":"2026-10-24T10:00:00Z",
+            "conversation_id":3,"superseded_by":null,
+            "response":{"question":"Why?","answer":answer,"action":"None."}
+        }],"has_more":false});
+        let body = serde_json::to_vec(&page).unwrap();
+        let read = decode(&body, &ReportQuery::Responses(None)).unwrap();
+        assert_eq!(read.items.len(), 1);
+        assert!(decode(&body, &ReportQuery::Recent(None)).is_err());
+    }
 
     #[test]
     fn feeds_keep_owner_needs_answers_and_paging_distinct() {

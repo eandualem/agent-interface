@@ -638,6 +638,7 @@ fn reader(
             answer,
             action,
             superseded_by,
+            blocks,
             ..
         } => {
             if let Some(id) = *superseded_by {
@@ -693,7 +694,8 @@ fn reader(
                     ))
                     .child(labelled(
                         "ANSWER",
-                        authored(answer, &body, cx).into_any_element(),
+                        // As the inbox draws it: its blocks when it has them.
+                        super::inbox::answer(pane, answer, blocks, cx).into_any_element(),
                     ))
                     .child(labelled(
                         "WHAT FOLLOWS",

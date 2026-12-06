@@ -682,12 +682,15 @@ left, the answer you chose open beside it, each scrolling on its own.
 those you open until you leave; **All** lists every answer not archived,
 newest first; **Archived** lists the ones you archived. A corrected answer is
 listed once, at its correction, and is unread again. The search button, or
-`/`, finds answers by question, answer or agent.
+`/`, finds answers by question, answer or agent; each list keeps its own
+search, cleared when you go to another.
 
 Opening an answer marks it read. The reader shows who answered and when, your
 question (a long one shows three lines until you choose **Show all of it**),
-the answer, the plan item it is part of (choose it to open that agent's
-plan), and what follows from it, which is not a pending approval. Pin an
+the answer, the plan item it is part of, and what follows from it, which is
+not a pending approval. When the pane is too narrow for both, the list and
+the open answer take turns; the back button returns to the list. An answer
+stays open on its tab: another tab or a search that leaves it out closes it. Pin an
 answer to keep it at the top, or archive it: the next answer opens, and
 **Undo**, or **⌘Z** (Ctrl-Z on Linux), brings it back. **Restore** returns an
 archived answer to the list. Pins and the archive are kept by this app on this

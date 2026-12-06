@@ -1202,7 +1202,12 @@ pub(crate) fn encode(value: &str) -> String {
 }
 
 fn document(body: &[u8]) -> Result<Document<'_>, &'static str> {
-    if body.len() > VIEW_LIMIT || !within_depth(body) {
+    document_up_to(body, VIEW_LIMIT)
+}
+
+/// [`document`] for a feed whose pages may be larger, up to `limit` bytes.
+fn document_up_to(body: &[u8], limit: usize) -> Result<Document<'_>, &'static str> {
+    if body.len() > limit || !within_depth(body) {
         return Err(UNREADABLE);
     }
     serde_json::from_slice(body).map_err(|_| UNREADABLE)

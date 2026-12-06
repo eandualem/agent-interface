@@ -185,6 +185,14 @@ pub(super) fn authored(text: &str) -> Rc<Vec<Block>> {
     cached(text, false)
 }
 
+/// Plain text as one paragraph, to draw with the reader's selection.
+pub(super) fn paragraph(text: &str) -> Vec<Block> {
+    vec![Block::Paragraph(Inline {
+        text: text.to_owned(),
+        ..Inline::default()
+    })]
+}
+
 /// An answer's text blocks as blocks to draw, the opening first apart: it
 /// is drawn a step larger. Their text is plain, never Markdown.
 pub(super) fn text_blocks(

@@ -6,10 +6,7 @@
 
 use std::collections::HashSet;
 
-use agent_interface_roster::views::{
-    ReportContent, ReportItem, ReportPage,
-    decisions::{Link, Target},
-};
+use agent_interface_roster::views::{ReportContent, ReportItem, ReportPage, decisions::Block};
 use gpui::{
     AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
@@ -44,15 +41,23 @@ pub(super) struct State {
     pub(super) tab: Tab,
     /// The open response, by its chain's first answer.
     selected: Option<String>,
+    /// That response as it was opened, shown while a refresh no longer
+    /// brings it, as when a correction moves it off an older page.
+    opened: Option<ReportItem>,
     /// The open response's question shown whole.
     full: bool,
     /// Responses opened since the inbox was entered: Unread keeps them.
     visit: HashSet<String>,
     /// The find field over the list is shown.
-    finding: bool,
+    pub(super) finding: bool,
     /// The response archived last and its question, while Undo is offered.
     undo: Option<(String, String)>,
     undo_serial: u64,
+    /// Keeps the row the keyboard reached, or the search, in sight.
+    reveal: listing::Reveal,
+    /// The width the list and reader share, to show one at a time when
+    /// both do not fit.
+    width: listing::Width,
 }
 
 impl State {
@@ -82,10 +87,6 @@ fn chain(item: &ReportItem) -> String {
 
 /// Each response once, at its newest answer, as the page has it.
 fn entries<'a>(pane: &ViewPane, page: &'a ReportPage) -> Vec<Entry<'a>> {
-    let origin = pane
-        .connection
-        .as_ref()
-        .map(|connection| seen::origin_key(connection.identity()));
     let mut keys = HashSet::new();
     let newest: Vec<(&ReportItem, String, &str)> = page
         .items
@@ -100,7 +101,7 @@ fn entries<'a>(pane: &ViewPane, page: &'a ReportPage) -> Vec<Entry<'a>> {
         })
         .filter(|(_, key, _)| keys.insert(key.clone()))
         .collect();
-    let Some(origin) = origin else {
+    let Some(origin) = origin(pane) else {
         return newest
             .into_iter()
             .map(|(item, key, question)| Entry {
@@ -140,6 +141,13 @@ fn entries<'a>(pane: &ViewPane, page: &'a ReportPage) -> Vec<Entry<'a>> {
             archived: archived[at],
         })
         .collect()
+}
+
+/// The key the pane's Backbone keeps app-local marks under.
+fn origin(pane: &ViewPane) -> Option<String> {
+    pane.connection
+        .as_ref()
+        .map(|connection| seen::origin_key(connection.identity()))
 }
 
 /// Whether `entry` matches the find text, in its question, answer or author.
@@ -194,14 +202,84 @@ fn order(state: &State, entries: &[Entry<'_>], query: &str) -> Vec<String> {
         .collect()
 }
 
+/// The open response the reader shows, its keys act on: the one chosen
+/// while the list shows it, or, when a refresh no longer brings it at all,
+/// as it was opened. One the list leaves out, as on another tab or past a
+/// search, is not open.
+fn current<'a>(
+    state: &'a State,
+    entries: &'a [Entry<'a>],
+    order: &[String],
+) -> Option<(&'a str, &'a ReportItem)> {
+    let key = state.selected.as_deref()?;
+    if order.iter().any(|k| k == key) {
+        return entries
+            .iter()
+            .find(|entry| entry.key == key)
+            .map(|entry| (key, entry.item));
+    }
+    if entries.iter().any(|entry| entry.key == key) {
+        return None;
+    }
+    state
+        .opened
+        .as_ref()
+        .filter(|item| chain(item) == key)
+        .map(|item| (key, item))
+}
+
+/// What the keys act on: the list's order and the open response, with its
+/// question and marks.
+struct Place {
+    order: Vec<String>,
+    open: Option<Open>,
+}
+
+struct Open {
+    key: String,
+    question: String,
+    pinned: bool,
+    archived: bool,
+}
+
+/// The inbox as shown now, read without copying the page.
+fn place(pane: &ViewPane) -> Option<Place> {
+    let Some(super::Data::Reports(page)) = &pane.data else {
+        return None;
+    };
+    let entries = entries(pane, page);
+    let state = &pane.reports.inbox;
+    let order = order(state, &entries, &pane.reports.list.query);
+    let open = current(state, &entries, &order).map(|(key, item)| {
+        let (pinned, archived) = marks(pane, key);
+        Open {
+            key: key.to_owned(),
+            question: item.title().to_owned(),
+            pinned,
+            archived,
+        }
+    });
+    Some(Place { order, open })
+}
+
+/// Whether the response `key` names is pinned, and whether archived.
+fn marks(pane: &ViewPane, key: &str) -> (bool, bool) {
+    let Some(origin) = origin(pane) else {
+        return (false, false);
+    };
+    (
+        pins::lookup(&origin, |pins| pins.response(key)),
+        archive::lookup(&origin, |archive| archive.has(Kind::Response, key)),
+    )
+}
+
 /// Open the response `key` names in the reader, marking it read.
 fn select(pane: &mut ViewPane, key: Option<String>, cx: &mut Context<ViewPane>) {
     let inbox = &mut pane.reports.inbox;
     inbox.full = false;
     inbox.selected = key.clone();
-    if let (Some(key), Some(super::Data::Reports(page)), Some(connection)) =
-        (key, &pane.data, &pane.connection)
-    {
+    inbox.opened = None;
+    if let (Some(key), Some(super::Data::Reports(page))) = (key, &pane.data) {
         pane.reports.inbox.visit.insert(key.clone());
         if let Some(item) = page.items.iter().find(|item| {
             matches!(
@@ -212,18 +290,13 @@ fn select(pane: &mut ViewPane, key: Option<String>, cx: &mut Context<ViewPane>) 
                 }
             ) && chain(item) == key
         }) {
-            seen::mark(item, connection.identity(), cx);
+            pane.reports.inbox.opened = Some(item.clone());
+            if let Some(connection) = &pane.connection {
+                seen::mark(item, connection.identity(), cx);
+            }
         }
     }
     cx.notify();
-}
-
-/// The page the inbox shows, to act on.
-fn page(pane: &ViewPane) -> Option<ReportPage> {
-    match &pane.data {
-        Some(super::Data::Reports(page)) => Some(page.clone()),
-        _ => None,
-    }
 }
 
 /// The key beside `key` in `order` once it leaves: the next, or else the one
@@ -240,31 +313,28 @@ fn beside(order: &[String], key: &str) -> Option<String> {
 const UNDO_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Archive the open response, open the one beside it and offer Undo.
-fn archive_open(pane: &mut ViewPane, page: &ReportPage, cx: &mut Context<ViewPane>) {
+fn archive_open(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     let Some(connection) = pane.connection.clone() else {
         return;
     };
-    let entries = entries(pane, page);
-    let query = pane.reports.list.query.clone();
-    let state = &pane.reports.inbox;
-    let Some(entry) = state
-        .selected
-        .as_deref()
-        .and_then(|key| entries.iter().find(|entry| entry.key == key))
-        .filter(|entry| !entry.archived)
+    let Some(Place {
+        order,
+        open: Some(open),
+    }) = place(pane)
     else {
         return;
     };
-    let next = beside(&order(state, &entries, &query), &entry.key);
-    let (key, question, pinned) = (entry.key.clone(), entry.question.to_owned(), entry.pinned);
-    drop(entries);
-    archive::set(connection.identity(), Kind::Response, &key, true, cx);
-    if pinned {
-        pins::toggle_response(connection.identity(), &key, cx);
+    if open.archived {
+        return;
+    }
+    let next = beside(&order, &open.key);
+    archive::set(connection.identity(), Kind::Response, &open.key, true, cx);
+    if open.pinned {
+        pins::toggle_response(connection.identity(), &open.key, cx);
     }
     select(pane, next, cx);
     let inbox = &mut pane.reports.inbox;
-    inbox.undo = Some((key, question));
+    inbox.undo = Some((open.key, open.question));
     inbox.undo_serial += 1;
     let serial = inbox.undo_serial;
     cx.spawn(async move |pane, cx| {
@@ -293,26 +363,36 @@ fn undo(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> bool {
 }
 
 /// Restore the open archived response, and open the next archived one.
-fn restore_open(pane: &mut ViewPane, page: &ReportPage, cx: &mut Context<ViewPane>) {
+fn restore_open(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     let Some(connection) = pane.connection.clone() else {
         return;
     };
-    let entries = entries(pane, page);
-    let query = pane.reports.list.query.clone();
-    let state = &pane.reports.inbox;
-    let Some(key) = state.selected.clone() else {
+    let Some(Place {
+        order,
+        open: Some(open),
+    }) = place(pane)
+    else {
         return;
     };
-    let next = beside(&order(state, &entries, &query), &key);
-    drop(entries);
-    archive::set(connection.identity(), Kind::Response, &key, false, cx);
+    if !open.archived {
+        return;
+    }
+    let next = beside(&order, &open.key);
+    archive::set(connection.identity(), Kind::Response, &open.key, false, cx);
     select(pane, next, cx);
 }
 
 /// Pin or unpin the open response.
 fn pin_open(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
-    if let (Some(key), Some(connection)) = (&pane.reports.inbox.selected, &pane.connection) {
-        pins::toggle_response(connection.identity(), key, cx);
+    let Some(connection) = pane.connection.clone() else {
+        return;
+    };
+    if let Some(Place {
+        open: Some(open), ..
+    }) = place(pane)
+        && !open.archived
+    {
+        pins::toggle_response(connection.identity(), &open.key, cx);
         cx.notify();
     }
 }
@@ -321,7 +401,6 @@ fn pin_open(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
 /// unpins, Command-Z (Control-Z) brings back the last archived, `/` finds.
 pub(super) fn key(
     pane: &mut ViewPane,
-    page: &ReportPage,
     key: &gpui::Keystroke,
     window: &mut Window,
     cx: &mut Context<ViewPane>,
@@ -339,15 +418,13 @@ pub(super) fn key(
     }
     match key.key.as_str() {
         "up" | "down" => {
-            let entries = entries(pane, page);
-            let order = order(&pane.reports.inbox, &entries, &pane.reports.list.query);
-            drop(entries);
-            let at = pane
-                .reports
-                .inbox
-                .selected
-                .as_ref()
-                .and_then(|key| order.iter().position(|k| k == key));
+            let Some(place) = place(pane) else {
+                return false;
+            };
+            let order = place.order;
+            let at = place
+                .open
+                .and_then(|open| order.iter().position(|k| *k == open.key));
             let next = match (at, key.key.as_str()) {
                 (None, "down") => order.first(),
                 (None, _) => order.last(),
@@ -355,15 +432,16 @@ pub(super) fn key(
                 (Some(at), _) => at.checked_sub(1).and_then(|at| order.get(at)),
             };
             if let Some(next) = next.cloned() {
+                pane.reports.inbox.reveal.request();
                 select(pane, Some(next), cx);
             }
             true
         }
-        "e" if pane.reports.inbox.tab != Tab::Archived => {
-            archive_open(pane, page, cx);
+        "e" => {
+            archive_open(pane, cx);
             true
         }
-        "p" if pane.reports.inbox.tab != Tab::Archived => {
+        "p" => {
             pin_open(pane, cx);
             true
         }
@@ -378,6 +456,7 @@ pub(super) fn key(
 /// Show the find field over the list and type in it.
 fn find(pane: &mut ViewPane, window: &mut Window, cx: &mut Context<ViewPane>) {
     pane.reports.inbox.finding = true;
+    pane.reports.inbox.reveal.request_search();
     if let Some(field) = &pane.find {
         let focus = field.read(cx).focus.clone();
         window.focus(&focus, cx);
@@ -385,7 +464,8 @@ fn find(pane: &mut ViewPane, window: &mut Window, cx: &mut Context<ViewPane>) {
     cx.notify();
 }
 
-/// The inbox: the list beside the open response.
+/// The inbox: the list beside the open response, or, in a pane too narrow
+/// for both, the one or the other.
 pub(super) fn body(
     pane: &ViewPane,
     page: &ReportPage,
@@ -393,23 +473,29 @@ pub(super) fn body(
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
     let t = tokens();
+    let state = &pane.reports.inbox;
     let entries = entries(pane, page);
-    let open = pane
-        .reports
-        .inbox
-        .selected
-        .as_deref()
-        .and_then(|key| entries.iter().find(|entry| entry.key == key));
-    let split = div()
+    let order = order(state, &entries, &pane.reports.list.query);
+    let open = current(state, &entries, &order);
+    let width = state.width.get();
+    let narrow = width > 0.0 && width < t.size.inbox_list + t.size.inbox_reader;
+    let mut split = div()
+        .relative()
         .flex_1()
         .min_h_0()
         .w_full()
         .flex()
-        .child(list(pane, page, &entries, window, cx))
-        .child(match open {
-            Some(entry) => reader(pane, entry, cx).into_any_element(),
-            None => empty_reader(pane, &entries).into_any_element(),
-        });
+        .child(listing::measure(&state.width, &cx.entity()));
+    split = match (narrow, open) {
+        (true, Some((key, item))) => split.child(reader(pane, key, item, true, cx)),
+        (true, None) => split.child(list(pane, page, &entries, true, window, cx)),
+        (false, open) => split
+            .child(list(pane, page, &entries, false, window, cx))
+            .child(match open {
+                Some((key, item)) => reader(pane, key, item, false, cx).into_any_element(),
+                None => empty_reader(pane, &entries).into_any_element(),
+            }),
+    };
     div()
         .size_full()
         .flex()
@@ -454,11 +540,13 @@ fn undo_note(
         })
 }
 
-/// The list: its tabs and find, then its groups, each response a row.
+/// The list: its tabs and find, then its groups, each response a row. Alone
+/// in a narrow pane it takes the whole width.
 fn list(
     pane: &ViewPane,
     page: &ReportPage,
     entries: &[Entry<'_>],
+    alone: bool,
     window: &Window,
     cx: &mut Context<ViewPane>,
 ) -> gpui::Stateful<Div> {
@@ -513,7 +601,7 @@ fn list(
             field,
             "Find a response",
             focused,
-            &pane.reports.reveal,
+            &state.reveal,
             cx,
         ));
     }
@@ -561,6 +649,7 @@ fn list(
                 move |pane, _, _, cx| {
                     pane.reports.previous.push(pane.reports.query.clone());
                     pane.reports.query = next.clone();
+                    pane.reports.inbox.reveal.to_top();
                     pane.refetch(true, cx);
                 },
             )),
@@ -572,6 +661,7 @@ fn list(
                 |pane, _, _, cx| {
                     if let Some(query) = pane.reports.previous.pop() {
                         pane.reports.query = query;
+                        pane.reports.inbox.reveal.to_top();
                         pane.refetch(true, cx);
                     }
                 },
@@ -580,16 +670,20 @@ fn list(
     }
     div()
         .id("responses-list")
-        .w(px(t.size.inbox_list))
-        .flex_shrink_0()
+        .when(alone, |el| el.flex_1().min_w_0())
+        .when(!alone, |el| {
+            el.w(px(t.size.inbox_list))
+                .flex_shrink_0()
+                .border_r(px(t.size.hairline))
+                .border_color(c.line)
+        })
         .h_full()
         .flex()
         .flex_col()
         .gap(px(t.space.s8))
         .p(px(t.space.s12))
-        .border_r(px(t.size.hairline))
-        .border_color(c.line)
         .overflow_y_scroll()
+        .track_scroll(state.reveal.handle())
         .child(head)
         .child(rows)
 }
@@ -598,7 +692,8 @@ fn list(
 /// and when.
 fn row(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpui::Stateful<Div> {
     let (t, c) = (tokens(), colors());
-    let selected = pane.reports.inbox.selected.as_deref() == Some(entry.key.as_str());
+    let state = &pane.reports.inbox;
+    let selected = state.selected.as_deref() == Some(entry.key.as_str());
     let mut meta = format!(
         "{} · {}",
         entry.item.author,
@@ -611,6 +706,7 @@ fn row(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpui::
     ui::text(
         div()
             .id(SharedString::from(format!("response-{}", entry.key)))
+            .relative()
             .w_full()
             .flex()
             .gap(px(t.space.s8))
@@ -618,7 +714,7 @@ fn row(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpui::
             .py(px(t.space.s8))
             .rounded(px(t.radius.row))
             .cursor_pointer()
-            .when(selected, |el| el.bg(c.selected))
+            .when(selected, |el| el.bg(c.selected).child(state.reveal.mark()))
             .when(!selected, |el| el.hover(|el| el.bg(colors().selected))),
         &t.text.row,
     )
@@ -686,10 +782,66 @@ fn empty_reader(pane: &ViewPane, entries: &[Entry<'_>]) -> Div {
     ))
 }
 
-/// The open response: who answered, the question, the answer, the plan it
-/// belongs to and what follows.
-fn reader(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpui::Stateful<Div> {
+/// How an answer's own text reads: body text a little more open than a
+/// record's, and tables with a quiet header.
+fn look<'a>(style: &'a TextStyle, line_height: f32) -> markdown::Look<'a> {
     let (t, c) = (tokens(), colors());
+    markdown::Look {
+        style,
+        color: c.text,
+        line_height,
+        gap: t.space.s8,
+        compact: false,
+        quiet_head: true,
+    }
+}
+
+/// An answer: its text blocks, the first a step larger when it leads, or,
+/// from a service older than blocks, its Markdown. All of it selectable.
+pub(super) fn answer<V: super::selection::Selectable>(
+    view: &V,
+    answer: &str,
+    blocks: &[Block],
+    cx: &mut Context<V>,
+) -> Div {
+    let t = tokens();
+    let body = look(&t.text.doc_body, 1.6);
+    if blocks.is_empty() {
+        return div().w_full().child(markdown::render_in(
+            &markdown::authored(answer),
+            &body,
+            view,
+            cx,
+        ));
+    }
+    let (lead, rest) = markdown::text_blocks(blocks);
+    let style = TextStyle {
+        size: t.size.inbox_lead,
+        weight: t.text.doc_body.weight,
+    };
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(t.space.s14))
+        .children(lead.map(|lead| {
+            markdown::render_in(&markdown::paragraph(&lead), &look(&style, 1.55), view, cx)
+        }))
+        .child(markdown::render_in(&rest, &body, view, cx))
+}
+
+/// The open response: who answered, the question, the answer, the plan it
+/// belongs to and what follows. Alone in a narrow pane it offers the way
+/// back to the list.
+fn reader(
+    pane: &ViewPane,
+    key: &str,
+    item: &ReportItem,
+    alone: bool,
+    cx: &mut Context<ViewPane>,
+) -> gpui::Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    let id = SharedString::from(format!("response-reader-{key}"));
     let ReportContent::Response {
         question,
         answer,
@@ -697,47 +849,37 @@ fn reader(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpu
         blocks,
         part_of,
         ..
-    } = &entry.item.content
+    } = &item.content
     else {
-        return div().id("response-reader");
+        return div().id(id);
     };
-    let look = |style, line_height| markdown::Look {
-        style,
-        color: c.text,
-        line_height,
-        gap: t.space.s8,
-        compact: false,
-        quiet_head: true,
-    };
-    let body = look(&t.text.doc_body, 1.6);
-    let mut meta = div()
-        .flex()
-        .items_center()
-        .gap(px(t.space.s8))
+    let (pinned, archived) = marks(pane, key);
+    let mut meta = div().flex().items_center().gap(px(t.space.s8));
+    if alone {
+        meta = meta.child(
+            ui::icon_button("response-back", "chevron-left")
+                .on_click(cx.listener(|pane, _, _, cx| select(pane, None, cx))),
+        );
+    }
+    meta = meta
         .child(
             ui::text(div().text_color(c.muted), &t.text.meta).child(format!(
                 "Answered by {} · {}",
-                entry.item.author,
-                super::reports::when(&entry.item.created_at)
+                item.author,
+                super::reports::when(&item.created_at)
             )),
         )
         .child(div().flex_1());
-    if entry.archived {
+    if archived {
         meta = meta
             .child(ui::text(div().text_color(c.muted), &t.text.meta).child("Archived"))
             .child(
-                ui::button("response-restore", "Restore", ui::Button::Secondary).on_click(
-                    cx.listener(|pane, _, _, cx| {
-                        if let Some(page) = self::page(pane) {
-                            restore_open(pane, &page, cx);
-                        }
-                    }),
-                ),
+                ui::button("response-restore", "Restore", ui::Button::Secondary)
+                    .on_click(cx.listener(|pane, _, _, cx| restore_open(pane, cx))),
             );
     } else {
-        let pin = if entry.pinned {
+        let pin = if pinned {
             ui::icon_button("response-pin", "pin")
-                .child(div())
                 .text_color(c.accent_text)
                 .bg(c.accent_soft)
         } else {
@@ -746,18 +888,15 @@ fn reader(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpu
         meta = meta
             .child(pin.on_click(cx.listener(|pane, _, _, cx| pin_open(pane, cx))))
             .child(
-                ui::icon_button("response-archive", "archive").on_click(cx.listener(
-                    |pane, _, _, cx| {
-                        if let Some(page) = self::page(pane) {
-                            archive_open(pane, &page, cx);
-                        }
-                    },
-                )),
+                ui::icon_button("response-archive", "archive")
+                    .on_click(cx.listener(|pane, _, _, cx| archive_open(pane, cx))),
             );
     }
-    // A long question is clamped to three lines until asked for whole.
+    // A long question is clamped to three lines until asked for whole;
+    // whole, it can be selected.
     let long = question.chars().count() > 240;
     let full = pane.reports.inbox.full;
+    let question_look = look(&t.text.quote, 1.45);
     let mut asked = div()
         .w_full()
         .flex()
@@ -768,11 +907,14 @@ fn reader(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpu
         .rounded(px(t.radius.popover))
         .bg(c.field)
         .child(ui::reader_label("YOU ASKED"))
-        .child(
-            ui::text(div().text_color(c.text), &t.text.quote)
-                .when(long && !full, |el| el.line_clamp(3))
-                .child(question.clone()),
-        );
+        .child(if long && !full {
+            ui::text(div().text_color(c.text).line_clamp(3), &t.text.quote)
+                .child(question.clone())
+                .into_any_element()
+        } else {
+            markdown::render_in(&markdown::paragraph(question), &question_look, pane, cx)
+                .into_any_element()
+        });
     if long {
         asked = asked.child(
             ui::text(
@@ -796,50 +938,18 @@ fn reader(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpu
         .flex_col()
         .gap(px(t.space.s14))
         .child(meta)
-        .child(asked);
-    if blocks.is_empty() {
-        // A service older than blocks: the answer's own Markdown.
-        column = column.child(markdown::render_in(
-            &markdown::authored(answer),
-            &body,
-            pane,
-            cx,
-        ));
-    } else {
-        let (lead, rest) = markdown::text_blocks(blocks);
-        if let Some(lead) = lead {
-            let style = TextStyle {
-                size: t.size.inbox_lead,
-                weight: t.text.doc_body.weight,
-            };
-            column = column.child(
-                ui::text(
-                    div().text_color(c.text).line_height(gpui::relative(1.55)),
-                    &style,
-                )
-                .child(lead),
-            );
-        }
-        column = column.child(markdown::render_in(&rest, &body, pane, cx));
-    }
-    if let Some(author) = part_of.as_ref().and_then(plan_of) {
-        let title = part_of
-            .as_ref()
-            .map_or_else(String::new, |link| link.title.clone());
+        .child(asked)
+        .child(self::answer(pane, answer, blocks, cx));
+    // The plan item it belongs to, by name: Current plans does not yet
+    // read the plans these items are in.
+    if let Some(link) = part_of {
         column = column.child(
-            ui::text(
-                div()
-                    .id("response-part-of")
-                    .cursor_pointer()
-                    .text_color(c.info)
-                    .hover(|el| el.underline()),
-                &t.text.meta,
-            )
-            .child(format!("Part of {title}"))
-            .on_click(cx.listener(move |pane, _, _, cx| pane.show_plan_of(author.clone(), cx))),
+            ui::text(div().text_color(c.info), &t.text.meta)
+                .child(format!("Part of {}", link.title)),
         );
     }
     if !action.trim().is_empty() {
+        let body = look(&t.text.doc_body, 1.6);
         column = column.child(
             div()
                 .w_full()
@@ -854,8 +964,9 @@ fn reader(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpu
                 )),
         );
     }
+    // Keyed by the response, so another one opens at its top.
     div()
-        .id("response-reader")
+        .id(id)
         .flex_1()
         .min_w_0()
         .h_full()
@@ -866,16 +977,8 @@ fn reader(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpu
         .pt(px(t.space.s14))
         .pr(px(t.space.s16))
         .pb(px(t.space.s28))
-        .pl(px(t.space.s28))
+        .pl(px(if alone { t.space.s16 } else { t.space.s28 }))
         .child(column)
-}
-
-/// Whose plan a link names, when it names a plan item.
-fn plan_of(link: &Link) -> Option<String> {
-    match &link.target {
-        Target::PlanNode { author_id, .. } => Some(author_id.clone()),
-        _ => None,
-    }
 }
 
 /// Text without line breaks, on one line.
@@ -949,6 +1052,35 @@ mod tests {
         let groups = groups(&State::default(), &entries, "");
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].0, None);
+    }
+
+    #[test]
+    fn the_open_response_is_one_the_list_shows_or_one_gone_from_the_page() {
+        let items: Vec<_> = (1..=2).map(|n| response(n, n, None)).collect();
+        let entries = vec![
+            entry(&items[0], false, false, false),
+            entry(&items[1], false, false, true),
+        ];
+        let mut state = State {
+            tab: Tab::All,
+            ..State::default()
+        };
+        let order = order(&state, &entries, "");
+        state.selected = Some("1".into());
+        assert_eq!(
+            current(&state, &entries, &order).map(|(key, _)| key),
+            Some("1")
+        );
+        // Archived, so not on All: nothing is open there.
+        state.selected = Some("2".into());
+        assert!(current(&state, &entries, &order).is_none());
+        // Gone from the page since it was opened: shown as it was.
+        state.selected = Some("7".into());
+        state.opened = Some(response(7, 7, None));
+        assert_eq!(
+            current(&state, &entries, &order).map(|(key, _)| key),
+            Some("7")
+        );
     }
 
     #[test]
