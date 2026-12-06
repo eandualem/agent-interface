@@ -925,13 +925,17 @@ newest answers first reads the newest answer alone: while it is the one the
 last full read began with, that read is kept, since every answer and every
 correction is a new newest answer. The pane's polling worker keeps that
 read for its current request, and reads whole at least once a minute, on
-**Refresh**, and after a read a later page cut short. A response is its correction
+**Refresh** (shown only while nothing could be read), and after a read a
+later page cut short. A response is its correction
 chain, listed once at the answer no correction supersedes and keyed by its
-`conversation_id`, the chain's first answer, with the time that answer was
+`conversation_id`, the chain's first answer (the answer itself when it names
+none), with the time that answer was
 published: the service has begun its numbering again within one profile, so
 the number alone could give a new response an old one's pin. A correction
 takes that time from the first answer among the answers read, or else from
-one read of that answer alone (16 such reads at most per read of the list);
+one read of that answer alone (16 such reads at most per read of the list;
+an answer the service refuses ends only its own read, one it does not answer
+ends them all);
 where it cannot be read, the chain the pane last read that answer to belong
 to is kept (up to 4,096 answers), and an answer never named so is keyed by
 the number alone, which holds no pin or archive: its reader offers neither
@@ -2118,11 +2122,13 @@ last read and says so; a failed read of the plan in focus, or of a finished
 direction's work, keeps what was read and says so too. Finished directions
 read with their work are kept by node, and older pages while the first page
 still ends where they began: a direction finished since moves the pages, which
-are then read again. The roster's agents are read only to name those without
-a plan.
+are then read again. The roster's agents name those without a plan, and say
+which agents run: what a plan has on now is Working only while the agent
+registered now under the plan's `agent_name` runs, and Current otherwise, so
+a retired agent's plan is never Working under a name another agent took.
 `plan_tree` draws the fleet and the zoom (an agent's plan, a direction, a work
 item) and `plan_words` holds the words for each state and the dependency tags,
-from each node's `shown_as` alone. Focus and what the person unfolded are local
+from each node's `shown_as` and whether its agent runs (`AtWork`). Focus and what the person unfolded are local
 to the frame; a refresh keeps them while the nodes they name exist. A link to a
 plan node, from a tag or from Waiting on You, focuses it once the plan holding
 it is read whole, since the fleet holds no steps. Plans read through the pane,

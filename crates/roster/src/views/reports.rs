@@ -388,14 +388,22 @@ fn begin(api: &Api<'_>, items: &mut [ReportItem]) {
             if reads == FIRST_ANSWERS {
                 continue;
             }
-            reads += 1;
-            let read = api
-                .get(&format!("/api/responses/{chain}"))
-                .and_then(|body| decode_response(&body));
-            if read.is_err() {
-                // One that fails ends these reads: the rest would wait too.
-                reads = FIRST_ANSWERS;
-            }
+            // A chain is named by a number: anything else names no answer.
+            let read = if chain.parse::<u64>().is_err() {
+                Err(super::UNAVAILABLE)
+            } else {
+                reads += 1;
+                match api.fetch(&format!("/api/responses/{chain}"), super::VIEW_LIMIT) {
+                    Ok(body) => decode_response(&body),
+                    // This answer alone could not be read: the others may be.
+                    Err(Some(_)) => Err(super::UNAVAILABLE),
+                    // The service did not answer: the rest would wait too.
+                    Err(None) => {
+                        reads = FIRST_ANSWERS;
+                        Err(super::UNAVAILABLE)
+                    }
+                }
+            };
             if matches!(
                 api.error.get(),
                 Some(crate::profiles::Error::Invalid | crate::profiles::Error::Unavailable)
@@ -417,8 +425,12 @@ fn begin(api: &Api<'_>, items: &mut [ReportItem]) {
 
 fn response_item(record: Record<Response>) -> ReportItem {
     let text = record.content.response;
-    // A first answer is its own chain's beginning.
-    let began = (record.conversation_id.as_deref() == Some(record.id.to_string().as_str()))
+    // A first answer is its own chain's beginning, as is an answer the
+    // service names no chain for.
+    let began = record
+        .conversation_id
+        .as_deref()
+        .is_none_or(|chain| chain == record.id.to_string())
         .then(|| record.created_at.clone());
     ReportItem {
         id: record.id,
@@ -605,6 +617,12 @@ mod tests {
         assert_eq!(page.items[0].author, "worker");
         assert!(!page.items[0].registered);
         assert!(!page.items[0].needs_owner());
+        // An answer the service names no chain for begins its own.
+        assert!(page.items[0].conversation_id.is_none());
+        assert!(matches!(
+            &page.items[0].content,
+            ReportContent::Response { began: Some(time), .. } if time == "2026-10-24T09:00:00Z"
+        ));
         let detail = decode_response(&serde_json::to_vec(&answers["items"][0]).unwrap()).unwrap();
         assert_eq!(detail.items, page.items);
         assert!(detail.next.is_none());

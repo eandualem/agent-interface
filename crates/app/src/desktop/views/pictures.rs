@@ -150,46 +150,42 @@ pub(super) fn keep(
         return None;
     }
     let directory = directory()?;
+    // One at a time: the list is changed, written and the folder swept
+    // against it as one step, and a later picture is taken later.
+    let _write = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64);
     let key = key(origin_key, &metadata.document_id);
     let file = name(&key, at);
-    // One at a time: the folder is swept against the list below.
-    let _write = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
+    // The list as it will be; it is shown only once it is written.
+    let mut next = lock().clone();
+    let picture = Picture {
+        sha256: metadata.content_sha256.clone(),
+        file: file.clone(),
+        at,
+    };
+    if !next.put(&key, picture, super::pins::holds_document) {
+        return None;
+    }
     if let Err(error) = write(&directory, &file, png) {
         tracing::warn!(event = "picture_save_failed", %error, "Could not keep a document's picture");
         return None;
     }
-    let (this, kept, snapshot) = {
-        let mut pictures = lock();
-        let this = pictures.put(
-            &key,
-            Picture {
-                sha256: metadata.content_sha256.clone(),
-                file: file.clone(),
-                at,
-            },
-            super::pins::holds_document,
-        );
-        let kept: Vec<String> = pictures
-            .documents
-            .values()
-            .map(|picture| picture.file.clone())
-            .collect();
-        (this, kept, pictures.clone())
-    };
     // The list is written before any file it named goes: should that fail,
     // or the app stop first, the list read next names files still there.
-    if let Err(error) = commit(&directory, &snapshot) {
+    if let Err(error) = commit(&directory, &next) {
         tracing::warn!(event = "picture_save_failed", %error, "Could not save pictures.json");
-        if !this {
-            let _ = std::fs::remove_file(directory.join(&file));
-        }
+        let _ = std::fs::remove_file(directory.join(&file));
         return None;
     }
-    let gone = sweep(&directory, &kept);
-    this.then_some(gone)
+    let kept: Vec<String> = next
+        .documents
+        .values()
+        .map(|picture| picture.file.clone())
+        .collect();
+    *lock() = next;
+    Some(sweep(&directory, &kept))
 }
 
 /// Write `pictures` as `pictures.json` beside the pictures folder, at once.

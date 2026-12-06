@@ -191,13 +191,18 @@ fn picture(pane: &mut ViewPane, id: u64, cx: &mut Context<ViewPane>) {
                 );
                 return;
             };
+            // Kept apart from the reader: leaving the page now must not
+            // stop the lists hearing of the picture, or the replaced ones
+            // being let go.
             let kept = cx
                 .background_executor()
-                .spawn(async move { super::pictures::keep(&origin, &metadata, &png) })
-                .await;
-            if let Some(gone) = kept {
-                cx.update(|cx| super::pictures::taken(gone, cx));
-            }
+                .spawn(async move { super::pictures::keep(&origin, &metadata, &png) });
+            cx.spawn(async move |cx| {
+                if let Some(gone) = kept.await {
+                    cx.update(|cx| super::pictures::taken(gone, cx));
+                }
+            })
+            .detach();
             return;
         }
     }));

@@ -1201,13 +1201,20 @@ fn reader(
                 .child("Its first answer could not be read: no pin or archive yet"),
         );
     } else {
-        // Pinned, the pin itself is in the accent: no ground behind it.
+        // Pinned, the pin itself is in the accent: no ground behind it, and
+        // the word says so, as Archived does.
         let pin = if pinned {
             ui::icon_button_in("response-pin", "pin", c.accent_text)
         } else {
             ui::icon_button("response-pin", "pin")
         };
         meta = meta
+            .when(pinned, |meta| {
+                meta.child(
+                    ui::text(div().pr(px(t.space.s6)).text_color(c.muted), &t.text.status)
+                        .child("Pinned"),
+                )
+            })
             .child(pin.on_click(cx.listener(|pane, _, _, cx| pin_open(pane, cx))))
             .child(
                 ui::icon_button("response-archive", "archive")

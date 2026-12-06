@@ -574,8 +574,12 @@ impl Sheets {
             .is_none_or(|at| at.elapsed() >= SHELF_WHOLE);
         let first = cx.background_executor().spawn(async move {
             let client = client.unwrap_or_else(|| source.connect());
+            // Due for a whole read, the first page tells nothing more.
+            if due {
+                return Ok::<_, api::Error>((false, client));
+            }
             let first = client.list(None, None)?;
-            Ok::<_, api::Error>((!due && same_shelf(&shelf, &first), client))
+            Ok((same_shelf(&shelf, &first), client))
         });
         cx.spawn(async move |this, cx| {
             let first = first.await;
