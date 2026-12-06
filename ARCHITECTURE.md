@@ -2030,10 +2030,14 @@ steps or finished directions, and, for the agent in focus, its plan whole from
 `/api/agent-plans/{author_id}`. A finished direction comes without its work,
 so the one in focus is read from `/api/agent-plans/{author_id}/nodes/{node_id}`,
 and **Older finished directions** follows `closed.older`. It is read-only: it
-publishes, approves and changes nothing. A failed fleet read keeps the plans
-last read and says so; a failed read of the plan in focus keeps that plan, and
-a summary read never replaces a finished direction or an older page already
-read. The roster's agents are read only to name those without a plan.
+publishes, approves and changes nothing. A refused profile binding refuses the
+whole read, whichever part it came from. A failed fleet read keeps the plans
+last read and says so; a failed read of the plan in focus, or of a finished
+direction's work, keeps what was read and says so too. Finished directions
+read with their work are kept by node, and older pages while the first page
+still ends where they began: a direction finished since moves the pages, which
+are then read again. The roster's agents are read only to name those without
+a plan.
 `plan_tree` draws the fleet and the zoom (an agent's plan, a direction, a work
 item) and `plan_words` holds the words for each state and the dependency tags,
 from each node's `shown_as` alone. Focus and what the person unfolded are local
@@ -2042,7 +2046,8 @@ plan node, from a tag or from Waiting on You, focuses it once the plan holding
 it is read whole, since the fleet holds no steps. Plans read through the pane,
 like the record readers, so their text can be selected and copied; they have
 no conversation panel of their own. Plan frames reject another profile's
-deferred result.
+deferred result. The legend's marks stand still, so an idle Plans view does
+not redraw.
 
 `roster::interactions` reads the versioned interaction summary, logical-message
 history, standalone originals and paged delivery evidence over the authenticated

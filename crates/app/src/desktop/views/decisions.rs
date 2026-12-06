@@ -75,6 +75,9 @@ pub(super) struct State {
     sending: bool,
     /// Why the last submission was refused whole.
     failure: Option<String>,
+    /// Why the last link chosen could not be opened, said in the section it
+    /// was chosen in.
+    link_failure: Option<(super::Shown, String)>,
     /// The answered decision open in the history, and whether its trace is.
     shown: Option<String>,
     trace: bool,
@@ -229,6 +232,15 @@ impl State {
     /// A link chosen and not yet open opens nothing: the pane has moved on.
     pub(super) fn drop_links(&mut self) {
         self.links += 1;
+        self.link_failure = None;
+    }
+
+    /// Why a link chosen in `shown` could not be opened.
+    pub(super) fn link_failure(&self, shown: super::Shown) -> Option<&str> {
+        self.link_failure
+            .as_ref()
+            .filter(|(from, _)| *from == shown)
+            .map(|(_, failure)| failure.as_str())
     }
 
     /// After a change to `id`'s answer: one emptied is no answer at all, so
@@ -550,6 +562,9 @@ fn queue(
     }
     if let Some(failure) = pane.reports.waiting.failure.clone() {
         list = list.child(ui::notice("triangle-alert", failure, None));
+    }
+    if let Some(failure) = pane.reports.waiting.link_failure(super::Shown::Records) {
+        list = list.child(ui::notice("triangle-alert", failure.to_owned(), None));
     }
     if open.is_empty() {
         list = list.child(
@@ -1240,7 +1255,7 @@ fn web_target(target: &Target) -> Option<String> {
 /// Whether a link to `target` opens anything: records in the app, plans,
 /// and issues and pull requests on GitHub. Another decision, or a kind this
 /// version does not know, shows its title alone.
-fn opens(target: &Target) -> bool {
+pub(super) fn opens(target: &Target) -> bool {
     match target {
         Target::Document { .. }
         | Target::Response { .. }
@@ -1252,7 +1267,7 @@ fn opens(target: &Target) -> bool {
 }
 
 /// Open what a link names: a document, response or sheet in its section,
-/// a plan in Current plans, an issue or pull request on GitHub. Drafts stay;
+/// a plan node in Plans, an issue or pull request on GitHub. Drafts stay;
 /// Waiting on You's tab brings them back.
 pub(super) fn open_link(
     pane: &mut ViewPane,
@@ -1263,6 +1278,7 @@ pub(super) fn open_link(
     let from = pane.shown;
     let waiting = &mut pane.reports.waiting;
     waiting.failure = None;
+    waiting.link_failure = None;
     waiting.links += 1;
     let chosen = waiting.links;
     if let Some(url) = web_target(&link.target) {
@@ -1302,8 +1318,8 @@ pub(super) fn open_link(
                         _ => false,
                     };
                     if !opened {
-                        pane.reports.waiting.failure =
-                            Some("That response could not be opened.".into());
+                        pane.reports.waiting.link_failure =
+                            Some((from, "That response could not be opened.".into()));
                     }
                     cx.notify();
                 });
@@ -1332,12 +1348,14 @@ pub(super) fn open_link(
                             super::documents::open(pane, metadata, cx);
                         }
                         Ok(None) => {
-                            pane.reports.waiting.failure =
-                                Some("That document is no longer in Agent Backbone.".into());
+                            pane.reports.waiting.link_failure = Some((
+                                from,
+                                "That document is no longer in Agent Backbone.".into(),
+                            ));
                         }
                         Err(_) => {
-                            pane.reports.waiting.failure =
-                                Some("That document could not be opened.".into());
+                            pane.reports.waiting.link_failure =
+                                Some((from, "That document could not be opened.".into()));
                         }
                     }
                     cx.notify();

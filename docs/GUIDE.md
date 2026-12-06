@@ -954,7 +954,7 @@ Choose an agent's **Focus in**, a direction or a work item to zoom in, or use
 lists its directions and why it takes them in that order; a direction opens
 into its work, the finished part folded to the last two, and a work item into
 its steps, explanation and references. Choose a step to read its note and
-links. A direction or work item still in outline says so, and when its steps
+links. A link no longer found says so. A direction or work item still in outline says so, and when its steps
 will be written. Choose a tag such as **Waits on** to open the other agent's
 work, or a decision to open it in Waiting on You. **Look back** shows an
 agent's finished directions, each with its work once opened, and **Older

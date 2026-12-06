@@ -18,7 +18,9 @@ pub(super) fn mark(node: &Node) -> Step {
         Shown::WaitingOnYou => Step::Waits,
         Shown::WaitingOnAgent => Step::WaitsOnAgent,
         Shown::Outline => Step::Outline,
-        Shown::Next | Shown::Later | Shown::Unknown => Step::Ahead,
+        Shown::Next | Shown::Later => Step::Ahead,
+        // A state this version does not know: the title without a mark.
+        Shown::Unknown => Step::Unmarked,
     }
 }
 
@@ -87,9 +89,9 @@ pub(super) fn direction_state(direction: &Node) -> String {
         Shown::WaitingOnYou => format!("Needs your decision first · {of}"),
         Shown::WaitingOnAgent => format!("Waits on another agent · {of}"),
         Shown::Outline => "Direction only".into(),
-        Shown::Next if !work.is_empty() => format!("Next · {}", so_far(work.len())),
+        Shown::Next if !open.is_empty() => format!("Next · {}", so_far(open.len())),
         Shown::Next => "Next".into(),
-        Shown::Later if !work.is_empty() => format!("Later · {}", so_far(work.len())),
+        Shown::Later if !open.is_empty() => format!("Later · {}", so_far(open.len())),
         Shown::Later => "Later".into(),
         Shown::Unknown => String::new(),
     }
@@ -101,8 +103,23 @@ pub(super) fn step_state(step: &Node) -> &'static str {
         Shown::Done => "Done",
         Shown::Dropped => "Dropped",
         Shown::Now => "Working on this now",
-        _ => "Planned",
+        Shown::WaitingOnYou => "Needs your decision first",
+        Shown::WaitingOnAgent => "Waits on another agent",
+        Shown::Outline | Shown::Next | Shown::Later => "Planned",
+        Shown::Unknown => "",
     }
+}
+
+/// A dependency target's state in words, by its level; none for a level or
+/// state this version does not know.
+fn state_at(level: Level, target: &Node) -> Option<String> {
+    let words = match level {
+        Level::Direction => direction_state(target),
+        Level::Work => work_state(target),
+        Level::Step => step_state(target).to_owned(),
+        Level::Unknown => return None,
+    };
+    (!words.is_empty()).then_some(words)
 }
 
 /// The direction an agent is on: the first active one, else the first open
@@ -241,17 +258,18 @@ pub(super) fn tags(fleet: &Fleet, node: &Node) -> Vec<Tag> {
                     .iter()
                     .find(|plan| plan.author_id == author_id)
                     .and_then(|plan| find(plan, &node_id))
-                    .map(|(target, _)| match level {
-                        Level::Direction => direction_state(target),
-                        Level::Step => step_state(target).to_owned(),
-                        _ => work_state(target),
-                    });
+                    .and_then(|(target, _)| state_at(level, target));
                 Tag {
-                    text: format!(
-                        "{} {agent} · {}",
-                        if waits { "Waits on" } else { "Unblocks" },
+                    // A level this version does not know: the title alone.
+                    text: if level == Level::Unknown {
                         dependency.title
-                    ),
+                    } else {
+                        format!(
+                            "{} {agent} · {}",
+                            if waits { "Waits on" } else { "Unblocks" },
+                            dependency.title
+                        )
+                    },
                     status,
                     to: To::Node { author_id, node_id },
                 }
@@ -309,10 +327,7 @@ pub(super) fn ties(fleet: &Fleet) -> (Vec<Tie>, usize) {
                                 .iter()
                                 .find(|other| &other.author_id == author_id)
                                 .and_then(|other| find(other, node_id))
-                                .map(|(target, _)| match level {
-                                    Level::Direction => direction_state(target),
-                                    _ => work_state(target),
-                                });
+                                .and_then(|(target, _)| state_at(*level, target));
                             ties.push(Tie {
                                 from: format!("{} · {}", plan.name(), node.title),
                                 from_place: Place {
@@ -320,11 +335,15 @@ pub(super) fn ties(fleet: &Fleet) -> (Vec<Tie>, usize) {
                                     direction: direction.node_id.clone(),
                                     work: work.map(|work| work.node_id.clone()),
                                 },
-                                to: format!(
-                                    "{} · {}",
-                                    agent_name.as_deref().unwrap_or("a former agent"),
-                                    dependency.title
-                                ),
+                                to: if *level == Level::Unknown {
+                                    dependency.title.clone()
+                                } else {
+                                    format!(
+                                        "{} · {}",
+                                        agent_name.as_deref().unwrap_or("a former agent"),
+                                        dependency.title
+                                    )
+                                },
                                 to_node: (author_id.clone(), node_id.clone()),
                                 status,
                             });
@@ -341,6 +360,19 @@ pub(super) fn ties(fleet: &Fleet) -> (Vec<Tie>, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_state_this_version_does_not_know_has_no_mark_or_words() {
+        let plan = plan();
+        let mut node = plan.directions[0].below()[0].clone();
+        node.shown_as = Shown::Unknown;
+        assert_eq!(mark(&node), Step::Unmarked);
+        assert_eq!(step_state(&node), "");
+        assert_eq!(state_at(Level::Work, &node), None);
+        assert_eq!(state_at(Level::Unknown, &plan.directions[0]), None);
+        node.shown_as = Shown::WaitingOnAgent;
+        assert_eq!(step_state(&node), "Waits on another agent");
+    }
 
     fn fleet() -> Fleet {
         serde_json::from_str(include_str!(

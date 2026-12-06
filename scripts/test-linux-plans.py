@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw agent plans in Current plans in a disposable Xvfb desktop.
+"""Draw agent plans in Plans in a disposable Xvfb desktop.
 
 Serves a fixture provider with Agent Backbone's protocol fixtures for agent
 plans: the fleet, one agent's plan read whole and none for the other. Checks
@@ -174,6 +174,7 @@ with tempfile.TemporaryDirectory(prefix="plans-smoke-") as directory:
             shows("WHY THESE, IN THIS ORDER", "Direction: why")
             shows("Release notes", "Direction: its work")
             shows("Automatic updates", "Direction: other directions stay as lines")
+            shows("REFERENCES", "Direction: its links and references")
             shot("direction")
             click("installer")
             shows("One piece of work opened", "Work: lede")

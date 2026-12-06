@@ -1967,6 +1967,8 @@ pub enum Step {
     Now,
     /// Dropped: no longer planned.
     Dropped,
+    /// A state this version does not know: no mark, in the mark's place.
+    Unmarked,
     /// Waiting on someone or something: in a plan, on the owner.
     Waits,
     /// Waiting on another agent.
@@ -1978,9 +1980,34 @@ pub enum Step {
 }
 
 /// A step's mark: a check in `ok` once done, the turning arc while now, a
-/// still accent ring with a square where the agent stopped, a faint ring
-/// ahead, a dashed one in outline, "!" on the attention fill while it waits
-/// on the owner, and a pause in an `info` ring while it waits on an agent.
+/// dash in a faint ring once dropped, a faint ring ahead, a dashed one in
+/// outline, "!" on the attention fill while it waits on the owner, a pause
+/// in an `info` ring while it waits on an agent, and nothing for a state
+/// this version does not know.
+/// [`step_dot`] that does not turn, for a key to the marks: a still accent
+/// ring with a dot while now, so a legend never redraws its view.
+pub fn step_dot_still(step: Step) -> Div {
+    let (t, c) = (tokens(), colors());
+    match step {
+        Step::Now => div()
+            .flex_shrink_0()
+            .size(px(t.size.plan_dot))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .border(px(t.size.minimap_stroke * 1.5))
+            .border_color(c.accent)
+            .child(
+                div()
+                    .size(px(t.size.plan_dot / 3.0))
+                    .rounded_full()
+                    .bg(c.accent),
+            ),
+        _ => step_dot(step),
+    }
+}
+
 pub fn step_dot(step: Step) -> Div {
     let (t, c) = (tokens(), colors());
     let size = t.size.plan_dot;
@@ -2000,6 +2027,7 @@ pub fn step_dot(step: Step) -> Div {
     match step {
         Step::Done => ring(frame, c.ok).child(icon("step-check", size * 2.0 / 3.0, c.ok)),
         Step::Now => ring(frame, c.accent_soft).child(turning_arc(size)),
+        Step::Unmarked => frame,
         Step::Dropped => ring(frame, c.faint).child(
             div()
                 .w(px(size / 2.0))

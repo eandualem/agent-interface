@@ -43,6 +43,15 @@ enum Error {
 }
 
 impl Error {
+    /// A refused binding refuses the whole read, whatever part it came from.
+    fn refused(error: &content::Error) -> bool {
+        use agent_interface_roster::profiles::Error as Profile;
+        matches!(
+            error,
+            content::Error::Connection(Profile::BindingRequired | Profile::BindingMismatch)
+        )
+    }
+
     fn of(error: content::Error) -> Self {
         use agent_interface_roster::profiles::Error as Profile;
         match error {
@@ -71,6 +80,10 @@ struct Read {
     plan: Option<Plan>,
     /// Whether reading the plan in focus whole failed.
     plan_failed: bool,
+    /// The finished direction in focus, read with its work.
+    detail: Option<Node>,
+    /// Why a part of the read beyond the fleet failed.
+    partial: Option<Error>,
     /// The agents Agent Backbone runs, by name; empty when they could not
     /// be read.
     agents: Vec<String>,
@@ -86,38 +99,48 @@ impl Source {
     }
 
     /// Read every agent's plan, and the plan in focus whole: `focus` names
-    /// its author and the direction in focus, which, when finished, is read
-    /// with its work, as a plan holds it without.
+    /// its author and a finished direction to read with its work, as a plan
+    /// holds one without. A refused binding refuses the whole read; another
+    /// failure beyond the fleet is said over what was read.
     fn read(&self, focus: Option<(&str, Option<&str>)>) -> Result<Read, Error> {
         let fleet = content::agent_plans(&self.0).map_err(Error::of)?;
-        let mut plan_failed = false;
-        let plan = focus.and_then(|(author, direction)| {
-            let plan = content::agent_plan(&self.0, author, None);
-            plan_failed = plan.is_err();
-            let mut plan = plan.ok().flatten()?;
-            let closed = direction.and_then(|direction| {
-                plan.closed
-                    .items
-                    .iter()
-                    .position(|node| node.node_id == direction)
-            });
-            if let Some(at) = closed
-                && let Ok(Some(detail)) =
-                    content::plan_node(&self.0, author, &plan.closed.items[at].node_id)
-            {
-                plan.closed.items[at] = detail.node;
+        let mut partial = None;
+        let mut fail = |error: content::Error| {
+            if Error::refused(&error) {
+                return Err(Error::Refused);
             }
-            Some(plan)
-        });
-        // Only to name the agents without a plan: a failure names none.
-        let agents = content::members(&self.0)
-            .map(|members| members.into_keys().collect())
-            .unwrap_or_default();
+            partial = Some(Error::of(error));
+            Ok(())
+        };
+        let (mut plan, mut plan_failed, mut detail) = (None, false, None);
+        if let Some((author, closed)) = focus {
+            match content::agent_plan(&self.0, author, None) {
+                Ok(read) => plan = read,
+                Err(error) => {
+                    plan_failed = true;
+                    fail(error)?;
+                }
+            }
+            if let Some(direction) = closed {
+                match content::plan_node(&self.0, author, direction) {
+                    Ok(read) => detail = read.map(|read| read.node),
+                    Err(error) => fail(error)?,
+                }
+            }
+        }
+        // Only to name the agents without a plan: another failure names none.
+        let agents = match content::members(&self.0) {
+            Ok(members) => members.into_keys().collect(),
+            Err(error) if Error::refused(&error) => return Err(Error::Refused),
+            Err(_) => Vec::new(),
+        };
         Ok(Read {
             origin: self.0.identity().clone(),
             fleet,
             plan,
             plan_failed,
+            detail,
+            partial,
             agents,
         })
     }
@@ -162,14 +185,29 @@ struct Frame {
     /// What the person unfolded.
     unfolded: Unfolded,
     /// Older pages of the plan in focus's finished directions, read on
-    /// asking, and where the next page starts: by author.
-    older: Option<(String, Vec<Node>, Option<String>)>,
+    /// asking.
+    older: Option<Arc<Older>>,
+    /// Finished directions of the plan in focus read with their work, as
+    /// its pages hold them without: by author.
+    details: Option<Arc<(String, Vec<Node>)>>,
+}
+
+/// Older pages of an agent's finished directions.
+struct Older {
+    author: String,
+    /// Where the first older page started: the plan's first page still ends
+    /// there while no direction has finished since.
+    from: String,
+    items: Vec<Node>,
+    /// Where the next page starts.
+    next: Option<String>,
 }
 
 impl Frame {
     /// The plans as the section draws them.
-    fn tree(&self) -> Tree<'_> {
+    fn tree<'a>(&'a self, pane: &'a ViewPane) -> Tree<'a> {
         Tree {
+            pane,
             fleet: &self.fleet,
             plan: self.plan.as_deref(),
             focus: self.focus.as_ref(),
@@ -189,32 +227,15 @@ impl Frame {
         self.focus = kept;
     }
 
-    /// Keep in `plan` what was read of it beyond its first page: finished
-    /// directions read with their work, and older pages of them.
-    fn keep_read(&self, plan: &mut Plan) {
-        if let Some(old) = self
-            .plan
-            .as_deref()
-            .filter(|old| old.author_id == plan.author_id)
-        {
-            for node in &mut plan.closed.items {
-                if node.work.is_none()
-                    && let Some(read) = old
-                        .closed
-                        .items
-                        .iter()
-                        .find(|read| read.node_id == node.node_id && read.work.is_some())
-                {
-                    node.work = read.work.clone();
-                }
-            }
-        }
-        if let Some((_, older, next)) = self
-            .older
-            .as_ref()
-            .filter(|(author, ..)| *author == plan.author_id)
-        {
-            for node in older {
+    /// Keep in `plan`, a first page, what was read of it beyond that page:
+    /// older pages of its finished directions, while the first page still
+    /// ends where they began, and finished directions read with their work.
+    fn keep_read(&mut self, plan: &mut Plan) {
+        let older = self.older.take().filter(|older| {
+            older.author == plan.author_id && plan.closed.older.as_ref() == Some(&older.from)
+        });
+        if let Some(older) = &older {
+            for node in &older.items {
                 if !plan
                     .closed
                     .items
@@ -224,8 +245,29 @@ impl Frame {
                     plan.closed.items.push(node.clone());
                 }
             }
-            plan.closed.older = next.clone();
+            plan.closed.older = older.next.clone();
         }
+        // A direction finished since moved the pages: they are read again.
+        self.older = older;
+        if let Some(details) = self
+            .details
+            .as_deref()
+            .filter(|(author, _)| *author == plan.author_id)
+        {
+            fill(plan, &details.1);
+        }
+    }
+
+    /// The finished direction in focus, still to be read with its work.
+    fn unread_detail(&self) -> Option<String> {
+        let id = self.focus.as_ref()?.direction.as_ref()?;
+        self.plan
+            .as_deref()?
+            .closed
+            .items
+            .iter()
+            .any(|node| &node.node_id == id && node.work.is_none())
+            .then(|| id.clone())
     }
 
     /// The agents Agent Backbone runs that have published no plan.
@@ -233,13 +275,28 @@ impl Frame {
         self.agents
             .iter()
             .map(String::as_str)
-            .filter(|agent| !self.fleet.plans.iter().any(|plan| plan.name() == *agent))
+            .filter(|agent| {
+                !self
+                    .fleet
+                    .plans
+                    .iter()
+                    .any(|plan| plan.agent_name.as_deref() == Some(*agent))
+            })
             .collect()
     }
 
     /// Apply a read; whether it changed what is drawn.
     fn apply(&mut self, read: Read) -> bool {
         let author = self.focus.as_ref().map(|focus| focus.author.clone());
+        if let (Some(author), Some(detail)) = (&author, read.detail) {
+            let mut details = match self.details.as_deref() {
+                Some((kept, details)) if kept == author => details.clone(),
+                _ => Vec::new(),
+            };
+            details.retain(|node| node.node_id != detail.node_id);
+            details.push(detail);
+            self.details = Some(Arc::new((author.clone(), details)));
+        }
         // The plan read whole belongs to the focus it was read for. One
         // that failed keeps the plan last read.
         let plan = match read.plan {
@@ -256,9 +313,9 @@ impl Frame {
             || *self.fleet != read.fleet
             || self.plan.as_deref() != plan.as_ref()
             || *self.agents != read.agents
-            || self.error.is_some();
+            || self.error != read.partial;
         self.read = true;
-        self.error = None;
+        self.error = read.partial;
         self.fleet = Arc::new(read.fleet);
         self.plan = plan.map(Arc::new);
         self.agents = Arc::new(read.agents);
@@ -319,19 +376,11 @@ impl Plans {
         if other {
             self.frame.plan = None;
             self.frame.older = None;
+            self.frame.details = None;
             self.frame.unfolded = Unfolded::default();
         }
-        let unread = focus.as_ref().is_some_and(|focus| {
-            focus.direction.as_ref().is_some_and(|id| {
-                self.frame.plan.as_deref().is_some_and(|plan| {
-                    plan.closed
-                        .items
-                        .iter()
-                        .any(|node| &node.node_id == id && node.work.is_none())
-                })
-            })
-        });
         self.frame.focus = focus;
+        let unread = self.frame.unread_detail().is_some();
         if (other || unread) && self.frame.focus.is_some() {
             // Another read may be under way for the earlier focus; this one
             // is numbered after it, so it is the one kept.
@@ -363,12 +412,8 @@ impl Plans {
                 self.frame.unfolded.step = step;
             }
             None => {
-                // Not in this agent's plan read whole: not in its plan at all.
-                let whole = self
-                    .frame
-                    .plan
-                    .as_deref()
-                    .is_some_and(|plan| plan.author_id == author);
+                // Not in the plans as last read: focused once the plan is
+                // read whole again, as it may have been added since.
                 self.focus(
                     Some(Focus {
                         author,
@@ -376,11 +421,8 @@ impl Plans {
                     }),
                     cx,
                 );
-                if !whole {
-                    self.pending = Some(node);
-                    self.reading = false;
-                    self.refresh(cx);
-                }
+                self.pending = Some(node);
+                self.refresh(cx);
             }
         }
     }
@@ -400,32 +442,52 @@ impl Plans {
         let connection = self.source.0.clone();
         let author = plan.author_id.clone();
         let read = cx.background_executor().spawn({
-            let author = author.clone();
+            let (author, before) = (author.clone(), before.clone());
             async move { content::agent_plan(&connection, &author, Some(&before)) }
         });
         cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |plans, cx| {
                 plans.reading_older = false;
-                let Ok(Some(page)) = read else {
-                    return;
+                let page = match read {
+                    Ok(Some(page)) => page,
+                    Ok(None) => return,
+                    Err(error) => {
+                        if plans.fail(Error::of(error)) {
+                            cx.notify();
+                        }
+                        return;
+                    }
                 };
                 let frame = &mut plans.frame;
-                let Some(plan) = frame
-                    .plan
-                    .as_deref()
-                    .filter(|plan| plan.author_id == author)
-                else {
+                // Only onto the pages it was asked after: not once another
+                // agent is in focus, or the pages have moved.
+                let Some(plan) = frame.plan.as_deref().filter(|plan| {
+                    plan.author_id == author && plan.closed.older.as_ref() == Some(&before)
+                }) else {
                     return;
                 };
-                let mut older = match frame.older.take() {
-                    Some((kept, older, _)) if kept == author => older,
-                    _ => Vec::new(),
+                let (from, mut items) = match frame.older.as_deref() {
+                    Some(older) if older.author == author => {
+                        (older.from.clone(), older.items.clone())
+                    }
+                    _ => (before, Vec::new()),
                 };
-                older.extend(page.closed.items);
-                frame.older = Some((author, older, page.closed.older));
+                items.extend(page.closed.items.iter().cloned());
                 let mut plan = plan.clone();
-                frame.keep_read(&mut plan);
+                plan.closed.items.extend(page.closed.items);
+                plan.closed.older = page.closed.older.clone();
+                if let Some((_, details)) =
+                    frame.details.as_deref().filter(|(kept, _)| *kept == author)
+                {
+                    fill(&mut plan, details);
+                }
+                frame.older = Some(Arc::new(Older {
+                    author,
+                    from,
+                    items,
+                    next: page.closed.older,
+                }));
                 frame.plan = Some(Arc::new(plan));
                 cx.notify();
             });
@@ -449,6 +511,30 @@ impl Plans {
             cx,
         );
         self.frame.unfolded.earlier = true;
+    }
+
+    /// Hide `author`'s finished directions, going out to the plan from one
+    /// of them in focus.
+    pub(super) fn hide_earlier(&mut self, author: String, cx: &mut Context<Self>) {
+        let in_closed = self.frame.focus.as_ref().is_some_and(|focus| {
+            focus.direction.as_ref().is_some_and(|id| {
+                self.frame
+                    .plan
+                    .as_deref()
+                    .is_some_and(|plan| plan.closed.items.iter().any(|d| &d.node_id == id))
+            })
+        });
+        if in_closed {
+            self.focus(
+                Some(Focus {
+                    author,
+                    ..Focus::default()
+                }),
+                cx,
+            );
+        }
+        self.frame.unfolded.earlier = false;
+        cx.notify();
     }
 
     /// One level out: from a work item to its direction, from a direction
@@ -496,13 +582,14 @@ impl Plans {
                         None => self.open(author, cx),
                     }
                 }
-                // A node the fleet did not hold, in the plan now read whole.
-                if self.frame.plan.is_some()
+                // A node asked for, in the plan now read whole; one it does
+                // not hold is not in it.
+                if let Some(plan) = self.frame.plan.clone()
                     && let Some(node) = self.pending.take()
-                    && let Some(author) = self.frame.focus.as_ref().map(|f| f.author.clone())
+                    && let Some((focus, step)) = place_of(&plan, &node)
                 {
-                    self.go_to(author, node, cx);
-                    self.pending = None;
+                    self.focus(Some(focus), cx);
+                    self.frame.unfolded.step = step;
                 }
                 changed
             }
@@ -536,11 +623,12 @@ impl Plans {
         self.asked += 1;
         let number = self.asked;
         let source = self.source.clone();
+        let detail = self.frame.unread_detail();
         let focus = self
             .frame
             .focus
             .as_ref()
-            .map(|focus| (focus.author.clone(), focus.direction.clone()));
+            .map(|focus| (focus.author.clone(), detail));
         let read = cx.background_executor().spawn(async move {
             source.read(
                 focus
@@ -589,6 +677,17 @@ impl Plans {
     }
 }
 
+/// Give `plan`'s finished directions the work read for them.
+fn fill(plan: &mut Plan, details: &[Node]) {
+    for node in &mut plan.closed.items {
+        if node.work.is_none()
+            && let Some(read) = details.iter().find(|read| read.node_id == node.node_id)
+        {
+            node.work = read.work.clone();
+        }
+    }
+}
+
 /// Where `node` is in `plan`, as a focus, and the step to open when it is
 /// one.
 fn place_of(plan: &Plan, node: &str) -> Option<(Focus, Option<String>)> {
@@ -615,7 +714,7 @@ pub(super) fn body(
 ) -> AnyElement {
     let frame = plans.read(cx).frame.clone();
     let (t, c) = (tokens(), colors());
-    let tree = frame.tree();
+    let tree = frame.tree(pane);
     let focused = tree.focus.and_then(|focus| {
         let plan = tree
             .plan
@@ -701,11 +800,18 @@ pub(super) fn body(
             None,
         )
     });
+    // A link chosen here that could not be opened.
+    let link = pane
+        .reports
+        .waiting
+        .link_failure(super::Shown::Plans)
+        .map(|failure| ui::notice("triangle-alert", failure.to_owned(), None));
     let content = div()
         .flex()
         .flex_col()
         .size_full()
         .children(stale)
+        .children(link)
         .child(div().flex_1().min_h_0().flex().flex_col().child(content));
     reports::plain_frame(pane, Some(plan_tree::toolbar(&tree, cx)), content, cx)
 }
@@ -729,6 +835,8 @@ mod tests {
             fleet: fleet.clone(),
             plan: plan.cloned(),
             plan_failed: false,
+            detail: None,
+            partial: None,
             agents: agents.iter().map(|agent| agent.to_string()).collect(),
         }
     }
@@ -759,6 +867,56 @@ mod tests {
         };
         frame.apply(read(&rest, Some(&plan), &[]));
         assert!(frame.focus.is_none());
+    }
+
+    #[test]
+    fn older_pages_and_work_read_for_finished_directions_are_kept_while_the_pages_hold() {
+        let plan: Plan = fixture("agent-plan.json");
+        let first = plan.closed.items[0].clone();
+        let mut older = first.clone();
+        older.node_id = "older".into();
+        older.work = None;
+        let mut frame = Frame {
+            older: Some(Arc::new(Older {
+                author: plan.author_id.clone(),
+                from: "page-2".into(),
+                items: vec![older],
+                next: Some("page-3".into()),
+            })),
+            details: Some(Arc::new((plan.author_id.clone(), vec![first.clone()]))),
+            ..Frame::default()
+        };
+        // A first page that still ends where the older pages began.
+        let mut page = plan.clone();
+        page.closed.items[0].work = None;
+        page.closed.older = Some("page-2".into());
+        frame.keep_read(&mut page);
+        assert_eq!(page.closed.items.len(), plan.closed.items.len() + 1);
+        assert_eq!(page.closed.items.last().unwrap().node_id, "older");
+        assert_eq!(page.closed.older.as_deref(), Some("page-3"));
+        // The work read for a finished direction stays with it.
+        assert_eq!(page.closed.items[0].work, first.work);
+        // A direction finished since moves the pages: they are read again.
+        let mut moved = plan.clone();
+        moved.closed.older = Some("page-2b".into());
+        frame.keep_read(&mut moved);
+        assert_eq!(moved.closed.items.len(), plan.closed.items.len());
+        assert_eq!(moved.closed.older.as_deref(), Some("page-2b"));
+        assert!(frame.older.is_none());
+    }
+
+    #[test]
+    fn an_agent_without_a_plan_is_named_by_its_current_name() {
+        let mut fleet: Fleet = fixture("agent-plans.json");
+        // A former agent's plan, under the name a new agent now has.
+        fleet.plans[0].agent_name = None;
+        fleet.plans[0].author_name = "tester".into();
+        let frame = Frame {
+            fleet: Arc::new(fleet),
+            agents: Arc::new(vec!["tester".into()]),
+            ..Frame::default()
+        };
+        assert_eq!(frame.without_plan(), ["tester"]);
     }
 
     #[test]

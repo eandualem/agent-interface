@@ -224,9 +224,7 @@ pub(super) struct Open {
     pub text: Option<Result<std::sync::Arc<str>, &'static str>>,
 }
 
-/// What a Reports pane reads: its open record, or else its feed. Another
-/// section, such as Current plans, reads the record feed for its agent
-/// choices.
+/// What a Reports pane reads: its open record, or else its feed.
 fn reports_request(reports: &reports::State, records: bool) -> Request {
     match &reports.open {
         // A correction asked for by number reads only that answer.
@@ -848,8 +846,6 @@ impl ViewPane {
                         {
                             documents::check_pins(pane, cx);
                         }
-                        // Under another section, a read that brought the agent
-                        // filter's choices is the last.
                         pane.pace();
                     }
                 });
@@ -952,7 +948,7 @@ impl ViewPane {
         self.refetch(true, cx);
     }
 
-    /// Current plans read Backbone only while their section is selected.
+    /// Plans read Backbone only while their section is selected.
     fn plans_shown(&self, shown: bool, cx: &mut Context<Self>) {
         if let Some(plans) = &self.plans {
             plans.update(cx, |plans, cx| plans.set_shown(shown, cx));
