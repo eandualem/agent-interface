@@ -825,6 +825,40 @@ impl<'a> LeafIndex<'a> {
     }
 }
 
+/// What a pane opening the workspace pane shows once its view appears, with
+/// the workspace and profile connection it was chosen in: it opens there
+/// only, never in a pane of another library, workspace or profile that
+/// happens to share the pane's ID.
+struct Owed {
+    workspace: String,
+    owner: workspace_profiles::Owner,
+    opening: views::Opening,
+}
+
+impl Owed {
+    /// Whether it still opens in a pane of `workspace`, owned by `owner`,
+    /// that shows the workspace pane when `reports`.
+    fn fits(
+        &self,
+        workspace: &str,
+        owner: Option<&workspace_profiles::Owner>,
+        reports: bool,
+    ) -> bool {
+        reports && self.workspace == workspace && owner == Some(&self.owner)
+    }
+}
+
+/// Keep only the openings still owed: the pane's whose save is deciding
+/// it, and those whose pane still `fits` them. A pane closed, made
+/// something else, moved or rebound drops its opening.
+fn keep_owed(
+    openings: &mut HashMap<String, Owed>,
+    saving: Option<&str>,
+    fits: impl Fn(&str, &Owed) -> bool,
+) {
+    openings.retain(|pane, owed| saving == Some(pane.as_str()) || fits(pane, owed));
+}
+
 /// Cached revision keys and pane-to-workspace lookup for `Browser::render()`,
 /// keeping steady and tab-switch frames free of full-library walks and
 /// `LeafIndex` rebuilds.
@@ -1061,7 +1095,7 @@ struct Browser {
     /// What each pane opening Reports & updates shows once its view appears
     /// (a section, or a document or sheet in its own), and the pane whose
     /// save is still deciding its choice.
-    openings: HashMap<String, views::Opening>,
+    openings: HashMap<String, Owed>,
     section_saving: Option<String>,
     /// Revision-gated reconciliation cache for `Browser::render()`.
     reconcile: ReconcileCache,
@@ -1438,6 +1472,9 @@ impl Browser {
         self.bind_after_save = None;
         self.views.clear();
         self.new_panes.clear();
+        // Another library's panes may share these IDs.
+        self.openings.clear();
+        self.section_saving = None;
         self.watched_swarms.clear();
         self.editing = None;
         self.chooser = None;
@@ -2856,13 +2893,31 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(workspace) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace_for_pane(pane))
+            .map(|space| space.id.clone())
+        else {
+            return;
+        };
+        let Some(owner) = self.pane_owner(pane) else {
+            return;
+        };
         if self.open_view(
             pane,
             View::of(agent_interface_core::ViewKind::Reports),
             window,
             cx,
         ) {
-            self.openings.insert(pane.to_owned(), opening);
+            self.openings.insert(
+                pane.to_owned(),
+                Owed {
+                    workspace,
+                    owner,
+                    opening,
+                },
+            );
             self.section_saving = Some(pane.to_owned());
         }
     }
@@ -3663,6 +3718,22 @@ impl Render for Browser {
                         || (pane.view.kind != agent_interface_core::ViewKind::Access
                             && index.has_view(id, &pane.view))
                 });
+                let profiles = &self.workspace_profiles;
+                keep_owed(
+                    &mut self.openings,
+                    self.section_saving.as_deref(),
+                    |pane, owed| {
+                        index.by_id.get(pane).is_some_and(|(space, leaf)| {
+                            owed.fits(
+                                &space.id,
+                                profiles.route(space).owner().as_ref(),
+                                leaf.view.as_ref().is_some_and(|view| {
+                                    view.kind == agent_interface_core::ViewKind::Reports
+                                }),
+                            )
+                        })
+                    },
+                );
                 self.reconcile.leaf_workspace.clear();
                 self.reconcile.leaf_workspace.reserve(index.by_id.len());
                 for (&leaf_id, &(space, _)) in &index.by_id {
@@ -3787,6 +3858,12 @@ impl Render for Browser {
             .and_then(|space| self.workspace_agents(space))
             .cloned();
         let active_origin = self.selected_navigation_origin();
+        // Where an opening owed to a drawn pane must have been chosen.
+        let active_place = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+            .map(|space| (space.id.clone(), self.workspace_owner(space)));
         let active_profile_info = self.layout.as_ref().and_then(|layout| {
             let space = layout.model().workspace()?;
             Some((
@@ -4024,10 +4101,12 @@ impl Render for Browser {
                 if self.window_hidden {
                     pane.read(cx).set_visible(false, false, cx);
                 }
-                if let Some(opening) = self.openings.remove(&id)
-                    && reports
+                if let Some(owed) = self.openings.remove(&id)
+                    && active_place
+                        .as_ref()
+                        .is_some_and(|(space, owner)| owed.fits(space, owner.as_ref(), reports))
                 {
-                    pane.update(cx, |pane, cx| pane.open_on(opening, window, cx));
+                    pane.update(cx, |pane, cx| pane.open_on(owed.opening, window, cx));
                 }
                 self.views
                     .insert(id.clone(), (pane, navigation_origin::ViewEvents::default()));
@@ -4966,6 +5045,48 @@ fn navigate_key(model: &mut agent_interface_core::Layout, key: &gpui::Keystroke)
 mod tests {
     use super::*;
     use agent_interface_store::{Document, Error, Store};
+
+    #[test]
+    fn an_opening_opens_only_where_it_was_chosen_and_is_dropped_once_owed_nowhere() {
+        use workspace_profiles::Owner;
+        let (_first_dir, first) = crate::roster::content::tests::provider_joined("a");
+        let (_second_dir, second) = crate::roster::content::tests::provider_joined("b");
+        let owed = |workspace: &str, owner: Owner| Owed {
+            workspace: workspace.into(),
+            owner,
+            opening: views::Opening::Section(views::Section::Plans),
+        };
+        let bound = owed("space", Owner::Bound(first.connection_key()));
+        assert!(bound.fits("space", Some(&Owner::Bound(first.connection_key())), true));
+        // Another workspace, another profile, a profile gone, or a pane
+        // that no longer shows the workspace pane: never there.
+        assert!(!bound.fits("other", Some(&Owner::Bound(first.connection_key())), true));
+        assert!(!bound.fits("space", Some(&Owner::Bound(second.connection_key())), true));
+        assert!(!bound.fits("space", Some(&Owner::Standalone), true));
+        assert!(!bound.fits("space", None, true));
+        assert!(!bound.fits("space", Some(&Owner::Bound(first.connection_key())), false));
+        assert!(owed("space", Owner::Standalone).fits("space", Some(&Owner::Standalone), true));
+        // The pane whose save is out keeps its opening; of the others, only
+        // those whose pane still fits them.
+        let mut openings = HashMap::from([
+            ("saving".to_owned(), owed("space", Owner::Standalone)),
+            ("shown".to_owned(), owed("space", Owner::Standalone)),
+            ("closed".to_owned(), owed("space", Owner::Standalone)),
+            ("moved".to_owned(), owed("space", Owner::Standalone)),
+        ]);
+        let panes = [("shown", "space"), ("moved", "other")];
+        keep_owed(&mut openings, Some("saving"), |pane, owed| {
+            panes
+                .iter()
+                .any(|(id, space)| *id == pane && owed.fits(space, Some(&Owner::Standalone), true))
+        });
+        let mut kept: Vec<&str> = openings.keys().map(String::as_str).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, ["saving", "shown"]);
+        // With no save out, the pane that was saving keeps it only if it fits.
+        keep_owed(&mut openings, None, |pane, _| pane == "shown");
+        assert_eq!(openings.keys().collect::<Vec<_>>(), ["shown"]);
+    }
 
     #[test]
     fn a_runs_label_becomes_a_name_the_library_keeps() {

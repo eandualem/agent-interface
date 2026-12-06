@@ -46,6 +46,17 @@ pub(super) enum Route<'a> {
     Unavailable,
 }
 
+impl Route<'_> {
+    /// Who owns a workspace routed so; none while its profile is unavailable.
+    pub(super) fn owner(&self) -> Option<Owner> {
+        match self {
+            Route::Standalone => Some(Owner::Standalone),
+            Route::Bound(connection) => Some(Owner::Bound(connection.connection_key())),
+            Route::Unavailable => None,
+        }
+    }
+}
+
 pub(super) struct Work {
     workspace: String,
     attempt: Attempt,
@@ -340,12 +351,8 @@ impl Browser {
         self.workspace_owner(space)
     }
 
-    fn workspace_owner(&self, space: &Workspace) -> Option<Owner> {
-        match self.workspace_profiles.route(space) {
-            Route::Standalone => Some(Owner::Standalone),
-            Route::Bound(connection) => Some(Owner::Bound(connection.connection_key())),
-            Route::Unavailable => None,
-        }
+    pub(super) fn workspace_owner(&self, space: &Workspace) -> Option<Owner> {
+        self.workspace_profiles.route(space).owner()
     }
 
     pub(super) fn workspace_agents(&self, space: &Workspace) -> Option<&agent_status::LiveAgents> {
