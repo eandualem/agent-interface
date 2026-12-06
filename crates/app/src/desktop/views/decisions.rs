@@ -698,7 +698,7 @@ fn details(pane: &ViewPane, decision: &Decision, cx: &mut Context<ViewPane>) -> 
                 .gap(px(t.space.s6))
                 .text_color(c.info)
                 .cursor_pointer()
-                .child(ui::icon("link", t.size.icon - 2.0, c.info))
+                .child(ui::icon("link-2", t.size.icon - 2.0, c.info))
                 .child(format!("Unblocks {}", node_title(decision, link)))
                 .on_click(cx.listener(|pane, _, _, cx| pane.show_plans(cx))),
         );
