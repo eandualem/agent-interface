@@ -698,15 +698,17 @@ ready for the next. A card being sent cannot be changed until Agent Backbone
 answers. Each answer is judged on its own: one refused stays on its card with
 the reason, or, when its question has left the queue, is listed above it. An
 answer to a question reworded since you wrote it is held: read the question
-again, then change your answer or choose **Keep my answer**. A note over 2,000
-characters holds Submit until it is shortened. When Agent Backbone does not
-confirm a submission, **Submit again** sends the same answers, which are taken
-once.
+again, then change your answer or choose **Keep my answer**. An answer whose
+note is over 2,000 characters waits until it is shortened. When Agent Backbone
+does not confirm a submission, **Submit again** sends the same answers, which
+are taken once; **Change answers** unlocks them instead. Leaving the view with
+answers not sent says so first; leave again to discard them.
 
 **History**, at the right of the bar, lists the decisions answered, withdrawn
 or replaced, by the day they closed. Open one to see the question as it was
 put to you, what happened next, and its trace: the links the agent had when it
-asked. An answer cannot be edited; to change your mind, tell the agent.
+asked. Escape closes the agent list or the open decision first. An answer
+cannot be edited; to change your mind, tell the agent.
 
 **Documents** shows lasting rich documents stored by Agent Backbone. Each row
 is the newest revision of one document. Use the same agent filter, or open a

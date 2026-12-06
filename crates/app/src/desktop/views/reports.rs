@@ -1110,6 +1110,7 @@ pub(super) fn controls(
                     cx.listener(|pane, _, _, cx| {
                         pane.reports.query = first(&pane.reports.query);
                         pane.reports.previous.clear();
+                        pane.reports.waiting.newest_page();
                         pane.refetch(true, cx);
                     }),
                 ))

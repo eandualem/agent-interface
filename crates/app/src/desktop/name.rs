@@ -251,6 +251,9 @@ pub(super) struct NameField {
     bare: bool,
     /// A paste of images goes to the owner as [`PastedImages`].
     takes_images: bool,
+    /// The height a multiline field is drawn at instead of a composer's; its
+    /// lines scroll to the caret within it.
+    height: Option<f32>,
     _blur: Subscription,
 }
 
@@ -284,6 +287,7 @@ impl NameField {
             read_only: false,
             bare: false,
             takes_images: false,
+            height: None,
             _blur: blur,
         }
     }
@@ -343,6 +347,13 @@ impl NameField {
         field.text.search = false;
         field.text.feedback = true;
         field
+    }
+
+    /// The same multiline field drawn `height` tall, such as one line inside
+    /// a caller's one-line frame.
+    pub fn with_height(mut self, height: f32) -> Self {
+        self.height = Some(height);
+        self
     }
 
     /// A chat message field: [`Self::feedback`], where Enter sends and
@@ -812,7 +823,8 @@ impl Render for NameField {
             .w_full()
             .min_w_0()
             .h(px(if feedback {
-                super::design::tokens().size.composer_field
+                self.height
+                    .unwrap_or(super::design::tokens().size.composer_field)
             } else if search || self.bare {
                 super::design::tokens().size.jump_field
             } else {

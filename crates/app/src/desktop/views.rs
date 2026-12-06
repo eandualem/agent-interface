@@ -105,6 +105,10 @@ Wait for it, or retry it, before leaving.";
 const LEAVE_WARNING: &str = "A conversation here has a draft or a message not yet delivered. \
 Open it to finish, or leave again to discard it.";
 
+/// What the pane says when leaving would lose answers on Waiting on You.
+const ANSWERS_WARNING: &str = "Answers on Waiting on You are not sent yet. \
+Submit them, or leave again to discard them.";
+
 /// A view drawn by its own entity, such as Access or an agent's card, asks
 /// its pane to leave for the new-pane chooser.
 pub(super) struct Leave;
@@ -970,10 +974,10 @@ impl ViewPane {
         cx.notify();
     }
 
-    /// Show Current plans, on `author`'s plan when one is named.
-    pub(super) fn show_plan_of(&mut self, author: Option<String>, cx: &mut Context<Self>) {
+    /// Show Current plans, on `author`'s plan.
+    pub(super) fn show_plan_of(&mut self, author: String, cx: &mut Context<Self>) {
         self.show_plans(cx);
-        if let (Some(author), Some(plans)) = (author, self.plans.clone())
+        if let Some(plans) = self.plans.clone()
             && self.shown == Shown::Plans
         {
             plans.update(cx, |plans, cx| plans.reveal(author, cx));
@@ -1347,9 +1351,15 @@ impl ViewPane {
         cx.emit(ViewEvent::Leave);
     }
 
+    /// Whether leaving would lose work: a conversation's draft or message
+    /// not yet delivered, or answers on Waiting on You not yet sent.
+    fn unfinished(&self, cx: &gpui::App) -> bool {
+        self.conversations_unfinished(cx) || self.reports.waiting.unsent()
+    }
+
     /// Whether a conversation kept by this pane, or by its Interactions, has
     /// a draft or a message not yet delivered.
-    fn unfinished(&self, cx: &gpui::App) -> bool {
+    fn conversations_unfinished(&self, cx: &gpui::App) -> bool {
         self.conversations
             .values()
             .any(|conversation| conversation.read(cx).unfinished(cx))
@@ -1476,6 +1486,7 @@ impl ViewPane {
             && key.modifiers.secondary()
             && !key.modifiers.shift
             && !key.modifiers.alt
+            && self.view.kind == ViewKind::Reports
             && self.shown == Shown::Records
             && self.reports.open.is_none()
             && matches!(self.reports.query, views::ReportQuery::Latest(_))
@@ -1517,6 +1528,16 @@ impl ViewPane {
         }
         if self.reports.open.is_some() && key.key == "escape" {
             self.close_record(window, cx);
+            return true;
+        }
+        // Waiting on You closes what is open over its list first.
+        if key.key == "escape"
+            && self.view.kind == ViewKind::Reports
+            && self.shown == Shown::Records
+            && matches!(self.reports.query, views::ReportQuery::Latest(_))
+            && self.reports.waiting.escape()
+        {
+            cx.notify();
             return true;
         }
         if self.open.is_none() {
@@ -1631,8 +1652,10 @@ impl Render for ViewPane {
         }
         let message = if self.held {
             CONNECTION_HELD
-        } else if self.leave_warned {
+        } else if self.leave_warned && self.conversations_unfinished(cx) {
             LEAVE_WARNING
+        } else if self.leave_warned {
+            ANSWERS_WARNING
         } else {
             return drawn;
         };

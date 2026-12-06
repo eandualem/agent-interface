@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{Api, UNAVAILABLE, UNREADABLE};
-use crate::profiles::{AddError, Connection, Error};
+use crate::profiles::{Connection, Error};
 
 /// The most answers one submission holds.
 pub const MOST_ANSWERS: usize = 100;
@@ -498,6 +498,16 @@ pub fn fitting(answers: &[AnswerDraft]) -> usize {
     count
 }
 
+/// Why a submission was not judged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SubmitError {
+    /// Refused whole: nothing was taken. The words to show the person.
+    Refused(String),
+    /// The outcome is not known: the same answers go again under the same
+    /// request ID, which the service answers with the first result.
+    Unknown,
+}
+
 /// Submit `answers` under `request_id`, kept by the caller so a repeat
 /// after a lost reply reads the first result. One result for each answer,
 /// in order. Runs on an I/O worker.
@@ -505,30 +515,32 @@ pub fn submit(
     connection: &Connection,
     answers: &[AnswerDraft],
     request_id: &str,
-) -> Result<Vec<Judged>, AddError> {
-    if answers.is_empty() || answers.len() > MOST_ANSWERS {
-        return Err(Error::Invalid.into());
-    }
+) -> Result<Vec<Judged>, SubmitError> {
     let body = body(answers);
-    if body.len() > BODY_LIMIT {
-        return Err(Error::Invalid.into());
+    if answers.is_empty() || answers.len() > MOST_ANSWERS || body.len() > BODY_LIMIT {
+        return Err(SubmitError::Refused(
+            "These answers do not fit in one submission.".into(),
+        ));
     }
-    let response = connection.post("/api/decisions/answers", body, request_id, READ_LIMIT)?;
+    let response = match connection.post("/api/decisions/answers", body, request_id, READ_LIMIT) {
+        Ok(response) => response,
+        // Perhaps sent before the connection failed.
+        Err(Error::Unavailable) => return Err(SubmitError::Unknown),
+        Err(_) => {
+            return Err(SubmitError::Refused(
+                "Agent Backbone could not be reached safely, so nothing was sent.".into(),
+            ));
+        }
+    };
     if !(200..300).contains(&response.status) {
-        let refusal: serde_json::Value = serde_json::from_slice(&response.body).unwrap_or_default();
-        let message = refusal["detail"]["message"].as_str().unwrap_or_default();
-        return Err(if message.is_empty() {
-            AddError::Connection(Error::Refused(response.status))
-        } else {
-            AddError::Refused(message.to_owned())
-        });
+        return Err(judged_whole(response.status, &response.body));
     }
     // A reply that can't be read leaves the outcome unknown, as a lost one
     // does: a repeat under the same key reads it again.
     let submitted: Submitted =
-        serde_json::from_slice(&response.body).map_err(|_| Error::Unavailable)?;
+        serde_json::from_slice(&response.body).map_err(|_| SubmitError::Unknown)?;
     if submitted.results.len() != answers.len() {
-        return Err(Error::Unavailable.into());
+        return Err(SubmitError::Unknown);
     }
     Ok(submitted
         .results
@@ -544,6 +556,24 @@ pub fn submit(
             },
         })
         .collect())
+}
+
+/// What a submission answered with `status`, not a success, means. A server
+/// error leaves the outcome unknown, whatever it says, but for 503 and 507,
+/// which refuse before anything is stored; any other answer refuses the
+/// whole submission.
+fn judged_whole(status: u16, body: &[u8]) -> SubmitError {
+    if status >= 500 && !matches!(status, 503 | 507) {
+        return SubmitError::Unknown;
+    }
+    let refusal: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    match refusal["detail"]["message"].as_str() {
+        Some(message) if !message.trim().is_empty() => SubmitError::Refused(message.to_owned()),
+        _ if status == 413 => {
+            SubmitError::Refused("These answers are too long to send together.".into())
+        }
+        _ => SubmitError::Refused(format!("Agent Backbone refused the answers ({status}).")),
+    }
 }
 
 /// Why an answer was refused, for the person.
@@ -680,6 +710,21 @@ mod tests {
             })
             .collect();
         assert_eq!(fitting(&short), MOST_ANSWERS);
+    }
+
+    #[test]
+    fn a_whole_refusal_says_whether_anything_was_taken() {
+        let message = br#"{"detail":{"message":"Too many answers."}}"#;
+        assert_eq!(
+            judged_whole(422, message),
+            SubmitError::Refused("Too many answers.".into())
+        );
+        // A server error may have stored them, whatever it says.
+        assert_eq!(judged_whole(500, message), SubmitError::Unknown);
+        assert_eq!(judged_whole(502, b""), SubmitError::Unknown);
+        assert!(matches!(judged_whole(503, b""), SubmitError::Refused(_)));
+        assert!(matches!(judged_whole(404, b""), SubmitError::Refused(_)));
+        assert!(matches!(judged_whole(413, b""), SubmitError::Refused(_)));
     }
 
     #[test]

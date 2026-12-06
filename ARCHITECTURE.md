@@ -879,11 +879,15 @@ in the roster crate, `desktop/views/decisions.rs` in the app):
 `GET /api/decisions?state=closed` for the history, a page at a time on the
 service's opaque `older` cursor. Every set the contract may grow decodes an
 unknown value to its stated reading (an unknown state is closed, an unknown
-block or link kind is drawn as one this version cannot show), so a newer
-service never makes the queue unreadable. Answers go in one
+block kind is drawn as one this version cannot show, and an unknown link kind
+shows its title and opens nothing), so a newer service never makes the queue
+unreadable. Answers go in one
 `POST /api/decisions/answers` of at most 100 answers and 128 KiB, under a
-request ID; a submission whose reply is lost is kept, its answers locked,
-and sent again as it was under the same ID, so it is taken once. Each answer
+request ID. A server error other than 503 or 507, a lost connection or an
+unreadable reply leaves the outcome unknown: the submission is kept, its
+answers locked, and sent again as it was under the same ID, so it is taken
+once; any other refusal took nothing. A refusal brings the decision as it
+stands, which replaces its card at once. Each answer
 names the revision it was written on and is judged on its own. Chosen options
 and notes live in the pane until they are sent; a decision that leaves the
 queue drops them, and one reworded since holds its answer until the person

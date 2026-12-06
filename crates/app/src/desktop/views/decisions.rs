@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use agent_interface_roster::views::{
     decisions::{
         self, AnswerDraft, Block, Decision, DecisionPage, DecisionQuery, DecisionState, Event,
-        Judged, Link, Target,
+        Judged, Link, SubmitError, Target,
     },
     epoch_seconds,
 };
@@ -15,7 +15,7 @@ use gpui::{
     AnyElement, Context, Entity, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
 };
 
-use super::{ViewPane, ago_now, clock::Local};
+use super::{ViewPane, ago_now, clock::Local, rolls_in};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
@@ -81,7 +81,11 @@ pub(super) struct State {
     query: String,
     agent: Option<String>,
     choosing_agent: bool,
-    _fields: Vec<Subscription>,
+    /// Decisions whose note holds more than spaces.
+    written: HashSet<String>,
+    /// Each note field's subscription, dropped with its field.
+    _fields: HashMap<String, Subscription>,
+    _find: Option<Subscription>,
 }
 
 impl State {
@@ -120,8 +124,11 @@ impl State {
         let (revisions, in_flight) = (&self.revisions, &self.in_flight);
         self.picks.retain(|id, _| keep(id, revisions, in_flight));
         self.notes.retain(|id, _| keep(id, revisions, in_flight));
+        self._fields.retain(|id, _| keep(id, revisions, in_flight));
+        self.written.retain(|id| keep(id, revisions, in_flight));
         self.refused.retain(|id, _| revisions.contains_key(id));
         self.stale.retain(|id| revisions.contains_key(id));
+        // A pick is kept only while it holds an answer: see `settle`.
         for (id, pick) in &self.picks {
             if !in_flight.contains(id) && revisions.get(id).is_some_and(|&r| r != pick.revision) {
                 self.stale.insert(id.clone());
@@ -134,6 +141,11 @@ impl State {
                 self.refused.len(),
                 self.stale.len(),
             )
+    }
+
+    /// Back to the newest page of the history, as Refresh asks.
+    pub(super) fn newest_page(&mut self) {
+        self.pages.clear();
     }
 
     /// Show the open queue or the history.
@@ -169,10 +181,52 @@ impl State {
         Some(pick)
     }
 
+    /// After a change to `id`'s answer: one emptied is no answer at all, so
+    /// a later wording does not hold it.
+    fn settle(&mut self, id: &str) {
+        if !self.written.contains(id)
+            && self.picks.get(id).is_some_and(|pick| pick.option.is_none())
+        {
+            self.picks.remove(id);
+        }
+    }
+
+    /// Whether answers would be lost with the pane: written and not sent,
+    /// being sent, or sent and not confirmed.
+    pub(super) fn unsent(&self) -> bool {
+        self.sending
+            || self.unconfirmed.is_some()
+            || !self.written.is_empty()
+            || self.picks.values().any(|pick| pick.option.is_some())
+    }
+
+    /// Escape in Waiting on You: close what is open over the list. Whether
+    /// anything was.
+    pub(super) fn escape(&mut self) -> bool {
+        if std::mem::take(&mut self.choosing_agent) {
+            return true;
+        }
+        if self.history && self.shown.is_some() {
+            self.shown = None;
+            self.trace = false;
+            return true;
+        }
+        false
+    }
+
+    /// Give up on a submission whose outcome never came back: its answers
+    /// can change again. Whatever was taken is refused as already answered.
+    fn release(&mut self) {
+        self.unconfirmed = None;
+        self.in_flight.clear();
+    }
+
     /// Drop everything written for `id`.
     fn forget(&mut self, id: &str) {
         self.picks.remove(id);
         self.notes.remove(id);
+        self._fields.remove(id);
+        self.written.remove(id);
         self.stale.remove(id);
         self.refused.remove(id);
         self.open.remove(id);
@@ -182,7 +236,7 @@ impl State {
 /// One answer as the person wrote it, if they wrote one for the wording
 /// shown. A note goes as it was written.
 fn answer(state: &State, decision: &Decision, cx: &gpui::App) -> Option<AnswerDraft> {
-    if state.stale.contains(&decision.decision_id) {
+    if state.stale.contains(&decision.decision_id) || over_limit(state, decision, cx).is_some() {
         return None;
     }
     let pick = state.picks.get(&decision.decision_id);
@@ -203,8 +257,12 @@ fn answer(state: &State, decision: &Decision, cx: &gpui::App) -> Option<AnswerDr
     })
 }
 
-/// Whether `decision`'s note is longer than the service takes.
+/// How long `decision`'s note is, when longer than the service takes. Such
+/// an answer waits until the note is shortened.
 fn over_limit(state: &State, decision: &Decision, cx: &gpui::App) -> Option<usize> {
+    if !decision.note_accepted || !state.written.contains(&decision.decision_id) {
+        return None;
+    }
     state
         .notes
         .get(&decision.decision_id)
@@ -251,8 +309,12 @@ fn asked(at: &str) -> String {
         return String::new();
     };
     let seconds = agent_interface_roster::views::now() as f64 - at;
-    // Keeps the label moving as it ages.
-    let _ = ago_now(seconds);
+    // Keeps the label moving as it ages; "just now" changes once, at a minute.
+    if (0.0..60.0).contains(&seconds) {
+        rolls_in(60.0 - seconds);
+    } else {
+        let _ = ago_now(seconds);
+    }
     let seconds = seconds.max(0.0) as u64;
     match seconds {
         0..60 => "asked just now".into(),
@@ -277,19 +339,40 @@ fn note_field(
     }
     // A note keeps its line breaks: Enter starts a line, ⌘↵ submits. It
     // takes any length, so a long paste stays and is said to be too long.
-    let field = cx.new(|cx| NameField::feedback(window, cx));
+    // One line shows; its lines scroll to the caret.
+    let height = tokens().size.decision_note - tokens().space.s12;
+    let locked = pane
+        .reports
+        .waiting
+        .in_flight
+        .contains(&decision.decision_id);
+    let field = cx.new(|cx| {
+        let mut field = NameField::feedback(window, cx).with_height(height);
+        field.set_read_only(locked);
+        field
+    });
     let id = decision.decision_id.clone();
     let revision = decision.revision;
     let subscription = cx.subscribe(&field, move |pane, _, event: &NameEvent, cx| {
         if let NameEvent::Save = event {
             submit(pane, cx);
-        } else if let NameEvent::Changed(_) = event {
-            pane.reports.waiting.touch(&id, revision);
+        } else if let NameEvent::Changed(value) = event {
+            let waiting = &mut pane.reports.waiting;
+            if waiting.touch(&id, revision).is_some() {
+                if value.trim().is_empty() {
+                    waiting.written.remove(&id);
+                } else {
+                    waiting.written.insert(id.clone());
+                }
+                waiting.settle(&id);
+            }
             cx.notify();
         }
     });
     let waiting = &mut pane.reports.waiting;
-    waiting._fields.push(subscription);
+    waiting
+        ._fields
+        .insert(decision.decision_id.clone(), subscription);
     waiting
         .notes
         .insert(decision.decision_id.clone(), field.clone());
@@ -404,11 +487,16 @@ fn queue(
                 ),
         );
     }
-    for decision in &open {
+    // Each answer, read once for the frame.
+    let answers: Vec<Option<AnswerDraft>> = open
+        .iter()
+        .map(|d| answer(&pane.reports.waiting, d, cx))
+        .collect();
+    for (decision, drafted) in open.iter().zip(&answers) {
         let field = decision
             .note_accepted
             .then(|| note_field(pane, decision, window, cx));
-        list = list.child(card(pane, decision, field, window, cx));
+        list = list.child(card(pane, decision, drafted.is_some(), field, window, cx));
     }
     div()
         .flex_1()
@@ -423,7 +511,7 @@ fn queue(
                 .overflow_y_scroll()
                 .child(list),
         )
-        .child(submit_bar(pane, &open, cx))
+        .child(submit_bar(pane, &open, &answers, cx))
         .into_any_element()
 }
 
@@ -474,6 +562,7 @@ fn sent(to: &str, moving: bool, cx: &mut Context<ViewPane>) -> gpui::Div {
 fn card(
     pane: &ViewPane,
     decision: &Decision,
+    ready: bool,
     note: Option<Entity<NameField>>,
     window: &Window,
     cx: &mut Context<ViewPane>,
@@ -481,7 +570,6 @@ fn card(
     let (t, c) = (tokens(), colors());
     let waiting = &pane.reports.waiting;
     let id = decision.decision_id.clone();
-    let ready = answer(waiting, decision, cx).is_some();
     let who = decision.asked_by.name().to_owned();
     let open = waiting.open.contains(&id);
     let head = ui::text(
@@ -775,6 +863,7 @@ fn option(
         } else {
             Some(option_id.clone())
         };
+        pane.reports.waiting.settle(&id);
         cx.notify();
     }))
 }
@@ -807,18 +896,24 @@ fn details(pane: &ViewPane, decision: &Decision, cx: &mut Context<ViewPane>) -> 
         &t.text.status,
     );
     for (i, link) in decision.holds_up.iter().enumerate() {
+        // Only a plan item opens anything: a kind this version does not
+        // know shows its title alone.
         let plan = plan_of(link);
+        let tone = if plan.is_some() { c.info } else { c.text_2 };
         foot = foot.child(
             div()
                 .id(SharedString::from(format!("waiting-unblocks-{id}-{i}")))
                 .flex()
                 .items_center()
                 .gap(px(t.space.s6))
-                .text_color(c.info)
-                .cursor_pointer()
-                .child(ui::icon("link-2", t.size.icon - 2.0, c.info))
+                .text_color(tone)
+                .child(ui::icon("link-2", t.size.icon - 2.0, tone))
                 .child(format!("Unblocks {}", node_title(decision, link)))
-                .on_click(cx.listener(move |pane, _, _, cx| pane.show_plan_of(plan.clone(), cx))),
+                .when_some(plan, |el, plan| {
+                    el.cursor_pointer().on_click(
+                        cx.listener(move |pane, _, _, cx| pane.show_plan_of(plan.clone(), cx)),
+                    )
+                }),
         );
     }
     let sources = pane.reports.waiting.sources.contains(&id);
@@ -1032,7 +1127,12 @@ fn trace_rows(decision: &Decision, cx: &mut Context<ViewPane>) -> gpui::Div {
 }
 
 /// The bar under the queue: what is ready, where it goes, and Submit.
-fn submit_bar(pane: &ViewPane, open: &[&Decision], cx: &mut Context<ViewPane>) -> gpui::Div {
+fn submit_bar(
+    pane: &ViewPane,
+    open: &[&Decision],
+    answers: &[Option<AnswerDraft>],
+    cx: &mut Context<ViewPane>,
+) -> gpui::Div {
     let (t, c) = (tokens(), colors());
     let waiting = &pane.reports.waiting;
     let mut row = column()
@@ -1057,11 +1157,11 @@ fn submit_bar(pane: &ViewPane, open: &[&Decision], cx: &mut Context<ViewPane>) -
             )
             .child(ui::text(div().text_color(c.muted), &t.text.status).child(second))
     };
-    let ready: Vec<&Decision> = open
+    let (ready, drafts): (Vec<&Decision>, Vec<AnswerDraft>) = open
         .iter()
-        .copied()
-        .filter(|d| answer(waiting, d, cx).is_some())
-        .collect();
+        .zip(answers)
+        .filter_map(|(d, a)| Some((*d, a.clone()?)))
+        .unzip();
     if let Some(batch) = &waiting.unconfirmed {
         // Sent before, its outcome never read: the same answers go again.
         let n = batch.answers.len();
@@ -1075,6 +1175,20 @@ fn submit_bar(pane: &ViewPane, open: &[&Decision], cx: &mut Context<ViewPane>) -
                         .to_owned()
                 },
             ))
+            .when(!waiting.sending, |row| {
+                // Answers taken already are refused as answered, so
+                // changing them sends nothing twice.
+                row.child(
+                    act("waiting-release".into())
+                        .child("Change answers")
+                        .on_click(cx.listener(|pane, _, _, cx| {
+                            let waiting = &mut pane.reports.waiting;
+                            waiting.release();
+                            lock(waiting, cx);
+                            cx.notify();
+                        })),
+                )
+            })
             .child(keycap)
             .child(
                 submit_button("Submit again", !waiting.sending)
@@ -1089,17 +1203,10 @@ fn submit_bar(pane: &ViewPane, open: &[&Decision], cx: &mut Context<ViewPane>) -
             )
             .child(submit_button("Submit", false));
     } else {
-        let too_long = open.iter().any(|d| over_limit(waiting, d, cx).is_some());
-        let drafts: Vec<AnswerDraft> = ready
-            .iter()
-            .filter_map(|d| answer(waiting, d, cx))
-            .collect();
         // What one submission takes goes now; the rest stay ready.
         let k = decisions::fitting(&drafts);
         let status = if waiting.sending {
             "Sending…".to_owned()
-        } else if too_long {
-            "A note is over 2,000 characters.".to_owned()
         } else if k < ready.len() {
             format!(
                 "The first {k} go now to {}, the rest with the next Submit.",
@@ -1108,7 +1215,7 @@ fn submit_bar(pane: &ViewPane, open: &[&Decision], cx: &mut Context<ViewPane>) -
         } else {
             format!("Goes to {}, one message each", routing(&ready))
         };
-        let enabled = !waiting.sending && !too_long && k > 0;
+        let enabled = !waiting.sending && k > 0;
         row = row
             .child(summary(
                 format!("{} ready", plural(ready.len(), "answer", "answers")),
@@ -1175,9 +1282,6 @@ pub(super) fn submit(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
                 .iter()
                 .filter(|d| d.state == DecisionState::Open)
                 .collect();
-            if open.iter().any(|d| over_limit(waiting, d, cx).is_some()) {
-                return;
-            }
             let written: Vec<(AnswerDraft, String)> = open
                 .iter()
                 .filter_map(|d| answer(waiting, d, cx).map(|a| (a, d.question.clone())))
@@ -1213,7 +1317,21 @@ pub(super) fn submit(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     cx.spawn(async move |pane, cx| {
         let result = worker.await;
         let _ = pane.update(cx, |pane, cx| {
-            judge(&mut pane.reports.waiting, batch, result);
+            let current = judge(&mut pane.reports.waiting, batch, result);
+            // A refusal brings the decision as it stands: its card shows that
+            // wording at once, so an answer kept is kept on what is shown.
+            if let Some(super::Data::Decisions(page)) = &mut pane.data {
+                for decision in current {
+                    if let Some(card) = page
+                        .items
+                        .iter_mut()
+                        .find(|d| d.decision_id == decision.decision_id)
+                    {
+                        *card = decision;
+                    }
+                }
+                pane.reports.waiting.observe(page);
+            }
             lock(&pane.reports.waiting, cx);
             pane.refetch(false, cx);
             cx.notify();
@@ -1230,14 +1348,15 @@ fn lock(waiting: &State, cx: &mut gpui::App) {
     }
 }
 
-/// Read a submission's outcome into the queue's state.
+/// Read a submission's outcome into the queue's state. Returns the open
+/// decisions refusals brought, as they stand now.
 fn judge(
     waiting: &mut State,
     batch: Batch,
-    result: Result<Vec<Judged>, agent_interface_roster::profiles::AddError>,
-) {
-    use agent_interface_roster::profiles::AddError;
+    result: Result<Vec<Judged>, SubmitError>,
+) -> Vec<Decision> {
     waiting.sending = false;
+    let mut current = Vec::new();
     match result {
         Ok(judged) => {
             waiting.unconfirmed = None;
@@ -1263,11 +1382,12 @@ fn judge(
                             // Reworded: the answer waits to be taken again
                             // on the new wording.
                             Some(decision) if decision.revision != answer.revision => {
-                                waiting.revisions.insert(id.clone(), decision.revision);
                                 waiting.stale.insert(id.clone());
+                                current.push(*decision);
                             }
-                            Some(_) => {
+                            Some(decision) => {
                                 waiting.refused.insert(id.clone(), text);
+                                current.push(*decision);
                             }
                         }
                     }
@@ -1280,14 +1400,14 @@ fn judge(
             }
         }
         // Refused whole: nothing was taken, and the answers can change.
-        Err(AddError::Refused(reason)) => {
-            waiting.unconfirmed = None;
-            waiting.in_flight.clear();
+        Err(SubmitError::Refused(reason)) => {
+            waiting.release();
             waiting.failure = Some(format!("Nothing was sent: {reason}"));
         }
         // Perhaps taken: the same answers go again under the same ID.
-        Err(AddError::Connection(_)) => waiting.unconfirmed = Some(batch),
+        Err(SubmitError::Unknown) => waiting.unconfirmed = Some(batch),
     }
+    current
 }
 
 /// The answered, withdrawn and replaced decisions, by the day they closed.
@@ -1308,7 +1428,7 @@ fn history(
                     cx.notify();
                 }
             });
-            pane.reports.waiting._fields.push(subscription);
+            pane.reports.waiting._find = Some(subscription);
             pane.reports.waiting.find = Some(field.clone());
             field
         }
@@ -1409,16 +1529,18 @@ fn history(
         }));
     }
     let now = Local::now();
-    let mut day: Option<Local> = None;
+    // The day of the last heading drawn, itself none for "Undated".
+    let mut day: Option<Option<Local>> = None;
     for decision in items {
         let closed = decision
             .closed_at()
             .and_then(epoch_seconds)
             .and_then(Local::at);
         let new_day = match (&day, &closed) {
-            (Some(day), Some(closed)) => !day.same_day(closed),
             (None, _) => true,
-            _ => false,
+            (Some(Some(day)), Some(closed)) => !day.same_day(closed),
+            (Some(None), None) => false,
+            _ => true,
         };
         if new_day {
             let label = match (&closed, &now) {
@@ -1435,7 +1557,7 @@ fn history(
                 )
                 .child(label.to_uppercase()),
             );
-            day = closed;
+            day = Some(closed);
         }
         list = list.child(answered(pane, decision, closed, cx));
     }
@@ -1670,7 +1792,7 @@ fn answered(
             })
             .unwrap_or_default();
         let unblocked = match &entry.event {
-            Event::DependencyResolved { node } => Some(plan_of(node)),
+            Event::DependencyResolved { node } => plan_of(node),
             _ => None,
         };
         next = next.child(
@@ -1980,14 +2102,9 @@ mod tests {
 
     #[test]
     fn an_outcome_never_read_goes_again_as_it_was() {
-        use agent_interface_roster::profiles::{AddError, Error};
         let mut state = State::default();
         state.in_flight.insert("a".into());
-        judge(
-            &mut state,
-            batch(&["a"]),
-            Err(AddError::Connection(Error::Unavailable)),
-        );
+        judge(&mut state, batch(&["a"]), Err(SubmitError::Unknown));
         assert_eq!(state.unconfirmed, Some(batch(&["a"])));
         assert!(state.in_flight.contains("a"));
     }
@@ -2002,7 +2119,7 @@ mod tests {
         reworded.revision = 3;
         let mut open = decision("refused", &[]);
         open.revision = 1;
-        judge(
+        let current = judge(
             &mut state,
             batch(&["taken", "gone", "reworded", "refused"]),
             Ok(vec![
@@ -2027,13 +2144,45 @@ mod tests {
             vec![("gone?".to_owned(), decisions::refusal_text("withdrawn"))]
         );
         assert!(state.stale.contains("reworded") && state.picks.contains_key("reworded"));
+        // The refusals bring the decisions as they stand, for their cards.
+        let ids: Vec<&str> = current.iter().map(|d| d.decision_id.as_str()).collect();
+        assert_eq!(ids, ["reworded", "refused"]);
+        state.observe(&queue(current));
         assert_eq!(state.revisions["reworded"], 3);
+        assert!(state.stale.contains("reworded"));
         assert_eq!(
             state.refused["refused"],
             decisions::refusal_text("unknown_option")
         );
         assert_eq!(state.sent, Some(("builder (1)".to_owned(), true)));
         assert!(state.in_flight.is_empty() && state.unconfirmed.is_none());
+    }
+
+    #[test]
+    fn an_emptied_answer_is_no_answer() {
+        let mut state = State::default();
+        state.observe(&queue(vec![decision("a", &[])]));
+        state.touch("a", 2).unwrap().option = Some("x".into());
+        assert!(state.unsent());
+        state.touch("a", 2).unwrap().option = None;
+        state.settle("a");
+        assert!(!state.picks.contains_key("a") && !state.unsent());
+        // So a later wording holds nothing on its card.
+        let mut reworded = decision("a", &[]);
+        reworded.revision = 3;
+        state.observe(&queue(vec![reworded]));
+        assert!(state.stale.is_empty());
+    }
+
+    #[test]
+    fn escape_closes_what_is_open_over_the_list() {
+        let mut state = State::default();
+        state.show_history(true);
+        state.choosing_agent = true;
+        state.shown = Some("a".into());
+        assert!(state.escape() && !state.choosing_agent);
+        assert!(state.escape() && state.shown.is_none());
+        assert!(!state.escape());
     }
 
     #[test]

@@ -242,14 +242,15 @@ impl Plans {
     /// Open `author`'s plan, now or once the plans are read; an agent
     /// without one is selected on the list.
     pub fn reveal(&mut self, author: String, cx: &mut Context<Self>) {
-        if self.frame.page.is_some() {
-            if !self.frame.open(author.clone()) {
-                self.frame.selected = Some(author);
-            }
-            cx.notify();
-        } else {
-            self.reveal = Some(author);
+        // Opened at once when its plan was read, and again by the read the
+        // section just asked for, which may bring a plan published since.
+        if !self.frame.open(author.clone()) {
+            self.frame.open = None;
+            self.frame.step = None;
+            self.frame.selected = Some(author.clone());
         }
+        self.reveal = Some(author);
+        cx.notify();
     }
 
     /// Open `author`'s plan; an agent without one stays on the list.
