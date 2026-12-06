@@ -259,11 +259,11 @@ and the report, answer and document lists are read again three seconds after
 each read, Usage after 15 seconds, and Skills, Policies and Tags after 30; an
 open Document is read again only when you refresh it, but checks every three
 seconds for a newer revision. Plans and Interactions are read every 20
-seconds while shown, and the Sheets shelf every three seconds; an open workbook
+seconds while shown, and the Sheets list every three seconds; an open workbook
 when opened or refreshed.
 While a window is hidden, minimised or fully covered, its views stop reading.
 When it shows, they read again at once, and an open Document rereads its
-revision; the Sheets shelf checks again within three seconds, and an open
+revision; the Sheets list checks again within three seconds, and an open
 workbook keeps what it shows until you refresh it. A Workspace pane
 reads its record lists only while one of them shows, not under Sheets, Plans
 or Interactions, and reads again at once when you return to them. A pane
@@ -710,18 +710,27 @@ put to you, what happened next, and its trace: the links the agent had when it
 asked. Escape closes the agent list or the open decision first. An answer
 cannot be edited; to change your mind, tell the agent.
 
-**Documents** shows lasting rich documents stored by Agent Backbone. Each row
-is the newest revision of one document. Use the same agent filter, or open a
-document and choose **More from** its author to follow that stable author even
-after an agent is renamed or removed. **Back** restores the selected page and
-filter. The refresh button returns to the newest documents. A document an agent
-publishes appears within a few seconds, without leaving the list.
+**Documents** shows lasting rich documents stored by Agent Backbone: pinned
+documents as cards at the top, and every other document in one table, the
+newest revision of each, newest first. Type in **Find a document** to search
+titles and authors, choose an agent to see only what it wrote, or choose
+**New or updated** for what you have not opened since it changed. Choose a
+column heading to sort by it; choose it again to reverse, and a third time to
+return to newest first. The list holds the newest 500 documents; **Older
+documents** shows the next 500. Open a document and choose **More from** its author to
+follow that stable author even after an agent is renamed or removed. A document
+an agent publishes appears within a few seconds, without leaving the list.
 
-Choose the pin on a document's card to keep it at the top of the first page, in
-**Pinned**, newest first, until you choose the pin again. A pin follows the
-document through its revisions. Pins belong to the profile, are kept on this
-computer only and change nothing in Agent Backbone. A pinned document Agent Backbone
-no longer has loses its pin.
+Hover a card or row, or move to it with the arrow keys, to show its pin and
+archive buttons. **P** pins or unpins, **E** archives, Enter opens and **/**
+goes to the search; Escape there returns to the list. In a narrow pane the
+table leaves out its author column. A pinned card stays at the top until you unpin it, and
+follows the document through its revisions. Archiving a document takes it out
+of the list at once; choose **Undo**, or press **⌘Z** (Ctrl+Z on Linux), to
+bring it back. **N archived** shows what you archived, each with **Restore**.
+Documents never archive themselves; age changes nothing. Pins and archives
+belong to the profile, are kept on this computer only and change nothing in
+Agent Backbone. A pinned document Agent Backbone no longer has loses its pin.
 
 An open report, Response or Document has a conversation with its author: a
 pill at the right end of the reader's toolbar. Choose it, or press **C**, to open it
@@ -965,11 +974,13 @@ Reports record progress, and Responses answer specific questions; link to the
 workbook from those artifacts so readers can inspect the underlying data.
 
 Open **Workspace → Sheets**, choose a workbook, then a tab. The workspace's
-profile must be one that Agent Backbone serves. While the shelf is shown, a
-workbook an agent creates or changes appears within a few seconds. Choose the
-pin on a workbook's card to keep it at the top, in **Pinned**, newest update
-first. Pins work as they do for Documents, except that a pinned workbook
-Agent Backbone no longer lists is only hidden.
+profile must be one that Agent Backbone serves. While the list is shown, a
+workbook an agent creates or changes appears within a few seconds. Pinned
+workbooks show as cards with their tabs and first rows; the rest are in one
+table you can search, filter by agent and sort, as in Documents. Pins work as
+they do for Documents, except that a pinned workbook Agent Backbone no longer
+lists is only hidden. Archiving a workbook asks first; it keeps every row and
+its history, agents can still write to it, and **N archived** restores it.
 The grid is read-only. Select a cell, then drag, Shift-click or Shift-arrow to select a
 range. Click a column letter or row number to select that column or row on the
 displayed page, and Shift-click another to select several. Arrow keys and Tab move the selection.
@@ -987,7 +998,7 @@ the draft. Send or clear the draft before changing the workbook, revision, tab
 or page. Leaving the view waits the same way, until a message being sent has
 its answer, and until a message whose delivery is unknown has been retried.
 In a workbook, Escape closes the export menu, then returns from its history
-to the cells, then goes back to the shelf. After an uncertain submission, **Retry the same request** checks the
+to the cells, then goes back to the list. After an uncertain submission, **Retry the same request** checks the
 original operation without creating another feedback message. A message that
 was not sent offers **Edit**, so you can resend it with the current selection.
 Each workbook keeps its own conversation. Delivery status

@@ -19,6 +19,23 @@ use std::path::PathBuf;
 mod controls;
 mod grid;
 
+/// The first rows of a pinned workbook's first tab, for its card.
+#[derive(Clone, Default)]
+struct Preview {
+    /// The tab's header row, when the tab has one and it is the first row.
+    header: Option<Vec<String>>,
+    rows: Vec<Vec<String>>,
+}
+
+/// A pinned workbook's first rows, for one revision.
+enum PreviewRead {
+    Reading,
+    Shown(Preview),
+    /// The read failed; it is tried again when the list is refreshed or the
+    /// workbook changes, never on its own.
+    Failed,
+}
+
 struct Open {
     record: Record,
     grid: Grid,
@@ -135,6 +152,18 @@ pub(super) struct Sheets {
     shelf_failed: bool,
     error: Option<String>,
     notice: Option<String>,
+    /// What the list shows: its search, filters and sort.
+    list: super::listing::Filter,
+    /// The list's search field.
+    search: Entity<crate::desktop::name::NameField>,
+    /// The card grid's width, measured as it is drawn.
+    width: super::listing::Width,
+    /// Keeps the item the keyboard is on in sight.
+    reveal: super::listing::Reveal,
+    /// The workbook the archive question is about, and its title.
+    asking: Option<(String, String)>,
+    /// Pinned workbooks' first rows, by sheet and revision; `None` while read.
+    previews: std::collections::HashMap<(String, String), PreviewRead>,
     _input: Subscription,
     _inputs: Vec<Subscription>,
     _poll: gpui::Task<()>,
@@ -177,6 +206,30 @@ impl Sheets {
                 cx.notify();
             }
         });
+        let archived = cx.observe_global::<super::archive::Archived>(|sheets: &mut Self, cx| {
+            if sheets.shown && sheets.visible.get() && sheets.open.is_none() {
+                cx.notify();
+            }
+        });
+        let search = cx.new(|cx| crate::desktop::name::NameField::bare_filter(window, cx));
+        let searched = cx.subscribe_in(
+            &search,
+            window,
+            |sheets: &mut Self, _, event: &crate::desktop::name::NameEvent, window, cx| {
+                match event {
+                    crate::desktop::name::NameEvent::Changed(query) => {
+                        sheets.list.query = query.clone();
+                        cx.notify();
+                    }
+                    // Escape in the search gives the keys back to the list.
+                    crate::desktop::name::NameEvent::Cancel => {
+                        window.focus(&sheets.focus, cx);
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            },
+        );
         let poll = cx.spawn(async move |sheets, cx| {
             loop {
                 cx.background_executor().timer(SHELF_EVERY).await;
@@ -215,8 +268,14 @@ impl Sheets {
             shelf_failed: false,
             error: None,
             notice: None,
+            list: Default::default(),
+            search,
+            width: Default::default(),
+            reveal: Default::default(),
+            asking: None,
+            previews: Default::default(),
             _input: input,
-            _inputs: vec![opened, pinned],
+            _inputs: vec![opened, pinned, archived, searched],
             _poll: poll,
         };
         // Made in a hidden window, it reads the shelf once it shows.
@@ -238,6 +297,7 @@ impl Sheets {
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.shown = shown;
         if !shown {
+            self.asking = None;
             self.clock = super::Clock::default();
             self.conversation
                 .update(cx, |conversation, _| conversation.rest());
@@ -263,6 +323,10 @@ impl Sheets {
             }
         } else if self.history.is_some() {
             return;
+        } else if self.open.is_none() {
+            if !self.list_key(key, window, cx) {
+                return;
+            }
         } else if command && key.key == "c" {
             self.copy(cx);
         } else if let Some((open, selection)) = self.open.as_ref().zip(self.selection) {
@@ -313,10 +377,16 @@ impl Sheets {
         false
     }
 
-    /// Up one level in an open workbook: the export menu closes, then its
-    /// revision history returns to the cells, then the workbook to the
-    /// shelf. Returns false on the shelf, where there is no level to go up.
+    /// Up one level: the archive question closes; in an open workbook the
+    /// export menu closes, then its revision history returns to the cells,
+    /// then the workbook to the list. Returns false on the list, where there
+    /// is no level to go up.
     pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        // The archive question closes first, archiving nothing.
+        if self.asking.take().is_some() {
+            cx.notify();
+            return true;
+        }
         if !self.is_open() {
             return false;
         }
@@ -490,6 +560,7 @@ impl Sheets {
         if !self.clean(cx) {
             return;
         }
+        self.asking = None;
         super::seen::mark_keys(&seen_keys(&record, self.source.identity()), cx);
         self.read_grid(record, tab, row, column, cx);
     }
@@ -949,7 +1020,7 @@ impl Sheets {
             .child(if self.open.is_some() {
                 self.workbook(cx)
             } else {
-                self.catalog_body(cx)
+                self.catalog_body(window, cx)
             })
     }
 }

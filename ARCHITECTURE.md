@@ -1048,8 +1048,9 @@ Durable Documents use Backbone's metadata-only `/api/documents` list and exact
 `/api/documents/{revision_id}` JSON reads. Backbone owns immutable revisions,
 stable document and author identities, publication authorization and retention;
 Interface owns native selection, filtering and rendering. The list is latest
-per document, not per author. Agent-name and stable-author filters persist across
-paging. The reader keeps the selected revision until an explicit navigation;
+per document, not per author. The list filters by agent itself, over its whole
+read; **More from** asks Backbone for one stable author's documents instead,
+until **All agents** returns to everyone's. The reader keeps the selected revision until an explicit navigation;
 checking for a correction does not replace its contents. Document lists poll
 like the report feeds; a body is read on an explicit request, on reveal if a
 prior read has not yet satisfied that revision, or on reveal of a parked older
@@ -1071,8 +1072,22 @@ revision, time and author names up to date without reading HTML. The history
 lists no title or size, so those stay as last read until the document is on a
 page read or opened; a size too large to open is not carried to a newer
 revision, whose own is checked when it is read. A document Backbone answers
-404 for loses its pin. Pinned items lead the first page, newest first; older
-pages show them in place.
+404 for loses its pin. The Documents list reads up to five pages of 100
+documents on each poll, so search, agent chips and sorting work on the whole
+set rather than one page. **Older documents** reads the next five pages from
+where the list ended, and **Newer documents** goes back. A page after a cursor
+that lists a revision not older than the cursor is refused, so no document is
+listed twice.
+
+Archives (`desktop::views::archive`) live in `archive.json` beside `pins.json`,
+keyed the same way, one set for documents and one for workbooks. An archived
+document's metadata is kept with it, so one older than the documents the list
+reads is still listed under Archived and can be restored. Archiving is
+only ever the person's act, never age; it changes nothing in Backbone and
+leaves the pin as it was, so a restored item returns where it was. The shared
+list model (`desktop::views::listing`) filters and sorts entries from both
+lists the same way: pinned cards are never filtered by the search, agent counts
+come from the unpinned table, and the archived view shows no cards.
 An open HTML reader remains uncached so native child creation is replayed when
 overlays close; native report lists retain their usual rendering cache.
 
@@ -1980,19 +1995,20 @@ Responses in the workspace views. Agents manage workbook creation, cell and stru
 edits, saved views and imports through Backbone. The native UI exposes inspection,
 selection, history, copying values, export and contextual feedback. Virtualized rows
 and bounded column pages limit rendering work. Labels retain canonical A1 coordinates
-under saved sort/filter views. The shelf reads up to 20 metadata pages, rejects
-cursor cycles, and orders unread revisions first, newest updates first within each
-group. It has no separate page controls. Grid navigation appears only when more
+under saved sort/filter views. The list reads up to 20 metadata pages, rejects
+cursor cycles, and lists the newest writing first unless a column is sorted. It has no separate page controls. Grid navigation appears only when more
 rows or columns exist. Copy uses selected cells or the displayed range; the label
 states its scope. Export uses an occluding deferred menu above the grid.
 No spreadsheet widget or formula engine is added. An explicitly bound Reports
-pane opens Sheets with the same verified connection. Shelf refreshes, navigation,
+pane opens Sheets with the same verified connection. List refreshes, navigation,
 exports and prepared feedback keep that original source and connection. While
-the shelf is shown and visible, it reads its first page every three seconds and
-reads the whole shelf again only when that page's workbooks or revisions differ
+the list is shown and visible, it reads its first page every three seconds and
+reads the whole list again only when that page's workbooks or revisions differ
 from what it shows, since Backbone lists the most recently changed first. The
-check reads the whole shelf only if the shelf is still shown and visible. A pin
-for a workbook the shelf does not list is kept but not drawn, since a list read
+check reads the whole list only if the list is still shown and visible. Pinned
+workbooks preview their first tab's first rows from one bounded range read,
+kept until the workbook changes. A pin
+for a workbook the list does not list is kept but not drawn, since a list read
 that began before the workbook existed does not prove it is gone.
 Read markers and retained workbook conversations include the profile and machine IDs. Workspace routing supplies the verified connection when a profile workspace opens.
 

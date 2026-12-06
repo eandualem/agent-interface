@@ -107,13 +107,46 @@ impl PartialEq for DocumentRevision {
 
 impl Eq for DocumentRevision {}
 
+/// The most documents one page of the list carries.
+const PAGE: usize = 100;
+/// The most pages one read of the whole list follows.
+const PAGES: usize = 5;
+
+/// Read the list from its newest document, or from `before`: up to
+/// [`PAGES`] pages, so the person can search, filter and count the whole of
+/// what is read.
 pub(super) fn read_list(
     api: &Api<'_>,
     before: Option<u64>,
     author_id: Option<&str>,
     agent: Option<&str>,
 ) -> Result<ReportPage, &'static str> {
-    let mut path = "/api/documents?limit=20".to_owned();
+    let mut page = read_page(api, before, author_id, agent)?;
+    for _ in 1..PAGES {
+        let Some(ReportQuery::Documents(Some(next), _)) = page.next else {
+            break;
+        };
+        let more = read_page(api, Some(next), author_id, agent)?;
+        page.items.extend(more.items);
+        page.agents.extend(more.agents);
+        page.next = more.next;
+    }
+    if let Ok(agents) = super::library::agents(api) {
+        page.agents
+            .extend(agents.into_iter().map(|agent| agent.name));
+    }
+    page.agents.sort_unstable();
+    page.agents.dedup();
+    Ok(page)
+}
+
+fn read_page(
+    api: &Api<'_>,
+    before: Option<u64>,
+    author_id: Option<&str>,
+    agent: Option<&str>,
+) -> Result<ReportPage, &'static str> {
+    let mut path = format!("/api/documents?limit={PAGE}");
     if let Some(id) = before {
         if !valid_id(id) {
             return Err(UNREADABLE);
@@ -132,13 +165,17 @@ pub(super) fn read_list(
         path.push_str(&super::encode(agent));
     }
     let body = fetch(api, &path, super::VIEW_LIMIT, false, LIST_WAIT)?;
-    let mut page = decode_list(&body, author_id)?;
-    if let Ok(agents) = super::library::agents(api) {
-        page.agents
-            .extend(agents.into_iter().map(|agent| agent.name));
+    let page = decode_list(&body, author_id)?;
+    // A page after a cursor holds only revisions older than it: one that
+    // repeats the cursor or an earlier page would list a document twice.
+    if let Some(before) = before
+        && page.items.iter().any(|item| match &item.content {
+            ReportContent::Document(metadata) => metadata.id >= before,
+            _ => true,
+        })
+    {
+        return Err(UNREADABLE);
     }
-    page.agents.sort_unstable();
-    page.agents.dedup();
     Ok(page)
 }
 
@@ -151,7 +188,7 @@ fn decode_list(body: &[u8], author_id: Option<&str>) -> Result<ReportPage, &'sta
         next_before_id: Option<u64>,
     }
     let page: Page = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
-    if page.items.len() > 20 || page.items.iter().any(|item| !item.valid()) {
+    if page.items.len() > PAGE || page.items.iter().any(|item| !item.valid()) {
         return Err(UNREADABLE);
     }
     let next = if page.has_more {

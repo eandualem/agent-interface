@@ -123,6 +123,8 @@ icons!(
     "corner-down-right",
     "sheet",
     "image-plus",
+    "archive",
+    "pin-off",
 );
 
 /// Icons a workspace can show, in the order the picker offers them.

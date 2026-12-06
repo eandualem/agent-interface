@@ -226,6 +226,14 @@ if not (args.no_compositor or args.light):
         str(ROOT / "scripts/test-linux-waiting.py"),
     ], check=True)
 
+# The Documents and Sheets lists in every state, in their own fresh desktop.
+if not (args.no_compositor or args.light):
+    subprocess.run([
+        "xvfb-run", "-a", "-s", "-screen 0 2560x1800x24",
+        "dbus-run-session", "--", sys.executable,
+        str(ROOT / "scripts/test-linux-lists.py"),
+    ], check=True)
+
 # The panel's drag reordering, in its own fresh desktop.
 if not (args.no_compositor or args.light):
     subprocess.run([

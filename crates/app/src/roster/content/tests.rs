@@ -204,6 +204,31 @@ fn roster(label: &str) -> Reply {
 }
 
 #[test]
+fn a_documents_page_that_repeats_its_cursor_is_refused() {
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply::ok(
+                "/api/documents?limit=100",
+                json!({"items":[document("a")],"has_more":true,"next_before_id":7}),
+            ),
+            // The same revision again: it would be listed twice.
+            Reply::ok(
+                "/api/documents?limit=100&before_id=7",
+                json!({"items":[document("a")],"has_more":false}),
+            ),
+        ],
+    );
+    let request = content::Request::Reports(ReportQuery::Documents(None, None), None);
+    assert!(
+        content::read(&connection, &request, &|| true)
+            .result
+            .is_err()
+    );
+    server.join().unwrap();
+}
+
+#[test]
 fn same_ids_keep_content_pagination_and_details_on_each_origin() {
     let feeds = [
         (
@@ -223,7 +248,7 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
         ),
         (
             ReportQuery::Documents(None, None),
-            "/api/documents?limit=20",
+            "/api/documents?limit=100",
             "&before_id=7",
         ),
     ];
@@ -239,10 +264,20 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
                 &format!("{path}&agent=worker"),
                 json!({"items":[item],"has_more":true,"next_cursor":"next","next_before_id":7}),
             ));
-            replies.push(roster(label));
+            // The Documents list reads on through its pages before the roster.
+            let documents = matches!(query, ReportQuery::Documents(..));
+            if !documents {
+                replies.push(roster(label));
+            }
+            // The next page holds an older revision, as a real one does.
+            let mut older = item.clone();
+            if documents {
+                older["id"] = json!(6);
+                older["document_id"] = json!("c".repeat(32));
+            }
             replies.push(Reply::ok(
                 &format!("{path}{cursor}&agent=worker"),
-                json!({"items":[item],"has_more":false}),
+                json!({"items":[older],"has_more":false}),
             ));
             replies.push(roster(label));
         }
@@ -270,6 +305,11 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
                     .then_some(format!("sentinel-{label}").as_str())
             );
             assert!(format!("{:?}", page.items).contains(&format!("sentinel-{label}")));
+            if matches!(query, ReportQuery::Documents(..)) {
+                // Both pages, read as one list.
+                assert_eq!((page.items.len(), page.next.is_none()), (2, true));
+                continue;
+            }
             let request = content::Request::Reports(page.next.unwrap(), Some("worker".into()));
             let content::Data::Reports(next) = content::read(connection, &request, &|| true)
                 .result
@@ -307,7 +347,7 @@ fn replacement_refusals_survive_optional_enrichment_and_document_fetch() {
             ),
             Reply::refusal("/api/agents", "binding_mismatch"),
             Reply::ok(
-                "/api/documents?limit=20",
+                "/api/documents?limit=100",
                 json!({"items":[],"has_more":false}),
             ),
             Reply::refusal("/api/agents", "binding_required"),
@@ -357,10 +397,10 @@ fn delayed_workers_cancel_old_generations_and_clear_pending_results() {
             Reply {
                 delay: Some((arrived, delayed)),
                 abandoned: true,
-                ..Reply::ok("/api/documents?limit=20", list.clone())
+                ..Reply::ok("/api/documents?limit=100", list.clone())
             },
             // The cancelled chain must not request roster enrichment.
-            Reply::ok("/api/documents?limit=20", list),
+            Reply::ok("/api/documents?limit=100", list),
             roster("a"),
             Reply::ok("/api/documents/7", document("a")),
         ],
@@ -519,12 +559,12 @@ fn the_documents_list_is_read_again_and_shows_a_new_document() {
         "a",
         vec![
             Reply::ok(
-                "/api/documents?limit=20",
+                "/api/documents?limit=100",
                 json!({"items":[document("a")],"has_more":false}),
             ),
             roster("a"),
             Reply::ok(
-                "/api/documents?limit=20",
+                "/api/documents?limit=100",
                 json!({"items":[added, document("a")],"has_more":false}),
             ),
             roster("a"),
