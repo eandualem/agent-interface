@@ -145,7 +145,15 @@ const PICTURE_TRIES: usize = 3;
 /// Take a picture of revision `id`'s page, now loaded, for its document's
 /// card. A page loaded again starts over.
 fn picture(pane: &mut ViewPane, id: u64, cx: &mut Context<ViewPane>) {
-    let Some(metadata) = selected(pane).filter(|metadata| metadata.id == id).cloned() else {
+    // The revision as read, never the list entry it was opened from: a
+    // revision stepped to carries its neighbour's digest until read.
+    let Some(metadata) = pane
+        .documents
+        .loaded
+        .as_ref()
+        .filter(|metadata| metadata.id == id)
+        .cloned()
+    else {
         return;
     };
     let Some(origin) = pane
@@ -171,7 +179,11 @@ fn picture(pane: &mut ViewPane, id: u64, cx: &mut Context<ViewPane>) {
             }
             let Ok(shot) = pane.update(cx, |pane, _| {
                 let open = pane.documents.page().is_some()
-                    && selected(pane).is_some_and(|open| revision(open) == revision(&metadata));
+                    && pane
+                        .documents
+                        .loaded
+                        .as_ref()
+                        .is_some_and(|open| revision(open) == revision(&metadata));
                 open.then(|| pane.documents.surface.borrow().picture())
             }) else {
                 return;

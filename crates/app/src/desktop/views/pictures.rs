@@ -153,13 +153,14 @@ pub(super) fn keep(
     // One at a time: the list is changed, written and the folder swept
     // against it as one step, and a later picture is taken later.
     let _write = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
-    let at = std::time::SystemTime::now()
+    let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64);
     let key = key(origin_key, &metadata.document_id);
-    let file = name(&key, at);
     // The list as it will be; it is shown only once it is written.
     let mut next = lock().clone();
+    let at = later(now, next.documents.get(&key));
+    let file = name(&key, at);
     let picture = Picture {
         sha256: metadata.content_sha256.clone(),
         file: file.clone(),
@@ -186,6 +187,13 @@ pub(super) fn keep(
         .collect();
     *lock() = next;
     Some(sweep(&directory, &kept))
+}
+
+/// When a picture taken at `now` is stamped: after the one it replaces, so
+/// its file never takes the name of a file the written list still names
+/// (two pictures in one millisecond, or a clock set back).
+fn later(now: u64, previous: Option<&Picture>) -> u64 {
+    previous.map_or(now, |previous| now.max(previous.at.saturating_add(1)))
 }
 
 /// Write `pictures` as `pictures.json` beside the pictures folder, at once.
@@ -341,6 +349,19 @@ mod tests {
         pictures.put("a|doc", picture("one-2.png", 2), |_| false);
         assert_eq!(pictures.documents.len(), 1);
         assert_eq!(pictures.documents["a|doc"].file, "one-2.png");
+    }
+
+    #[test]
+    fn a_new_picture_never_takes_the_name_of_the_one_it_replaces() {
+        assert_eq!(later(5, None), 5);
+        assert_eq!(later(9, Some(&picture("one-5.png", 5))), 9);
+        // Same millisecond, or a clock set back: stamped after the last.
+        let previous = picture("one-5.png", 5);
+        for now in [5, 3] {
+            let at = later(now, Some(&previous));
+            assert_eq!(at, 6);
+            assert_ne!(name("a|doc", at), name("a|doc", previous.at));
+        }
     }
 
     #[test]
