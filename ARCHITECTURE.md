@@ -95,7 +95,9 @@ Development-only crates are separate: `test-support` provides disposable tmux
 fixtures, HTTP-over-Unix-socket stand-ins (`unix_http`), and trial environment
 guards (used as a dev-dependency by `tmux`, `roster`, and `app`), while `bench`
 runs measurements. `bench` also builds the stress test's libraries with `core`
-and writes them through `store`, so they pass the app's own schema checks.
+and writes them through `store`, so they pass the app's own schema checks. Its
+tests read the stress fixture's served records through `roster`, as a
+dev-dependency, so a served reply is checked against the app's own reader.
 
 Pane rearrangement lives in `app::desktop::pane_drag`; `core` moves an existing
 leaf within its tab and collapses its previous parent. While a pane is dragged

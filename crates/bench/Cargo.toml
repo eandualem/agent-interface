@@ -41,3 +41,5 @@ objc2-screen-capture-kit.workspace = true
 
 [dev-dependencies]
 libghostty-vt.workspace = true
+# The stress fixture's served Sheets are read through the app's own reader.
+agent-interface-roster = { path = "../roster" }
