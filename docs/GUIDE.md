@@ -427,7 +427,9 @@ In a profile's workspace the empty pane starts with what you check every day:
 **AGENTS**, then **Configure & monitor**, one row holding the ten configuration
 and monitoring views. While the prompt is empty, the number keys 1 to 9 choose
 the numbered rows. **AGENTS** lists every agent that needs you or is working,
-then the three others you went to last, from an empty pane or the panel; its
+then three of the others: first one whose swarm member needs you or works,
+or that runs a review, then those you went to last, from an empty pane or the
+panel; its
 heading counts them all, and typing a name finds the rest. The app keeps the
 last 64 agents you went to in `recent-agents.json` beside `settings.toml`; it
 never leaves your machine. Press Tab on **Configure & monitor** to search inside it: the prompt

@@ -332,38 +332,47 @@ fn capped(found: usize) -> String {
 }
 
 /// The agents the first screen lists, from the tree in groups: every one
-/// that needs you or works, in the tree's order, then the [`QUIET_AGENTS`]
-/// of the others gone to last, as `recent` names them, the one gone to last
-/// first; those never gone to follow in the tree's order. A note counts
-/// them all.
+/// that needs you or works, in the tree's order, then [`QUIET_AGENTS`] of
+/// the others: first those the tree lifts for what runs under them, then
+/// those gone to last, as `recent` names them, the one gone to last first,
+/// then the rest in the tree's order. A note counts them all.
 fn first_agents(groups: Vec<(u8, Vec<Row>)>, recent: &[String]) -> (Vec<Row>, String) {
     let (mut needs, mut working) = (0, 0);
     let mut shown = Vec::new();
-    // The others, each with how long ago it was gone to.
-    let mut quiet: Vec<(usize, Vec<Row>)> = Vec::new();
+    // The others, each by whether nothing under it lifts it, then by how
+    // long ago it was gone to.
+    let mut quiet: Vec<((bool, usize), Vec<Row>)> = Vec::new();
     for (_, rows) in groups {
         let agent = match rows.first() {
             Some(Row::Tree(row, ..)) => match row.as_ref() {
-                agent_groups::Row::Agent { name, state, .. } => Some((name.as_str(), *state)),
+                agent_groups::Row::Agent {
+                    name,
+                    state,
+                    counts,
+                    ..
+                } => Some((name.as_str(), *state, counts)),
                 _ => None,
             },
             _ => None,
         };
         match agent {
-            Some((_, state)) if state.needs_you() => needs += 1,
-            Some((_, state)) if state.working() => working += 1,
+            Some((_, state, _)) if state.needs_you() => needs += 1,
+            Some((_, state, _)) if state.working() => working += 1,
             _ => {
+                let lifted = agent.is_some_and(|(.., counts)| {
+                    counts.members_need_you || counts.members_working || counts.reviews > 0
+                });
                 let ago = agent
-                    .and_then(|(name, _)| recent.iter().position(|gone| gone == name))
+                    .and_then(|(name, ..)| recent.iter().position(|gone| gone == name))
                     .unwrap_or(usize::MAX);
-                quiet.push((ago, rows));
+                quiet.push(((!lifted, ago), rows));
                 continue;
             }
         }
         shown.extend(rows);
     }
     let others = quiet.len();
-    quiet.sort_by_key(|(ago, _)| *ago);
+    quiet.sort_by_key(|(order, _)| *order);
     shown.extend(
         quiet
             .into_iter()
@@ -3420,6 +3429,27 @@ mod tests {
         );
         let (shown, note) = first_agents(vec![agent("a", AgentState::Idle)], &recent);
         assert_eq!((shown.len(), note.as_str()), (1, "1 other"));
+        // An idle agent whose swarm member needs you is never pushed out by
+        // the ones gone to.
+        let mut lifted = agent("lifted", AgentState::Idle);
+        if let Row::Tree(row, ..) = &mut lifted.1[0]
+            && let agent_groups::Row::Agent { counts, .. } = row.as_mut()
+        {
+            counts.members_need_you = true;
+        }
+        let mut groups = tree();
+        groups.push(lifted);
+        let (shown, _) = first_agents(groups, &recent);
+        assert_eq!(
+            keys(&shown),
+            [
+                "agent:asks:",
+                "agent:busy:",
+                "agent:lifted:",
+                "agent:d:",
+                "agent:b:"
+            ]
+        );
     }
 
     #[test]

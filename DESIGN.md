@@ -165,8 +165,9 @@ over one list, with no modes and no buttons, on a centred column at most
 `prompt_column` wide. Without text the list is Open terminal and the tmux
 sessions; in a workspace with a verified profile connection it is Open
 terminal, the five workspace views, the agents that need the person or work
-(in the tree's order) and the three others the person went to last (those
-never gone to after, in the tree's order) as one tree, and one row for the
+(in the tree's order) and three of the others (first any the tree lifts for
+a member that needs the person or works or a running review, then those the
+person went to last, then the tree's order) as one tree, and one row for the
 configuration and monitoring views. Text searches every kind at once, each under its heading:
 views, documents, sheets, agents, the profile's connections and the other
 sessions, the kind with the best answer first and five rows of a kind, its
