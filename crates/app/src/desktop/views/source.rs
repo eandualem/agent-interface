@@ -27,6 +27,7 @@ fn request(request: &views::Request) -> content::Request {
         }
         views::Request::Response(id) => content::Request::Response(*id),
         views::Request::Document(id) => content::Request::Document(*id),
+        views::Request::Decisions(query) => content::Request::Decisions(query.clone()),
     }
 }
 
@@ -101,6 +102,7 @@ impl Source {
             // A linked report is read by Interactions directly, never by a pane.
             content::Request::Report(_) => unreachable!("a pane never asks for a linked report"),
             content::Request::Document(id) => views::Request::Document(id),
+            content::Request::Decisions(query) => views::Request::Decisions(query),
         };
         let result = update
             .read
@@ -114,6 +116,7 @@ impl Source {
                 content::Data::Activity(activity) => views::Data::Activity(activity),
                 content::Data::Reports(page) => views::Data::Reports(page),
                 content::Data::Document(document) => views::Data::Document(document),
+                content::Data::Decisions(page) => views::Data::Decisions(page),
             })
             .map_err(message);
         Some((wanted, result))

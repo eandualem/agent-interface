@@ -1,0 +1,460 @@
+{
+  "items": [
+    {
+      "decision_id": "019b0d4e000004027a108b203c40d5e6",
+      "revision": 2,
+      "state": "withdrawn",
+      "asked_by": {
+        "author_id": "019b0d4e000000117a108b203c40d5e6",
+        "author_name": "orchestrator",
+        "agent_name": "orchestrator"
+      },
+      "concerns": {
+        "author_id": "019b0d4e000000117a108b203c40d5e6",
+        "author_name": "orchestrator",
+        "agent_name": "orchestrator"
+      },
+      "deliver_to": [
+        {
+          "author_id": "019b0d4e000000117a108b203c40d5e6",
+          "author_name": "orchestrator",
+          "agent_name": "orchestrator"
+        }
+      ],
+      "priority": "normal",
+      "about": "the weekly summary",
+      "asked_at": "2026-12-05T15:10:00Z",
+      "revised_at": "2026-12-05T16:40:00Z",
+      "question": "Which day should the weekly summary go out?",
+      "outline": "The summary is ready each Friday evening. Sending it on Monday reaches people at their desks; sending both doubles the mail.",
+      "options": [
+        {
+          "option_id": "019b0d4e000004217a108b203c40d5e6",
+          "label": "Friday evening",
+          "recommended": false
+        },
+        {
+          "option_id": "019b0d4e000004227a108b203c40d5e6",
+          "label": "Monday morning",
+          "recommended": false
+        },
+        {
+          "option_id": "019b0d4e000004237a108b203c40d5e6",
+          "label": "Both",
+          "recommended": false
+        }
+      ],
+      "note_accepted": false,
+      "details": [],
+      "holds_up": [],
+      "context": [],
+      "work": [],
+      "answer": null,
+      "timeline": [
+        {
+          "at": "2026-12-05T15:10:00Z",
+          "kind": "posted"
+        },
+        {
+          "at": "2026-12-05T16:40:00Z",
+          "kind": "revised",
+          "revision": 2
+        },
+        {
+          "at": "2026-12-05T18:00:00Z",
+          "kind": "withdrawn",
+          "reason": "Settled in conversation."
+        }
+      ],
+      "supersedes_id": "019b0d4e000004037a108b203c40d5e6",
+      "superseded_by": null
+    },
+    {
+      "decision_id": "019b0d4e000004017a108b203c40d5e6",
+      "revision": 2,
+      "state": "answered",
+      "asked_by": {
+        "author_id": "019b0d4e000000117a108b203c40d5e6",
+        "author_name": "orchestrator",
+        "agent_name": "orchestrator"
+      },
+      "concerns": {
+        "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+        "author_name": "builder",
+        "agent_name": "builder"
+      },
+      "deliver_to": [
+        {
+          "author_id": "019b0d4e000000117a108b203c40d5e6",
+          "author_name": "orchestrator",
+          "agent_name": "orchestrator"
+        },
+        {
+          "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+          "author_name": "builder",
+          "agent_name": "builder"
+        }
+      ],
+      "priority": "urgent",
+      "about": "the app's release",
+      "asked_at": "2026-12-05T16:00:00Z",
+      "revised_at": "2026-12-05T16:20:00Z",
+      "question": "Resume the paused builds tonight?",
+      "outline": "Two builds are paused since the disk warning. Resuming tonight frees the release; waiting keeps the disk margin.",
+      "options": [
+        {
+          "option_id": "019b0d4e000004117a108b203c40d5e6",
+          "label": "Resume tonight",
+          "recommended": true
+        },
+        {
+          "option_id": "019b0d4e000004127a108b203c40d5e6",
+          "label": "Wait for the cleanup",
+          "recommended": false
+        }
+      ],
+      "note_accepted": true,
+      "details": [
+        {
+          "kind": "heading",
+          "text": "What is happening"
+        },
+        {
+          "kind": "paragraph",
+          "text": "Two release builds are paused since the disk warning on the build machine. The cleanup that frees the disk is planned for tomorrow morning."
+        },
+        {
+          "kind": "heading",
+          "text": "Why it matters"
+        },
+        {
+          "kind": "list",
+          "ordered": false,
+          "items": [
+            "The signed installer waits on these builds.",
+            "Resuming now leaves about 6 GB free while they run."
+          ]
+        },
+        {
+          "kind": "option",
+          "option_id": "019b0d4e000004117a108b203c40d5e6",
+          "title": "Resume tonight",
+          "text": "The installer can be signed tomorrow. If the disk fills, both builds fail and start again after the cleanup."
+        },
+        {
+          "kind": "option",
+          "option_id": "019b0d4e000004127a108b203c40d5e6",
+          "title": "Wait for the cleanup",
+          "text": "Nothing can fail for want of disk. The installer moves by one day."
+        }
+      ],
+      "holds_up": [
+        {
+          "kind": "plan_node",
+          "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+          "node_id": "019b0d4e000001027a108b203c40d5e6",
+          "title": "Signed installer",
+          "state": "found"
+        }
+      ],
+      "context": [
+        {
+          "kind": "document",
+          "document_id": "019a7b2c5d107c3e9a412f6b8c0d1e23",
+          "title": "How the queue works",
+          "state": "found"
+        },
+        {
+          "kind": "response",
+          "conversation_id": 7,
+          "title": "Is the change ready to use?",
+          "state": "found"
+        },
+        {
+          "kind": "issue",
+          "repository": "example/app",
+          "number": 412,
+          "title": "Build machine runs out of disk",
+          "state": "unchecked"
+        }
+      ],
+      "work": [
+        {
+          "kind": "pull_request",
+          "repository": "example/app",
+          "number": 431,
+          "title": "Sign the macOS installer",
+          "state": "unchecked"
+        }
+      ],
+      "answer": {
+        "revision": 2,
+        "option_id": "019b0d4e000004117a108b203c40d5e6",
+        "note": "Stop them if less than 3 GB is left.",
+        "answered_at": "2026-12-05T17:02:00Z"
+      },
+      "timeline": [
+        {
+          "at": "2026-12-05T16:00:00Z",
+          "kind": "posted"
+        },
+        {
+          "at": "2026-12-05T16:20:00Z",
+          "kind": "revised",
+          "revision": 2
+        },
+        {
+          "at": "2026-12-05T17:02:00Z",
+          "kind": "answered"
+        },
+        {
+          "at": "2026-12-05T17:02:00Z",
+          "kind": "dependency_resolved",
+          "node": {
+            "kind": "plan_node",
+            "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+            "node_id": "019b0d4e000001027a108b203c40d5e6",
+            "title": "Signed installer",
+            "state": "found"
+          }
+        },
+        {
+          "at": "2026-12-05T17:02:04Z",
+          "kind": "delivered",
+          "to": {
+            "author_id": "019b0d4e000000117a108b203c40d5e6",
+            "author_name": "orchestrator",
+            "agent_name": "orchestrator"
+          }
+        },
+        {
+          "at": "2026-12-05T17:03:30Z",
+          "kind": "delivered",
+          "to": {
+            "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+            "author_name": "builder",
+            "agent_name": "builder"
+          }
+        },
+        {
+          "at": "2026-12-05T19:40:00Z",
+          "kind": "outcome",
+          "text": "Both builds finished with 5 GB left.",
+          "links": [
+            {
+              "kind": "pull_request",
+              "repository": "example/app",
+              "number": 431,
+              "title": "example/app#431",
+              "state": "unchecked"
+            }
+          ]
+        }
+      ],
+      "supersedes_id": null,
+      "superseded_by": null
+    },
+    {
+      "decision_id": "019b0d4e000004057a108b203c40d5e6",
+      "revision": 1,
+      "state": "answered",
+      "asked_by": {
+        "author_id": "019b0d4e000000117a108b203c40d5e6",
+        "author_name": "orchestrator",
+        "agent_name": "orchestrator"
+      },
+      "concerns": {
+        "author_id": "019b0d4e000000117a108b203c40d5e6",
+        "author_name": "orchestrator",
+        "agent_name": "orchestrator"
+      },
+      "deliver_to": [
+        {
+          "author_id": "019b0d4e000000117a108b203c40d5e6",
+          "author_name": "orchestrator",
+          "agent_name": "orchestrator"
+        }
+      ],
+      "priority": "normal",
+      "about": "the changelog",
+      "asked_at": "2026-12-05T09:00:00Z",
+      "revised_at": "2026-12-05T09:00:00Z",
+      "question": "Who should the changelog be written for?",
+      "outline": "It is written for developers today. Most readers now are people who only use the app.",
+      "options": [
+        {
+          "option_id": "019b0d4e000004317a108b203c40d5e6",
+          "label": "Developers",
+          "recommended": false
+        },
+        {
+          "option_id": "019b0d4e000004327a108b203c40d5e6",
+          "label": "People who use the app",
+          "recommended": true
+        }
+      ],
+      "note_accepted": true,
+      "details": [],
+      "holds_up": [],
+      "context": [],
+      "work": [],
+      "answer": {
+        "revision": 1,
+        "note": "For both: lead with what changed for people, then the details.",
+        "answered_at": "2026-12-05T17:02:00Z"
+      },
+      "timeline": [
+        {
+          "at": "2026-12-05T09:00:00Z",
+          "kind": "posted"
+        },
+        {
+          "at": "2026-12-05T17:02:00Z",
+          "kind": "answered"
+        },
+        {
+          "at": "2026-12-05T17:02:04Z",
+          "kind": "delivered",
+          "to": {
+            "author_id": "019b0d4e000000117a108b203c40d5e6",
+            "author_name": "orchestrator",
+            "agent_name": "orchestrator"
+          }
+        }
+      ],
+      "supersedes_id": null,
+      "superseded_by": null
+    },
+    {
+      "decision_id": "019b0d4e000004067a108b203c40d5e6",
+      "revision": 1,
+      "state": "answered",
+      "asked_by": {
+        "author_id": "019b0d4e000000117a108b203c40d5e6",
+        "author_name": "orchestrator",
+        "agent_name": "orchestrator"
+      },
+      "concerns": {
+        "author_id": "019b0d4e000000117a108b203c40d5e6",
+        "author_name": "orchestrator",
+        "agent_name": "orchestrator"
+      },
+      "deliver_to": [
+        {
+          "author_id": "019b0d4e000000117a108b203c40d5e6",
+          "author_name": "orchestrator",
+          "agent_name": "orchestrator"
+        }
+      ],
+      "priority": "normal",
+      "about": "the nightly build",
+      "asked_at": "2026-12-05T10:00:00Z",
+      "revised_at": "2026-12-05T10:00:00Z",
+      "question": "Keep the nightly build on the laptop?",
+      "outline": "It takes the laptop for forty minutes each night. The build machine has room for it.",
+      "options": [
+        {
+          "option_id": "019b0d4e000004417a108b203c40d5e6",
+          "label": "Move it to the build machine",
+          "recommended": true
+        },
+        {
+          "option_id": "019b0d4e000004427a108b203c40d5e6",
+          "label": "Keep it on the laptop",
+          "recommended": false
+        }
+      ],
+      "note_accepted": false,
+      "details": [],
+      "holds_up": [],
+      "context": [],
+      "work": [],
+      "answer": {
+        "revision": 1,
+        "option_id": "019b0d4e000004417a108b203c40d5e6",
+        "answered_at": "2026-12-05T17:02:00Z"
+      },
+      "timeline": [
+        {
+          "at": "2026-12-05T10:00:00Z",
+          "kind": "posted"
+        },
+        {
+          "at": "2026-12-05T17:02:00Z",
+          "kind": "answered"
+        },
+        {
+          "at": "2026-12-05T17:02:04Z",
+          "kind": "delivered",
+          "to": {
+            "author_id": "019b0d4e000000117a108b203c40d5e6",
+            "author_name": "orchestrator",
+            "agent_name": "orchestrator"
+          }
+        }
+      ],
+      "supersedes_id": null,
+      "superseded_by": null
+    },
+    {
+      "decision_id": "019b0d4e000004037a108b203c40d5e6",
+      "revision": 1,
+      "state": "superseded",
+      "asked_by": {
+        "author_id": "019b0d4e000000117a108b203c40d5e6",
+        "author_name": "orchestrator",
+        "agent_name": "orchestrator"
+      },
+      "concerns": {
+        "author_id": "019b0d4e000000117a108b203c40d5e6",
+        "author_name": "orchestrator",
+        "agent_name": "orchestrator"
+      },
+      "deliver_to": [
+        {
+          "author_id": "019b0d4e000000117a108b203c40d5e6",
+          "author_name": "orchestrator",
+          "agent_name": "orchestrator"
+        }
+      ],
+      "priority": "normal",
+      "about": "the weekly summary",
+      "asked_at": "2026-12-01T08:00:00Z",
+      "revised_at": "2026-12-01T08:00:00Z",
+      "question": "Send the weekly summary on Friday or on Monday?",
+      "outline": "The summary is ready each Friday evening. Sending it on Monday reaches people at their desks.",
+      "options": [
+        {
+          "option_id": "019b0d4e000004217a108b203c40d5e6",
+          "label": "Friday evening",
+          "recommended": false
+        },
+        {
+          "option_id": "019b0d4e000004227a108b203c40d5e6",
+          "label": "Monday morning",
+          "recommended": true
+        }
+      ],
+      "note_accepted": false,
+      "details": [],
+      "holds_up": [],
+      "context": [],
+      "work": [],
+      "answer": null,
+      "timeline": [
+        {
+          "at": "2026-12-01T08:00:00Z",
+          "kind": "posted"
+        },
+        {
+          "at": "2026-12-05T15:10:00Z",
+          "kind": "superseded",
+          "decision_id": "019b0d4e000004027a108b203c40d5e6"
+        }
+      ],
+      "supersedes_id": null,
+      "superseded_by": "019b0d4e000004027a108b203c40d5e6"
+    }
+  ],
+  "older": "MjAyNi0xMi0wNVQxNToxMDowMFo"
+}

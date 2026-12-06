@@ -70,6 +70,8 @@ pub(super) struct Plans {
     reading: bool,
     /// Whether this section is selected and its pane visible; it reads only then.
     shown: bool,
+    /// The plan to open once the plans are first read.
+    reveal: Option<String>,
     visible: Rc<Cell<bool>>,
     _poll: Task<()>,
 }
@@ -125,6 +127,7 @@ impl Plans {
             applied: 0,
             reading: false,
             shown: true,
+            reveal: None,
             visible,
             _poll: poll,
         }
@@ -134,6 +137,10 @@ impl Plans {
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         let returning = shown && !self.shown;
         self.shown = shown;
+        if !shown {
+            // A plan a link asked for opens only while Plans is shown.
+            self.reveal = None;
+        }
         if returning {
             self.refresh(cx);
         }
@@ -193,12 +200,21 @@ impl Plans {
                 self.frame.read = made;
                 self.frame.members = Arc::new(read.members);
                 self.frame.error = None;
+                if let Some(author) = self.reveal.take()
+                    && !self.frame.open(author.clone())
+                {
+                    self.frame.selected = Some(author);
+                }
                 changed
             }
             Ok(_) => self.fail(Error::Connection(
                 agent_interface_roster::profiles::Error::BindingMismatch,
             )),
-            Err(error) => self.fail(error),
+            Err(error) => {
+                // A failed read opens no plan later.
+                self.reveal = None;
+                self.fail(error)
+            }
         };
         // A read landing while the plans are not shown is kept; showing
         // them draws it.
@@ -231,8 +247,25 @@ impl Plans {
         .detach();
     }
 
+    /// Open `author`'s plan, now or once the plans are read; an agent
+    /// without one is selected on the list.
+    pub fn reveal(&mut self, author: String, cx: &mut Context<Self>) {
+        // Opened at once when its plan was read; otherwise by the read the
+        // section just asked for, unless the person moves first.
+        if self.frame.open(author.clone()) {
+            self.reveal = None;
+        } else {
+            self.frame.open = None;
+            self.frame.step = None;
+            self.frame.selected = Some(author.clone());
+            self.reveal = Some(author);
+        }
+        cx.notify();
+    }
+
     /// Open `author`'s plan; an agent without one stays on the list.
     fn open(&mut self, author: String, cx: &mut Context<Self>) {
+        self.reveal = None;
         if self.frame.open(author) {
             cx.notify();
         }
@@ -240,6 +273,7 @@ impl Plans {
 
     /// Show `step`'s detail under `author`'s card, or hide it when shown.
     fn choose_card_step(&mut self, author: String, step: String, cx: &mut Context<Self>) {
+        self.reveal = None;
         let frame = &mut self.frame;
         let chosen = (author.clone(), step);
         frame.card_step = (frame.card_step.as_ref() != Some(&chosen)).then_some(chosen);
@@ -248,6 +282,7 @@ impl Plans {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.reveal = None;
         self.frame.open = None;
         self.frame.step = None;
         cx.notify();
@@ -255,6 +290,7 @@ impl Plans {
 
     /// Move the keyboard `by` cards on the list as `agent` filters it.
     fn move_card(&mut self, by: isize, agent: Option<&str>, cx: &mut Context<Self>) {
+        self.reveal = None;
         let frame = &mut self.frame;
         let authors: Vec<String> = frame
             .entries(agent)

@@ -21,6 +21,7 @@ or its packages, and neither the app nor `install.sh` runs Python.
 | `test-linux-agents.py` | Captures the agents tree in the panel and the new pane, and Connections opened from a connection row, against a stand-in profile with agents on three machines. `test-linux-desktop.py` runs it. |
 | `test-linux-lists.py` | Opens the Documents and Sheets lists against a stand-in profile with pinned, archived and read items, checks each list state (cards, table, filters, archived view, empty states, Undo, the archive question) and captures them for comparing with the design. `test-linux-desktop.py` runs it. |
 | `test-linux-interactions.py` | Checks that the Interactions view follows a window resize in a disposable Xvfb desktop. `test-linux-desktop.py` runs it. |
+| `test-linux-waiting.py` | Answers the Decisions fixtures in Waiting on You in a disposable Xvfb desktop: an option, a note, details, one submission with a refused answer, the history and the empty queue. `test-linux-desktop.py` runs it. |
 | `linux_smoke.py` | Shared isolated environment, stand-in `backbone` profile server, library, OCR command and cleanup helpers for the Linux smoke checks. |
 | `tests/test_install.py` | Tests `install.sh` with inert archives in private home folders. |
 | `tests/test_sweep_target.py` | Tests which artifacts `sweep_target.py` keeps. |

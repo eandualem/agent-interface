@@ -17,6 +17,7 @@ use crate::{valid_agent, within_depth};
 
 pub mod bound;
 pub mod content;
+pub mod decisions;
 mod documents;
 mod library;
 mod reports;
@@ -83,6 +84,8 @@ pub enum Request {
     Policies,
     /// What each tag brings.
     Tags,
+    /// The open decisions, or a page of the answered ones.
+    Decisions(decisions::DecisionQuery),
 }
 
 /// What an agent's view reads besides its card.
@@ -152,6 +155,8 @@ pub enum Data {
     Tags(Box<TagLibrary>),
     /// See [`Agent`].
     Agent(Box<Agent>),
+    /// See [`decisions::DecisionPage`].
+    Decisions(decisions::DecisionPage),
 }
 
 /// One read chain on a verified connection. It records the first transport

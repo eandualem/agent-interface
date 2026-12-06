@@ -673,12 +673,48 @@ and **Sheets**; the grid button at its left, or Escape at a view's top level,
 returns the pane to the new-pane chooser. When a conversation in the view has a draft or
 a message not yet delivered, the pane says so first; leave again to discard
 it. **Responses** shows questions,
-answers and their next actions. **Waiting on You** shows owner blockers from
-each agent's latest report. A report's age does
-not resolve its blocker, and an answer's action text is not a pending approval.
-Choose a row to read it; use Back or Escape to return. **Show older** and
+answers and their next actions; an answer's action text is not a pending
+approval. Choose a row to read it; use Back or Escape to return. **Show older** and
 **Newer** browse pages, and the refresh button returns to the newest page. Authored records cannot be
 edited in the reader.
+
+### Waiting on You
+
+**Waiting on You** holds the decisions your orchestrators put to you, oldest
+first, as one queue. Each card says who asks and what it is about, the
+question and a short outline, and the options; the recommended one says so.
+Choose an option, write a note, or both; a note alone is your own answer.
+Choosing an option again clears it. Enter in a note starts a new line.
+**Details** opens what the agent wrote under the question in place, the plan
+item your answer unblocks (choose it to open that agent's plan), and the
+sources it had: documents, responses and sheets open in their sections, and
+issues and pull requests on GitHub. Your answers stay; **Waiting on You** in
+the bar brings you back to them. The agent's name **in Interactions** opens
+what it has been doing there; going back from that agent returns here.
+
+Nothing is sent until you submit. The bar under the queue counts the answers
+ready and says which agents receive them, one message each; **Submit**, or
+**⌘↵** (Ctrl-Enter on Linux), sends them all at once. One submission holds at
+most 100 answers and 128 KiB; past that, the first ones go and the rest stay
+ready for the next. A card being sent cannot be changed until Agent Backbone
+answers. Each answer is judged on its own: one refused stays on its card with
+the reason, or, when its question has left the queue, is listed above it. An
+answer to a question reworded since you wrote it is held: read the question
+again, then choose an option or **Keep my answer**; editing the note alone
+does not take the new wording. An answer whose note is over 2,000 characters
+waits until it is shortened, one whose note holds hidden characters that turn
+the direction of writing waits until they are removed, and one whose
+question no longer takes a note waits until you discard the note. When Agent Backbone
+does not confirm a submission, **Submit again** sends the same answers, which
+are taken once; **Change answers** unlocks them instead. If sending them
+again is refused, the earlier submission is still unconfirmed and stays. Leaving the view with
+answers not sent says so first; leave again to discard them.
+
+**History**, at the right of the bar, lists the decisions answered, withdrawn
+or replaced, by the day they closed. Open one to see the question as it was
+put to you, what happened next, and its trace: the links the agent had when it
+asked. Escape closes the agent list or the open decision first. An answer
+cannot be edited; to change your mind, tell the agent.
 
 **Documents** shows lasting rich documents stored by Agent Backbone: pinned
 documents as cards at the top, and every other document in one table, the

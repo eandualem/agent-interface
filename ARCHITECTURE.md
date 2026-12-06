@@ -873,9 +873,39 @@ A saved view records the agent section it opens on (`view_section`); a pane
 saved by an earlier version as one agent's policies opens on that agent's
 Policies section and is written in the new form with the next change.
 
+Waiting on You reads Agent Backbone's Decisions routes (`views/decisions.rs`
+in the roster crate, `desktop/views/decisions.rs` in the app):
+`GET /api/decisions` for the open queue, whole, and
+`GET /api/decisions?state=closed` for the history, a page at a time on the
+service's opaque `older` cursor. Every set the contract may grow decodes an
+unknown value to its stated reading (an unknown state is closed, an unknown
+block kind is drawn as one this version cannot show, and an unknown link kind
+shows its title and opens nothing), so a newer service never makes the queue
+unreadable. A document link reads only the document's metadata history for
+its newest revision and leaves the reader to read and check the HTML once; an
+issue or pull request link opens on GitHub only when its repository is a
+plain `owner/name`. Only the last link chosen opens, and only while Waiting
+on You still shows the list it was chosen from. Answers go in one
+`POST /api/decisions/answers` of at most 100 answers and 128 KiB, under a
+request ID. A server error other than 503 or 507, a lost connection or an
+unreadable reply leaves the outcome unknown: the submission is kept, its
+answers locked, and sent again as it was under the same ID, so it is taken
+once; any other refusal took nothing, though a retry refused leaves the
+earlier submission unconfirmed. The receipt is applied to the queue at once:
+a closed decision leaves it, and a refusal's decision, as it stands,
+replaces its card. Each answer names the revision its card was drawn with,
+so a wording read but not yet drawn holds it, and is judged on its own. Chosen options
+and notes live in the pane until they are sent; a decision that leaves the
+queue drops them, and one reworded since holds its answer until the person
+takes it again. The queue and each receipt are read up to 32 MiB, since the
+queue comes whole; the history reads 20 at a time. The queue is polled like the other feeds rather than followed on
+the stream's `decisions.changed`. The protocol fixtures under
+`crates/roster/src/views/fixtures` are Agent Backbone's, copied to test the
+decoding against.
+
 Reports use Backbone's existing read-only `/api/reports` and `/api/responses`
-feeds. The native pane keeps report history, latest owner blockers and retained
-answers distinct. Pagination follows each feed's cursor; Refresh starts at the
+feeds. The native pane keeps report history and retained answers distinct; a
+report opened from Interactions still opens over Waiting on You. Pagination follows each feed's cursor; Refresh starts at the
 newest page. An optional agent filter is sent to both feeds and retained across
 view changes and pagination; choosing another agent restarts at the newest page.
 The picker reads configured agents, with page authors as a fallback when the

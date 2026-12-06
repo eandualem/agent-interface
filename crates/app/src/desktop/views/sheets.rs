@@ -162,6 +162,8 @@ pub(super) struct Sheets {
     reveal: super::listing::Reveal,
     /// The workbook the archive question is about, and its title.
     asking: Option<(String, String)>,
+    /// The workbook a link asked for before the shelf was first read.
+    linked: Option<Id>,
     /// Pinned workbooks' first rows, by sheet and revision; `None` while read.
     previews: std::collections::HashMap<(String, String), PreviewRead>,
     _input: Subscription,
@@ -244,6 +246,7 @@ impl Sheets {
             columns_scroll: ScrollHandle::new(),
             source,
             client: None,
+            linked: None,
             catalog: Vec::new(),
             open: None,
             history: None,
@@ -297,6 +300,8 @@ impl Sheets {
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.shown = shown;
         if !shown {
+            // A link waiting on the shelf's first read opens nothing later.
+            self.linked = None;
             self.asking = None;
             self.clock = super::Clock::default();
             self.conversation
@@ -466,10 +471,14 @@ impl Sheets {
                         s.history = None;
                         s.history_cursors.clear();
                         s.history_cursor = None;
+                        if let Some(sheet) = s.linked.take() {
+                            s.open_linked(sheet, cx);
+                        }
                     }
                     Err(e) => {
                         s.error = Some(e.message().into());
                         s.shelf_failed = true;
+                        s.linked = None;
                     }
                 }
                 if s.shown && s.visible.get() {
@@ -479,6 +488,66 @@ impl Sheets {
         })
         .detach();
     }
+    /// Open workbook `sheet_id` at its newest revision, as a link to it
+    /// asks: once the shelf is first read, or now.
+    pub(super) fn open_sheet(&mut self, sheet_id: &str, cx: &mut Context<Self>) {
+        let Some(sheet) = Id::parse(sheet_id) else {
+            return;
+        };
+        if self.client.is_some() {
+            if self.busy {
+                // The read under way gives way to it when it finishes.
+                self.linked = Some(sheet);
+            } else {
+                self.open_linked(sheet, cx);
+            }
+        } else {
+            // The shelf's first read opens it; after a failed one, a new
+            // read starts here.
+            self.linked = Some(sheet);
+            if !self.busy {
+                self.catalog(cx);
+            }
+        }
+    }
+
+    /// Open the workbook a link chose while a read was under way, instead
+    /// of what that read brought; whether there was one.
+    fn follow_link(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(sheet) = self.linked.take() else {
+            return false;
+        };
+        self.open_linked(sheet, cx);
+        true
+    }
+
+    fn open_linked(&mut self, sheet: Id, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if !self.clean(cx) {
+            return;
+        }
+        self.begin(cx);
+        let work = cx
+            .background_executor()
+            .spawn(async move { client.record(&sheet, None) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                if s.follow_link(cx) {
+                    return;
+                }
+                match result {
+                    Ok(record) => s.open_record(record, None, 0, 0, cx),
+                    Err(e) => s.fail(e.message(), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
     /// While the shelf is shown and can be seen, read its first page and,
     /// when that differs from the shelf, the whole shelf again, leaving the
     /// rest of the pane as it is.
@@ -620,6 +689,9 @@ impl Sheets {
             let result = work.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
+                if s.follow_link(cx) {
+                    return;
+                }
                 match result {
                     Ok(open) => {
                         // A draft must never acquire a different revision or page context.
@@ -673,6 +745,9 @@ impl Sheets {
             let result = work.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
+                if s.follow_link(cx) {
+                    return;
+                }
                 match result {
                     Ok(record) => s.read_grid(record, Some(tab), row, col, cx),
                     Err(e) => s.fail(e.message(), cx),

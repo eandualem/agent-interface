@@ -85,7 +85,8 @@ impl Source {
                 | content::Data::Policies(_)
                 | content::Data::Skills(_)
                 | content::Data::Usage(_)
-                | content::Data::Activity(_) => Err(content::Error::Content(views::UNREADABLE)),
+                | content::Data::Activity(_)
+                | content::Data::Decisions(_) => Err(content::Error::Content(views::UNREADABLE)),
             })
             .map_err(|error| match error {
                 content::Error::Content(message) => message,
@@ -129,6 +130,8 @@ pub(super) struct Interactions {
     origin: Rc<Cell<gpui::Point<gpui::Pixels>>>,
     expanded: HashSet<String>,
     back: Vec<(String, Option<Interaction>)>,
+    /// The agent was opened from another view, which backing out returns to.
+    return_on_back: bool,
     scroll: ScrollHandle,
     reveal: bool,
     width: Rc<Cell<f32>>,
@@ -156,6 +159,11 @@ pub(super) struct Report {
     pub anchor: String,
 }
 impl gpui::EventEmitter<Report> for Interactions {}
+
+/// Backing out of the agent opened from another view goes back to that view.
+pub struct Returned;
+
+impl gpui::EventEmitter<Returned> for Interactions {}
 
 impl Selectable for Interactions {
     fn selection(&self) -> &RefCell<Selection> {
@@ -280,6 +288,7 @@ impl Interactions {
             origin: Rc::new(Cell::new(gpui::point(gpui::px(0.), gpui::px(0.)))),
             expanded: HashSet::new(),
             back: vec![],
+            return_on_back: false,
             scroll: ScrollHandle::new(),
             reveal: false,
             width: Rc::new(Cell::new(0.)),
@@ -319,6 +328,8 @@ impl Interactions {
         let returning = shown && !self.shown;
         self.shown = shown;
         if !shown {
+            // Left another way, it no longer goes back by itself.
+            self.return_on_back = false;
             // Selected again, it is drawn afresh and asks again.
             self.clock = super::Clock::default();
         }
@@ -603,7 +614,8 @@ impl Interactions {
         }
     }
 
-    fn open_agent(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(super) fn open_agent(&mut self, id: String, cx: &mut Context<Self>) {
+        self.return_on_back = false;
         self.detail_generation += 1;
         self.detail_dirty = None;
         self.detail_error = None;
@@ -616,6 +628,13 @@ impl Interactions {
         self.scroll = ScrollHandle::new();
         self.close_conversation(cx);
         self.changed(cx);
+    }
+
+    /// Open agent `id`, opened from another view: backing out of it goes back
+    /// to that view, by [`Returned`].
+    pub(super) fn open_agent_returning(&mut self, id: String, cx: &mut Context<Self>) {
+        self.open_agent(id, cx);
+        self.return_on_back = true;
     }
 
     fn close_conversation(&mut self, cx: &mut Context<Self>) {
@@ -655,6 +674,9 @@ impl Interactions {
         self.direction = Direction::Both;
         self.peer = None;
         self.changed(cx);
+        if self.agent.is_none() && std::mem::take(&mut self.return_on_back) {
+            cx.emit(Returned);
+        }
     }
 
     fn discussion_open(&self, cx: &gpui::App) -> bool {
