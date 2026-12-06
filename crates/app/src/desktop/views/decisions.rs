@@ -1276,6 +1276,7 @@ pub(super) fn open_link(
     cx: &mut Context<ViewPane>,
 ) {
     let from = pane.shown;
+    let moves = plan_moves(pane, cx);
     let waiting = &mut pane.reports.waiting;
     waiting.failure = None;
     waiting.link_failure = None;
@@ -1310,7 +1311,7 @@ pub(super) fn open_link(
             cx.spawn(async move |pane, cx| {
                 let result = read.await;
                 let _ = pane.update(cx, |pane, cx| {
-                    if !still_waiting(pane, chosen, from) {
+                    if !still_waiting(pane, chosen, from, moves, cx) {
                         return;
                     }
                     let opened = match result {
@@ -1339,7 +1340,7 @@ pub(super) fn open_link(
             cx.spawn(async move |pane, cx| {
                 let result = read.await;
                 let _ = pane.update(cx, |pane, cx| {
-                    if !still_waiting(pane, chosen, from) {
+                    if !still_waiting(pane, chosen, from, moves, cx) {
                         return;
                     }
                     match result {
@@ -1367,16 +1368,30 @@ pub(super) fn open_link(
     }
 }
 
-/// Whether the pane still shows Waiting on You as when link `chosen` was
-/// chosen, the last one chosen.
 /// Whether the link `chosen` from the section `from` still waits to open:
-/// none chosen since, and the section still shown as it was.
-fn still_waiting(pane: &ViewPane, chosen: u64, from: super::Shown) -> bool {
+/// none chosen since, and the section still shown as it was, Plans still at
+/// the place `moves` counts.
+fn still_waiting(
+    pane: &ViewPane,
+    chosen: u64,
+    from: super::Shown,
+    moves: Option<u64>,
+    cx: &Context<ViewPane>,
+) -> bool {
     pane.reports.waiting.links == chosen
         && pane.shown == from
+        && plan_moves(pane, cx) == moves
         && (from != super::Shown::Records
             || (pane.reports.open.is_none()
                 && matches!(pane.reports.query, views::ReportQuery::Latest(_))))
+}
+
+/// How often Plans changed focus, while they are shown.
+fn plan_moves(pane: &ViewPane, cx: &Context<ViewPane>) -> Option<u64> {
+    pane.plans
+        .as_ref()
+        .filter(|_| pane.shown == super::Shown::Plans)
+        .map(|plans| plans.read(cx).moves())
 }
 
 /// The links a decision was written with: its context, the work it

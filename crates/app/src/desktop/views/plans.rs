@@ -74,6 +74,10 @@ impl Error {
 
 struct Read {
     origin: Identity,
+    /// The agent in focus it was read for.
+    author: Option<String>,
+    /// The finished direction it was asked to read with its work.
+    closed: Option<String>,
     /// Every agent's plan.
     fleet: Fleet,
     /// The plan in focus, read whole.
@@ -136,6 +140,8 @@ impl Source {
         };
         Ok(Read {
             origin: self.0.identity().clone(),
+            author: focus.map(|(author, _)| author.to_owned()),
+            closed: focus.and_then(|(_, closed)| closed.map(str::to_owned)),
             fleet,
             plan,
             plan_failed,
@@ -163,6 +169,10 @@ pub(super) struct Plans {
     pending: Option<String>,
     /// A read of older finished directions is under way.
     reading_older: bool,
+    /// Reads numbered below this were asked for an earlier focus.
+    since: u64,
+    /// Counts changes of focus, so a lookup lands only where it was asked.
+    moves: u64,
     visible: Rc<Cell<bool>>,
     _poll: Task<()>,
 }
@@ -190,6 +200,8 @@ struct Frame {
     /// Finished directions of the plan in focus read with their work, as
     /// its pages hold them without: by author.
     details: Option<Arc<(String, Vec<Node>)>>,
+    /// The item the keyboard is on where the plans are.
+    key: Option<String>,
 }
 
 /// Older pages of an agent's finished directions.
@@ -212,6 +224,7 @@ impl Frame {
             plan: self.plan.as_deref(),
             focus: self.focus.as_ref(),
             unfolded: &self.unfolded,
+            key: self.key.as_deref(),
         }
     }
 
@@ -258,16 +271,36 @@ impl Frame {
         }
     }
 
-    /// The finished direction in focus, still to be read with its work.
-    fn unread_detail(&self) -> Option<String> {
+    /// The finished direction in focus, and whether it is still to be read
+    /// with its work. Read again on each refresh, as its links are resolved
+    /// when read.
+    fn closed_in_focus(&self) -> Option<(String, bool)> {
         let id = self.focus.as_ref()?.direction.as_ref()?;
-        self.plan
+        let node = self
+            .plan
             .as_deref()?
             .closed
             .items
             .iter()
-            .any(|node| &node.node_id == id && node.work.is_none())
-            .then(|| id.clone())
+            .find(|node| &node.node_id == id)?;
+        Some((id.clone(), node.work.is_none()))
+    }
+
+    /// The finished direction in focus, still to be read with its work.
+    fn unread_detail(&self) -> Option<String> {
+        self.closed_in_focus()
+            .and_then(|(id, unread)| unread.then_some(id))
+    }
+
+    /// Keep `detail`, a finished direction of `author`'s read with its work.
+    fn keep_detail(&mut self, author: &str, detail: Node) {
+        let mut details = match self.details.as_deref() {
+            Some((kept, details)) if kept == author => details.clone(),
+            _ => Vec::new(),
+        };
+        details.retain(|node| node.node_id != detail.node_id);
+        details.push(detail);
+        self.details = Some(Arc::new((author.to_owned(), details)));
     }
 
     /// The agents Agent Backbone runs that have published no plan.
@@ -288,27 +321,26 @@ impl Frame {
     /// Apply a read; whether it changed what is drawn.
     fn apply(&mut self, read: Read) -> bool {
         let author = self.focus.as_ref().map(|focus| focus.author.clone());
-        if let (Some(author), Some(detail)) = (&author, read.detail) {
-            let mut details = match self.details.as_deref() {
-                Some((kept, details)) if kept == author => details.clone(),
-                _ => Vec::new(),
-            };
-            details.retain(|node| node.node_id != detail.node_id);
-            details.push(detail);
-            self.details = Some(Arc::new((author.clone(), details)));
+        // A read for another agent than the one in focus brings it nothing.
+        let mine = author.is_some() && read.author == author;
+        if let (true, Some(author), Some(detail)) = (mine, &author, read.detail) {
+            self.keep_detail(author, detail);
         }
         // The plan read whole belongs to the focus it was read for. One
-        // that failed keeps the plan last read.
+        // that failed keeps the plan last read, with the pages read since.
         let plan = match read.plan {
-            Some(plan) => Some(plan),
-            None if read.plan_failed => self.plan.as_deref().cloned(),
-            None => None,
-        }
-        .filter(|plan| author.as_ref() == Some(&plan.author_id))
-        .map(|mut plan| {
-            self.keep_read(&mut plan);
-            plan
-        });
+            Some(mut plan) if mine => {
+                self.keep_read(&mut plan);
+                Some(plan)
+            }
+            None if mine && read.plan_failed => self.plan.as_deref().cloned().map(|mut plan| {
+                if let Some((_, details)) = self.details.as_deref() {
+                    fill(&mut plan, details);
+                }
+                plan
+            }),
+            _ => None,
+        };
         let changed = !self.read
             || *self.fleet != read.fleet
             || self.plan.as_deref() != plan.as_ref()
@@ -344,9 +376,17 @@ impl Plans {
             reveal: None,
             pending: None,
             reading_older: false,
+            since: 0,
+            moves: 0,
             visible,
             _poll: poll,
         }
+    }
+
+    /// How often the focus changed: a lookup started at one place lands
+    /// only while the plans are still there.
+    pub(super) fn moves(&self) -> u64 {
+        self.moves
     }
 
     /// Whether the section is selected; leaving it pauses the reads.
@@ -379,13 +419,29 @@ impl Plans {
             self.frame.details = None;
             self.frame.unfolded = Unfolded::default();
         }
+        // Going out, the keyboard lands on where it came from; going in, it
+        // starts at the top.
+        let level = focus.as_ref().map_or(0, Focus::level);
+        self.frame.key = self
+            .frame
+            .focus
+            .as_ref()
+            .filter(|from| level < from.level())
+            .and_then(|from| match level {
+                0 => Some(from.author.clone()),
+                1 => from.direction.clone(),
+                _ => from.work.clone(),
+            });
         self.frame.focus = focus;
+        self.moves += 1;
         let unread = self.frame.unread_detail().is_some();
         if (other || unread) && self.frame.focus.is_some() {
             // Another read may be under way for the earlier focus; this one
             // is numbered after it, so it is the one kept.
             self.reading = false;
             self.refresh(cx);
+            // A read asked for the earlier focus lands for nothing.
+            self.since = self.asked;
         }
         cx.notify();
     }
@@ -495,6 +551,65 @@ impl Plans {
         .detach();
     }
 
+    /// Find `node` in the work of the focused plan's finished directions,
+    /// which its pages hold without, and focus it there.
+    fn find_finished(&mut self, node: String, cx: &mut Context<Self>) {
+        let Some(plan) = self.frame.plan.clone() else {
+            return;
+        };
+        let directions: Vec<String> = plan
+            .closed
+            .items
+            .iter()
+            .filter(|direction| direction.work.is_none())
+            .map(|direction| direction.node_id.clone())
+            .collect();
+        if directions.is_empty() {
+            return;
+        }
+        let (connection, author, moves) =
+            (self.source.0.clone(), plan.author_id.clone(), self.moves);
+        let find = cx.background_executor().spawn({
+            let (author, node) = (author.clone(), node.clone());
+            async move {
+                directions.into_iter().find_map(|direction| {
+                    let detail = content::plan_node(&connection, &author, &direction).ok()??;
+                    holds(&detail.node, &node).then_some(detail.node)
+                })
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let found = find.await;
+            let _ = this.update(cx, |plans, cx| {
+                // Only where it was asked: the person has not moved since.
+                let Some(detail) = found.filter(|_| plans.moves == moves) else {
+                    return;
+                };
+                plans.frame.keep_detail(&author, detail);
+                let Some(mut plan) = plans
+                    .frame
+                    .plan
+                    .as_deref()
+                    .filter(|plan| plan.author_id == author)
+                    .cloned()
+                else {
+                    return;
+                };
+                if let Some((_, details)) = plans.frame.details.as_deref() {
+                    fill(&mut plan, details);
+                }
+                let place = place_of(&plan, &node);
+                plans.frame.plan = Some(Arc::new(plan));
+                if let Some((focus, step)) = place {
+                    plans.focus(Some(focus), cx);
+                    plans.frame.unfolded.step = step;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Change what the person has unfolded.
     pub(super) fn unfold(&mut self, change: &dyn Fn(&mut Unfolded), cx: &mut Context<Self>) {
         change(&mut self.frame.unfolded);
@@ -537,6 +652,59 @@ impl Plans {
         cx.notify();
     }
 
+    /// Move the keyboard `by` items through what is shown; whether it moved.
+    fn move_key(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
+        let frame = &self.frame;
+        let items = plan_tree::keyable(
+            &frame.fleet,
+            frame.plan.as_deref(),
+            frame.focus.as_ref(),
+            &frame.unfolded,
+        );
+        if items.is_empty() {
+            return false;
+        }
+        let at = frame
+            .key
+            .as_ref()
+            .and_then(|key| items.iter().position(|(id, _)| id == key));
+        let to = match at {
+            Some(at) => at.saturating_add_signed(by).min(items.len() - 1),
+            None if by < 0 => items.len() - 1,
+            None => 0,
+        };
+        self.frame.key = Some(items[to].0.clone());
+        cx.notify();
+        true
+    }
+
+    /// Open the item the keyboard is on; whether there was one.
+    fn open_key(&mut self, cx: &mut Context<Self>) -> bool {
+        let frame = &self.frame;
+        let Some(key) = frame.key.clone() else {
+            return false;
+        };
+        let Some((_, to)) = plan_tree::keyable(
+            &frame.fleet,
+            frame.plan.as_deref(),
+            frame.focus.as_ref(),
+            &frame.unfolded,
+        )
+        .into_iter()
+        .find(|(id, _)| *id == key) else {
+            return false;
+        };
+        match to {
+            Ok(focus) => self.focus(Some(focus), cx),
+            Err(step) => {
+                let unfolded = &mut self.frame.unfolded;
+                unfolded.step = (unfolded.step.as_deref() != Some(&step)).then_some(step);
+                cx.notify();
+            }
+        }
+        true
+    }
+
     /// One level out: from a work item to its direction, from a direction
     /// to its plan, from a plan to the fleet. Whether there was a level.
     fn out(&mut self, cx: &mut Context<Self>) -> bool {
@@ -568,13 +736,14 @@ impl Plans {
         if number == self.asked {
             self.reading = false;
         }
-        if number <= self.applied {
+        if number <= self.applied || number < self.since {
             return;
         }
         self.applied = number;
         // An unchanged read must not redraw the window.
         let changed = match read {
             Ok(read) if self.source.accepts(&read) => {
+                let asked = read.closed.clone();
                 let changed = self.frame.apply(read);
                 if let Some((author, node)) = self.reveal.take() {
                     match node {
@@ -582,14 +751,25 @@ impl Plans {
                         None => self.open(author, cx),
                     }
                 }
-                // A node asked for, in the plan now read whole; one it does
-                // not hold is not in it.
+                // A node asked for, in the plan now read whole, or in the work
+                // of one of its finished directions.
                 if let Some(plan) = self.frame.plan.clone()
                     && let Some(node) = self.pending.take()
-                    && let Some((focus, step)) = place_of(&plan, &node)
                 {
-                    self.focus(Some(focus), cx);
-                    self.frame.unfolded.step = step;
+                    match place_of(&plan, &node) {
+                        Some((focus, step)) => {
+                            self.focus(Some(focus), cx);
+                            self.frame.unfolded.step = step;
+                        }
+                        None => self.find_finished(node, cx),
+                    }
+                }
+                // A direction that finished while in focus is read with its
+                // work, once: one this read asked for waits for the next.
+                if let Some(id) = self.frame.unread_detail()
+                    && asked.as_ref() != Some(&id)
+                {
+                    self.refresh(cx);
                 }
                 changed
             }
@@ -623,7 +803,7 @@ impl Plans {
         self.asked += 1;
         let number = self.asked;
         let source = self.source.clone();
-        let detail = self.frame.unread_detail();
+        let detail = self.frame.closed_in_focus().map(|(id, _)| id);
         let focus = self
             .frame
             .focus
@@ -677,6 +857,14 @@ impl Plans {
     }
 }
 
+/// Whether `node` is `direction`, or its work, or a step of its work.
+fn holds(direction: &Node, node: &str) -> bool {
+    direction.node_id == node
+        || direction.below().iter().any(|work| {
+            work.node_id == node || work.below().iter().any(|step| step.node_id == node)
+        })
+}
+
 /// Give `plan`'s finished directions the work read for them.
 fn fill(plan: &mut Plan, details: &[Node]) {
     for node in &mut plan.closed.items {
@@ -697,13 +885,23 @@ fn place_of(plan: &Plan, node: &str) -> Option<(Focus, Option<String>)> {
     Some((Focus::of(place), step))
 }
 
-/// The section's keys: Escape goes out one level.
+/// The section's keys: the arrows move through what is shown, Enter opens
+/// it, and Escape goes out one level.
 pub(super) fn key(
     plans: &Entity<Plans>,
     key: &gpui::Keystroke,
     cx: &mut Context<ViewPane>,
 ) -> bool {
-    key.key == "escape" && !key.modifiers.modified() && plans.update(cx, |plans, cx| plans.out(cx))
+    if key.modifiers.modified() {
+        return false;
+    }
+    plans.update(cx, |plans, cx| match key.key.as_str() {
+        "escape" => plans.out(cx),
+        "down" | "right" => plans.move_key(1, cx),
+        "up" | "left" => plans.move_key(-1, cx),
+        "enter" | "space" => plans.open_key(cx),
+        _ => false,
+    })
 }
 
 pub(super) fn body(
@@ -832,6 +1030,8 @@ mod tests {
         let (_directory, connection) = crate::roster::content::tests::provider_joined("a");
         Read {
             origin: connection.identity().clone(),
+            author: plan.map(|plan| plan.author_id.clone()),
+            closed: None,
             fleet: fleet.clone(),
             plan: plan.cloned(),
             plan_failed: false,

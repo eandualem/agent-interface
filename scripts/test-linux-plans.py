@@ -162,6 +162,12 @@ with tempfile.TemporaryDirectory(prefix="plans-smoke-") as directory:
             shows("All agents", "Bar: the path")
             shows("tester has not published a plan yet", "Fleet: agents without a plan are named")
             shot("fleet")
+            # The keyboard opens a plan: Down onto the first agent, Enter.
+            command("xdotool", "key", "--clearmodifiers", "Down")
+            command("xdotool", "key", "--clearmodifiers", "Return")
+            shows("Where this agent is heading", "Keyboard: Enter opens an agent's plan")
+            escape()
+            shows("side by side", "Keyboard: Escape back to the fleet")
             click("Focus")
             shows("Where this agent is heading", "Plan: lede")
             shows("WHERE THIS IS GOING", "Plan: why")
@@ -199,7 +205,7 @@ with tempfile.TemporaryDirectory(prefix="plans-smoke-") as directory:
             # A wait on another agent opens that agent's work.
             click("Publish")
             shows("One piece of work opened", "Fleet: a work item opens in its plan")
-            shows("Waits on another agent", "Work: waits on another agent in words")
+            shows("Waits on other work", "Work: waits on other work in words")
             shot("waits-on-agent")
             click("Fleet")
             shows("side by side", "Zoom: back to the fleet")

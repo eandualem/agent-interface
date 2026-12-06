@@ -2046,7 +2046,10 @@ plan node, from a tag or from Waiting on You, focuses it once the plan holding
 it is read whole, since the fleet holds no steps. Plans read through the pane,
 like the record readers, so their text can be selected and copied; they have
 no conversation panel of their own. Plan frames reject another profile's
-deferred result. The legend's marks stand still, so an idle Plans view does
+deferred result, and a read asked for an earlier focus. A link to a node in a
+finished direction's work is found by reading those directions' work, and a
+document or response link chosen in Plans opens only while Plans are still
+where it was chosen. The legend's marks stand still, so an idle Plans view does
 not redraw.
 
 `roster::interactions` reads the versioned interaction summary, logical-message

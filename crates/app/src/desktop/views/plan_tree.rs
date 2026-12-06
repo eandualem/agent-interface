@@ -36,7 +36,7 @@ impl Focus {
     }
 
     /// How far in: 1 the plan, 2 a direction, 3 a work item.
-    fn level(&self) -> u8 {
+    pub(super) fn level(&self) -> u8 {
         match (&self.direction, &self.work) {
             (None, _) => 1,
             (Some(_), None) => 2,
@@ -82,6 +82,16 @@ pub(super) fn kept(mut focus: Focus, fleet: &Fleet, plan: Option<&Plan>) -> Opti
         focus.work = None;
         return Some(focus);
     }
+    // A finished direction read without its work cannot say its work is
+    // gone: it keeps the focus until its work is read.
+    if plan
+        .closed
+        .items
+        .iter()
+        .any(|d| Some(&d.node_id) == focus.direction.as_ref() && d.work.is_none())
+    {
+        return Some(focus);
+    }
     let work = place(&focus.work);
     if !work.is_some_and(|place| {
         place.work == focus.work && Some(&place.direction) == focus.direction.as_ref()
@@ -101,9 +111,16 @@ pub(super) struct Tree<'a> {
     pub plan: Option<&'a Plan>,
     pub focus: Option<&'a Focus>,
     pub unfolded: &'a Unfolded,
+    /// The item the keyboard is on: an agent, direction, work item or step.
+    pub key: Option<&'a str>,
 }
 
 impl<'a> Tree<'a> {
+    /// Whether the keyboard is on `id`.
+    fn keyed(&self, id: &str) -> bool {
+        self.key == Some(id)
+    }
+
     /// The plan of `author`: read whole when it is the one in focus, else as
     /// the fleet has it.
     fn plan_of(&self, author: &str) -> Option<&'a Plan> {
@@ -366,7 +383,7 @@ pub(super) fn legend() -> Div {
     .child(entry(ui::Step::Now, "working now"))
     .child(entry(ui::Step::Ahead, "next"))
     .child(entry(ui::Step::Waits, "waiting on you"))
-    .child(entry(ui::Step::WaitsOnAgent, "waiting on another agent"))
+    .child(entry(ui::Step::WaitsOnAgent, "waiting on other work"))
     .child(entry(ui::Step::Outline, "outline only"))
     .child(entry(ui::Step::Done, "done"))
     .child(entry(ui::Step::Dropped, "dropped"))
@@ -717,6 +734,7 @@ fn agent_card(tree: &Tree<'_>, plan: &Plan, cx: &mut Context<ViewPane>) -> State
         ..Focus::default()
     };
     let mut card = card(SharedString::from(format!("plans-agent-{author}")))
+        .when(tree.keyed(&author), |el| el.border_color(c.accent))
         .flex_1()
         // As wide as it can be, from its own width down to the pane's.
         .flex_basis(px(t.size.plan_card))
@@ -1066,6 +1084,8 @@ fn direction_view(
             .id(SharedString::from(format!("plans-slim-{id}")))
             .px(px(t.space.s14))
             .py(px(t.space.s6))
+            .rounded(px(t.radius.popover))
+            .when(tree.keyed(id), |el| el.bg(c.selected))
             .cursor_pointer()
             .on_click(cx.listener(go(Some(into))))
             .child(item_line(
@@ -1124,7 +1144,9 @@ fn direction_view(
                 })
                 .children(strip(direction)),
         );
-    let mut card = card(SharedString::from(format!("plans-card-dir-{id}"))).child(head);
+    let mut card = card(SharedString::from(format!("plans-card-dir-{id}")))
+        .when(tree.keyed(id), |el| el.border_color(c.accent))
+        .child(head);
     let inset = || {
         div()
             .pl(px(t.size.plan_dot + t.space.s10))
@@ -1190,6 +1212,14 @@ fn direction_view(
             .child(ui::text(div().text_color(c.muted), &t.text.status).child("Reading its work…"));
         return card.child(body).into_any_element();
     }
+    if work.is_empty() && direction.shown_as.closed() {
+        // Finished or dropped with no work written: it will not get any.
+        body = body.child(
+            ui::text(div().text_color(c.muted), &t.text.status)
+                .child("It was closed with no work written under it."),
+        );
+        return card.child(body).into_any_element();
+    }
     if work.is_empty() {
         let note = if direction.outline_note.is_empty() {
             format!(
@@ -1203,49 +1233,8 @@ fn direction_view(
         return card.child(body).into_any_element();
     }
     card = card.child(body);
-    // Work in groups: finished, the last two unless all are asked for; on
-    // now; next, in order.
-    let done: Vec<&Node> = work.iter().filter(|w| w.shown_as.closed()).collect();
-    let parallel = work.iter().filter(|w| w.shown_as == Shown::Now).count() > 1;
-    let all_finished = tree.unfolded.finished.contains(id)
-        || direction.shown_as.closed()
-        || focus
-            .work
-            .as_ref()
-            .is_some_and(|open| done.iter().any(|w| &w.node_id == open));
-    let hidden = if all_finished {
-        0
-    } else {
-        done.len().saturating_sub(2)
-    };
+    let (groups, hidden) = work_groups(tree.unfolded, focus, direction);
     let mut rows = div().flex().flex_col().gap(px(t.space.s8));
-    // Each group once, its items in the plan's order.
-    let finished_label = if direction.shown_as.closed() {
-        "FINISHED, IN THE ORDER IT HAPPENED"
-    } else {
-        "FINISHED RECENTLY"
-    };
-    let groups: [(&str, Vec<&Node>); 4] = [
-        (finished_label, done.clone()),
-        (
-            if parallel {
-                "WORKING ON NOW, IN PARALLEL"
-            } else {
-                "WORKING ON NOW"
-            },
-            work.iter().filter(|w| w.shown_as == Shown::Now).collect(),
-        ),
-        (
-            "WAITING",
-            work.iter().filter(|w| w.shown_as.waits()).collect(),
-        ),
-        (
-            "NEXT, IN THIS ORDER",
-            work.iter()
-                .filter(|w| !w.shown_as.closed() && w.shown_as != Shown::Now && !w.shown_as.waits())
-                .collect(),
-        ),
-    ];
     for (at, (label, items)) in groups.into_iter().enumerate() {
         if items.is_empty() {
             continue;
@@ -1281,6 +1270,131 @@ fn direction_view(
         }
     }
     card.child(rows).into_any_element()
+}
+
+/// A direction's work in the groups it is drawn in, each once, its items in
+/// the plan's order: finished, now, waiting, next. The finished show their
+/// last two unless all are asked for; how many are hidden.
+#[allow(clippy::type_complexity)]
+fn work_groups<'a>(
+    unfolded: &Unfolded,
+    focus: &Focus,
+    direction: &'a Node,
+) -> (Vec<(&'static str, Vec<&'a Node>)>, usize) {
+    let work = direction.below();
+    let done: Vec<&Node> = work.iter().filter(|w| w.shown_as.closed()).collect();
+    let parallel = work.iter().filter(|w| w.shown_as == Shown::Now).count() > 1;
+    let all_finished = unfolded.finished.contains(&direction.node_id)
+        || direction.shown_as.closed()
+        || focus
+            .work
+            .as_ref()
+            .is_some_and(|open| done.iter().any(|w| &w.node_id == open));
+    let hidden = if all_finished {
+        0
+    } else {
+        done.len().saturating_sub(2)
+    };
+    let finished = if direction.shown_as.closed() {
+        "FINISHED, IN THE ORDER IT HAPPENED"
+    } else {
+        "FINISHED RECENTLY"
+    };
+    let groups = vec![
+        (finished, done),
+        (
+            if parallel {
+                "WORKING ON NOW, IN PARALLEL"
+            } else {
+                "WORKING ON NOW"
+            },
+            work.iter().filter(|w| w.shown_as == Shown::Now).collect(),
+        ),
+        (
+            "WAITING",
+            work.iter().filter(|w| w.shown_as.waits()).collect(),
+        ),
+        (
+            "NEXT, IN THIS ORDER",
+            work.iter()
+                .filter(|w| !w.shown_as.closed() && w.shown_as != Shown::Now && !w.shown_as.waits())
+                .collect(),
+        ),
+    ];
+    (groups, hidden)
+}
+
+/// What the keyboard moves through where the plans are: the agents, an
+/// agent's directions, a direction's work, or a work item's steps, as drawn,
+/// with where Enter goes from each: a focus, or a step to open.
+pub(super) fn keyable(
+    fleet: &Fleet,
+    plan: Option<&Plan>,
+    focus: Option<&Focus>,
+    unfolded: &Unfolded,
+) -> Vec<(String, Result<Focus, String>)> {
+    let Some(focus) = focus else {
+        return fleet
+            .plans
+            .iter()
+            .map(|plan| {
+                let to = Focus {
+                    author: plan.author_id.clone(),
+                    ..Focus::default()
+                };
+                (plan.author_id.clone(), Ok(to))
+            })
+            .collect();
+    };
+    let Some(plan) = plan
+        .filter(|plan| plan.author_id == focus.author)
+        .or_else(|| {
+            fleet
+                .plans
+                .iter()
+                .find(|plan| plan.author_id == focus.author)
+        })
+    else {
+        return Vec::new();
+    };
+    let directions = || {
+        let earlier = unfolded.earlier
+            || focus
+                .direction
+                .as_ref()
+                .is_some_and(|id| plan.closed.items.iter().any(|d| &d.node_id == id));
+        plan.directions
+            .iter()
+            .chain(plan.closed.items.iter().filter(move |_| earlier))
+    };
+    let to = |direction: &Node, work: Option<&Node>| Focus {
+        author: plan.author_id.clone(),
+        direction: Some(direction.node_id.clone()),
+        work: work.map(|work| work.node_id.clone()),
+    };
+    let Some(direction) = directions().find(|d| Some(&d.node_id) == focus.direction.as_ref())
+    else {
+        return directions()
+            .map(|direction| (direction.node_id.clone(), Ok(to(direction, None))))
+            .collect();
+    };
+    let Some(work) = direction
+        .below()
+        .iter()
+        .find(|w| Some(&w.node_id) == focus.work.as_ref())
+    else {
+        let (groups, hidden) = work_groups(unfolded, focus, direction);
+        return groups
+            .into_iter()
+            .enumerate()
+            .flat_map(|(at, (_, items))| items.into_iter().skip(if at == 0 { hidden } else { 0 }))
+            .map(|work| (work.node_id.clone(), Ok(to(direction, Some(work)))))
+            .collect();
+    };
+    work.below()
+        .iter()
+        .map(|step| (step.node_id.clone(), Err(step.node_id.clone())))
+        .collect()
 }
 
 /// The note of a node planned only in outline.
@@ -1333,6 +1447,8 @@ fn work_row(
     };
     let head = div()
         .id(SharedString::from(format!("plans-row-{id}")))
+        .rounded(px(t.radius.popover))
+        .when(tree.keyed(id), |el| el.bg(c.selected))
         .cursor_pointer()
         .on_click(cx.listener(go(Some(to))))
         .child(item_line(
@@ -1467,6 +1583,8 @@ fn step_row(tree: &Tree<'_>, step: &Node, cx: &mut Context<ViewPane>) -> Div {
     let mut row = div().flex().flex_col().gap(px(t.space.s4)).child(
         div()
             .id(SharedString::from(format!("plans-step-{id}")))
+            .rounded(px(t.radius.popover))
+            .when(tree.keyed(&id), |el| el.bg(c.selected))
             .cursor_pointer()
             .on_click(cx.listener(unfold({
                 let id = id.clone();
@@ -1579,6 +1697,51 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_keyboard_moves_through_what_each_level_shows() {
+        let fleet: Fleet = fixture("agent-plans.json");
+        let plan: Plan = fixture("agent-plan.json");
+        let unfolded = Unfolded::default();
+        let ids = |focus: Option<&Focus>| -> Vec<String> {
+            keyable(&fleet, Some(&plan), focus, &unfolded)
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect()
+        };
+        // The fleet: its agents.
+        let authors: Vec<String> = fleet.plans.iter().map(|p| p.author_id.clone()).collect();
+        assert_eq!(ids(None), authors);
+        // An agent's plan: its open directions, finished ones once shown.
+        let agent = Focus {
+            author: plan.author_id.clone(),
+            ..Focus::default()
+        };
+        let open: Vec<String> = plan.directions.iter().map(|d| d.node_id.clone()).collect();
+        assert_eq!(ids(Some(&agent)), open);
+        // A direction: its work, as grouped; Enter opens a work item.
+        let direction = &plan.directions[0];
+        let at = Focus {
+            direction: Some(direction.node_id.clone()),
+            ..agent.clone()
+        };
+        let work = keyable(&fleet, Some(&plan), Some(&at), &unfolded);
+        assert_eq!(work.len(), direction.below().len());
+        assert!(matches!(&work[0].1, Ok(focus) if focus.work.as_ref() == Some(&work[0].0)));
+        // A work item: its steps, which Enter opens in place.
+        let item = direction
+            .below()
+            .iter()
+            .find(|w| !w.below().is_empty())
+            .unwrap();
+        let deep = Focus {
+            work: Some(item.node_id.clone()),
+            ..at
+        };
+        let steps = keyable(&fleet, Some(&plan), Some(&deep), &unfolded);
+        assert_eq!(steps.len(), item.below().len());
+        assert_eq!(steps[0].1, Err(steps[0].0.clone()));
     }
 
     #[test]

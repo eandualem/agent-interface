@@ -50,7 +50,8 @@ pub(super) fn work_state(work: &Node) -> String {
             None => "Working".into(),
         },
         Shown::WaitingOnYou => "Needs your decision first".into(),
-        Shown::WaitingOnAgent => "Waits on another agent".into(),
+        // On other work, of another agent or of its own; its tags say whose.
+        Shown::WaitingOnAgent => "Waits on other work".into(),
         Shown::Outline => "Outline only".into(),
         Shown::Next if steps > 0 => format!("Next · {} planned", count(steps, "step", "steps")),
         Shown::Next => "Next".into(),
@@ -87,7 +88,7 @@ pub(super) fn direction_state(direction: &Node) -> String {
             _ => format!("Working · {of}"),
         },
         Shown::WaitingOnYou => format!("Needs your decision first · {of}"),
-        Shown::WaitingOnAgent => format!("Waits on another agent · {of}"),
+        Shown::WaitingOnAgent => format!("Waits on other work · {of}"),
         Shown::Outline => "Direction only".into(),
         Shown::Next if !open.is_empty() => format!("Next · {}", so_far(open.len())),
         Shown::Next => "Next".into(),
@@ -104,7 +105,7 @@ pub(super) fn step_state(step: &Node) -> &'static str {
         Shown::Dropped => "Dropped",
         Shown::Now => "Working on this now",
         Shown::WaitingOnYou => "Needs your decision first",
-        Shown::WaitingOnAgent => "Waits on another agent",
+        Shown::WaitingOnAgent => "Waits on other work",
         Shown::Outline | Shown::Next | Shown::Later => "Planned",
         Shown::Unknown => "",
     }
@@ -371,7 +372,7 @@ mod tests {
         assert_eq!(state_at(Level::Work, &node), None);
         assert_eq!(state_at(Level::Unknown, &plan.directions[0]), None);
         node.shown_as = Shown::WaitingOnAgent;
-        assert_eq!(step_state(&node), "Waits on another agent");
+        assert_eq!(step_state(&node), "Waits on other work");
     }
 
     fn fleet() -> Fleet {
