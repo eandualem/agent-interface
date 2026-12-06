@@ -975,17 +975,22 @@ The section opens on **All agents**: each agent's current direction side by
 side, with the work it is on now, what waits on you or another agent, what
 comes next and the direction after. **Between agents** lists which work waits
 on another agent's work, and how many plan items wait on a decision from you;
-choose that line to answer them in Waiting on You. Agents that have not
-published a plan are named under the fleet. Every state is said in words
-beside its mark, and the legend under the plans names the marks.
+choose that line to answer them in Waiting on You. A line under the fleet
+says which agents have not published a plan, by name while they are few and
+by number when they are many. Every state is said in words beside its mark,
+and the legend under the plans names the marks.
 
 Choose an agent's **Focus in**, a direction or a work item to zoom in, or use
 **Fleet**, **Direction**, **Work** and **Steps** in the bar. An agent's plan
 lists its directions and why it takes them in that order; a direction opens
 into its work, the finished part folded to the last two, and a work item into
-its steps, explanation and references. Choose a step to read its note and
-links. A link no longer found says so. A direction or work item still in outline says so, and when its steps
-will be written. Choose a tag such as **Waits on** to open the other agent's
+its steps and explanation. Choosing a row always zooms in place. What a
+direction, work item or step links to is shown as small chips that say what
+each is (**Document**, **Sheet**, **Response**, **Issue**, **Pull request**);
+only a chip opens its record or its page on GitHub, and a link no longer
+found says so. **References and the context the agent had** stays closed
+until you choose it. Choose a step to read its note and links. A direction or
+work item still in outline says so, and when its steps will be written. Choose a tag such as **Waits on** to open the other agent's
 work, or a decision to open it in Waiting on You. **Look back** shows an
 agent's finished directions, each with its work once opened, and **Older
 finished directions** reads further back. The path in the bar and **Esc** go
