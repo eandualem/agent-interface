@@ -911,8 +911,9 @@ view changes and pagination; choosing another agent restarts at the newest page.
 The picker reads configured agents, with page authors as a fallback when the
 roster is unavailable. Each row opens the complete authored record, including
 its sections and links. An open record keeps its contents through background refreshes.
-An open Response is polled by ID so its correction metadata stays current even
-after newer publications move it off its former list page.
+A Response open in the record reader, as from a link, is polled by ID so its
+correction metadata stays current even after newer publications move it off
+its former list page.
 
 Responses are an inbox (`desktop/views/inbox.rs`): the list and the open
 response side by side, read as up to five pages of 100 from `/api/responses`
@@ -921,8 +922,11 @@ response side by side, read as up to five pages of 100 from `/api/responses`
 chain, listed once at the answer no correction supersedes and keyed by its
 `conversation_id`, the chain's first answer. Read state is the shared
 per-revision seen store, so a correction reads as unread; pins and the
-archive are app-local sets keyed by that first answer, like Documents', and
-the Archived tab therefore shows only archived chains among the answers read.
+archive are app-local sets of those keys alone. Unlike Documents', which
+keep each pinned or archived document's metadata, they list only chains among
+the answers read: a pinned or archived answer older than the newest 500 shows
+after **Older responses**. The search folds each answer's text to lower case
+once, by ID, since authored text never changes.
 A page of responses decodes up to that 32 MiB, past the 4 MiB other feeds
 stop at, since each answer comes as text and as blocks. Text blocks
 (`blocks`) are drawn through the Markdown renderer's block types as plain

@@ -292,6 +292,7 @@ fn read_responses(
         };
         let more = fetch(&next)?;
         page.items.extend(more.items);
+        page.agents.extend(more.agents);
         page.next = more.next;
     }
     Ok(page)

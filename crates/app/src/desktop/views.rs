@@ -758,6 +758,9 @@ impl ViewPane {
                 .push(cx.subscribe(&field, |pane, _, event, cx| match event {
                     NameEvent::Changed(query) => {
                         pane.reports.list.query = query.clone();
+                        if matches!(pane.reports.query, views::ReportQuery::Responses(_)) {
+                            inbox::searched(pane);
+                        }
                         cx.notify();
                     }
                     // Escape in the search gives the keys back to the list.
@@ -844,6 +847,14 @@ impl ViewPane {
                         // A read that lands while hidden is kept and drawn on show.
                         if (served || changed) && drawn && pane.visible.get() {
                             cx.notify();
+                        }
+                        if changed
+                            && pane.visible.get()
+                            && pane.shown == Shown::Records
+                            && pane.reports.open.is_none()
+                            && matches!(pane.reports.query, views::ReportQuery::Responses(_))
+                        {
+                            inbox::refreshed(pane, cx);
                         }
                         if pane.visible.get()
                             && pane.shown == Shown::Records

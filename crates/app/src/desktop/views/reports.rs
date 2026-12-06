@@ -82,6 +82,7 @@ impl State {
         };
         self.previous.clear();
         self.open = None;
+        self.inbox.close();
         self.choosing_agent = false;
     }
 
