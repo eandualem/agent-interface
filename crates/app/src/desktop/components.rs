@@ -53,6 +53,11 @@ pub fn icon(name: &str, size: f32, color: Rgba) -> Svg {
 
 /// A square button showing one icon.
 pub fn icon_button(id: impl Into<SharedString>, name: &str) -> Stateful<Div> {
+    icon_button_in(id, name, colors().muted)
+}
+
+/// [`icon_button`] with its icon in `color`, as when it is on.
+pub fn icon_button_in(id: impl Into<SharedString>, name: &str, color: Rgba) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     div()
         .id(id.into())
@@ -65,7 +70,7 @@ pub fn icon_button(id: impl Into<SharedString>, name: &str) -> Stateful<Div> {
         .cursor_pointer()
         .text_color(c.muted)
         .hover(|el| el.bg(colors().selected).text_color(colors().text))
-        .child(icon(name, t.size.icon, c.muted))
+        .child(icon(name, t.size.icon, color))
 }
 
 /// A list row in the panel: rounded, filled when selected or hovered.

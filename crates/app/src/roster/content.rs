@@ -4,7 +4,7 @@ use std::{
     io,
     sync::{Arc, Condvar, Mutex},
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use agent_interface_roster::{profiles::Connection, views::content};
@@ -35,6 +35,11 @@ impl State {
         !self.stopped && self.active && self.generation == generation
     }
 }
+
+/// How long a reusable request's last full read is trusted before it is
+/// read whole again, so what a check of the newest answer cannot see, such
+/// as an agent's new name, still shows.
+const READ_WHOLE: Duration = Duration::from_secs(60);
 
 /// A private worker and pending-result slot; it cannot be rebound to a profile.
 pub struct BoundContentSource {
@@ -69,6 +74,10 @@ impl BoundContentSource {
             .name("bound content polling".into())
             .spawn(move || {
                 let (lock, changed) = &*shared;
+                // The last full read of a reusable request, the generation
+                // it was read for, and when. A new generation, as a refresh
+                // asks for, reads whole.
+                let mut kept: Option<(content::Request, u64, Instant, content::Data)> = None;
                 loop {
                     let state = lock.lock().unwrap_or_else(|e| e.into_inner());
                     let state = changed
@@ -79,11 +88,24 @@ impl BoundContentSource {
                     }
                     let (request, generation) = (state.request.clone(), state.generation);
                     drop(state);
-                    let read = content::read(&connection, &request, &|| {
+                    let known = kept
+                        .as_ref()
+                        .filter(|(kept, read_for, at, _)| {
+                            *kept == request && *read_for == generation && at.elapsed() < READ_WHOLE
+                        })
+                        .map(|(.., data)| data);
+                    let read = content::read_knowing(&connection, &request, known, &|| {
                         lock.lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .wants(generation)
                     });
+                    // Read whole when nothing was known, or when it changed.
+                    if request.reusable()
+                        && let Ok(data) = &read.result
+                        && known.is_none_or(|known| known != data)
+                    {
+                        kept = Some((request.clone(), generation, Instant::now(), data.clone()));
+                    }
                     let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
                     if !state.wants(generation) {
                         continue;

@@ -38,6 +38,12 @@ impl Request {
     pub fn explicit(&self) -> bool {
         matches!(self, Self::Document(_))
     }
+
+    /// Whether a poll can reuse its last read when nothing changed: the
+    /// newest responses, read whole, answer by answer.
+    pub fn reusable(&self) -> bool {
+        matches!(self, Self::Reports(ReportQuery::Responses(None), _))
+    }
 }
 
 /// Retained content, each from the connection that read it.
@@ -88,6 +94,17 @@ pub struct Read {
 /// Read on an I/O worker, retaining the same connection for every chained GET.
 /// Pagination and later detail requests must use this same connection.
 pub fn read(connection: &Connection, request: &Request, live: &dyn Fn() -> bool) -> Read {
+    read_knowing(connection, request, None, live)
+}
+
+/// [`read`], given what the last read of a [`Request::reusable`] request
+/// brought, which comes back when nothing in it changed.
+pub fn read_knowing(
+    connection: &Connection,
+    request: &Request,
+    known: Option<&Data>,
+    live: &dyn Fn() -> bool,
+) -> Read {
     let observation = match request {
         Request::Members => Some(super::bound::Request::Members),
         Request::Team => Some(super::bound::Request::Team),
@@ -126,7 +143,11 @@ pub fn read(connection: &Connection, request: &Request, live: &dyn Fn() -> bool)
             unreachable!("observation handled above")
         }
         Request::Reports(query, agent) => {
-            reports::read(&api, query, agent.as_deref()).map(Data::Reports)
+            let known = match known {
+                Some(Data::Reports(page)) => Some(page),
+                _ => None,
+            };
+            reports::read_knowing(&api, query, agent.as_deref(), known).map(Data::Reports)
         }
         Request::Response(id) => reports::read_response(&api, *id).map(Data::Reports),
         Request::Report(id) => reports::read_report(&api, *id).map(Data::Reports),

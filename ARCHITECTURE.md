@@ -911,8 +911,44 @@ view changes and pagination; choosing another agent restarts at the newest page.
 The picker reads configured agents, with page authors as a fallback when the
 roster is unavailable. Each row opens the complete authored record, including
 its sections and links. An open record keeps its contents through background refreshes.
-An open Response is polled by ID so its correction metadata stays current even
-after newer publications move it off its former list page.
+A Response open in the record reader, as from a link, is polled by ID so its
+correction metadata stays current even after newer publications move it off
+its former list page.
+
+Responses are an inbox (`desktop/views/inbox.rs`): the list and the open
+response side by side, read as up to ten pages of 50 from `/api/responses`
+(each page capped at 32 MiB, which 50 of the longest answers fit), so the
+list holds the newest 500 answers and **Older responses** reads on from
+`before_id`; a later page refused, too large or too slow ends the read
+there without failing it, and Older responses tries it again. A poll of the
+newest answers first reads the newest answer alone: while it is the one the
+last full read began with, that read is kept, since every answer and every
+correction is a new newest answer. The pane's polling worker keeps that
+read for its current request, and reads whole at least once a minute, on
+**Refresh**, and after a read a later page cut short. A response is its correction
+chain, listed once at the answer no correction supersedes and keyed by its
+`conversation_id`, the chain's first answer. Read state is the shared
+per-revision seen store, so a correction reads as unread; pins and the
+archive are app-local sets of those keys alone. Unlike Documents', which
+keep each pinned or archived document's metadata, they list only chains among
+the answers read: a pinned or archived answer older than the newest 500 shows
+after **Older responses**. The search folds each answer's text to lower case
+once, by ID, since authored text never changes.
+A page of responses decodes up to that 32 MiB, past the 4 MiB other feeds
+stop at, since each answer comes as text and as blocks. Text blocks
+(`blocks`) are drawn through the Markdown renderer's block types as plain
+text, selectable, the leading `lead` block a step larger. A plain answer,
+which the service serves as one paragraph of its own text, or an answer
+without blocks from an older service, draws its Markdown, as answers always
+have. A correction an older page names opens by its number in the record
+reader, whatever page or search holds it. `part_of` is shown by its
+title until Current plans reads the structured plans it names. The open
+response is the one chosen while its tab and search list it; one a refresh
+no longer brings, as when a correction moves it off an older page, stays as
+it was opened. A pane narrower than the list and the reader's minimum shows
+one at a time. A Response opened by a link from Waiting on You still opens
+in the record reader, with its conversation, and draws its blocks the same
+way.
 Report tags explicitly identify the authored report status; the adjacent agent
 symbol comes from the shared live model. Authored status and blocker text do not
 change runtime state or grant approval.

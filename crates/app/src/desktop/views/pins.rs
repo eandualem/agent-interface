@@ -1,11 +1,12 @@
-//! Documents and Sheets the person pinned, kept beside the settings in
+//! Documents, Sheets and Responses the person pinned, kept beside the settings in
 //! `agent-interface/pins.json`. Pins belong to the profile the item came
 //! from and change nothing in Agent Backbone.
 //!
 //! A document's pin follows its stable `document_id`, through every
 //! revision, and keeps the metadata of its newest revision as last read, so
 //! the list can show it when it is not on the page read. A workbook's pin
-//! follows its sheet ID.
+//! follows its sheet ID, and a response's its first answer, through every
+//! correction.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,6 +23,9 @@ struct Pins {
     documents: BTreeMap<String, DocumentMetadata>,
     /// Pinned workbooks by profile and sheet ID.
     sheets: BTreeSet<String>,
+    /// Pinned responses by profile and first answer.
+    #[serde(default)]
+    responses: BTreeSet<String>,
 }
 
 static PINS: LazyLock<Mutex<Pins>> = LazyLock::new(|| {
@@ -156,6 +160,12 @@ impl<'a> Lookup<'a> {
         self.fill_key(sheet_id);
         self.pins.sheets.contains(&self.key)
     }
+
+    /// Whether the response whose first answer is `first` is pinned.
+    pub(super) fn response(&mut self, first: &str) -> bool {
+        self.fill_key(first);
+        self.pins.responses.contains(&self.key)
+    }
 }
 
 /// Run a short batch of pin lookups under one lock of [`Pins`].
@@ -189,6 +199,21 @@ pub(super) fn forget_document(origin: &Identity, document_id: &str, cx: &mut gpu
     if lock().documents.remove(&key(origin, document_id)).is_some() {
         changed(cx);
     }
+}
+
+/// Pin or unpin the response whose first answer is `first`.
+pub(super) fn toggle_response(origin: &Identity, first: &str, cx: &mut gpui::App) {
+    toggle_response_in(&mut lock(), origin, first);
+    changed(cx);
+}
+
+fn toggle_response_in(pins: &mut Pins, origin: &Identity, first: &str) -> bool {
+    let key = key(origin, first);
+    if pins.responses.remove(&key) {
+        return false;
+    }
+    pins.responses.insert(key);
+    true
 }
 
 /// Pin or unpin a workbook.

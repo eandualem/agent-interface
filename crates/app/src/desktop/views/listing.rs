@@ -276,6 +276,11 @@ pub(super) fn label(name: impl Into<SharedString>, note: impl Into<SharedString>
 pub(super) struct Width(Rc<Cell<f32>>);
 
 impl Width {
+    /// The width last drawn at; 0 before the first frame.
+    pub(super) fn get(&self) -> f32 {
+        self.0.get()
+    }
+
     /// Whether the table is too narrow for its author and row-count columns,
     /// which it then leaves out so the title and actions keep their room.
     pub(super) fn compact(&self) -> bool {
@@ -293,7 +298,7 @@ impl Width {
 
 /// Records the width it is drawn at into `width`, and redraws `owner` on
 /// the next frame when it changed.
-fn measure<V: 'static>(width: &Width, owner: &Entity<V>) -> impl IntoElement {
+pub(super) fn measure<V: 'static>(width: &Width, owner: &Entity<V>) -> impl IntoElement {
     let measured = width.0.clone();
     let owner = owner.downgrade();
     canvas(
@@ -336,6 +341,11 @@ impl Reveal {
     /// Show the keyboard's item the next time it is drawn.
     pub(super) fn request(&self) {
         self.pending.set(Some(Target::Item));
+    }
+
+    /// The scroll its list tracks.
+    pub(super) fn handle(&self) -> &ScrollHandle {
+        &self.scroll
     }
 
     /// Back to the top, for another page of the list.

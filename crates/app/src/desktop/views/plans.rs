@@ -1137,6 +1137,7 @@ fn detail(
             line_height: 1.45,
             gap: t.space.s6,
             compact: false,
+            quiet_head: false,
         };
         column = column.child(markdown::render_in(
             &markdown::authored(&item.detail),

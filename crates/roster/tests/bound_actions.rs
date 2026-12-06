@@ -369,6 +369,8 @@ fn item() -> ReportItem {
             answer: "Answer".into(),
             action: "Action".into(),
             superseded_by: None,
+            blocks: Vec::new(),
+            part_of: None,
         },
     }
 }
