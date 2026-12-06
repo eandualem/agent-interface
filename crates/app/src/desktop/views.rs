@@ -1811,7 +1811,7 @@ impl ViewPane {
                 conversation.update(cx, |c, cx| c.set_active(false, cx));
             }
             let frame = if view.read(cx).is_open() {
-                reports::plain_frame(self, None, view, cx)
+                reports::plain_frame(self, reports::Reach::Pane, None, view, cx)
             } else {
                 reports::section_frame(self, view, cx)
             };
@@ -1826,7 +1826,7 @@ impl ViewPane {
         }
         if let Some(sheets) = sheets {
             let frame = if sheets.read(cx).is_open() {
-                reports::plain_frame(self, None, sheets, cx)
+                reports::plain_frame(self, reports::Reach::Pane, None, sheets, cx)
             } else {
                 reports::section_frame(self, sheets, cx)
             };

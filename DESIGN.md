@@ -171,8 +171,11 @@ chosen section opens once and is not saved with the pane. Each view lives in
 header. The workspace views share one bar (`view_bar` high): a grid button
 that returns the pane to the chooser, then Waiting on You, Responses, Plans,
 Documents and Sheets as tabs. Inside something, its own toolbar is a second
-row under the bar. Escape goes up one level, and at a view's top level it
-does what the grid button does.
+row under the bar. The bar reaches as far as what is under it: over a list
+or a plan it stays on the centred column, and over something that fills the
+pane (a document, a workbook, an interaction) it runs from edge to edge,
+its grid glyph on the second row's left margin. Escape goes up one level,
+and at a view's top level it does what the grid button does.
 A view keeps its last data when Backbone stops answering and says so in a
 band at the bottom.
 

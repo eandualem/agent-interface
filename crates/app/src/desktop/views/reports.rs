@@ -221,13 +221,28 @@ fn bar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
         .child(place)
 }
 
-/// The frame of the bar: one row in the views' centred column, so the leave
-/// button's glyph and the last control stand on the column's two edges, with
-/// a rule under it across the pane.
-fn bar_frame(row: gpui::Div) -> gpui::Div {
+/// How far the bar reaches across its pane.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reach {
+    /// The views' centred column, over a list or a plan drawn in it.
+    Column,
+    /// The pane's two edges, over something opened that fills the pane, such
+    /// as a document or a workbook, whose own toolbar is the second row.
+    Pane,
+}
+
+/// The frame of the bar: one row with a rule under it across the pane. The
+/// leave button's glyph and the last control stand on the two edges of what
+/// is under the bar: the views' centred column, or the second row's own
+/// margins when what is open fills the pane.
+fn bar_frame(row: gpui::Div, reach: Reach) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    // The leave button overhangs the column by its own inset.
+    // The leave button overhangs the edge by its own inset.
     let inset = (t.size.icon_button - t.size.icon) / 2.0;
+    let (width, margin) = match reach {
+        Reach::Column => (Some(t.size.list_width), t.space.s24),
+        Reach::Pane => (None, t.space.s12),
+    };
     div()
         .flex()
         .flex_shrink_0()
@@ -241,11 +256,11 @@ fn bar_frame(row: gpui::Div) -> gpui::Div {
                 .gap_x(px(t.space.s8))
                 .gap_y(px(t.space.s6))
                 .w_full()
-                .max_w(px(t.size.list_width))
+                .when_some(width, |row, width| row.max_w(px(width)))
                 .min_h(px(t.size.view_bar))
                 .py(px(t.space.s6))
-                .pl(px(t.space.s24 - inset))
-                .pr(px(t.space.s24))
+                .pl(px(margin - inset))
+                .pr(px(margin))
                 .text_color(c.muted),
             &t.text.status,
         ))
@@ -253,8 +268,8 @@ fn bar_frame(row: gpui::Div) -> gpui::Div {
 
 /// The bar alone, over something opened from a view, such as a record or a
 /// workbook; that thing's own toolbar follows as the second row.
-fn top_bar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
-    bar_frame(div().child(bar(pane, cx)))
+fn top_bar(pane: &ViewPane, reach: Reach, cx: &mut Context<ViewPane>) -> gpui::Div {
+    bar_frame(div().child(bar(pane, cx)), reach)
 }
 
 /// A section with its own view, such as Sheets: the same bar above it.
@@ -280,11 +295,12 @@ pub(super) fn section_frame(
         .into_any_element()
 }
 
-/// Something opened from a section, such as a plan or a workbook: the bar,
-/// its own toolbar under it (or none when the content draws its own), and
-/// the content.
+/// Something opened from a section, such as a plan or a workbook: the bar
+/// reaching as far as what is under it, its own toolbar under it (or none
+/// when the content draws its own), and the content.
 pub(super) fn plain_frame(
     pane: &ViewPane,
+    reach: Reach,
     toolbar: Option<gpui::Div>,
     content: impl IntoElement,
     cx: &mut Context<ViewPane>,
@@ -293,7 +309,7 @@ pub(super) fn plain_frame(
         .size_full()
         .flex()
         .flex_col()
-        .child(top_bar(pane, cx))
+        .child(top_bar(pane, reach, cx))
         .children(toolbar)
         .child(
             div()
@@ -462,7 +478,8 @@ pub(super) fn reader_frame(
         .size_full()
         .flex()
         .flex_col()
-        .child(top_bar(pane, cx))
+        // The record fills the pane, and so do the two rows over it.
+        .child(top_bar(pane, Reach::Pane, cx))
         .child(toolbar)
         .child(
             div()
@@ -997,6 +1014,7 @@ pub(super) fn controls(
                     }),
                 ))
             }),
+        Reach::Column,
     );
     let mut agent_choices = div().flex().flex_col().flex_shrink_0();
     if pane.reports.choosing_agent && by_agent {

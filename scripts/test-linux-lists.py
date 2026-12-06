@@ -24,6 +24,7 @@ from linux_smoke import (
     ROOT,
     WIDE,
     one_column,
+    pane_wide,
     prepare_output,
     prepare_profile_env,
     run_command,
@@ -67,11 +68,15 @@ ARCHIVED_DOCUMENTS = {19}
 READ_DOCUMENTS = {11, 13, 17, 18, 19}
 
 
+# What every fixture document holds, for the one the check opens.
+PAGE = "<!doctype html><html><body><h1>PAGEOPENED</h1></body></html>"
+
+
 def document(row):
     number, title, agent, ago, corrected = row
     return dict(id=number, document_id=uid(0x600 + number), author_id="a" * 32, author_name=agent,
-                agent_name=agent, title=title, created_at=stamp(ago), content_bytes=12,
-                content_sha256=hashlib.sha256(title.encode()).hexdigest(),
+                agent_name=agent, title=title, created_at=stamp(ago), content_bytes=len(PAGE.encode()),
+                content_sha256=hashlib.sha256(PAGE.encode()).hexdigest(),
                 supersedes_id=number - 10 if corrected else None, superseded_by=None)
 
 
@@ -158,6 +163,13 @@ with tempfile.TemporaryDirectory(prefix="lists-smoke-") as directory:
                 body = served
             elif path == "/api/documents":
                 body = dict(items=documents, has_more=False, next_before_id=None)
+            elif path.startswith("/api/documents/") and path.endswith("/revisions"):
+                body = dict(has_more=False, next_before_id=None, items=[
+                    dict(revision_id=str(d["id"]), label=f"rev {d['id']}", created_at=d["created_at"],
+                         author_id=d["author_id"], author_name=d["author_name"], agent_name=d["agent_name"])
+                    for d in documents if d["document_id"] == path.split("/")[3]])
+            elif path.startswith("/api/documents/"):
+                body = dict(next(d for d in documents if str(d["id"]) == path.split("/")[3]), html=PAGE)
             elif path == "/api/sheets":
                 body = dict(items=sheets, next_cursor=None)
             elif path.startswith("/api/sheets/") and "/range" in path:
@@ -253,6 +265,16 @@ with tempfile.TemporaryDirectory(prefix="lists-smoke-") as directory:
             checks.append("Wide: the bar, the content and the footer share one column")
             shot("documents-wide")
             resize(1440)
+            # An opened document fills the pane, so the bar and the toolbar
+            # over it run from edge to edge at any width.
+            click("interrupted")
+            shows("More from", "Documents: an opened document's toolbar")
+            pane_wide(words, lambda: resize(WIDE), ["Waiting", "interrupted"], ["More"])
+            checks.append("Wide: the bar and the toolbar over an opened document start on the pane's edge")
+            shot("document-open-wide")
+            resize(1440)
+            click("Documents", last=True)
+            shows("kept at the top until you unpin them", "Documents: back from an opened document")
             # Hovering a card shows its pin and archive.
             x, y, _ = at("reviews")
             move(x, y)

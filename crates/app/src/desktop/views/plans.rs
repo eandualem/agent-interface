@@ -1088,7 +1088,13 @@ pub(super) fn body(
         .children(stale)
         .children(link)
         .child(div().flex_1().min_h_0().flex().flex_col().child(content));
-    reports::plain_frame(pane, Some(plan_tree::toolbar(&tree, cx)), content, cx)
+    reports::plain_frame(
+        pane,
+        reports::Reach::Column,
+        Some(plan_tree::toolbar(&tree, cx)),
+        content,
+        cx,
+    )
 }
 
 #[cfg(test)]
