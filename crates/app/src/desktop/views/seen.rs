@@ -431,6 +431,7 @@ mod tests {
                 content_sha256: "0".repeat(64),
                 supersedes_id: None,
                 superseded_by: None,
+                summary: None,
             }),
         };
         let doc_v1 = doc(10, "doc-1");

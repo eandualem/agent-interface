@@ -163,6 +163,7 @@ impl Sheets {
                     archived,
                     rows: Some(record.tabs.iter().map(|tab| tab.row_count).sum()),
                     about: tab_names(record),
+                    line: listing::one_line(record.description.as_deref()),
                 },
             )
             .collect()
@@ -461,7 +462,10 @@ impl Sheets {
                     .gap(px(t.space.s8))
                     .child(listing::row_title(entry.title.clone()))
                     .children(entry.tag.map(|tag| ui::tag(tag, ui::Tone::Tag)))
-                    .child(listing::quiet(entry.about.clone())),
+                    // What it holds, else its tabs.
+                    .child(listing::quiet(
+                        entry.line.clone().unwrap_or_else(|| entry.about.clone()),
+                    )),
             )
             .when(!compact, |row| {
                 row.child(
@@ -566,6 +570,7 @@ impl Sheets {
                     .px(px(t.space.s14))
                     .pb(px(t.space.s12))
                     .child(listing::card_head(entry.title.clone(), entry.tag))
+                    .children(listing::card_line(entry))
                     .child(self.preview(record))
                     .child(listing::byline(
                         entry.who.clone(),

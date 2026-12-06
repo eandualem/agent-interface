@@ -3661,6 +3661,7 @@ mod tests {
                 content_sha256: format!("{id:0>64}"),
                 supersedes_id: None,
                 superseded_by: None,
+                summary: None,
             })
         };
         let key = |item: ReportItem| {

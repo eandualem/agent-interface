@@ -105,7 +105,8 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                     author_name="fixture", agent_name=None, title="Renderer fixture",
                     created_at="2026-01-01T00:00:00Z", content_bytes=len(html.encode()),
                     content_sha256=hashlib.sha256(html.encode()).hexdigest(),
-                    supersedes_id=None, superseded_by=None)
+                    supersedes_id=None, superseded_by=None,
+                    summary="LISTEDSUMMARY of the renderer fixture.")
     requests = []
 
     class Provider(http.server.BaseHTTPRequestHandler):
@@ -236,6 +237,8 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             # cannot mistake the sidebar/breadcrumb for the Documents section.
             click('Documents')
             wait_for(lambda: any(p.startswith('/api/documents?') for p in requests), 'document list request')
+            # The author's summary is listed after the title.
+            wait_for(lambda: find('LISTEDSUMMARY'), 'listed document summary')
             native_xids = all_app_windows()
             click('Renderer')
             wait_for(lambda: find('DOCUMENTREADY'), 'rendered HTML')

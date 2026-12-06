@@ -83,6 +83,7 @@ fn documents<'a>(
                     archived,
                     rows: None,
                     about: String::new(),
+                    line: listing::one_line(metadata.summary.as_deref()),
                 },
             },
         )
@@ -503,7 +504,13 @@ fn row(
                 .gap(px(t.space.s8))
                 .child(listing::row_title(entry.title.clone()))
                 .children(entry.tag.map(|tag| ui::tag(tag, ui::Tone::Tag)))
-                .child(listing::quiet(version(document.metadata, entry.at))),
+                // What it is about, else how it was published.
+                .child(listing::quiet(
+                    entry
+                        .line
+                        .clone()
+                        .unwrap_or_else(|| version(document.metadata, entry.at)),
+                )),
         )
         .when(!compact, |row| {
             row.child(
@@ -654,6 +661,7 @@ fn card(
                 .py(px(t.space.s12))
                 .px(px(t.space.s14))
                 .child(listing::card_head(entry.title.clone(), entry.tag))
+                .children(listing::card_line(entry))
                 .child(listing::byline(
                     entry.who.clone(),
                     changed(document.metadata, entry.at),
@@ -780,6 +788,7 @@ mod tests {
             content_sha256: "0".repeat(64),
             supersedes_id: supersedes,
             superseded_by: None,
+            summary: None,
         }
     }
 

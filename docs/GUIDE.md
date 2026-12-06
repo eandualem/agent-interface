@@ -742,8 +742,9 @@ cannot be edited; to change your mind, tell the agent.
 
 **Documents** shows lasting rich documents stored by Agent Backbone: pinned
 documents as cards at the top, and every other document in one table, the
-newest revision of each, newest first. Type in **Find a document** to search
-titles and authors, choose an agent to see only what it wrote, or choose
+newest revision of each, newest first. A document's summary, when its author
+gave one, shows under its title on a card and after it in the table. Type in
+**Find a document** to search titles, summaries and authors, choose an agent to see only what it wrote, or choose
 **New or updated** for what you have not opened since it changed. Choose a
 column heading to sort by it; choose it again to reverse, and a third time to
 return to newest first. The list holds the newest 500 documents; **Older
@@ -834,9 +835,13 @@ stays closed as you last left it, in every revision and pane of that document.
 Publish from an agent's configured Agent Backbone environment:
 
 ```sh
-backbone documents publish --file explanation.html --title "Explanation"
+backbone documents publish --file explanation.html --title "Explanation" \
+  --summary "How a message waits for an agent and what holds it."
 backbone documents publish --file revised.html --title "Explanation" --supersedes 7
 ```
+
+A summary is one line of at most 280 characters; a correction without one
+keeps the summary it had.
 
 To show collapsible JSON, put the JSON text inside a tagged `pre` element.
 Escape literal `&` and `<` in the HTML as `&amp;` and `&lt;`.
@@ -1007,7 +1012,9 @@ Open **Workspace → Sheets**, choose a workbook, then a tab. The workspace's
 profile must be one that Agent Backbone serves. While the list is shown, a
 workbook an agent creates or changes appears within a few seconds. Pinned
 workbooks show as cards with their tabs and first rows; the rest are in one
-table you can search, filter by agent and sort, as in Documents. Pins work as
+table you can search, filter by agent and sort, as in Documents. A workbook's
+description, when its author gave one, shows under its title on a card and in
+place of its tab names in the table; the search finds it too. Pins work as
 they do for Documents, except that a pinned workbook Agent Backbone no longer
 lists is only hidden. Archiving a workbook asks first; it keeps every row and
 its history, agents can still write to it, and **N archived** restores it.
