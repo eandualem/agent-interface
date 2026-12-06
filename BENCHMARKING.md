@@ -278,9 +278,12 @@ The first workbook is the large one. Its first tab is a sparse 10,000 by 256
 grid with `top-left` and `bottom-right` in opposite corners, a dense range of
 2,000 numbers in rows 2 to 101 and columns A to T, formulas `=A{row}+B{row}`
 with their results in column U, and a blank that carries only a number format
-at row 3, column 30. Its two immutable revisions hold the same cells and sort
-the saved view by column A, ascending in the first and descending in the
-second, the current one. Row and column identities depend only on the
+at row 3, column 30. Its two immutable revisions hold the same cells. Their
+saved view pins row 1 as the header and sorts the other rows by column A as
+Agent Backbone does: blanks before numbers, ascending in the first revision
+and the whole order reversed in the second, the current one, with ties in
+canonical order. So the older revision opens on blank rows and the current
+one on the largest numbers. Row and column identities depend only on the
 canonical index, so they can be compared across sorting and revisions. Every
 other workbook is a small one. A range reply over 4 MiB is refused as
 `range_too_large` and a catalog page over 1 MiB as `response_too_large`, as
@@ -303,13 +306,19 @@ escapes. The app reads the catalog to at most 20 pages: serve 950, 1,000 and
 | `text`, `formula` | 16 KiB of text input and 4 KiB of formula input, in row 1, column B |
 | `result`, `display` | 64 KiB of text result and of display text, in the same cell |
 | `metadata-bytes` | 1 MiB for the first catalog page; above it, the page is sent anyway |
-| `range-bytes` | 4 MiB for every range page; above it, the page is sent anyway |
+| `range-bytes` | 4 MiB for every range page, filled by a field the app ignores; above it, the page is sent anyway |
+
+The per-cell cases put their cell in the pinned header row, so it is in the
+first viewport in either order. The formula's bound counts bytes, so its
+literal uses two-byte characters too.
 
 Three cases have no edge: `metadata-shrink` gives every workbook a long
 description, so a full first page is refused and the app asks for fewer;
 `range-shrink` refuses range pages over 64 KiB, so the first viewport shrinks
 before it succeeds; `repeat-cursor` sends the second catalog page with the
-cursor the app has already followed.
+cursor the app has already followed. `cursor`, `metadata-shrink` and
+`repeat-cursor` act on a second catalog page, so they need more than 50
+`--sheets`.
 
 These replies come from a stand-in shaped on purpose. What Agent Backbone
 itself admits, such as its 50,000-cell and storage limits, is tested in its own

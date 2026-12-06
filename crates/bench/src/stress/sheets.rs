@@ -195,6 +195,17 @@ impl Spec {
         if self.case.is_some() && self.count == 0 {
             return Err("--sheet-case needs --sheets".into());
         }
+        // These cases act on a second catalog page.
+        let paged = matches!(
+            self.case,
+            Some(Case::Cursor(_) | Case::RepeatCursor | Case::MetadataShrink)
+        );
+        if paged && self.count <= PAGE_DEFAULT {
+            return Err(format!(
+                "--sheet-case {}: needs more than {PAGE_DEFAULT} --sheets",
+                self.case.map(Case::name).unwrap_or_default()
+            ));
+        }
         Ok(())
     }
 }
@@ -324,12 +335,13 @@ impl Sheets {
         }
     }
 
-    /// The saved view: the large tab sorts by column A, ascending in the
-    /// first revision and descending in the second.
+    /// The saved view: the large tab pins row 1 as its header and sorts
+    /// the rest by column A, ascending in the first revision and descending
+    /// in the second.
     fn view(&self, workbook: usize, tab: usize, revision: usize) -> Value {
         if workbook == 0 && tab == 0 {
             let direction = if revision == 1 { "asc" } else { "desc" };
-            json!({"header_row_id": null, "sort": [{"column_id": column_id(1), "direction": direction}], "filters": []})
+            json!({"header_row_id": row_id(1), "sort": [{"column_id": column_id(1), "direction": direction}], "filters": []})
         } else {
             json!({"header_row_id": null, "sort": [], "filters": []})
         }
@@ -573,7 +585,7 @@ impl Sheets {
             Case::Text(edge) => short(text(sized('é', edge.of(TEXT_BYTES)))),
             Case::Formula(edge) => {
                 let bytes = edge.of(FORMULA_BYTES);
-                let formula = format!("=A1&\"{}\"", sized('x', bytes - 6));
+                let formula = format!("=A1&\"{}\"", sized('é', bytes - 6));
                 debug_assert_eq!(formula.len(), bytes);
                 short(json!({"kind": "formula", "value": formula}))
             }
@@ -599,20 +611,27 @@ impl Sheets {
         if !view || workbook != 0 || tab != 0 {
             return (1..=rows).collect();
         }
-        // Rows with a number in column A sort first by it, ties by index;
-        // every other row follows in canonical order.
-        let mut sorted: Vec<usize> = DENSE_ROWS.filter(|&row| row <= rows).collect();
-        sorted.sort_by(|&a, &b| {
-            let by_value = dense_value(a, 1).total_cmp(&dense_value(b, 1));
-            let by_value = if revision == 1 {
-                by_value
+        // As Agent Backbone sorts: the header first, then the other rows by
+        // column A, blanks before numbers, the whole order reversed for a
+        // descending sort, ties kept in canonical order.
+        let key = |row: usize| {
+            if DENSE_ROWS.contains(&row) {
+                (1, dense_value(row, 1))
             } else {
-                by_value.reverse()
-            };
-            by_value.then(a.cmp(&b))
+                (0, 0.0)
+            }
+        };
+        let mut sorted: Vec<usize> = (2..=rows).collect();
+        sorted.sort_by(|&a, &b| {
+            let (a, b) = (key(a), key(b));
+            let ordering = a.0.cmp(&b.0).then(a.1.total_cmp(&b.1));
+            if revision == 1 {
+                ordering
+            } else {
+                ordering.reverse()
+            }
         });
-        let rest = (1..=rows).filter(|row| !DENSE_ROWS.contains(row));
-        sorted.into_iter().chain(rest).collect()
+        std::iter::once(1).chain(sorted).collect()
     }
 
     /// `GET /api/sheets/{sheet}/tabs/{tab}/range?…`: one page of rows and
@@ -661,7 +680,8 @@ impl Sheets {
             .skip(row_offset)
             .take(row_limit)
             .collect();
-        let columns: Vec<usize> = (column_offset + 1..=total_columns)
+        let columns: Vec<usize> = (1..=total_columns)
+            .skip(column_offset)
             .take(column_limit)
             .collect();
         let next = row_offset + rows.len();
@@ -693,13 +713,14 @@ impl Sheets {
             "next_row_offset": (next < total_rows).then_some(next),
         });
         if let Some(Case::RangeBytes(edge)) = self.spec.case {
-            // Sent whatever its size: above the bound it is a malformed reply.
+            // A field the reader ignores fills the reply to the exact size,
+            // leaving the cells as they are. Sent whatever its size: above
+            // the bound it is a malformed reply.
+            reply["padding"] = json!("");
             let base = serde_json::to_vec(&reply)
                 .expect("JSON values serialize")
                 .len();
-            if let Some(cells) = reply["cells"].as_array_mut() {
-                pad_displays(cells, edge.of(RANGE_BYTES).saturating_sub(base));
-            }
+            reply["padding"] = json!(escaped(edge.of(RANGE_BYTES).saturating_sub(base)));
             return (200, reply);
         }
         let budget = if self.spec.case == Some(Case::RangeShrink) {
@@ -728,28 +749,6 @@ fn escaped(bytes: usize) -> String {
         text.push('x');
     }
     text
-}
-
-/// Grows the cells' display text by `bytes` serialized bytes in all, each
-/// display staying within its 64 KiB bound.
-fn pad_displays(cells: &mut [Value], mut bytes: usize) {
-    for cell in cells.iter_mut() {
-        if bytes == 0 {
-            return;
-        }
-        let display = cell["display"].as_str().unwrap_or_default().to_owned();
-        let room = RESULT_BYTES.saturating_sub(display.len());
-        // Each quotation mark is one byte of text and two serialized.
-        let quotes = (bytes / 2).min(room);
-        let mut padded = display;
-        padded.push_str(&"\"".repeat(quotes));
-        bytes -= quotes * 2;
-        if bytes == 1 && padded.len() < RESULT_BYTES {
-            padded.push('x');
-            bytes = 0;
-        }
-        cell["display"] = json!(padded);
-    }
 }
 
 #[cfg(test)]
@@ -867,6 +866,18 @@ mod tests {
             .check()
             .is_err()
         );
+        for case in [
+            Case::Cursor(Edge::At),
+            Case::RepeatCursor,
+            Case::MetadataShrink,
+        ] {
+            let spec = |count| Spec {
+                count,
+                case: Some(case),
+            };
+            assert!(spec(PAGE_DEFAULT).check().is_err(), "{}", case.name());
+            assert!(spec(PAGE_DEFAULT + 1).check().is_ok(), "{}", case.name());
+        }
         assert!(
             Spec {
                 count: MAX_WORKBOOKS + 1,
@@ -991,36 +1002,45 @@ mod tests {
     fn rows_keep_their_identity_across_sorting_and_revisions() {
         let reader = reader(1, None);
         let client = &reader.client;
-        let view = |revision| {
-            let mut sorted = query(revision, 0, 100, 1);
+        let view = |revision, offset, rows| {
+            let mut sorted = query(revision, offset, rows, 1);
             sorted.order = Order::View;
             client.range(&sorted).unwrap()
         };
-        let ascending = view(1);
-        let descending = view(2);
-        let values = |grid: &Grid| -> Vec<f64> {
+        let numbers = |grid: &Grid| -> Vec<f64> {
             grid.rows
                 .iter()
-                .map(|row| match &at(grid, row.index, 1).unwrap().value {
-                    Result_::Number(value) => *value,
-                    other => panic!("{other:?}"),
+                .filter_map(|row| match &at(grid, row.index, 1)?.value {
+                    Result_::Number(value) => Some(*value),
+                    _ => None,
                 })
                 .collect()
         };
-        let up = values(&ascending);
-        let down = values(&descending);
+        // Ascending: the header, then the blank rows in canonical order,
+        // then the numbers.
+        let first = view(1, 0, 40);
+        let mut leading = vec![1];
+        leading.extend(102..141);
+        assert_eq!(row_indices(&first), leading);
+        let tail = view(1, ROWS - 100, 100);
+        let up = numbers(&tail);
+        assert_eq!(up.len(), 100);
         assert!(up.windows(2).all(|pair| pair[0] <= pair[1]));
+        // Descending, the current revision: the header, then the numbers.
+        let current = view(2, 0, 101);
+        assert_eq!(current.rows[0].index, 1);
+        let down = numbers(&current);
+        assert_eq!(down.len(), 100);
         assert!(down.windows(2).all(|pair| pair[0] >= pair[1]));
-        assert_ne!(row_indices(&ascending), row_indices(&descending));
         // The same canonical row has the same identity in either order.
-        for grid in [&ascending, &descending] {
+        for grid in [&first, &tail, &current] {
             for row in &grid.rows {
                 assert_eq!(row.row_id.to_string(), row_id(row.index));
             }
         }
         // Revisiting the older revision gives the same page again.
-        let again = view(1);
-        assert_eq!(row_indices(&again), row_indices(&ascending));
+        let again = view(1, 0, 40);
+        assert_eq!(row_indices(&again), row_indices(&first));
         assert_eq!(again.revision_id.to_string(), revision_id(0, 1));
     }
 
@@ -1071,7 +1091,16 @@ mod tests {
             | Case::Formula(_)
             | Case::Result(_)
             | Case::Display(_)
-            | Case::RangeBytes(_) => reader.client.range(&query(2, 0, 40, 12)).map(drop),
+            | Case::RangeBytes(_) => {
+                // The app's first viewport, in saved-view order; the case
+                // cell is in the pinned header row.
+                let mut viewport = query(2, 0, 40, 12);
+                viewport.order = Order::View;
+                let grid = reader.client.range(&viewport)?;
+                let cell = at(&grid, CASE_CELL.0, CASE_CELL.1);
+                assert_eq!(cell.is_some(), !matches!(case, Case::RangeBytes(_)));
+                Ok(())
+            }
             _ => reader.client.list_all().map(drop),
         }
     }
@@ -1124,9 +1153,43 @@ mod tests {
             let (status, body) = served.respond("GET", &target);
             assert_eq!((status, body.len()), (200, edge.of(RANGE_BYTES)));
         }
+        // A sparse page, and two overlapping ones, are filled the same way
+        // without touching their cells.
+        for edge in [Edge::At, Edge::Above] {
+            let reader = reader(1, Some(Case::RangeBytes(edge)));
+            let mut blank = query(2, 500, 1, 1);
+            blank.column_offset = 100;
+            let result = reader.client.range(&blank);
+            match edge {
+                Edge::Above => assert_eq!(result.unwrap_err(), Error::Unreadable),
+                _ => assert!(at(&result.unwrap(), 501, 101).is_none()),
+            }
+        }
+        let reader = reader(1, Some(Case::RangeBytes(Edge::At)));
+        let wide = reader.client.range(&query(2, 0, 40, 12)).unwrap();
+        let narrow = reader.client.range(&query(2, 4, 4, 2)).unwrap();
+        assert_eq!(
+            at(&wide, 7, 2).unwrap().display,
+            at(&narrow, 7, 2).unwrap().display
+        );
+        assert_eq!(
+            at(&wide, 7, 2).unwrap().display,
+            format!("{}", dense_value(7, 2))
+        );
+        // The formula's bound counts bytes, not characters.
+        let formula_case = super::tests::served(Spec {
+            count: 1,
+            case: Some(Case::Formula(Edge::At)),
+        });
+        let Some(Cell { input, .. }) = formula_case.sheets.case_cell() else {
+            panic!("a case cell");
+        };
+        let formula = input["value"].as_str().unwrap();
+        assert_eq!(formula.len(), FORMULA_BYTES);
+        assert!(formula.chars().count() < FORMULA_BYTES);
         // Units: the title and tab name count characters of three bytes, the
         // text input counts bytes of two-byte characters.
-        let served = served(Spec {
+        let served = super::tests::served(Spec {
             count: 1,
             case: Some(Case::Title(Edge::At)),
         });
