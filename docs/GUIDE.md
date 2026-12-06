@@ -700,8 +700,10 @@ ready for the next. A card being sent cannot be changed until Agent Backbone
 answers. Each answer is judged on its own: one refused stays on its card with
 the reason, or, when its question has left the queue, is listed above it. An
 answer to a question reworded since you wrote it is held: read the question
-again, then change your answer or choose **Keep my answer**. An answer whose
-note is over 2,000 characters waits until it is shortened, and one whose
+again, then choose an option or **Keep my answer**; editing the note alone
+does not take the new wording. An answer whose note is over 2,000 characters
+waits until it is shortened, one whose note holds hidden characters that turn
+the direction of writing waits until they are removed, and one whose
 question no longer takes a note waits until you discard the note. When Agent Backbone
 does not confirm a submission, **Submit again** sends the same answers, which
 are taken once; **Change answers** unlocks them instead. If sending them

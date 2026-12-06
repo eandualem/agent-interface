@@ -200,6 +200,28 @@ impl State {
         Some(pick)
     }
 
+    /// A note written or emptied for `id`. Typing never takes a changed
+    /// wording for the answer: only Keep my answer or an option does.
+    fn write(&mut self, id: &str, shown: u32, written: bool) {
+        if self.in_flight.contains(id) {
+            return;
+        }
+        if !self.stale.contains(id) {
+            self.touch(id, shown);
+        }
+        if written {
+            self.written.insert(id.to_owned());
+        } else {
+            self.written.remove(id);
+        }
+        self.settle(id);
+    }
+
+    /// A link chosen and not yet open opens nothing: the pane has moved on.
+    pub(super) fn drop_links(&mut self) {
+        self.links += 1;
+    }
+
     /// After a change to `id`'s answer: one emptied is no answer at all, so
     /// a later wording does not hold it.
     fn settle(&mut self, id: &str) {
@@ -260,6 +282,11 @@ fn answer(state: &State, decision: &Decision, cx: &gpui::App) -> Option<AnswerDr
     if state.stale.contains(&decision.decision_id)
         || over_limit(state, decision, cx).is_some()
         || unwanted_note(state, decision)
+        || refused_characters(state, decision, cx)
+        || state
+            .notes
+            .get(&decision.decision_id)
+            .is_some_and(|field| field.read(cx).composing())
     {
         return None;
     }
@@ -302,6 +329,28 @@ fn over_limit(state: &State, decision: &Decision, cx: &gpui::App) -> Option<usiz
         .get(&decision.decision_id)
         .map(|field| field.read(cx).value().chars().count())
         .filter(|&count| count > decisions::NOTE_LIMIT)
+}
+
+/// Whether `decision`'s note holds characters Agent Backbone refuses:
+/// controls other than line breaks and tabs, or ones that turn the
+/// direction of writing. Such an answer waits until they are removed, so
+/// it cannot have the whole submission refused.
+fn refused_characters(state: &State, decision: &Decision, cx: &gpui::App) -> bool {
+    decision.note_accepted
+        && state.written.contains(&decision.decision_id)
+        && state
+            .notes
+            .get(&decision.decision_id)
+            .is_some_and(|field| field.read(cx).value().chars().any(refused))
+}
+
+/// A character a decision's note may not hold.
+fn refused(ch: char) -> bool {
+    (ch.is_control() && !matches!(ch, '\n' | '\t'))
+        || matches!(
+            ch,
+            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        )
 }
 
 /// "A (2) and B (1)": each agent the answers go to, with how many.
@@ -394,15 +443,9 @@ fn note_field(
             pane.reports.waiting.escape();
             cx.notify();
         } else if let NameEvent::Changed(value) = event {
-            let waiting = &mut pane.reports.waiting;
-            if waiting.touch(&id, revision).is_some() {
-                if value.trim().is_empty() {
-                    waiting.written.remove(&id);
-                } else {
-                    waiting.written.insert(id.clone());
-                }
-                waiting.settle(&id);
-            }
+            pane.reports
+                .waiting
+                .write(&id, revision, !value.trim().is_empty());
             cx.notify();
         }
     });
@@ -754,6 +797,14 @@ fn card(
                 "The note is {} characters over the limit of 2,000.",
                 count - decisions::NOTE_LIMIT
             )),
+        );
+    }
+    if refused_characters(waiting, decision, cx) {
+        card = card.child(
+            ui::text(div().text_color(c.attention_text), &t.text.status).child(
+                "The note holds hidden characters Agent Backbone does not take, such as \
+                 ones that turn the direction of writing. Remove them to send it.",
+            ),
         );
     }
     if let Some(reason) = waiting.refused.get(&id) {
@@ -1541,31 +1592,34 @@ pub(super) fn submit(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     });
     cx.spawn(async move |pane, cx| {
         let result = worker.await;
-        let _ = pane.update(cx, |pane, cx| {
-            let settled = judge(&mut pane.reports.waiting, batch, result);
-            // The receipt is the newest word on each decision: a closed one
-            // leaves the queue at once, and a refused one shows the wording
-            // it brought, so an answer kept is kept on what is shown.
-            if !pane.reports.waiting.history
-                && let Some(super::Data::Decisions(page)) = &mut pane.data
-            {
-                for (id, now) in settled {
-                    match now {
-                        Some(decision) => {
-                            if let Some(card) = page.items.iter_mut().find(|d| d.decision_id == id)
-                            {
-                                *card = decision;
+        let _ =
+            pane.update(cx, |pane, cx| {
+                let settled = judge(&mut pane.reports.waiting, batch, result);
+                // The receipt is the newest word on each decision: a closed one
+                // leaves the queue at once, and a refused one shows the wording
+                // it brought, so an answer kept is kept on what is shown.
+                if !pane.reports.waiting.history
+                    && let Some(super::Data::Decisions(page)) = &mut pane.data
+                {
+                    for (id, now) in settled {
+                        match now {
+                            Some(decision) => {
+                                // A card polled since at a newer wording stays.
+                                if let Some(card) = page.items.iter_mut().find(|d| {
+                                    d.decision_id == id && d.revision <= decision.revision
+                                }) {
+                                    *card = decision;
+                                }
                             }
+                            None => page.items.retain(|d| d.decision_id != id),
                         }
-                        None => page.items.retain(|d| d.decision_id != id),
                     }
+                    pane.reports.waiting.observe(page);
                 }
-                pane.reports.waiting.observe(page);
-            }
-            lock(&pane.reports.waiting, cx);
-            pane.refetch(false, cx);
-            cx.notify();
-        });
+                lock(&pane.reports.waiting, cx);
+                pane.refetch(false, cx);
+                cx.notify();
+            });
     })
     .detach();
 }
@@ -2485,6 +2539,26 @@ mod tests {
         state.touch("a", 3).unwrap().option = None;
         state.settle("a");
         assert!(state.stale.is_empty() && state.picks.is_empty());
+    }
+
+    #[test]
+    fn typing_keeps_a_changed_wording_waiting() {
+        let mut state = State::default();
+        state.observe(&queue(vec![decision("a", &[])]));
+        state.touch("a", 2).unwrap().option = Some("x".into());
+        let mut reworded = decision("a", &[]);
+        reworded.revision = 3;
+        state.observe(&queue(vec![reworded]));
+        assert!(state.stale.contains("a"));
+        state.write("a", 3, true);
+        assert!(state.stale.contains("a"));
+        assert_eq!(state.picks["a"].revision, 2);
+    }
+
+    #[test]
+    fn notes_refuse_what_turns_the_writing() {
+        assert!(refused('\u{202E}') && refused('\u{2067}') && refused('\u{0007}'));
+        assert!(!refused('\n') && !refused('\t') && !refused('é'));
     }
 
     #[test]

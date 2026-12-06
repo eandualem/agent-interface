@@ -908,6 +908,8 @@ impl ViewPane {
 
     /// [`Self::show_records`], leaving the view source as it is.
     fn select_records(&mut self, query: views::ReportQuery, cx: &mut Context<Self>) {
+        // A link chosen in Waiting on You and not yet open stays closed.
+        self.reports.waiting.drop_links();
         self.plans_shown(false, cx);
         self.interactions_shown(false, cx);
         self.sheets_shown(false, cx);
@@ -927,6 +929,8 @@ impl ViewPane {
     /// Show a section other than a record feed, leaving any open record and
     /// asking for the feed again; paused meanwhile, it reads at most once.
     fn switch_section(&mut self, shown: Shown, cx: &mut Context<Self>) {
+        // A link chosen in Waiting on You and not yet open stays closed.
+        self.reports.waiting.drop_links();
         self.shown = shown;
         if let Some(source) = &self.source {
             source.set_active(false);

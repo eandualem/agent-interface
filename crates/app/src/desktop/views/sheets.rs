@@ -495,7 +495,12 @@ impl Sheets {
             return;
         };
         if self.client.is_some() {
-            self.open_linked(sheet, cx);
+            if self.busy {
+                // The read under way gives way to it when it finishes.
+                self.linked = Some(sheet);
+            } else {
+                self.open_linked(sheet, cx);
+            }
         } else {
             // The shelf's first read opens it; after a failed one, a new
             // read starts here.
@@ -504,6 +509,16 @@ impl Sheets {
                 self.catalog(cx);
             }
         }
+    }
+
+    /// Open the workbook a link chose while a read was under way, instead
+    /// of what that read brought; whether there was one.
+    fn follow_link(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(sheet) = self.linked.take() else {
+            return false;
+        };
+        self.open_linked(sheet, cx);
+        true
     }
 
     fn open_linked(&mut self, sheet: Id, cx: &mut Context<Self>) {
@@ -521,6 +536,9 @@ impl Sheets {
             let result = work.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
+                if s.follow_link(cx) {
+                    return;
+                }
                 match result {
                     Ok(record) => s.open_record(record, None, 0, 0, cx),
                     Err(e) => s.fail(e.message(), cx),
@@ -671,6 +689,9 @@ impl Sheets {
             let result = work.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
+                if s.follow_link(cx) {
+                    return;
+                }
                 match result {
                     Ok(open) => {
                         // A draft must never acquire a different revision or page context.
@@ -724,6 +745,9 @@ impl Sheets {
             let result = work.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
+                if s.follow_link(cx) {
+                    return;
+                }
                 match result {
                     Ok(record) => s.read_grid(record, Some(tab), row, col, cx),
                     Err(e) => s.fail(e.message(), cx),
