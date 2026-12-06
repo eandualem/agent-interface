@@ -1480,6 +1480,56 @@ mod tests {
         assert_eq!(brief.sources[1].text, None);
     }
 
+    /// The service's own fixture, copied byte for byte from its protocol crate.
+    #[test]
+    fn the_services_brief_reads_each_source_kind_and_size() {
+        let brief =
+            Instructions::decode(include_bytes!("views/fixtures/instructions.json")).unwrap();
+        let read: Vec<(&str, SourceKind, &str, bool, u64)> = brief
+            .sources
+            .iter()
+            .map(|source| {
+                (
+                    &*source.name,
+                    source.kind,
+                    &*source.scope,
+                    source.applied,
+                    source.size.tokens,
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("base", SourceKind::Base, "base", true, 8),
+                (
+                    "review-practice",
+                    SourceKind::Policy,
+                    "role:main, web",
+                    true,
+                    10
+                ),
+                (
+                    "claude-relayed",
+                    SourceKind::Amendment,
+                    "runtime:claude",
+                    true,
+                    13
+                ),
+                (
+                    "gemini-tools",
+                    SourceKind::Amendment,
+                    "model:gemini-example",
+                    false,
+                    0
+                ),
+            ]
+        );
+        assert_eq!(brief.sources[3].text, None);
+        assert_eq!((brief.size.bytes, brief.size.tokens), (122, 31));
+        assert_eq!(brief.notices.len(), 1);
+    }
+
     #[test]
     fn times_convert_both_ways() {
         assert_eq!(epoch_seconds("1970-01-01T00:00:00Z"), Some(0.0));
