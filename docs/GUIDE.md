@@ -980,6 +980,12 @@ says which agents have not published a plan, by name while they are few and
 by number when they are many. Every state is said in words beside its mark,
 and the legend under the plans names the marks.
 
+A plan marks what its agent is on whether that agent is running or not, so
+the view asks the roster before it says an agent is working. While the agent
+is working, the item reads **Working** and its mark turns. While it is idle,
+waiting, offline or its state is unknown, the same item reads **Current**
+and its mark stands still.
+
 Choose an agent's **Focus in**, a direction or a work item to zoom in, or use
 **Fleet**, **Direction**, **Work** and **Steps** in the bar. An agent's plan
 lists its directions and why it takes them in that order; a direction opens

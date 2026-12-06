@@ -116,12 +116,24 @@ pub(super) struct Tree<'a> {
     pub key: Option<&'a str>,
     /// Keeps that item in sight.
     pub sight: &'a super::listing::Reveal,
+    /// The agents the roster says are at work, of those with a plan here.
+    pub at_work: plan_words::AtWork,
 }
 
 impl<'a> Tree<'a> {
     /// Whether the keyboard is on `id`.
     fn keyed(&self, id: &str) -> bool {
         self.key == Some(id)
+    }
+
+    /// Whether the agent whose plan `author` wrote is at work.
+    fn working(&self, author: &str) -> bool {
+        self.at_work.is(author)
+    }
+
+    /// Whether the agent whose plan is in focus is at work.
+    fn focus_working(&self) -> bool {
+        self.focus.is_some_and(|focus| self.working(&focus.author))
     }
 
     /// The plan of `author`: read whole when it is the one in focus, else as
@@ -429,6 +441,7 @@ pub(super) fn legend() -> Div {
         &t.text.meta,
     )
     .child(entry(ui::Step::Now, "working now"))
+    .child(entry(ui::Step::Current, "current, agent not running"))
     .child(entry(ui::Step::Ahead, "next"))
     .child(entry(ui::Step::Waits, "waiting on you"))
     .child(entry(ui::Step::WaitsOnAgent, "waiting on other work"))
@@ -660,8 +673,9 @@ fn item_line(
         )
 }
 
-/// A state's colour: the accent while working, attention while it waits on
-/// the owner, `info` on another agent, else muted.
+/// A state's colour: the accent on what is on now, worked on or not,
+/// attention while it waits on the owner, `info` on another agent, else
+/// muted.
 fn tone(shown: Shown) -> gpui::Rgba {
     let c = colors();
     match shown {
@@ -769,7 +783,7 @@ pub(super) fn fleet(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
         cards = cards.child(agent_card(tree, plan, cx));
     }
     column = column.child(cards);
-    let (ties, on_you) = plan_words::ties(tree.fleet);
+    let (ties, on_you) = plan_words::ties(tree.fleet, &tree.at_work);
     if !ties.is_empty() || on_you > 0 {
         let mut between = card("plans-between")
             .px(px(t.space.s14))
@@ -866,6 +880,7 @@ pub(super) fn without_plan(agents: &[&str]) -> Option<Div> {
 fn agent_card(tree: &Tree<'_>, plan: &Plan, cx: &mut Context<ViewPane>) -> Stateful<Div> {
     let (t, c) = (tokens(), colors());
     let author = plan.author_id.clone();
+    let working = tree.working(&author);
     let agent = Focus {
         author: author.clone(),
         ..Focus::default()
@@ -936,7 +951,7 @@ fn agent_card(tree: &Tree<'_>, plan: &Plan, cx: &mut Context<ViewPane>) -> State
         .children(strip(direction))
         .child(
             ui::text(div().text_color(c.muted), &t.text.status)
-                .child(plan_words::direction_state(direction)),
+                .child(plan_words::direction_state(direction, working)),
         ),
     );
     let ahead = plan_words::Ahead::of(direction);
@@ -965,9 +980,9 @@ fn agent_card(tree: &Tree<'_>, plan: &Plan, cx: &mut Context<ViewPane>) -> State
         ));
     }
     // What the direction and its work wait on, at most three.
-    let mut all = plan_words::tags(tree.fleet, direction);
+    let mut all = plan_words::tags(tree.fleet, direction, &tree.at_work);
     for work in direction.below() {
-        all.extend(plan_words::tags(tree.fleet, work));
+        all.extend(plan_words::tags(tree.fleet, work, &tree.at_work));
     }
     if let Some(tags) = tags(&all, &format!("plans-card-{author}"), 3, cx) {
         card = card.child(
@@ -995,7 +1010,7 @@ fn agent_card(tree: &Tree<'_>, plan: &Plan, cx: &mut Context<ViewPane>) -> State
                 .border_color(ui::rule())
                 .child(ui::reader_label("AFTER THIS DIRECTION"))
                 .child(item_line(
-                    plan_words::mark(after),
+                    plan_words::mark(after, working),
                     after.title.clone(),
                     false,
                     (later.len() > 1)
@@ -1051,10 +1066,11 @@ fn work_link(
         direction: Some(direction.node_id.clone()),
         work: Some(work.node_id.clone()),
     };
+    let working = tree.working(author);
     let state = match work.shown_as {
-        Shown::Now => Some(("Working".to_owned(), tone(work.shown_as))),
+        Shown::Now => Some((plan_words::on_now(working).to_owned(), tone(work.shown_as))),
         Shown::WaitingOnYou | Shown::WaitingOnAgent => {
-            Some((plan_words::work_state(work), tone(work.shown_as)))
+            Some((plan_words::work_state(work, working), tone(work.shown_as)))
         }
         _ if next => Some(("Next".to_owned(), colors().muted)),
         _ => None,
@@ -1068,7 +1084,7 @@ fn work_link(
     .py(px(t.space.s6))
     .on_click(cx.listener(go(Some(focus))))
     .child(item_line(
-        plan_words::mark(work),
+        plan_words::mark(work, working),
         work.title.clone(),
         work.shown_as == Shown::Now,
         under,
@@ -1196,6 +1212,7 @@ fn direction_view(
     let (t, c) = (tokens(), colors());
     let level = focus.level();
     let id = &direction.node_id;
+    let working = tree.working(&plan.author_id);
     let in_focus = focus.direction.as_ref() == Some(id);
     let into = Focus {
         author: plan.author_id.clone(),
@@ -1214,7 +1231,7 @@ fn direction_view(
                 .text_color(c.muted),
             &t.text.status,
         )
-        .child(plan_words::direction_state(direction))
+        .child(plan_words::direction_state(direction, working))
     };
     if level > 1 && !in_focus {
         return hit(
@@ -1226,11 +1243,11 @@ fn direction_view(
         .py(px(t.space.s8))
         .on_click(cx.listener(go(Some(into))))
         .child(item_line(
-            plan_words::mark(direction),
+            plan_words::mark(direction, working),
             direction.title.clone(),
             false,
             None,
-            Some((plan_words::direction_state(direction), c.muted)),
+            Some((plan_words::direction_state(direction, working), c.muted)),
         ))
         .into_any_element();
     }
@@ -1278,7 +1295,7 @@ fn direction_view(
     let mark = || {
         div()
             .pt(px(t.space.s4))
-            .child(ui::step_dot(plan_words::mark(direction)))
+            .child(ui::step_dot(plan_words::mark(direction, working)))
     };
     if !in_focus {
         // The plan's level: what is on now, what comes next, what it waits on.
@@ -1338,10 +1355,10 @@ fn direction_view(
         if any {
             card = card.child(body);
         }
-        let mut all = plan_words::tags(tree.fleet, direction);
+        let mut all = plan_words::tags(tree.fleet, direction, &tree.at_work);
         for work in direction.below() {
             all.extend(
-                plan_words::tags(tree.fleet, work)
+                plan_words::tags(tree.fleet, work, &tree.at_work)
                     .into_iter()
                     .filter(|tag| !tag.text.starts_with("Unblocks")),
             );
@@ -1363,7 +1380,7 @@ fn direction_view(
         head = head.child(why.pt(px(t.space.s8)));
     }
     if let Some(tags) = tags(
-        &plan_words::tags(tree.fleet, direction),
+        &plan_words::tags(tree.fleet, direction, &tree.at_work),
         &format!("plans-dir-{id}"),
         usize::MAX,
         cx,
@@ -1443,6 +1460,13 @@ fn direction_view(
         if items.is_empty() {
             continue;
         }
+        // The second group is what is on now: worked on only while the
+        // agent runs.
+        let label = if at == 1 && !working {
+            "CURRENT"
+        } else {
+            label
+        };
         rows = rows.child(
             ui::reader_label(label)
                 .px(px(t.space.s8))
@@ -1641,7 +1665,8 @@ fn work_row(
         direction: Some(direction.node_id.clone()),
         work: (!open).then(|| id.clone()),
     };
-    let state = (plan_words::work_state(work), tone(work.shown_as));
+    let working = tree.working(&plan.author_id);
+    let state = (plan_words::work_state(work, working), tone(work.shown_as));
     if !open {
         let now = work.shown_as == Shown::Now;
         // What it is for, at the direction's level; the step it is on comes
@@ -1662,7 +1687,7 @@ fn work_row(
             .py(px(t.space.s6))
             .on_click(cx.listener(go(Some(to))))
             .child(item_line(
-                plan_words::mark(work),
+                plan_words::mark(work, working),
                 work.title.clone(),
                 now,
                 under,
@@ -1680,7 +1705,7 @@ fn work_row(
             })),
         );
         if let Some(tags) = tags(
-            &plan_words::tags(tree.fleet, work),
+            &plan_words::tags(tree.fleet, work, &tree.at_work),
             &format!("plans-row-{id}"),
             usize::MAX,
             cx,
@@ -1769,7 +1794,7 @@ fn work_row(
                 .child(
                     div()
                         .pt(px(t.space.s4))
-                        .child(ui::step_dot(plan_words::mark(work))),
+                        .child(ui::step_dot(plan_words::mark(work, working))),
                 )
                 .child(said)
                 .child(
@@ -1778,7 +1803,7 @@ fn work_row(
                 ),
         );
     if let Some(tags) = tags(
-        &plan_words::tags(tree.fleet, work),
+        &plan_words::tags(tree.fleet, work, &tree.at_work),
         &format!("plans-row-{id}"),
         usize::MAX,
         cx,
@@ -1852,6 +1877,8 @@ fn work_row(
 fn step_row(tree: &Tree<'_>, step: &Node, cx: &mut Context<ViewPane>) -> Div {
     let (t, c) = (tokens(), colors());
     let id = step.node_id.clone();
+    // Steps are drawn only of the plan in focus.
+    let working = tree.focus_working();
     let open = tree.unfolded.step.as_deref() == Some(id.as_str());
     let mut row = div().flex().flex_col().child(
         // On the open work item's ground, which is the hover ground: a
@@ -1870,11 +1897,14 @@ fn step_row(tree: &Tree<'_>, step: &Node, cx: &mut Context<ViewPane>) -> Div {
             }
         })))
         .child(item_line(
-            plan_words::mark(step),
+            plan_words::mark(step, working),
             step.title.clone(),
             step.shown_as == Shown::Now,
             None,
-            Some((plan_words::step_state(step).to_owned(), tone(step.shown_as))),
+            Some((
+                plan_words::step_state(step, working).to_owned(),
+                tone(step.shown_as),
+            )),
         )),
     );
     if open {
@@ -1895,7 +1925,7 @@ fn step_row(tree: &Tree<'_>, step: &Node, cx: &mut Context<ViewPane>) -> Div {
             detail = detail.child(links(&id, &step.links, cx));
         }
         detail = detail.children(tags(
-            &plan_words::tags(tree.fleet, step),
+            &plan_words::tags(tree.fleet, step, &tree.at_work),
             &format!("plans-step-{id}"),
             usize::MAX,
             cx,

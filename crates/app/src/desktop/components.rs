@@ -2144,6 +2144,8 @@ pub enum Step {
     Done,
     /// Being worked on now.
     Now,
+    /// What its agent is on, while that agent is not at work.
+    Current,
     /// Dropped: no longer planned.
     Dropped,
     /// A state this version does not know: no mark, in the mark's place.
@@ -2158,36 +2160,24 @@ pub enum Step {
     Outline,
 }
 
+/// [`step_dot`] that does not turn, for a key to the marks: the arc of a
+/// mark being worked on stands still, so a legend never redraws its view.
+pub fn step_dot_still(step: Step) -> Div {
+    step_mark(step, false)
+}
+
 /// A step's mark: a check in `ok` once done, the turning arc while now, a
+/// still accent ring around its dot while current and not worked on, a
 /// dash in a faint ring once dropped, a faint ring ahead, a dashed one in
 /// outline, "!" on the attention fill while it waits on the owner, a pause
 /// in an `info` ring while it waits on an agent, and nothing for a state
 /// this version does not know.
-/// [`step_dot`] that does not turn, for a key to the marks: a still accent
-/// ring with a dot while now, so a legend never redraws its view.
-pub fn step_dot_still(step: Step) -> Div {
-    let (t, c) = (tokens(), colors());
-    match step {
-        Step::Now => div()
-            .flex_shrink_0()
-            .size(px(t.size.plan_dot))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .border(px(t.size.minimap_stroke * 1.5))
-            .border_color(c.accent)
-            .child(
-                div()
-                    .size(px((t.size.plan_dot * 3.0 / 7.0).round()))
-                    .rounded_full()
-                    .bg(c.accent),
-            ),
-        _ => step_dot(step),
-    }
+pub fn step_dot(step: Step) -> Div {
+    step_mark(step, true)
 }
 
-pub fn step_dot(step: Step) -> Div {
+/// A step's mark, its arc turning or standing still.
+fn step_mark(step: Step, turning: bool) -> Div {
     let (t, c) = (tokens(), colors());
     let size = t.size.plan_dot;
     let frame = div()
@@ -2203,19 +2193,26 @@ pub fn step_dot(step: Step) -> Div {
             .border(px(t.size.minimap_stroke * 1.5))
             .border_color(color)
     };
+    let dot = |color| {
+        div()
+            .size(px((size * 3.0 / 7.0).round()))
+            .rounded_full()
+            .bg(color)
+    };
     match step {
         Step::Done => ring(frame, c.ok)
             .bg(gpui::Rgba { a: 0.14, ..c.ok })
             .child(icon("step-check", size * 2.0 / 3.0, c.ok)),
         // A dot at its centre, so it reads as working when the arc is still.
         Step::Now => ring(frame, gpui::Rgba { a: 0.3, ..c.accent })
-            .child(turning_arc(size))
-            .child(
-                div()
-                    .size(px((size * 3.0 / 7.0).round()))
-                    .rounded_full()
-                    .bg(c.accent),
-            ),
+            .child(if turning {
+                turning_arc(size)
+            } else {
+                still_arc(size)
+            })
+            .child(dot(c.accent)),
+        // The same dot in a whole ring: a place held, with nothing moving.
+        Step::Current => ring(frame, c.accent).child(dot(c.accent)),
         Step::Unmarked => frame,
         Step::Dropped => ring(frame, c.faint).child(
             div()
@@ -2249,6 +2246,14 @@ pub fn step_dot(step: Step) -> Div {
             .child("!"),
         ),
     }
+}
+
+/// The accent arc around a working mark of `size`, standing still.
+fn still_arc(size: f32) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .child(icon("agent-arc", size, colors().accent))
 }
 
 /// The accent arc that turns around a working mark of `size`.

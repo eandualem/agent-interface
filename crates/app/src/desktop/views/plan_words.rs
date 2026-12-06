@@ -7,14 +7,47 @@ use agent_interface_roster::views::agent_plans::{
     DependencyState, Fleet, Level, Node, NodeState, On, Plan, Shown,
 };
 
+use std::collections::HashSet;
+
 use crate::desktop::components::Step;
 
-/// A node's mark.
-pub(super) fn mark(node: &Node) -> Step {
+/// The agents at work right now, by the author of their plan. A plan marks
+/// what its agent is on whether that agent runs or not, and only the
+/// roster says that it runs: "working" is said of an agent in here, and
+/// "current" of any other.
+#[derive(Clone, Debug, Default)]
+pub(super) struct AtWork(HashSet<String>);
+
+impl AtWork {
+    /// The authors among `plans` whose agent `runs`, asked by the name the
+    /// plan shows.
+    pub fn among<'a>(
+        plans: impl IntoIterator<Item = &'a Plan>,
+        runs: impl Fn(&str) -> bool,
+    ) -> Self {
+        Self(
+            plans
+                .into_iter()
+                .filter(|plan| runs(plan.name()))
+                .map(|plan| plan.author_id.clone())
+                .collect(),
+        )
+    }
+
+    /// Whether the agent whose plan `author_id` wrote is at work.
+    pub fn is(&self, author_id: &str) -> bool {
+        self.0.contains(author_id)
+    }
+}
+
+/// A node's mark; one that is on now turns only while its agent is
+/// `working`.
+pub(super) fn mark(node: &Node, working: bool) -> Step {
     match node.shown_as {
         Shown::Done => Step::Done,
         Shown::Dropped => Step::Dropped,
-        Shown::Now => Step::Now,
+        Shown::Now if working => Step::Now,
+        Shown::Now => Step::Current,
         Shown::WaitingOnYou => Step::Waits,
         Shown::WaitingOnAgent => Step::WaitsOnAgent,
         Shown::Outline => Step::Outline,
@@ -29,9 +62,15 @@ fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// What is said of something on now: that it is worked on while its agent
+/// is `working`, else only that it is the current one.
+pub(super) fn on_now(working: bool) -> &'static str {
+    if working { "Working" } else { "Current" }
+}
+
 /// A work item's state in words, from its progress where its steps are
 /// left out.
-pub(super) fn work_state(work: &Node) -> String {
+pub(super) fn work_state(work: &Node, working: bool) -> String {
     let steps = work.steps.as_ref().map_or_else(
         || work.progress.map_or(0, |progress| progress.of as usize),
         |steps| {
@@ -46,8 +85,13 @@ pub(super) fn work_state(work: &Node) -> String {
         Shown::Done => "Done".into(),
         Shown::Dropped => "Dropped".into(),
         Shown::Now => match &work.current_step {
-            Some(step) => format!("Working · step {} of {}", step.position, step.of),
-            None => "Working".into(),
+            Some(step) => format!(
+                "{} · step {} of {}",
+                on_now(working),
+                step.position,
+                step.of
+            ),
+            None => on_now(working).into(),
         },
         Shown::WaitingOnYou => "Needs your decision first".into(),
         // On other work, of another agent or of its own; its tags say whose.
@@ -62,7 +106,7 @@ pub(super) fn work_state(work: &Node) -> String {
 }
 
 /// A direction's state in words: how far its work is.
-pub(super) fn direction_state(direction: &Node) -> String {
+pub(super) fn direction_state(direction: &Node, working: bool) -> String {
     let work = direction.below();
     let open: Vec<&Node> = work
         .iter()
@@ -84,8 +128,9 @@ pub(super) fn direction_state(direction: &Node) -> String {
             .filter(|work| work.shown_as == Shown::Now)
             .count()
         {
-            n if n > 1 => format!("Working on {n} things at once · {of}"),
-            _ => format!("Working · {of}"),
+            n if n > 1 && working => format!("Working on {n} things at once · {of}"),
+            n if n > 1 => format!("Current, with {n} things open · {of}"),
+            _ => format!("{} · {of}", on_now(working)),
         },
         Shown::WaitingOnYou => format!("Needs your decision first · {of}"),
         Shown::WaitingOnAgent => format!("Waits on other work · {of}"),
@@ -99,11 +144,12 @@ pub(super) fn direction_state(direction: &Node) -> String {
 }
 
 /// A step's state in words.
-pub(super) fn step_state(step: &Node) -> &'static str {
+pub(super) fn step_state(step: &Node, working: bool) -> &'static str {
     match step.shown_as {
         Shown::Done => "Done",
         Shown::Dropped => "Dropped",
-        Shown::Now => "Working on this now",
+        Shown::Now if working => "Working on this now",
+        Shown::Now => "The current step",
         Shown::WaitingOnYou => "Needs your decision first",
         Shown::WaitingOnAgent => "Waits on other work",
         Shown::Outline | Shown::Next | Shown::Later => "Planned",
@@ -113,11 +159,11 @@ pub(super) fn step_state(step: &Node) -> &'static str {
 
 /// A dependency target's state in words, by its level; none for a level or
 /// state this version does not know.
-fn state_at(level: Level, target: &Node) -> Option<String> {
+fn state_at(level: Level, target: &Node, working: bool) -> Option<String> {
     let words = match level {
-        Level::Direction => direction_state(target),
-        Level::Work => work_state(target),
-        Level::Step => step_state(target).to_owned(),
+        Level::Direction => direction_state(target, working),
+        Level::Work => work_state(target, working),
+        Level::Step => step_state(target, working).to_owned(),
         Level::Unknown => return None,
     };
     (!words.is_empty()).then_some(words)
@@ -224,7 +270,7 @@ pub(super) enum To {
 
 /// The tags of `node`'s open dependencies: what it waits on, while it is
 /// open, then what it unblocks.
-pub(super) fn tags(fleet: &Fleet, node: &Node) -> Vec<Tag> {
+pub(super) fn tags(fleet: &Fleet, node: &Node, at_work: &AtWork) -> Vec<Tag> {
     let open = |list: &'_ [agent_interface_roster::views::agent_plans::Dependency]| {
         list.iter()
             .filter(|dependency| dependency.state == DependencyState::Open)
@@ -266,7 +312,7 @@ pub(super) fn tags(fleet: &Fleet, node: &Node) -> Vec<Tag> {
                     .iter()
                     .find(|plan| plan.author_id == author_id)
                     .and_then(|plan| find(plan, &node_id))
-                    .and_then(|(target, _)| state_at(level, target));
+                    .and_then(|(target, _)| state_at(level, target, at_work.is(&author_id)));
                 Tag {
                     // A level this version does not know: the title alone.
                     text: if level == Level::Unknown {
@@ -304,7 +350,7 @@ pub(super) struct Tie {
 
 /// Who waits on whom across the fleet, and how many plan items wait on a
 /// decision from the owner.
-pub(super) fn ties(fleet: &Fleet) -> (Vec<Tie>, usize) {
+pub(super) fn ties(fleet: &Fleet, at_work: &AtWork) -> (Vec<Tie>, usize) {
     let mut ties = Vec::new();
     let mut on_you = 0;
     for plan in &fleet.plans {
@@ -335,7 +381,9 @@ pub(super) fn ties(fleet: &Fleet) -> (Vec<Tie>, usize) {
                                 .iter()
                                 .find(|other| &other.author_id == author_id)
                                 .and_then(|other| find(other, node_id))
-                                .and_then(|(target, _)| state_at(*level, target));
+                                .and_then(|(target, _)| {
+                                    state_at(*level, target, at_work.is(author_id))
+                                });
                             ties.push(Tie {
                                 from: format!("{} · {}", plan.name(), node.title),
                                 from_place: Place {
@@ -374,12 +422,74 @@ mod tests {
         let plan = plan();
         let mut node = plan.directions[0].below()[0].clone();
         node.shown_as = Shown::Unknown;
-        assert_eq!(mark(&node), Step::Unmarked);
-        assert_eq!(step_state(&node), "");
-        assert_eq!(state_at(Level::Work, &node), None);
-        assert_eq!(state_at(Level::Unknown, &plan.directions[0]), None);
+        assert_eq!(mark(&node, true), Step::Unmarked);
+        assert_eq!(step_state(&node, true), "");
+        assert_eq!(state_at(Level::Work, &node, true), None);
+        assert_eq!(state_at(Level::Unknown, &plan.directions[0], true), None);
         node.shown_as = Shown::WaitingOnAgent;
-        assert_eq!(step_state(&node), "Waits on other work");
+        assert_eq!(step_state(&node, true), "Waits on other work");
+    }
+
+    #[test]
+    fn what_is_on_now_is_worked_on_only_while_its_agent_runs() {
+        let fleet = fleet();
+        let mut release = fleet.plans[0].directions[0].clone();
+        release.shown_as = Shown::Now;
+        // The work item keeps the step it is on: "step 3 of 4".
+        let mut installer = release.below()[0].clone();
+        installer.shown_as = Shown::Now;
+        release.work = Some(vec![installer.clone()]);
+        let mut step = installer.clone();
+        step.current_step = None;
+        for (working, mark_is, work, bare, direction, on_step) in [
+            (
+                true,
+                Step::Now,
+                "Working · step 3 of 4",
+                "Working",
+                "Working · 0 of 1 done",
+                "Working on this now",
+            ),
+            (
+                false,
+                Step::Current,
+                "Current · step 3 of 4",
+                "Current",
+                "Current · 0 of 1 done",
+                "The current step",
+            ),
+        ] {
+            assert_eq!(mark(&installer, working), mark_is);
+            assert_eq!(work_state(&installer, working), work);
+            assert_eq!(work_state(&step, working), bare);
+            assert_eq!(direction_state(&release, working), direction);
+            assert_eq!(step_state(&step, working), on_step);
+        }
+        // Two things open at once are worked on at once only while it runs.
+        release.work = Some(vec![installer.clone(), installer.clone()]);
+        assert_eq!(
+            direction_state(&release, true),
+            "Working on 2 things at once · 0 of 2 done"
+        );
+        assert_eq!(
+            direction_state(&release, false),
+            "Current, with 2 things open · 0 of 2 done"
+        );
+        // Anything else reads the same whether its agent runs or not.
+        installer.shown_as = Shown::Next;
+        assert_eq!(mark(&installer, true), mark(&installer, false));
+        assert_eq!(work_state(&installer, true), work_state(&installer, false));
+    }
+
+    #[test]
+    fn an_agent_is_at_work_when_the_roster_says_the_one_its_plan_names_runs() {
+        let fleet = fleet();
+        let (first, second) = (&fleet.plans[0], &fleet.plans[1]);
+        assert_ne!(first.name(), second.name());
+        let at_work = AtWork::among(&fleet.plans, |name| name == first.name());
+        assert!(at_work.is(&first.author_id));
+        assert!(!at_work.is(&second.author_id));
+        assert!(!AtWork::default().is(&first.author_id));
     }
 
     fn fleet() -> Fleet {
@@ -402,14 +512,14 @@ mod tests {
         let release = &fleet.plans[0].directions[0];
         let installer = &release.below()[0];
         // The fleet leaves out steps; progress counts them.
-        assert_eq!(work_state(installer), "Needs your decision first");
+        assert_eq!(work_state(installer, true), "Needs your decision first");
         assert_eq!(
-            direction_state(release),
+            direction_state(release, true),
             "Needs your decision first · 0 of 2 done"
         );
-        assert_eq!(work_state(&release.below()[1]), "Outline only");
+        assert_eq!(work_state(&release.below()[1], true), "Outline only");
         assert_eq!(
-            direction_state(&fleet.plans[0].directions[1]),
+            direction_state(&fleet.plans[0].directions[1], true),
             "Direction only"
         );
         assert_eq!(
@@ -418,7 +528,7 @@ mod tests {
         );
         let plan = plan();
         let steps = plan.directions[0].below()[0].below();
-        assert_eq!(step_state(&steps[0]), "Done");
+        assert_eq!(step_state(&steps[0], true), "Done");
     }
 
     #[test]
@@ -436,14 +546,15 @@ mod tests {
     #[test]
     fn ties_name_both_agents_and_decisions_are_counted() {
         let fleet = fleet();
-        let (ties, on_you) = ties(&fleet);
+        let at_work = AtWork::default();
+        let (ties, on_you) = ties(&fleet, &at_work);
         assert_eq!(on_you, 1);
         assert!(
             ties.iter()
                 .all(|tie| !tie.from.is_empty() && !tie.to.is_empty())
         );
         let installer = &fleet.plans[0].directions[0].below()[0];
-        let tags = tags(&fleet, installer);
+        let tags = tags(&fleet, installer, &at_work);
         assert_eq!(
             tags[0].text,
             "Waiting on you · Resume the paused builds tonight?"
@@ -457,7 +568,7 @@ mod tests {
         // Finished, it waits on nothing; what it unblocks still shows.
         let mut done = installer.clone();
         done.shown_as = Shown::Done;
-        let tags = super::tags(&fleet, &done);
+        let tags = super::tags(&fleet, &done, &at_work);
         assert!(tags.iter().all(|tag| !tag.text.starts_with("Waiting on")));
         assert!(tags.iter().any(|tag| tag.text.starts_with("Unblocks")));
     }

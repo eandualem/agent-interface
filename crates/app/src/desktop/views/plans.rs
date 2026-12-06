@@ -228,6 +228,14 @@ impl Frame {
             unfolded: &self.unfolded,
             key: self.key.as_deref(),
             sight: &self.sight,
+            // Stale, the roster's word is too old to say an agent runs.
+            at_work: plan_words::AtWork::among(
+                self.fleet.plans.iter().chain(self.plan.as_deref()),
+                |name| {
+                    let status = pane.agents.get(name);
+                    status.state.working() && !status.stale
+                },
+            ),
         }
     }
 
