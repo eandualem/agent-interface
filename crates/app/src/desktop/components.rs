@@ -1471,6 +1471,15 @@ pub fn rule_strong() -> Rgba {
     }
 }
 
+/// The ground of a note laid over a picture: nearly solid, so the note reads
+/// on any page.
+pub fn over_picture() -> Rgba {
+    Rgba {
+        a: 0.86,
+        ..colors().ground
+    }
+}
+
 /// The edge of a chip said in `colour`: that colour at half strength, so the
 /// chip's words carry it and its edge only echoes it.
 pub fn tinted_edge(colour: Rgba) -> Rgba {

@@ -168,6 +168,12 @@ impl<'a> Lookup<'a> {
     }
 }
 
+/// Whether a document is pinned, by the key its pin is kept under: its
+/// profile's origin key, a bar, and its document ID.
+pub(super) fn holds_document(key: &str) -> bool {
+    lock().documents.contains_key(key)
+}
+
 /// Run a short batch of pin lookups under one lock of [`Pins`].
 pub(super) fn lookup<R>(origin_key: &str, f: impl FnOnce(&mut Lookup<'_>) -> R) -> R {
     let guard = lock();

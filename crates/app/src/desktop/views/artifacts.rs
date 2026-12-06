@@ -224,9 +224,13 @@ impl ArtifactPane {
                             cx,
                             &html,
                             &theme,
-                            move || {
-                                let _ = focus_entity
-                                    .update(&mut *async_cx.borrow_mut(), |_, cx| cx.emit(Focus));
+                            move |notice| {
+                                if notice == super::artifact_web::Notice::Focus {
+                                    let _ = focus_entity
+                                        .update(&mut *async_cx.borrow_mut(), |_, cx| {
+                                            cx.emit(Focus)
+                                        });
+                                }
                             },
                         ) {
                             cx.defer(move |cx| {

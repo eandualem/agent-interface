@@ -3,13 +3,13 @@
 //! filters, sorts and archives from. Archiving is at once, with Undo.
 
 use agent_interface_roster::views::{DocumentMetadata, ReportContent, ReportItem, ReportPage};
-use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, SharedString, Window, div, prelude::*, px};
 
 use super::{
     ViewPane,
     archive::{self, Kind},
     listing::{self, Column, Entry, Part},
-    pins, seen, views,
+    pictures, pins, seen, views,
 };
 use crate::desktop::{
     components as ui,
@@ -22,6 +22,8 @@ struct Document<'a> {
     metadata: &'a DocumentMetadata,
     /// Some revision of it was opened before, but not this one.
     known: bool,
+    /// The picture kept of its page, when it is pinned.
+    picture: Option<pictures::Shot>,
     entry: Entry,
 }
 
@@ -61,15 +63,24 @@ fn documents<'a>(
     let opened: Vec<(bool, bool)> = seen::lookup(&origin, |seen| {
         items.iter().map(|(item, _)| seen.item(item)).collect()
     });
+    let shots: Vec<Option<pictures::Shot>> = pictures::lookup(&origin, |pictures| {
+        items
+            .iter()
+            .zip(&flags)
+            .map(|((_, metadata), (pinned, _))| pinned.then(|| pictures.of(metadata)).flatten())
+            .collect()
+    });
     items
         .into_iter()
         .zip(flags)
         .zip(opened)
+        .zip(shots)
         .map(
-            |(((item, metadata), (pinned, archived)), (seen, known))| Document {
+            |((((item, metadata), (pinned, archived)), (seen, known)), picture)| Document {
                 item,
                 metadata,
                 known,
+                picture,
                 entry: Entry {
                     key: metadata.document_id.clone(),
                     title: metadata.title.clone(),
@@ -628,6 +639,43 @@ fn archive_now(pane: &mut ViewPane, metadata: &DocumentMetadata, cx: &mut Contex
     }
 }
 
+/// What a card's cover says while it has no picture: the document was never
+/// opened, or `opened` before pictures were kept or with none taken.
+fn no_picture(opened: bool) -> Div {
+    let (t, c) = (tokens(), colors());
+    let (title, line) = if opened {
+        (
+            "No picture of this page yet",
+            "One is taken the next time you open it.",
+        )
+    } else {
+        (
+            "Not opened yet",
+            "A picture of the page appears here once you have opened it.",
+        )
+    };
+    ui::text(
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(t.space.s4))
+            .px(px(t.space.s28))
+            .text_center()
+            .text_color(c.muted),
+        &t.text.status,
+    )
+    .child(
+        div()
+            .text_color(c.text_2)
+            .font_weight(t.text.row_selected.weight())
+            .child(title),
+    )
+    .child(line)
+}
+
 /// A pinned document's card: the picture of its page at the top, which
 /// opens it; its title and tag; who wrote it and when.
 fn card(
@@ -641,38 +689,49 @@ fn card(
     let id = SharedString::from(format!("document-card-{}", entry.key));
     let open = document.item.clone();
     let opened = document.known || entry.tag.is_none();
-    let (title, line) = if opened {
-        ("No picture of this page yet", None)
-    } else {
-        (
-            "Not opened yet",
-            Some("A picture of the page appears here once you have opened it."),
-        )
+    let cover = div()
+        .relative()
+        .h(px(t.size.list_cover))
+        .flex_shrink_0()
+        .overflow_hidden()
+        .bg(c.ground)
+        .border_b(px(t.size.hairline))
+        .border_color(ui::rule());
+    let cover = match &document.picture {
+        // The picture keeps its shape at the card's width, from the top of
+        // the page; a wider card shows less of its height.
+        Some(shot) => cover
+            .child(
+                div().w_full().aspect_ratio(1. / pictures::RATIO).child(
+                    gpui::img(shot.path.clone())
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Cover)
+                        .with_fallback(move || no_picture(opened).into_any_element()),
+                ),
+            )
+            .children((!shot.current).then(|| {
+                ui::text(
+                    div()
+                        .absolute()
+                        .left(px(t.space.s8))
+                        .bottom(px(t.space.s8))
+                        .max_w_full()
+                        .flex()
+                        .items_center()
+                        .h(px(t.size.chip - t.space.s4))
+                        .px(px(t.space.s6))
+                        .rounded(px(t.radius.key))
+                        .bg(ui::over_picture())
+                        .text_color(c.text_2)
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis(),
+                    &t.text.meta,
+                )
+                .child("Picture of the version you last opened")
+            })),
+        None => cover.child(no_picture(opened)),
     };
-    let cover = ui::text(
-        div()
-            .h(px(t.size.list_cover))
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(t.space.s4))
-            .px(px(t.space.s28))
-            .text_center()
-            .bg(c.ground)
-            .border_b(px(t.size.hairline))
-            .border_color(ui::rule())
-            .text_color(c.muted),
-        &t.text.status,
-    )
-    .child(
-        div()
-            .text_color(c.text_2)
-            .font_weight(t.text.row_selected.weight())
-            .child(title),
-    )
-    .children(line);
     listing::card(id.clone(), focused)
         .children(focused.then(|| reveal.mark()))
         .child(cover)

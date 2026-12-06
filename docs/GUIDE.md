@@ -763,6 +763,14 @@ Documents never archive themselves; age changes nothing. Pins and archives
 belong to the profile, are kept on this computer only and change nothing in
 Agent Backbone. A pinned document Agent Backbone no longer has loses its pin.
 
+A pinned card shows a picture of the top of its page, taken a moment after
+you open the document. Until then it says **Not opened yet**. When the
+document has been corrected since, the card keeps the picture and marks it
+**Picture of the version you last opened**; opening the document takes a new
+one. Pictures are kept on this computer only, in the `pictures` folder beside
+the app's settings, at most 64 of them; past that the oldest goes, a pinned
+document's last. They show the page in the theme it was opened in.
+
 An open report or Document, or a Response opened from a link, has a
 conversation with its author: a pill at the right end of the reader's toolbar. Choose it, or press **C**, to open it
 as a card beside the record; choose the card's minimize button, or press **C**

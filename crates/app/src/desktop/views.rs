@@ -62,6 +62,7 @@ mod inbox;
 mod interactions;
 mod listing;
 mod markdown;
+mod pictures;
 mod pins;
 mod plan_tree;
 mod plan_words;
@@ -638,6 +639,17 @@ impl ViewPane {
                 }
             }),
         );
+        // A picture taken of a document in any pane goes on its card.
+        pane._search
+            .push(cx.observe_global::<pictures::Taken>(|pane: &mut Self, cx| {
+                if pane.visible.get()
+                    && pane.view.kind == ViewKind::Reports
+                    && pane.shown == Shown::Records
+                    && pane.reports.open.is_none()
+                {
+                    cx.notify();
+                }
+            }));
         // A pin added or removed in any pane reorders the lists showing it.
         pane._search
             .push(cx.observe_global::<pins::Pinned>(|pane: &mut Self, cx| {

@@ -1121,6 +1121,25 @@ where the list ended, and **Newer documents** goes back. A page after a cursor
 that lists a revision not older than the cursor is refused, so no document is
 listed twice.
 
+Pictures (`desktop::views::pictures`) are what a pinned document's card
+shows: one PNG of the top of the page per document, in `pictures/` beside
+`pins.json`, listed in `pictures.json` by profile and `document_id` with the
+`content_sha256` of the revision pictured. The reader's web view reports when
+its page has loaded (`artifact_web::Notice::Loaded`, from Wry's page-load
+handler); 700 ms later, so the page's own scripts have drawn, the reader asks
+the view for a snapshot of its top (`Surface::picture`: WebKit's
+`takeSnapshotWithConfiguration` on macOS, `webkit_web_view_get_snapshot`
+scaled through Cairo on Linux), 600 points wide and 0.6 times as high. A view
+that is hidden or covered then is tried twice more. The file is written off
+the main thread, for the person only (folder `0700`, file `0600`), and the
+folder is swept against the list after each write, so a replaced picture, one
+past the cap of 64 or one left by an interrupted write is removed. Past the
+cap the oldest picture goes, any unpinned document's before a pinned one's;
+none larger than 4 MiB is kept. A picture is a copy of what was on screen: it
+is never sent to Backbone, and a card whose document has a newer revision
+keeps it with a note saying so. The list reads a file name from the list only
+when it is a plain picture name, so an edited list cannot point elsewhere.
+
 Archives (`desktop::views::archive`) live in `archive.json` beside `pins.json`,
 keyed the same way, one set for documents and one for workbooks. An archived
 document's metadata is kept with it, so one older than the documents the list

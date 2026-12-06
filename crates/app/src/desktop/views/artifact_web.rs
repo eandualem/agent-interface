@@ -99,6 +99,15 @@ impl Drop for NativeView {
     }
 }
 
+/// What a page tells its pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Notice {
+    /// It was pressed, so it has the keyboard.
+    Focus,
+    /// It finished loading.
+    Loaded,
+}
+
 #[derive(Default)]
 pub(super) struct Surface {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -210,6 +219,55 @@ impl Surface {
         }
     }
 
+    /// Take a picture of the top of the page as it shows now: a PNG
+    /// [`pictures::WIDTH`](super::pictures::WIDTH) points wide, sent when it
+    /// is ready, or `None` sent when it could not be made. Returns `None`
+    /// while there is nothing to picture: no page yet, or one hidden or
+    /// covered.
+    pub fn picture(&self) -> Option<futures::channel::oneshot::Receiver<Option<Vec<u8>>>> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            use super::pictures::{RATIO, WIDTH};
+            if self.occluded || self.parked.get() {
+                return None;
+            }
+            let view = self.view.as_ref()?;
+            let (send, receive) = futures::channel::oneshot::channel();
+            let done = move |png| {
+                let _ = send.send(png);
+            };
+            #[cfg(target_os = "macos")]
+            {
+                use wry::WebViewExtMacOS;
+                let webview = view.webview();
+                let object: &objc2::runtime::AnyObject = &webview;
+                gpui_macos::page_picture(object, f64::from(WIDTH), f64::from(RATIO), done)
+                    .then_some(receive)
+            }
+            #[cfg(target_os = "linux")]
+            {
+                use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt};
+                use wry::WebViewExtUnix;
+                let _trap = LinuxXErrorTrap::new("document_picture_x_error");
+                let native = view.webview();
+                let shown = gtk::prelude::WidgetExt::allocated_width(&native);
+                native.snapshot(
+                    SnapshotRegion::Visible,
+                    SnapshotOptions::NONE,
+                    gtk::gio::Cancellable::NONE,
+                    move |page| {
+                        done(page.ok().and_then(|page| {
+                            linux_png(&page, shown, WIDTH.round() as i32, f64::from(RATIO))
+                        }));
+                    },
+                );
+                Some(receive)
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        None
+    }
+
     pub fn paint<H: AsRef<str> + Send + Sync + ?Sized + 'static>(
         &mut self,
         bounds: Bounds<Pixels>,
@@ -217,7 +275,7 @@ impl Surface {
         cx: &gpui::App,
         html: &std::sync::Arc<H>,
         theme: &std::rc::Rc<str>,
-        on_focus: impl Fn() + 'static,
+        on_notice: impl Fn(Notice) + 'static,
     ) -> Result<(), String> {
         #[cfg(target_os = "linux")]
         {
@@ -332,6 +390,8 @@ impl Surface {
                 && bounds.size.height > gpui::px(0.)
             {
                 let body = std::sync::Arc::clone(html);
+                let on_notice = std::rc::Rc::new(on_notice);
+                let on_loaded = on_notice.clone();
                 #[cfg(target_os = "linux")]
                 let on_key = {
                     let handle = window.window_handle();
@@ -373,7 +433,8 @@ impl Surface {
                     // The only bridge is a focus notification, never a command channel.
                     .with_initialization_script("document.addEventListener('pointerdown',()=>window.ipc.postMessage('focus'),true);")
                     // A parked page's late notice must not take focus.
-                    .with_ipc_handler({ let (parked, focused) = (self.parked.clone(), self.focused.clone()); move |request| { if request.body() == "focus" && !parked.get() { focused.set(true); on_focus(); } } })
+                    .with_ipc_handler({ let (parked, focused) = (self.parked.clone(), self.focused.clone()); move |request| { if request.body() == "focus" && !parked.get() { focused.set(true); on_notice(Notice::Focus); } } })
+                    .with_on_page_load_handler(move |event, _| { if matches!(event, wry::PageLoadEvent::Finished) { on_loaded(Notice::Loaded); } })
                     .with_initialization_script(&**theme)
                     .build_as_child(parent).map_err(|error| error.to_string())?;
                 #[cfg(target_os = "linux")]
@@ -435,7 +496,7 @@ impl Surface {
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
-            let _ = (bounds, window, html, theme, on_focus);
+            let _ = (bounds, window, html, theme, on_notice);
             Err("HTML rendering is unavailable on this platform.".into())
         }
     }
@@ -600,6 +661,62 @@ fn configure_linux(
         settings.set_hardware_acceleration_policy(webkit2gtk::HardwareAccelerationPolicy::Never);
     }
     Ok(())
+}
+
+/// The top of `page`, a snapshot of a view `shown` units wide, as a PNG at
+/// most `width` pixels wide and `ratio` times as high.
+#[cfg(target_os = "linux")]
+fn linux_png(page: &gtk::cairo::Surface, shown: i32, width: i32, ratio: f64) -> Option<Vec<u8>> {
+    use gtk::cairo::{Context, Filter, Format, ImageSurface};
+    // The snapshot's own width in the units it is drawn in, when it says:
+    // on a dense screen its pixels may or may not be scaled to the view's.
+    let shown = ImageSurface::try_from(page.clone())
+        .ok()
+        .map(|image| (f64::from(image.width()) / page.device_scale().0).round() as i32)
+        .unwrap_or(shown);
+    if shown < 1 {
+        return None;
+    }
+    let width = width.min(shown).max(1);
+    let height = ((f64::from(width) * ratio).round() as i32).max(1);
+    let mut top = ImageSurface::create(Format::Rgb24, width, height).ok()?;
+    {
+        let context = Context::new(&top).ok()?;
+        // A page shorter than the picture leaves the reading ground under it.
+        let (red, green, blue, _) = background();
+        context.set_source_rgb(
+            f64::from(red) / 255.,
+            f64::from(green) / 255.,
+            f64::from(blue) / 255.,
+        );
+        context.paint().ok()?;
+        let scale = f64::from(width) / f64::from(shown);
+        context.scale(scale, scale);
+        context.set_source_surface(page, 0., 0.).ok()?;
+        context.source().set_filter(Filter::Good);
+        context.paint().ok()?;
+    }
+    top.flush();
+    let stride = usize::try_from(top.stride()).ok()?;
+    let (width, height) = (width as usize, height as usize);
+    let mut pixels = Vec::with_capacity(width * height * 3);
+    {
+        let data = top.data().ok()?;
+        for row in data.chunks(stride).take(height) {
+            for pixel in row[..width * 4].chunks_exact(4) {
+                // Cairo keeps each pixel as one native-endian 0x00RRGGBB.
+                let [_, red, green, blue] =
+                    u32::from_ne_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]).to_be_bytes();
+                pixels.extend_from_slice(&[red, green, blue]);
+            }
+        }
+    }
+    let image = image::RgbImage::from_raw(width as u32, height as u32, pixels)?;
+    let mut png = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    Some(png)
 }
 
 #[cfg(target_os = "linux")]

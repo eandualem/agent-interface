@@ -75,3 +75,86 @@ pub fn round_bottom_corners(
         Some(before)
     }
 }
+
+/// Take a picture of the top of a document's page as its web view shows it
+/// now: the part `ratio` times as high as the view is wide, or the whole
+/// view when it is shorter, as a PNG `width` points wide. `view` is the
+/// `WKWebView`. `done` is called once on the main thread with the PNG, or
+/// with `None` when WebKit made no picture. Returns whether a picture was
+/// asked for; when not, `done` is never called.
+pub fn page_picture(
+    view: &objc2::runtime::AnyObject,
+    width: f64,
+    ratio: f64,
+    done: impl FnOnce(Option<Vec<u8>>) + 'static,
+) -> bool {
+    use objc2::{MainThreadMarker, class, msg_send, rc::Retained, runtime::AnyObject, sel};
+    use objc2_foundation::{NSNumber, NSPoint, NSRect, NSSize};
+    if MainThreadMarker::new().is_none() {
+        return false;
+    }
+    // SAFETY: on the main thread that owns the view. The selector is checked
+    // before the call; `bounds` is an NSView method returning an NSRect;
+    // WKSnapshotConfiguration's `rect` is an NSRect in the view's
+    // coordinates and its `snapshotWidth` an NSNumber. The completion block
+    // takes an NSImage and an NSError, either of which may be nil.
+    unsafe {
+        let responds: bool = msg_send![
+            view,
+            respondsToSelector: sel!(takeSnapshotWithConfiguration:completionHandler:)
+        ];
+        if !responds {
+            return false;
+        }
+        let bounds: NSRect = msg_send![view, bounds];
+        if bounds.size.width < 1. || bounds.size.height < 1. {
+            return false;
+        }
+        let top = NSRect::new(
+            NSPoint::new(0., 0.),
+            NSSize::new(
+                bounds.size.width,
+                (bounds.size.width * ratio).min(bounds.size.height),
+            ),
+        );
+        let configuration: Retained<AnyObject> = msg_send![class!(WKSnapshotConfiguration), new];
+        let _: () = msg_send![&*configuration, setRect: top];
+        let _: () = msg_send![&*configuration, setSnapshotWidth: &*NSNumber::new_f64(width)];
+        let done = std::cell::Cell::new(Some(done));
+        let block = block2::RcBlock::new(move |image: *mut AnyObject, _error: *mut AnyObject| {
+            if let Some(done) = done.take() {
+                done(image.as_ref().and_then(|image| png(image)));
+            }
+        });
+        let _: () = msg_send![
+            view,
+            takeSnapshotWithConfiguration: &*configuration,
+            completionHandler: &*block
+        ];
+        true
+    }
+}
+
+/// `image`, an `NSImage`, as PNG bytes.
+///
+/// # Safety
+/// `image` must be an `NSImage`, used on the main thread.
+unsafe fn png(image: &objc2::runtime::AnyObject) -> Option<Vec<u8>> {
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    use objc2_foundation::{NSData, NSDictionary, NSString};
+    // SAFETY: `TIFFRepresentation` is an NSImage method returning NSData or
+    // nil; `imageRepWithData:` and `representationUsingType:properties:` are
+    // NSBitmapImageRep methods, the type an NSUInteger where 4 is PNG.
+    unsafe {
+        let tiff: Option<Retained<NSData>> = msg_send![image, TIFFRepresentation];
+        let bitmap: Option<Retained<AnyObject>> =
+            msg_send![class!(NSBitmapImageRep), imageRepWithData: &*tiff?];
+        let properties = NSDictionary::<NSString, AnyObject>::new();
+        let data: Option<Retained<NSData>> = msg_send![
+            &*bitmap?,
+            representationUsingType: 4usize,
+            properties: &*properties
+        ];
+        Some(data?.to_vec())
+    }
+}
