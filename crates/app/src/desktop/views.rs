@@ -62,6 +62,8 @@ mod interactions;
 mod listing;
 mod markdown;
 mod pins;
+mod plan_tree;
+mod plan_words;
 mod plans;
 mod policies;
 mod reader;

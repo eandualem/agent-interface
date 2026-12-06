@@ -2001,15 +2001,20 @@ pub enum Step {
     Now,
     /// Where the agent stopped: the step it was on while it is not working.
     Stopped,
-    /// Waiting on someone or something.
+    /// Waiting on someone or something: in a plan, on the owner.
     Waits,
+    /// Waiting on another agent.
+    WaitsOnAgent,
     /// Still to come.
     Ahead,
+    /// Planned only in outline: nothing below it yet.
+    Outline,
 }
 
 /// A step's mark: a check in `ok` once done, the turning arc while now, a
 /// still accent ring with a square where the agent stopped, a faint ring
-/// ahead, and "!" on the attention fill while it waits.
+/// ahead, a dashed one in outline, "!" on the attention fill while it waits
+/// on the owner, and a pause in an `info` ring while it waits on an agent.
 pub fn step_dot(step: Step) -> Div {
     let (t, c) = (tokens(), colors());
     let size = t.size.plan_dot;
@@ -2033,6 +2038,20 @@ pub fn step_dot(step: Step) -> Div {
             ring(frame, c.accent).child(div().size(px(size / 3.0)).rounded(px(1.0)).bg(c.accent))
         }
         Step::Ahead => ring(frame, c.faint),
+        Step::Outline => ring(frame, c.faint).border_dashed(),
+        Step::WaitsOnAgent => {
+            let bar = || {
+                div()
+                    .w(px(1.5))
+                    .h(px(size / 3.0))
+                    .rounded(px(1.0))
+                    .bg(c.info)
+            };
+            ring(frame, c.info)
+                .gap(px(size / 8.0))
+                .child(bar())
+                .child(bar())
+        }
         Step::Waits => frame.bg(c.attention).child(
             text(
                 div()
@@ -2147,8 +2166,8 @@ pub fn plan_step(label: impl Into<SharedString>, step: Step, selected: bool) -> 
             .border_color(c.accent)
             .text_color(c.accent_text)
             .font_weight(t.text.row_selected.weight()),
-        Step::Ahead => pill.text_color(c.text_2),
-        Step::Waits => pill
+        Step::Ahead | Step::Outline => pill.text_color(c.text_2),
+        Step::Waits | Step::WaitsOnAgent => pill
             .border_dashed()
             .border_color(c.attention)
             .text_color(c.attention_text),
@@ -2428,7 +2447,7 @@ pub fn plan_node(
             stopped_symbol(),
             c.accent_text,
         ),
-        Step::Ahead => (
+        Step::Ahead | Step::Outline => (
             frame
                 .bg(c.surface)
                 .border_color(c.line_strong)
@@ -2436,7 +2455,7 @@ pub fn plan_node(
             agent_symbol(AgentState::Idle),
             c.muted,
         ),
-        Step::Waits => (
+        Step::Waits | Step::WaitsOnAgent => (
             frame
                 .bg(c.attention_soft)
                 .border_dashed()

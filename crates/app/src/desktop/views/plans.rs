@@ -10,11 +10,18 @@ use agent_interface_roster::{
     conversations,
     plans::{self, Entry, Error, Item, PlansPage},
     profiles::{Connection, Identity},
-    views::Member,
+    views::{
+        Member,
+        agent_plans::{Fleet, Plan},
+    },
 };
 use gpui::{AnyElement, Context, Entity, SharedString, Task, Window, div, prelude::*, px};
 
-use super::{ViewPane, markdown, reports, selection};
+use super::{
+    ViewPane, markdown,
+    plan_tree::{self, Focus, Tree, Unfolded},
+    reports, selection,
+};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
@@ -31,6 +38,10 @@ struct Read {
     origin: Identity,
     page: PlansPage,
     members: BTreeMap<String, Member>,
+    /// Every agent's plan, empty from a service without them.
+    fleet: Fleet,
+    /// The plan in focus, read whole.
+    plan: Option<Plan>,
 }
 
 impl Source {
@@ -42,7 +53,10 @@ impl Source {
         self.0.identity() == &read.origin
     }
 
-    fn read(&self) -> Result<Read, Error> {
+    /// Read the current plans and agent plans, and the agent plan in focus
+    /// whole: `focus` names its author and the direction in focus, which,
+    /// when finished, is read with its work, as a plan holds it without.
+    fn read(&self, focus: Option<(&str, Option<&str>)>) -> Result<Read, Error> {
         let page = plans::Client::new(self.0.clone()).list_all()?;
         let members = agent_interface_roster::views::content::members(&self.0).map_err(
             |error| match error {
@@ -52,10 +66,38 @@ impl Source {
                 _ => Error::Unreadable,
             },
         )?;
+        // Agent plans are optional: a service without them, or a failed
+        // read of them, leaves the current plans as they are.
+        let fleet =
+            agent_interface_roster::views::content::agent_plans(&self.0).unwrap_or_default();
+        let plan = focus.and_then(|(author, direction)| {
+            let mut plan =
+                agent_interface_roster::views::content::agent_plan(&self.0, author, None)
+                    .ok()
+                    .flatten()?;
+            let closed = direction.and_then(|direction| {
+                plan.closed
+                    .items
+                    .iter()
+                    .position(|node| node.node_id == direction)
+            });
+            if let Some(at) = closed
+                && let Ok(Some(detail)) = agent_interface_roster::views::content::plan_node(
+                    &self.0,
+                    author,
+                    &plan.closed.items[at].node_id,
+                )
+            {
+                plan.closed.items[at] = detail.node;
+            }
+            Some(plan)
+        });
         Ok(Read {
             origin: self.0.identity().clone(),
             page,
             members,
+            fleet,
+            plan,
         })
     }
 }
@@ -102,6 +144,14 @@ struct Frame {
     step: Option<String>,
     /// The step whose detail shows under its card, by author and step.
     card_step: Option<(String, String)>,
+    /// Every agent's plan, as the fleet reads them.
+    fleet: Arc<Fleet>,
+    /// The plan in focus, read whole.
+    plan: Option<Arc<Plan>>,
+    /// What is in focus; none for the fleet.
+    focus: Option<Focus>,
+    /// What the person unfolded.
+    unfolded: Unfolded,
 }
 
 impl Plans {
@@ -149,7 +199,81 @@ impl Plans {
     /// Whether a plan is open rather than the list.
     pub fn is_open(&self) -> bool {
         // As the section draws it: a plan that has since gone shows the list.
-        self.frame.opened().is_some()
+        self.frame.opened().is_some() || (self.frame.drawn() && self.frame.focus.is_some())
+    }
+
+    /// Focus an agent's plan, a direction or a work item, or go back to the
+    /// fleet. Another agent's plan is read whole.
+    pub(super) fn focus(&mut self, focus: Option<Focus>, cx: &mut Context<Self>) {
+        self.reveal = None;
+        let author = |focus: &Option<Focus>| focus.as_ref().map(|focus| focus.author.clone());
+        let other = author(&focus) != author(&self.frame.focus);
+        if focus.as_ref().map(|focus| &focus.work) != self.frame.focus.as_ref().map(|f| &f.work) {
+            self.frame.unfolded.step = None;
+            self.frame.unfolded.references = false;
+        }
+        if other {
+            self.frame.plan = None;
+            self.frame.unfolded = Unfolded::default();
+        }
+        // A finished direction is read with its work when it comes into focus.
+        let unread = focus.as_ref().is_some_and(|focus| {
+            let plan = self.frame.plan.as_deref();
+            focus.direction.as_ref().is_some_and(|id| {
+                plan.is_some_and(|plan| {
+                    plan.closed
+                        .items
+                        .iter()
+                        .any(|node| &node.node_id == id && node.work.is_none())
+                })
+            })
+        });
+        self.frame.focus = focus;
+        if (other || unread) && self.frame.focus.is_some() {
+            // Another read may be under way for the earlier focus.
+            self.reading = false;
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+
+    /// Change what the person has unfolded.
+    pub(super) fn unfold(&mut self, change: &dyn Fn(&mut Unfolded), cx: &mut Context<Self>) {
+        change(&mut self.frame.unfolded);
+        cx.notify();
+    }
+
+    /// Focus `author`'s plan with its finished directions shown.
+    pub(super) fn look_back(&mut self, author: String, cx: &mut Context<Self>) {
+        self.focus(
+            Some(Focus {
+                author,
+                ..Focus::default()
+            }),
+            cx,
+        );
+        self.frame.unfolded.earlier = true;
+    }
+
+    /// One level out: from a work item to its direction, from a direction
+    /// to its plan, from a plan to the fleet. Whether there was a level.
+    fn out(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(focus) = self.frame.focus.clone() else {
+            return false;
+        };
+        let out = match focus.work {
+            Some(_) => Some(Focus {
+                work: None,
+                ..focus
+            }),
+            None if focus.direction.is_some() => Some(Focus {
+                author: focus.author,
+                ..Focus::default()
+            }),
+            None => None,
+        };
+        self.focus(out, cx);
+        true
     }
 
     pub fn conversation(&self) -> Option<ConversationTarget> {
@@ -193,7 +317,21 @@ impl Plans {
                     .as_deref()
                     .is_some_and(|existing| drawn_page_eq(existing, &read.page))
                     || !runtimes_alike(&self.frame.members, &read.members)
+                    || *self.frame.fleet != read.fleet
+                    || self.frame.plan.as_deref() != read.plan.as_ref()
                     || self.frame.error.is_some();
+                self.frame.fleet = Arc::new(read.fleet);
+                // The plan read whole belongs to the focus it was read for.
+                self.frame.plan = read
+                    .plan
+                    .filter(|plan| {
+                        self.frame
+                            .focus
+                            .as_ref()
+                            .is_some_and(|focus| focus.author == plan.author_id)
+                    })
+                    .map(Arc::new);
+                self.frame.keep_focus();
                 let published = precompute_published(&read.page, made);
                 self.frame.page = Some(Arc::new(read.page));
                 self.frame.published = published;
@@ -239,7 +377,18 @@ impl Plans {
         self.asked += 1;
         let number = self.asked;
         let source = self.source.clone();
-        let read = cx.background_executor().spawn(async move { source.read() });
+        let focus = self
+            .frame
+            .focus
+            .as_ref()
+            .map(|focus| (focus.author.clone(), focus.direction.clone()));
+        let read = cx.background_executor().spawn(async move {
+            source.read(
+                focus
+                    .as_ref()
+                    .map(|(author, direction)| (author.as_str(), direction.as_deref())),
+            )
+        });
         cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |plans, cx| plans.receive(number, read, cx));
@@ -383,7 +532,38 @@ impl Frame {
             open: None,
             step: None,
             card_step: None,
+            fleet: Arc::default(),
+            plan: None,
+            focus: None,
+            unfolded: Unfolded::default(),
         }
+    }
+
+    /// Agent plans as the section draws them.
+    fn tree(&self) -> Tree<'_> {
+        Tree {
+            fleet: &self.fleet,
+            plan: self.plan.as_deref(),
+            focus: self.focus.as_ref(),
+            unfolded: &self.unfolded,
+        }
+    }
+
+    /// Keep the focus to what the plans still hold.
+    fn keep_focus(&mut self) {
+        let Some(focus) = self.focus.take() else {
+            return;
+        };
+        let kept = plan_tree::kept(focus.clone(), &self.fleet, self.plan.as_deref());
+        if kept.as_ref().map(|kept| &kept.author) != Some(&focus.author) {
+            self.unfolded = Unfolded::default();
+        }
+        self.focus = kept;
+    }
+
+    /// Whether agent plans are drawn: some agent has one.
+    fn drawn(&self) -> bool {
+        !self.fleet.plans.is_empty()
     }
 
     fn open(&mut self, author: String) -> bool {
@@ -492,6 +672,9 @@ pub(super) fn key(
     cx: &mut Context<ViewPane>,
 ) -> bool {
     plans.update(cx, |plans, cx| {
+        if plans.frame.drawn() && plans.frame.opened().is_none() {
+            return key.key == "escape" && plans.out(cx);
+        }
         if plans.is_open() {
             match key.key.as_str() {
                 "escape" => plans.close(cx),
@@ -936,9 +1119,9 @@ fn key_label(step: ui::Step, first_ahead: bool, stopped: bool) -> &'static str {
         ui::Step::Now => "NOW",
         ui::Step::Stopped => "STOPPED HERE",
         ui::Step::Waits if stopped => "STOPPED · WAITS",
-        ui::Step::Waits => "WAITS",
-        ui::Step::Ahead if first_ahead => "NEXT",
-        ui::Step::Ahead => "THEN",
+        ui::Step::Waits | ui::Step::WaitsOnAgent => "WAITS",
+        ui::Step::Ahead | ui::Step::Outline if first_ahead => "NEXT",
+        ui::Step::Ahead | ui::Step::Outline => "THEN",
     }
 }
 
@@ -1091,11 +1274,11 @@ fn place_label(item: &Item, at: &At) -> (&'static str, gpui::Rgba) {
     let c = colors();
     match step(item, at) {
         ui::Step::Waits if at.stopped_at(item) => ("STOPPED HERE · WAITS", c.attention_text),
-        ui::Step::Waits => ("WAITS", c.attention_text),
+        ui::Step::Waits | ui::Step::WaitsOnAgent => ("WAITS", c.attention_text),
         ui::Step::Now => ("NOW", c.accent_text),
         ui::Step::Stopped => ("STOPPED HERE", c.accent_text),
         ui::Step::Done => ("DONE", c.ok),
-        ui::Step::Ahead => ("AHEAD", c.muted),
+        ui::Step::Ahead | ui::Step::Outline => ("AHEAD", c.muted),
     }
 }
 
@@ -1416,6 +1599,7 @@ pub(super) fn body(
     let frame = plans.read(cx).frame.clone();
     let body = match frame.opened().cloned() {
         Some(entry) => opened(pane, &frame, &entry, window, cx),
+        None if frame.drawn() => tree(pane, &frame, cx),
         None => reports::section_frame(pane, list(pane, &frame, cx), cx),
     };
     // A failed refresh says so above the plans last read.
@@ -1447,6 +1631,80 @@ pub(super) fn body(
         .into_any_element()
 }
 
+/// Agent plans: the fleet, or the plan in focus, with the current plans of
+/// agents that have no agent plan under the fleet.
+fn tree(pane: &ViewPane, frame: &Frame, cx: &mut Context<ViewPane>) -> AnyElement {
+    let t = tokens();
+    let tree = frame.tree();
+    let focused = tree.focus.and_then(|focus| {
+        Some((
+            focus,
+            tree.plan
+                .filter(|plan| plan.author_id == focus.author)
+                .or_else(|| {
+                    tree.fleet
+                        .plans
+                        .iter()
+                        .find(|plan| plan.author_id == focus.author)
+                })?,
+        ))
+    });
+    let mut column = div()
+        .w_full()
+        .max_w(px(t.size.list_width))
+        .flex()
+        .flex_col()
+        .gap(px(t.space.s14));
+    match focused {
+        Some((focus, plan)) => column = column.child(plan_tree::agent(&tree, plan, focus, cx)),
+        None => {
+            column = column.child(plan_tree::fleet(&tree, cx));
+            // Agents still on a current plan, under the agent plans.
+            let rest: Vec<&Entry> = frame
+                .entries(None)
+                .into_iter()
+                .filter(|entry| {
+                    !tree
+                        .fleet
+                        .plans
+                        .iter()
+                        .any(|plan| plan.author_id == entry.author_id)
+                })
+                .collect();
+            if !rest.is_empty() {
+                column = column.child(ui::group_label(
+                    div().child("Current plans"),
+                    "agents that have not written a plan of directions yet",
+                ));
+                for entry in rest {
+                    column = column.child(card(pane, frame, entry, cx));
+                }
+            }
+        }
+    }
+    let content = div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .id("plans-tree")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(t.space.s24))
+                .pt(px(t.space.s14))
+                .pb(px(t.space.s24))
+                .flex()
+                .justify_center()
+                .items_start()
+                .child(column),
+        )
+        .child(plan_tree::legend());
+    reports::plain_frame(pane, Some(plan_tree::toolbar(&tree, cx)), content, cx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1472,6 +1730,10 @@ mod tests {
                     ..Reply::ok("/api/current-plans?limit=50", page("a"))
                 },
                 Reply::ok("/api/agents", members("a")),
+                Reply {
+                    status: 404,
+                    ..Reply::ok("/api/agent-plans", json!({"detail":"Not Found"}))
+                },
                 Reply::ok(
                     "/api/conversations/plan/11111111111111111111111111111111?limit=50",
                     json!({"kind":"plan","artifact_id":"11111111111111111111111111111111","responsible":{"agent_id":"worker-id","name":"worker","status":"active"},"total":0,"unread":0,"entries":[],"older":null}),
@@ -1489,6 +1751,10 @@ mod tests {
             vec![
                 Reply::ok("/api/current-plans?limit=50", page("b")),
                 Reply::ok("/api/agents", members("b")),
+                Reply {
+                    status: 404,
+                    ..Reply::ok("/api/agent-plans", json!({"detail":"Not Found"}))
+                },
             ],
         );
         let source_a = Source(a.clone());
@@ -1496,10 +1762,10 @@ mod tests {
         assert!(!source_a.belongs_to(&crate::desktop::agent_status::LiveAgents::default()));
         let worker = std::thread::spawn({
             let source = source_a.clone();
-            move || source.read()
+            move || source.read(None)
         });
         reading.recv_timeout(Duration::from_secs(5)).unwrap();
-        let read_b = source_b.read().unwrap();
+        let read_b = source_b.read(None).unwrap();
         assert_eq!(read_b.members["worker"].runtime, "b");
         assert!(!source_a.accepts(&read_b));
         release.send(()).unwrap();
@@ -1537,7 +1803,7 @@ mod tests {
                 .is_empty()
         );
         assert!(matches!(
-            source_a.read(),
+            source_a.read(None),
             Err(Error::Connection(
                 agent_interface_roster::profiles::Error::BindingMismatch
             ))

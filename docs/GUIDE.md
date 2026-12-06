@@ -944,6 +944,26 @@ declares it is doing, kept current by the agent; the view only reads them and
 rereads them every 20 seconds while open. A plan not updated for a day is
 marked stale, which does not mean it is complete.
 
+When agents publish agent plans, the section opens on **All agents** instead:
+each agent's current direction side by side, with the work it is on now, what
+comes next, what it waits on and the direction after. **Between agents** lists
+which work waits on another agent's work, and how many plan items wait on a
+decision from you; choose that line to answer them in Waiting on You. Every
+state is said in words beside its mark, and the legend under the plans names
+the marks. A plan is an order, not a schedule: it has no dates.
+
+Choose an agent's **Focus in**, a direction, or a work item to zoom in, or use
+**Fleet**, **Direction**, **Work** and **Steps** in the bar. An agent's plan
+lists its directions and why it takes them in that order; a direction opens
+into its work, the finished part folded to the last two, and a work item into
+its steps, explanation and references. Choose a step to read its note and
+links. A direction or work item still in outline says so, and when its steps
+will be written. Choose a tag such as **Waits on** to open the other agent's
+work, or a decision to open Waiting on You. **Look back** shows an agent's
+finished directions. The path in the bar and **Esc** go back out one level at
+a time. Agents that have not written an agent plan keep their current-plan
+cards under the fleet.
+
 ## Interactions
 
 **Configure & monitor → Interactions** shows how agents and you have exchanged

@@ -2048,6 +2048,17 @@ anchor. Plan refresh pauses while a draft or unresolved delivery exists, keeping
 its step reachable until the person finishes it. The panel requires stored conversation support and never falls back to
 unanchored feedback for plans.
 
+Each Plans refresh also reads Backbone's agent plans, `/api/agent-plans`, after
+the runtime metadata, and the plan in focus whole from
+`/api/agent-plans/{author_id}` (`roster::views::agent_plans`). They are
+optional: a service without them answers 404, and a failed read leaves the
+current-plan list as it was. When any agent has one, `plan_tree` draws the
+fleet and the zoom (an agent's plan, a direction, a work item) and agents
+without one keep their current-plan cards; `plan_words` holds the words for
+each state and the dependency tags, from the plan's `shown_as` alone. Focus
+and what the person unfolded are local to the frame; a refresh keeps them
+while the nodes they name exist.
+
 `roster::interactions` reads the versioned interaction summary, logical-message
 history, standalone originals and paged delivery evidence over the authenticated
 private socket. It never claims the inbox or scrapes terminal transcripts. Reads

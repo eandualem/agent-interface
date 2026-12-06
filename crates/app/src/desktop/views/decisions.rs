@@ -1244,7 +1244,12 @@ fn opens(target: &Target) -> bool {
 /// Open what a link names: a document, response or sheet in its section,
 /// a plan in Current plans, an issue or pull request on GitHub. Drafts stay;
 /// Waiting on You's tab brings them back.
-fn open_link(pane: &mut ViewPane, link: &Link, window: &mut Window, cx: &mut Context<ViewPane>) {
+pub(super) fn open_link(
+    pane: &mut ViewPane,
+    link: &Link,
+    window: &mut Window,
+    cx: &mut Context<ViewPane>,
+) {
     let waiting = &mut pane.reports.waiting;
     waiting.failure = None;
     waiting.links += 1;
