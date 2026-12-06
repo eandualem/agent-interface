@@ -971,7 +971,7 @@ mod tests {
         let mut reports = super::super::reports::State::default();
         reports.open = Some(item(revision_of(&large, 5)));
         let document = agent_interface_roster::views::Request::Document(5);
-        assert_eq!(super::super::reports_request(&reports), document);
+        assert_eq!(super::super::reports_request(&reports, true), document);
         let mut documents = State::default();
         keep_too_large(&mut documents, &mut reports, &read);
         assert_eq!(documents.loaded.as_ref().unwrap(), &large);
@@ -980,12 +980,12 @@ mod tests {
             reports.open.as_ref().map(|open| &open.content),
             Some(&ReportContent::Document(large.clone()))
         );
-        assert_ne!(super::super::reports_request(&reports), document);
+        assert_ne!(super::super::reports_request(&reports, true), document);
         // Back a revision with the stepper, then forward again: the newer
         // one's size is unknown to the stepper, but not to the pane.
         select(&mut documents, &mut reports, item(revision_of(&large, 4)));
         assert_eq!(
-            super::super::reports_request(&reports),
+            super::super::reports_request(&reports, true),
             agent_interface_roster::views::Request::Document(4)
         );
         let older = reports.open.clone().unwrap();
@@ -993,11 +993,11 @@ mod tests {
             panic!("a document");
         };
         select(&mut documents, &mut reports, item(revision_of(&older, 5)));
-        assert_ne!(super::super::reports_request(&reports), document);
+        assert_ne!(super::super::reports_request(&reports, true), document);
         // Back to the list, then its pinned card, as last listed, size unknown.
         super::super::leave(&mut documents, &mut reports);
         select(&mut documents, &mut reports, item(revision_of(&large, 5)));
-        assert_ne!(super::super::reports_request(&reports), document);
+        assert_ne!(super::super::reports_request(&reports, true), document);
         assert_eq!(reports.open, Some(item(large)));
     }
 
@@ -1015,11 +1015,11 @@ mod tests {
         // Opened from the list or a pin that knows its size: never read.
         select(&mut documents, &mut reports, item(large.clone()));
         let document = agent_interface_roster::views::Request::Document(5);
-        assert_ne!(super::super::reports_request(&reports), document);
+        assert_ne!(super::super::reports_request(&reports, true), document);
         select(&mut documents, &mut reports, item(older.clone()));
         // Forward from the older revision, whose author and date it carries.
         select(&mut documents, &mut reports, item(revision_of(&older, 5)));
-        assert_ne!(super::super::reports_request(&reports), document);
+        assert_ne!(super::super::reports_request(&reports, true), document);
         assert_eq!(reports.open, Some(item(large)));
     }
 

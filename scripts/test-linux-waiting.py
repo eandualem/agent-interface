@@ -79,9 +79,10 @@ with tempfile.TemporaryDirectory(prefix="waiting-smoke-") as directory:
             results = []
             for answer in body["answers"]:
                 decision = next(d for d in state["queue"] if d["decision_id"] == answer["decision_id"])
-                if decision is REWORDED:
-                    results.append(dict(result="refused", reason="revised",
-                                        decision=dict(decision, revision=decision["revision"] + 1)))
+                if decision["question"] == REWORDED["question"]:
+                    reworded = dict(decision, revision=decision["revision"] + 1)
+                    state["queue"] = [reworded if d is decision else d for d in state["queue"]]
+                    results.append(dict(result="refused", reason="revised", decision=reworded))
                     continue
                 answered = dict(decision, state="answered", answer=dict(
                     revision=answer["revision"], option_id=answer.get("option_id"),
@@ -155,12 +156,12 @@ with tempfile.TemporaryDirectory(prefix="waiting-smoke-") as directory:
                 command("import", "-window", window, str(OUTPUT / f"{name}.png"))
 
             click("Waiting")
-            shows("4 decisions are waiting", "Queue: heading counts the open decisions")
+            shows("4 decisions are", "Queue: heading counts the open decisions")
             shows("Oldest first", "Queue: heading line")
             shows("Resume the paused builds tonight", "Queue: a card's question")
             shows("Recommended", "Queue: the recommended option")
             shows("say what to do instead", "Queue: the note field")
-            shows("Chat with orchestrator", "Queue: chat with the asking agent")
+            shows("orchestrator in Interactions", "Queue: the asking agent in Interactions")
             shows("Nothing is sent until", "Submit bar: before any answer")
             shows("History", "Bar: Open and History")
             move(10, 10)
@@ -203,10 +204,13 @@ with tempfile.TemporaryDirectory(prefix="waiting-smoke-") as directory:
             command("xdotool", "key", "--clearmodifiers", "ctrl+Return")
             shows("Sent to orchestrator", "After submit: confirmation")
             shows("them in History", "After submit: link to History")
-            shows("question changed", "After submit: a refused answer stays with its reason")
+            shows("question changed", "After submit: a reworded answer is held on its card")
+            shows("Nothing is sent until", "After submit: a held answer is not ready")
             shot("waiting-sent")
             assert len(state["submitted"]) == 1 and len(state["submitted"][0]["answers"]) == 2, state["submitted"]
             checks.append("Submit: one submission with both answers")
+            click("Keep")
+            shows("1 answer ready", "Card: keeping the answer makes it ready again")
             click("History", last=False)
             shows("Answered", "History: heading")
             shows("You chose", "History: what was chosen")

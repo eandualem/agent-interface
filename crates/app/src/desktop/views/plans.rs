@@ -70,6 +70,8 @@ pub(super) struct Plans {
     reading: bool,
     /// Whether this section is selected and its pane visible; it reads only then.
     shown: bool,
+    /// The plan to open once the plans are first read.
+    reveal: Option<String>,
     visible: Rc<Cell<bool>>,
     _poll: Task<()>,
 }
@@ -125,6 +127,7 @@ impl Plans {
             applied: 0,
             reading: false,
             shown: true,
+            reveal: None,
             visible,
             _poll: poll,
         }
@@ -193,6 +196,11 @@ impl Plans {
                 self.frame.read = made;
                 self.frame.members = Arc::new(read.members);
                 self.frame.error = None;
+                if let Some(author) = self.reveal.take()
+                    && !self.frame.open(author.clone())
+                {
+                    self.frame.selected = Some(author);
+                }
                 changed
             }
             Ok(_) => self.fail(Error::Connection(
@@ -229,6 +237,19 @@ impl Plans {
             let _ = this.update(cx, |plans, cx| plans.receive(number, read, cx));
         })
         .detach();
+    }
+
+    /// Open `author`'s plan, now or once the plans are read; an agent
+    /// without one is selected on the list.
+    pub fn reveal(&mut self, author: String, cx: &mut Context<Self>) {
+        if self.frame.page.is_some() {
+            if !self.frame.open(author.clone()) {
+                self.frame.selected = Some(author);
+            }
+            cx.notify();
+        } else {
+            self.reveal = Some(author);
+        }
     }
 
     /// Open `author`'s plan; an agent without one stays on the list.

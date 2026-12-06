@@ -881,11 +881,14 @@ service's opaque `older` cursor. Every set the contract may grow decodes an
 unknown value to its stated reading (an unknown state is closed, an unknown
 block or link kind is drawn as one this version cannot show), so a newer
 service never makes the queue unreadable. Answers go in one
-`POST /api/decisions/answers` under a request ID kept until the result is
-read, so submitting again after a lost reply is taken once; each answer names
-the revision it was given to and is judged on its own. Chosen options and
-notes live in the pane until they are sent; a decision that leaves the queue
-drops them. The queue is polled like the other feeds rather than followed on
+`POST /api/decisions/answers` of at most 100 answers and 128 KiB, under a
+request ID; a submission whose reply is lost is kept, its answers locked,
+and sent again as it was under the same ID, so it is taken once. Each answer
+names the revision it was written on and is judged on its own. Chosen options
+and notes live in the pane until they are sent; a decision that leaves the
+queue drops them, and one reworded since holds its answer until the person
+takes it again. The queue and each receipt are read up to 32 MiB, since the
+queue comes whole; the history reads 20 at a time. The queue is polled like the other feeds rather than followed on
 the stream's `decisions.changed`. The protocol fixtures under
 `crates/roster/src/views/fixtures` are Agent Backbone's, copied to test the
 decoding against.

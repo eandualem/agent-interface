@@ -215,8 +215,10 @@ pub(super) struct Open {
     pub text: Option<Result<std::sync::Arc<str>, &'static str>>,
 }
 
-/// What a Reports pane reads: its open record, or else its feed.
-fn reports_request(reports: &reports::State) -> Request {
+/// What a Reports pane reads: its open record, or else its feed. Another
+/// section, such as Current plans, reads the record feed for its agent
+/// choices.
+fn reports_request(reports: &reports::State, records: bool) -> Request {
     match &reports.open {
         // A correction asked for by number reads only that answer.
         _ if let Some(id) = reports.pending_correction() => Request::Response(id),
@@ -231,7 +233,7 @@ fn reports_request(reports: &reports::State) -> Request {
             Request::Response(item.id)
         }
         // Waiting on You reads the Decisions routes.
-        None if matches!(reports.query, views::ReportQuery::Latest(_)) => {
+        None if records && matches!(reports.query, views::ReportQuery::Latest(_)) => {
             Request::Decisions(reports.waiting.request())
         }
         _ => Request::Reports(reports.query.clone(), reports.agent.clone()),
@@ -826,7 +828,7 @@ impl ViewPane {
             ViewKind::Skills => Request::Skills,
             ViewKind::Policies => Request::Policies,
             ViewKind::Tags => Request::Tags,
-            ViewKind::Reports => reports_request(&self.reports),
+            ViewKind::Reports => reports_request(&self.reports, self.shown == Shown::Records),
             ViewKind::Connections => unreachable!("connections do not use the team content source"),
             ViewKind::Artifacts => unreachable!("artifacts have no Agent Backbone source"),
             ViewKind::Access => unreachable!("access reads through its own pane"),
@@ -966,6 +968,16 @@ impl ViewPane {
             }
         }
         cx.notify();
+    }
+
+    /// Show Current plans, on `author`'s plan when one is named.
+    pub(super) fn show_plan_of(&mut self, author: Option<String>, cx: &mut Context<Self>) {
+        self.show_plans(cx);
+        if let (Some(author), Some(plans)) = (author, self.plans.clone())
+            && self.shown == Shown::Plans
+        {
+            plans.update(cx, |plans, cx| plans.reveal(author, cx));
+        }
     }
 
     fn show_sheets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2421,7 +2433,7 @@ mod tests {
         });
         let mut documents = documents::State::default();
         documents.loaded = Some(metadata);
-        assert_eq!(reports_request(&reports), Request::Document(7));
+        assert_eq!(reports_request(&reports, true), Request::Document(7));
         // One too large for this app to open is not read at all.
         if let Some(ReportItem {
             content: ReportContent::Document(large),
@@ -2430,11 +2442,11 @@ mod tests {
         {
             large.content_bytes = agent_interface_roster::views::DOCUMENT_HTML_LIMIT + 1;
         }
-        assert_ne!(reports_request(&reports), Request::Document(7));
+        assert_ne!(reports_request(&reports, true), Request::Document(7));
         leave(&mut documents, &mut reports);
         assert!(reports.open.is_none() && documents.loaded.is_none());
         // A read of the Document still in flight no longer matches.
-        assert_ne!(reports_request(&reports), Request::Document(7));
+        assert_ne!(reports_request(&reports, true), Request::Document(7));
     }
 
     #[test]

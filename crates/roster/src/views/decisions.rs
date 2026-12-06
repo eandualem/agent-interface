@@ -7,13 +7,19 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Api, UNAVAILABLE, UNREADABLE, VIEW_LIMIT};
+use super::{Api, UNAVAILABLE, UNREADABLE};
 use crate::profiles::{AddError, Connection, Error};
 
 /// The most answers one submission holds.
 pub const MOST_ANSWERS: usize = 100;
 /// The longest note, in characters.
 pub const NOTE_LIMIT: usize = 2_000;
+/// The largest submission body the service takes, in bytes.
+pub const BODY_LIMIT: usize = 128 * 1024;
+/// The largest queue, history page or submission receipt read. The queue
+/// comes whole, and every decision in it, or in a receipt of 100 answers,
+/// may hold 12,000 characters of details.
+const READ_LIMIT: usize = 32 * 1024 * 1024;
 
 /// An agent a decision names: who asks, whom it concerns, who receives the
 /// answer.
@@ -388,8 +394,8 @@ pub struct DecisionPage {
     pub older: Option<String>,
 }
 
-/// The most decisions one history page holds.
-const HISTORY_PAGE: usize = 100;
+/// The most decisions one history page holds: the service's default.
+const HISTORY_PAGE: usize = 20;
 
 /// Read the queue or a page of the history.
 pub(super) fn read(api: &Api<'_>, query: &DecisionQuery) -> Result<DecisionPage, &'static str> {
@@ -405,7 +411,7 @@ pub(super) fn read(api: &Api<'_>, query: &DecisionQuery) -> Result<DecisionPage,
             path
         }
     };
-    let body = api.fetch(&path, VIEW_LIMIT).map_err(|_| UNAVAILABLE)?;
+    let body = api.fetch(&path, READ_LIMIT).map_err(|_| UNAVAILABLE)?;
     decode(&body)
 }
 
@@ -470,6 +476,28 @@ struct Result_ {
     decision: Option<Decision>,
 }
 
+/// The submission body for `answers`.
+fn body(answers: &[AnswerDraft]) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({ "answers": answers })).unwrap_or_default()
+}
+
+/// How many of `answers`, from the first, go in one submission: at most
+/// [`MOST_ANSWERS`], in a body of at most [`BODY_LIMIT`] bytes.
+pub fn fitting(answers: &[AnswerDraft]) -> usize {
+    // `{"answers":[` and `]}`, then each answer and a comma between two.
+    let mut size = 14;
+    let mut count = 0;
+    for answer in answers.iter().take(MOST_ANSWERS) {
+        size +=
+            serde_json::to_vec(answer).map_or(usize::MAX / 2, |a| a.len()) + usize::from(count > 0);
+        if size > BODY_LIMIT {
+            break;
+        }
+        count += 1;
+    }
+    count
+}
+
 /// Submit `answers` under `request_id`, kept by the caller so a repeat
 /// after a lost reply reads the first result. One result for each answer,
 /// in order. Runs on an I/O worker.
@@ -481,9 +509,11 @@ pub fn submit(
     if answers.is_empty() || answers.len() > MOST_ANSWERS {
         return Err(Error::Invalid.into());
     }
-    let body = serde_json::to_vec(&serde_json::json!({ "answers": answers }))
-        .map_err(|_| Error::Invalid)?;
-    let response = connection.post("/api/decisions/answers", body, request_id, VIEW_LIMIT)?;
+    let body = body(answers);
+    if body.len() > BODY_LIMIT {
+        return Err(Error::Invalid.into());
+    }
+    let response = connection.post("/api/decisions/answers", body, request_id, READ_LIMIT)?;
     if !(200..300).contains(&response.status) {
         let refusal: serde_json::Value = serde_json::from_slice(&response.body).unwrap_or_default();
         let message = refusal["detail"]["message"].as_str().unwrap_or_default();
@@ -627,6 +657,29 @@ mod tests {
                 serde_json::from_value(actions[name]["response"].clone()).unwrap();
             assert_eq!(submitted.results.len(), drafts.len(), "{name}");
         }
+    }
+
+    #[test]
+    fn a_submission_holds_what_fits_in_one_body() {
+        let answer = |n: usize| AnswerDraft {
+            decision_id: format!("{n:032x}"),
+            revision: 1,
+            option_id: None,
+            note: Some("x".repeat(NOTE_LIMIT)),
+        };
+        let answers: Vec<AnswerDraft> = (0..70).map(answer).collect();
+        let count = fitting(&answers);
+        assert!(count < answers.len());
+        assert!(body(&answers[..count]).len() <= BODY_LIMIT);
+        assert!(body(&answers[..=count]).len() > BODY_LIMIT);
+        let short: Vec<AnswerDraft> = (0..120)
+            .map(|n| AnswerDraft {
+                note: None,
+                option_id: Some("a".into()),
+                ..answer(n)
+            })
+            .collect();
+        assert_eq!(fitting(&short), MOST_ANSWERS);
     }
 
     #[test]

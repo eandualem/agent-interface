@@ -686,15 +686,22 @@ question and a short outline, and the options; the recommended one says so.
 Choose an option, write a note, or both; a note alone is your own answer.
 Choosing an option again clears it. Enter in a note starts a new line.
 **Details** opens what the agent wrote under the question in place, the plan
-item your answer unblocks, and the sources it had. **Chat with** opens the
-conversation with the asking agent in Interactions.
+item your answer unblocks (choose it to open that agent's plan), and the
+sources it had. The agent's name **in Interactions** opens what it has been
+doing there.
 
 Nothing is sent until you submit. The bar under the queue counts the answers
 ready and says which agents receive them, one message each; **Submit**, or
-**⌘↵** (Ctrl-Enter on Linux), sends them all at once, at most 100. Each answer
-is judged on its own: one Agent Backbone refuses stays on its card with the
-reason, for example a question reworded since you read it, which you choose
-again. A note over 2,000 characters holds Submit until it is shortened.
+**⌘↵** (Ctrl-Enter on Linux), sends them all at once. One submission holds at
+most 100 answers and 128 KiB; past that, the first ones go and the rest stay
+ready for the next. A card being sent cannot be changed until Agent Backbone
+answers. Each answer is judged on its own: one refused stays on its card with
+the reason, or, when its question has left the queue, is listed above it. An
+answer to a question reworded since you wrote it is held: read the question
+again, then change your answer or choose **Keep my answer**. A note over 2,000
+characters holds Submit until it is shortened. When Agent Backbone does not
+confirm a submission, **Submit again** sends the same answers, which are taken
+once.
 
 **History**, at the right of the bar, lists the decisions answered, withdrawn
 or replaced, by the day they closed. Open one to see the question as it was
