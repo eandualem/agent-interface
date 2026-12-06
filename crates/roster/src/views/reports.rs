@@ -4,7 +4,11 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use super::{Api, UNREADABLE, document};
+use super::{
+    Api, UNREADABLE,
+    decisions::{Block, Link},
+    document,
+};
 
 /// A page in one of Backbone's separate authored feeds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,7 +46,7 @@ impl ReportQuery {
             }
             Self::Documents(..) => unreachable!("documents have their own endpoint"),
             Self::Responses(before) => {
-                let mut path = "/api/responses?limit=20".to_owned();
+                let mut path = format!("/api/responses?limit={RESPONSE_PAGE}");
                 if let Some(id) = before {
                     path.push_str(&format!("&before_id={id}"));
                 }
@@ -101,6 +105,11 @@ pub enum ReportContent {
         action: String,
         /// A direct correction, if the server reports one.
         superseded_by: Option<u64>,
+        /// The answer as text blocks, to draw; none from a service older
+        /// than blocks, which leaves the answer's Markdown to draw.
+        blocks: Vec<Block>,
+        /// The plan item the answer belongs to, when its author named one.
+        part_of: Option<Link>,
     },
 }
 
@@ -217,6 +226,10 @@ struct ProgressText {
 struct Response {
     response: ResponseText,
     superseded_by: Option<u64>,
+    #[serde(default)]
+    blocks: Vec<Block>,
+    #[serde(default)]
+    part_of: Option<Link>,
 }
 
 #[derive(Deserialize)]
@@ -234,7 +247,11 @@ pub(super) fn read(
     if let ReportQuery::Documents(before, author) = query {
         return super::documents::read_list(api, *before, author.as_deref(), agent);
     }
-    let mut page = decode(&api.get(&query.path(agent))?, query)?;
+    let mut page = if let ReportQuery::Responses(_) = query {
+        read_responses(api, query, agent)?
+    } else {
+        decode(&api.get(&query.path(agent))?, query)?
+    };
     // An unavailable roster must not prevent reading reports. Authors on the
     // current page still provide choices, including retained historical names.
     if let Ok(agents) = super::library::agents(api) {
@@ -245,6 +262,84 @@ pub(super) fn read(
     }
     page.agents.sort_unstable();
     page.agents.dedup();
+    Ok(page)
+}
+
+/// Responses read in one page: 50 answers of 60,000 characters, each as
+/// text and as blocks, stay within [`RESPONSE_PAGE_LIMIT`].
+const RESPONSE_PAGE: usize = 50;
+/// Pages read at once, so the inbox holds the newest 500.
+const RESPONSE_PAGES: usize = 10;
+/// The most one page of responses is read up to: each answer holds up to
+/// about 130,000 characters, as text and as blocks.
+const RESPONSE_PAGE_LIMIT: usize = 32 * 1024 * 1024;
+
+/// [`read`], or, for the newest responses when the newest answer is still
+/// the one `known` begins with, `known` again: an answer and a correction
+/// are each a new newest answer, so nothing else in it has changed.
+pub(super) fn read_knowing(
+    api: &Api<'_>,
+    query: &ReportQuery,
+    agent: Option<&str>,
+    known: Option<&ReportPage>,
+) -> Result<ReportPage, &'static str> {
+    // A read a later page cut short is read whole again.
+    if let (ReportQuery::Responses(None), Some(known)) = (query, known)
+        && (known.next.is_none() || known.items.len() >= RESPONSE_PAGE * RESPONSE_PAGES)
+        && newest_response(api, query, agent)? == known.items.first().map(|item| item.id)
+    {
+        return Ok(known.clone());
+    }
+    read(api, query, agent)
+}
+
+/// The newest answer's ID, read alone.
+fn newest_response(
+    api: &Api<'_>,
+    query: &ReportQuery,
+    agent: Option<&str>,
+) -> Result<Option<u64>, &'static str> {
+    let path = query
+        .path(agent)
+        .replacen(&format!("limit={RESPONSE_PAGE}"), "limit=1", 1);
+    let page = decode(&api.get(&path)?, query)?;
+    Ok(page.items.first().map(|item| item.id))
+}
+
+/// Up to [`RESPONSE_PAGES`] pages of responses from `query`'s, as one page
+/// whose `next` reads on from the last.
+fn read_responses(
+    api: &Api<'_>,
+    query: &ReportQuery,
+    agent: Option<&str>,
+) -> Result<ReportPage, &'static str> {
+    let fetch = |query: &ReportQuery| {
+        api.fetch(&query.path(agent), RESPONSE_PAGE_LIMIT)
+            .map_err(|_| super::UNAVAILABLE)
+            .and_then(|body| decode(&body, query))
+    };
+    let mut page = fetch(query)?;
+    for _ in 1..RESPONSE_PAGES {
+        let Some(next) = page.next.take() else {
+            break;
+        };
+        // A later page refused, past the limit or too slow, ends the read
+        // there: what was read shows, and Older responses tries it again.
+        // Such a failure is that page's alone, not the binding's.
+        let Ok(more) = fetch(&next) else {
+            if matches!(
+                api.error.get(),
+                Some(crate::profiles::Error::Invalid | crate::profiles::Error::Unavailable)
+            ) {
+                api.error.set(None);
+            }
+            page.next = Some(next);
+            break;
+        };
+        page.items.extend(more.items);
+        page.agents.extend(more.agents);
+        page.next = more.next;
+    }
     Ok(page)
 }
 
@@ -266,6 +361,8 @@ fn response_item(record: Record<Response>) -> ReportItem {
             answer: text.answer,
             action: text.action,
             superseded_by: record.content.superseded_by,
+            blocks: record.content.blocks,
+            part_of: record.content.part_of,
         },
     }
 }
@@ -320,7 +417,11 @@ fn decode_response(body: &[u8]) -> Result<ReportPage, &'static str> {
 }
 
 fn decode(body: &[u8], query: &ReportQuery) -> Result<ReportPage, &'static str> {
-    let doc = document(body)?;
+    // A page of responses carries each answer twice, as text and as blocks.
+    let doc = match query {
+        ReportQuery::Responses(_) => super::document_up_to(body, RESPONSE_PAGE_LIMIT)?,
+        _ => document(body)?,
+    };
     let has_more: bool = doc
         .get("has_more")
         .and_then(|value| serde_json::from_str(value.get()).ok())
@@ -386,6 +487,21 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_page_of_long_answers_decodes_past_the_view_limit() {
+        // Over the 4 MiB other feeds stop at, within a page of responses.
+        let answer = "a".repeat(5 * 1024 * 1024);
+        let page = json!({"items":[{
+            "id":3,"author_name":"worker","agent_name":"worker","created_at":"2026-10-24T10:00:00Z",
+            "conversation_id":3,"superseded_by":null,
+            "response":{"question":"Why?","answer":answer,"action":"None."}
+        }],"has_more":false});
+        let body = serde_json::to_vec(&page).unwrap();
+        let read = decode(&body, &ReportQuery::Responses(None)).unwrap();
+        assert_eq!(read.items.len(), 1);
+        assert!(decode(&body, &ReportQuery::Recent(None)).is_err());
+    }
+
+    #[test]
     fn feeds_keep_owner_needs_answers_and_paging_distinct() {
         let section = |text: &str| json!({"text":text,"links":[]});
         let reports = json!({"items":[{"record":null},{"record":{
@@ -422,7 +538,7 @@ mod tests {
         assert!(detail.next.is_none());
         assert_eq!(
             page.next.unwrap().path(None),
-            "/api/responses?limit=20&before_id=7"
+            "/api/responses?limit=50&before_id=7"
         );
     }
 
@@ -439,7 +555,7 @@ mod tests {
             ),
             (
                 ReportQuery::Responses(Some(7)),
-                "/api/responses?limit=20&before_id=7",
+                "/api/responses?limit=50&before_id=7",
             ),
         ] {
             assert_eq!(

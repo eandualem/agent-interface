@@ -1,11 +1,12 @@
-//! Documents and Sheets the person archived, kept beside the pins in
+//! Documents, Sheets and Responses the person archived, kept beside the pins in
 //! `agent-interface/archive.json`. An archived item leaves its list until it
 //! is restored; nothing in Agent Backbone changes, and nothing is ever
 //! archived because of its age.
 //!
 //! A document's archive follows its stable `document_id`, through every
-//! revision; a workbook's follows its sheet ID. Both belong to the profile
-//! the item came from.
+//! revision; a workbook's follows its sheet ID; a response's follows its
+//! first answer, through every correction. Each belongs to the profile the
+//! item came from.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -21,6 +22,7 @@ use serde::{Deserialize, Serialize};
 pub(super) enum Kind {
     Document,
     Sheet,
+    Response,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -29,6 +31,9 @@ struct Archive {
     documents: BTreeSet<String>,
     /// Archived workbooks by profile and sheet ID.
     sheets: BTreeSet<String>,
+    /// Archived responses by profile and first answer.
+    #[serde(default)]
+    responses: BTreeSet<String>,
     /// Each archived document as it was when archived, by the same key, so
     /// it can still be listed and restored once it is older than the newest
     /// documents the list reads.
@@ -41,6 +46,7 @@ impl Archive {
         match kind {
             Kind::Document => &mut self.documents,
             Kind::Sheet => &mut self.sheets,
+            Kind::Response => &mut self.responses,
         }
     }
 
@@ -87,7 +93,7 @@ fn key(origin: &Identity, id: &str) -> String {
     format!("{}|{id}", super::seen::origin_key(origin))
 }
 
-/// Archive (`true`) or restore (`false`) one document or workbook.
+/// Archive (`true`) or restore (`false`) one document, workbook or response.
 pub(super) fn set(origin: &Identity, kind: Kind, id: &str, archived: bool, cx: &mut gpui::App) {
     if lock().put(kind, key(origin, id), archived) {
         cx.default_global::<Archived>();
@@ -135,6 +141,7 @@ impl Lookup<'_> {
         match kind {
             Kind::Document => self.archive.documents.contains(&self.key),
             Kind::Sheet => self.archive.sheets.contains(&self.key),
+            Kind::Response => self.archive.responses.contains(&self.key),
         }
     }
 }

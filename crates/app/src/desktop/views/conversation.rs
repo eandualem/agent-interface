@@ -2828,6 +2828,7 @@ impl Conversation {
             line_height: if own { 1.5 } else { 1.62 },
             gap: t.space.s8,
             compact: true,
+            quiet_head: false,
         };
         markdown::render_in(&markdown::authored(text), &look, self, cx).min_w_0()
     }

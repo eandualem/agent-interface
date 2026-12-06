@@ -243,7 +243,7 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
         ),
         (
             ReportQuery::Responses(None),
-            "/api/responses?limit=20",
+            "/api/responses?limit=50",
             "&before_id=7",
         ),
         (
@@ -264,9 +264,11 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
                 &format!("{path}&agent=worker"),
                 json!({"items":[item],"has_more":true,"next_cursor":"next","next_before_id":7}),
             ));
-            // The Documents list reads on through its pages before the roster.
+            // The Documents and Responses lists read on through their pages
+            // before the roster.
             let documents = matches!(query, ReportQuery::Documents(..));
-            if !documents {
+            let whole = documents || matches!(query, ReportQuery::Responses(_));
+            if !whole {
                 replies.push(roster(label));
             }
             // The next page holds an older revision, as a real one does.
@@ -305,7 +307,10 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
                     .then_some(format!("sentinel-{label}").as_str())
             );
             assert!(format!("{:?}", page.items).contains(&format!("sentinel-{label}")));
-            if matches!(query, ReportQuery::Documents(..)) {
+            if matches!(
+                query,
+                ReportQuery::Documents(..) | ReportQuery::Responses(_)
+            ) {
                 // Both pages, read as one list.
                 assert_eq!((page.items.len(), page.next.is_none()), (2, true));
                 continue;
@@ -744,5 +749,86 @@ fn a_failed_document_read_retries_when_hidden_and_revealed() {
     assert!(source.is_explicit_satisfied());
     assert!(format!("{:?}", recovered.read.result).contains("sentinel-recovered"));
     drop(source);
+    server.join().unwrap();
+}
+
+#[test]
+fn a_later_page_too_large_ends_the_inbox_there_and_is_read_again() {
+    let mut first = record("a");
+    first["id"] = json!(9);
+    let mut long = record("b");
+    long["id"] = json!(8);
+    long["response"]["answer"] = json!("x".repeat(33 * 1024 * 1024));
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply::ok(
+                "/api/responses?limit=50",
+                json!({"items":[first],"has_more":true,"next_before_id":9}),
+            ),
+            Reply {
+                abandoned: true,
+                ..Reply::ok(
+                    "/api/responses?limit=50&before_id=9",
+                    json!({"items":[long],"has_more":false}),
+                )
+            },
+            roster("a"),
+            // Cut short, it is read whole again rather than reused.
+            Reply::ok(
+                "/api/responses?limit=50",
+                json!({"items":[first],"has_more":false}),
+            ),
+            roster("a"),
+        ],
+    );
+    let request = content::Request::Reports(ReportQuery::Responses(None), None);
+    let read = content::read(&connection, &request, &|| true)
+        .result
+        .unwrap();
+    let content::Data::Reports(page) = &read else {
+        panic!("{read:?}");
+    };
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.next, Some(ReportQuery::Responses(Some(9))));
+    let again = content::read_knowing(&connection, &request, Some(&read), &|| true);
+    let content::Data::Reports(page) = again.result.unwrap() else {
+        panic!("not a page");
+    };
+    assert_eq!(page.next, None);
+    server.join().unwrap();
+}
+
+#[test]
+fn an_unchanged_inbox_is_checked_by_its_newest_answer_alone() {
+    let page = |id: u64| {
+        let mut item = record("a");
+        item["id"] = json!(id);
+        json!({"items":[item],"has_more":false})
+    };
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply::ok("/api/responses?limit=50", page(7)),
+            roster("a"),
+            // The newest answer is the one already read: nothing more.
+            Reply::ok("/api/responses?limit=1", page(7)),
+            // A newer one: the inbox is read whole again.
+            Reply::ok("/api/responses?limit=1", page(9)),
+            Reply::ok("/api/responses?limit=50", page(9)),
+            roster("a"),
+        ],
+    );
+    let request = content::Request::Reports(ReportQuery::Responses(None), None);
+    assert!(request.reusable());
+    let first = content::read(&connection, &request, &|| true)
+        .result
+        .unwrap();
+    let again = content::read_knowing(&connection, &request, Some(&first), &|| true);
+    assert_eq!(again.result.unwrap(), first);
+    let newer = content::read_knowing(&connection, &request, Some(&first), &|| true);
+    assert!(format!("{:?}", newer.result.unwrap()).contains("id: 9"));
+    // An older page is never reused.
+    assert!(!content::Request::Reports(ReportQuery::Responses(Some(7)), None).reusable());
     server.join().unwrap();
 }

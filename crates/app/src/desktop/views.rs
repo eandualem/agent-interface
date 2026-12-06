@@ -58,6 +58,7 @@ mod conversation;
 pub(super) use conversation::ImageCover;
 mod document_list;
 mod documents;
+mod inbox;
 mod interactions;
 mod listing;
 mod markdown;
@@ -758,6 +759,9 @@ impl ViewPane {
                 .push(cx.subscribe(&field, |pane, _, event, cx| match event {
                     NameEvent::Changed(query) => {
                         pane.reports.list.query = query.clone();
+                        if matches!(pane.reports.query, views::ReportQuery::Responses(_)) {
+                            inbox::searched(pane);
+                        }
                         cx.notify();
                     }
                     // Escape in the search gives the keys back to the list.
@@ -843,6 +847,13 @@ impl ViewPane {
                         if pane.visible.get()
                             && pane.shown == Shown::Records
                             && pane.reports.open.is_none()
+                            && matches!(pane.reports.query, views::ReportQuery::Responses(_))
+                        {
+                            inbox::refreshed(pane, cx);
+                        }
+                        if pane.visible.get()
+                            && pane.shown == Shown::Records
+                            && pane.reports.open.is_none()
                         {
                             documents::check_pins(pane, cx);
                         }
@@ -907,7 +918,25 @@ impl ViewPane {
         self.plans_shown(false, cx);
         self.interactions_shown(false, cx);
         self.sheets_shown(false, cx);
+        let section = std::mem::discriminant(&query);
+        let entered =
+            self.shown != Shown::Records || std::mem::discriminant(&self.reports.query) != section;
         self.shown = Shown::Records;
+        if entered && matches!(query, views::ReportQuery::Responses(_)) {
+            self.reports.inbox.enter();
+        } else if self.reports.query != query {
+            // Back to the newest responses from an older page.
+            self.reports.inbox.leave_page();
+        }
+        // Each list's search is its own: another list, or the same one
+        // entered again, starts without it.
+        if entered {
+            self.reports.list.query.clear();
+            self.reports.inbox.finding = false;
+            if let Some(field) = &self.find {
+                field.update(cx, |field, cx| field.clear(cx));
+            }
+        }
         self.reports.query = query;
         self.reports.previous.clear();
         self.leave_reader(cx);
@@ -1539,6 +1568,18 @@ impl ViewPane {
                 .is_some_and(|field| field.read(cx).focus.is_focused(window))
             && let Some(Data::Reports(page)) = self.data.clone()
             && document_list::key(self, &page, key, window, cx)
+        {
+            return true;
+        }
+        // The Responses inbox's keys, unless its search has them.
+        if self.shown == Shown::Records
+            && self.reports.open.is_none()
+            && matches!(self.reports.query, views::ReportQuery::Responses(_))
+            && !self
+                .find
+                .as_ref()
+                .is_some_and(|field| field.read(cx).focus.is_focused(window))
+            && inbox::key(self, key, window, cx)
         {
             return true;
         }

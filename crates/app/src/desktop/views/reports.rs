@@ -35,6 +35,8 @@ pub(super) struct State {
     pub(super) opening: Option<(u64, u64)>,
     /// Waiting on You's answers and history.
     pub(super) waiting: super::decisions::State,
+    /// The Responses inbox's tab, open response and Undo.
+    pub(super) inbox: super::inbox::State,
     /// Pinned documents not on the Documents list's first page, as last read.
     pub(super) pinned: Vec<agent_interface_roster::views::DocumentMetadata>,
     /// The check reading those, by number; a new list read drops it.
@@ -80,6 +82,7 @@ impl State {
         };
         self.previous.clear();
         self.open = None;
+        self.inbox.leave_page();
         self.choosing_agent = false;
     }
 
@@ -553,6 +556,7 @@ fn reader(
         line_height,
         gap: t.space.s8,
         compact: false,
+        quiet_head: false,
     };
     let body = look(&t.text.doc_body, 1.55);
     let authored = |text: &str, look: &markdown::Look, cx: &mut Context<ViewPane>| {
@@ -634,6 +638,8 @@ fn reader(
             answer,
             action,
             superseded_by,
+            blocks,
+            ..
         } => {
             if let Some(id) = *superseded_by {
                 column = column.child(ui::notice(
@@ -688,7 +694,8 @@ fn reader(
                     ))
                     .child(labelled(
                         "ANSWER",
-                        authored(answer, &body, cx).into_any_element(),
+                        // As the inbox draws it: its blocks when it has them.
+                        super::inbox::answer(pane, answer, blocks, cx).into_any_element(),
                     ))
                     .child(labelled(
                         "WHAT FOLLOWS",
@@ -745,6 +752,9 @@ pub(super) fn body(
     }
     if matches!(pane.reports.query, ReportQuery::Documents(..)) {
         return super::document_list::body(pane, page, window, cx);
+    }
+    if matches!(pane.reports.query, ReportQuery::Responses(_)) {
+        return super::inbox::body(pane, page, window, cx);
     }
     let listed = listed(pane, page);
     let origin_key = pane
@@ -973,7 +983,12 @@ pub(super) fn controls(
             .when(records, |toolbar| {
                 toolbar.child(ui::icon_button("reports-refresh", "refresh-cw").on_click(
                     cx.listener(|pane, _, _, cx| {
-                        pane.reports.query = first(&pane.reports.query);
+                        let newest = first(&pane.reports.query);
+                        // Another page of responses: the one open is not on it.
+                        if newest != pane.reports.query {
+                            pane.reports.inbox.leave_page();
+                        }
+                        pane.reports.query = newest;
                         pane.reports.previous.clear();
                         pane.reports.waiting.newest_page();
                         pane.refetch(true, cx);
@@ -1095,6 +1110,8 @@ mod tests {
                 answer: answer.into(),
                 action: "Read the result.".into(),
                 superseded_by,
+                blocks: Vec::new(),
+                part_of: None,
             },
         };
         let mut state = State {
@@ -1134,6 +1151,8 @@ mod tests {
                 answer: "It worked.".into(),
                 action: "Nothing.".into(),
                 superseded_by: None,
+                blocks: Vec::new(),
+                part_of: None,
             },
         };
         let page = |ids: &[u64]| ReportPage {
@@ -1171,6 +1190,8 @@ mod tests {
                 answer: String::new(),
                 action: String::new(),
                 superseded_by: None,
+                blocks: Vec::new(),
+                part_of: None,
             },
         });
         // The name was re-registered to another agent while the record was open.
@@ -1199,6 +1220,8 @@ mod tests {
                 answer: String::new(),
                 action: String::new(),
                 superseded_by: None,
+                blocks: Vec::new(),
+                part_of: None,
             },
         };
         let page = |id| ReportPage {
