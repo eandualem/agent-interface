@@ -225,6 +225,37 @@ pub fn linked_document(
     finish(&api, result)
 }
 
+/// Every agent's plan, without steps and closed directions.
+pub fn agent_plans(connection: &Connection) -> Result<super::agent_plans::Fleet, Error> {
+    let api = Api::new(connection, &|| true);
+    let result = super::agent_plans::read_fleet(&api);
+    finish(&api, result)
+}
+
+/// One agent's plan at full depth, with a page of its closed directions
+/// from `before` when given; none when it has no plan.
+pub fn agent_plan(
+    connection: &Connection,
+    author_id: &str,
+    before: Option<&str>,
+) -> Result<Option<super::agent_plans::Plan>, Error> {
+    let api = Api::new(connection, &|| true);
+    let result = super::agent_plans::read_plan(&api, author_id, before);
+    finish(&api, result)
+}
+
+/// One node of an agent's plan with everything below it; none when the
+/// plan or the node does not exist.
+pub fn plan_node(
+    connection: &Connection,
+    author_id: &str,
+    node_id: &str,
+) -> Result<Option<super::agent_plans::NodeDetail>, Error> {
+    let api = Api::new(connection, &|| true);
+    let result = super::agent_plans::read_node(&api, author_id, node_id);
+    finish(&api, result)
+}
+
 /// A read chain's result, failed by the first transport failure in it.
 fn finish<T>(api: &Api<'_>, result: Result<T, &'static str>) -> Result<T, Error> {
     match api.error.get() {
