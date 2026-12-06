@@ -449,7 +449,8 @@ belong to no agent are answers to a search: type a connection's name, or
 connections**, each opening Connections in the pane. The number keys choose
 top-level rows only.
 
-Typing also finds documents and sheets, by title or by their author's name,
+Once their lists are read, **Documents** and **Sheets** show how many they
+hold. Typing also finds documents and sheets, by title or by their author's name,
 under **DOCUMENTS** and **SHEETS**; type `doc` or `sheets` to list them all,
 newest first. Choosing one opens the Workspace view in the pane with that
 document or workbook open. Press Tab on **Documents** or **Sheets**, or click

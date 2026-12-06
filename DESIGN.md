@@ -169,7 +169,11 @@ and three of the others as one tree, and one row for the configuration and
 monitoring views. Text searches every kind at once, each under its heading:
 views, documents, sheets, agents, the profile's connections and the other
 sessions, the kind with the best answer first and five rows of a kind, its
-heading noting "5 of N". A document or sheet row is its shelf's tile, its
+heading noting "5 of N". Once read, the Documents and Sheets rows count
+what they hold ("12 documents", "500+ documents" when the read stopped
+short) in `muted` where other rows note their group; Waiting on You and
+Responses show no count, since the chooser does not read their feeds. A
+document or sheet row is its shelf's tile, its
 title, "by" its author as the description, and its age as meta. Tab on a row
 that holds a group (Documents, Sheets, Configure & monitor, Agent) searches
 inside it, and the prompt names the group in a chip; inside Documents or

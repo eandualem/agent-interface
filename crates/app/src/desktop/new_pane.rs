@@ -157,6 +157,16 @@ impl Item {
     }
 }
 
+/// What a workspace view's row counts, once its list is read: `count` of
+/// `one`, or `many`, with a plus when the read left some out.
+fn counted(count: usize, more: bool, (one, many): (&str, &str)) -> String {
+    match (count, more) {
+        (1, false) => format!("1 {one}"),
+        (count, false) => format!("{count} {many}"),
+        (count, true) => format!("{count}+ {many}"),
+    }
+}
+
 /// The documents of a list read, newest first as read.
 fn document_items(page: ReportPage) -> Vec<Rc<Item>> {
     page.items
@@ -951,6 +961,9 @@ pub(super) struct NewPane {
     documents_loading: bool,
     sheets: Vec<Rc<Item>>,
     sheets_loading: bool,
+    /// What the Documents and Sheets rows count, once each list is read.
+    documents_count: Option<String>,
+    sheets_count: Option<String>,
     visible: bool,
     scroll: ScrollHandle,
     session_source: Option<Sessions>,
@@ -1080,6 +1093,8 @@ impl NewPane {
             documents_loading: documents_source.is_some(),
             sheets: Vec::new(),
             sheets_loading: origin.has_provider(),
+            documents_count: None,
+            sheets_count: None,
             visible: true,
             origin,
             scroll: ScrollHandle::new(),
@@ -1129,7 +1144,9 @@ impl NewPane {
         }
         let mut changed = keep(&mut self.sheets_loading, false);
         if let Ok(records) = read {
-            changed |= keep(&mut self.sheets, sheet_items(records));
+            let count = counted(records.len(), false, ("sheet", "sheets"));
+            changed |= keep(&mut self.sheets, sheet_items(records))
+                | keep(&mut self.sheets_count, Some(count));
         }
         if changed {
             cx.notify();
@@ -1157,6 +1174,8 @@ impl NewPane {
         self.team = None;
         self.documents.clear();
         self.sheets.clear();
+        self.documents_count = None;
+        self.sheets_count = None;
         self.loading = self.session_source.is_some();
         self.team_loading = self.team_source.is_some();
         self.documents_loading = self.documents_source.is_some();
@@ -1206,7 +1225,12 @@ impl NewPane {
         if let Some((_, update)) = self.documents_source.as_ref().and_then(Source::take_update) {
             changed |= keep(&mut self.documents_loading, false);
             if let Ok(Data::Reports(page)) = update {
-                changed |= keep(&mut self.documents, document_items(page));
+                // A list longer than one read holds says so.
+                let more = page.next.is_some();
+                let documents = document_items(page);
+                let count = counted(documents.len(), more, ("document", "documents"));
+                changed |= keep(&mut self.documents, documents)
+                    | keep(&mut self.documents_count, Some(count));
             }
         }
         if changed {
@@ -1970,10 +1994,21 @@ impl Render for NewPane {
                 }
                 Row::Section(index) => {
                     let section = &SECTIONS[*index];
+                    // What it holds once read; among everything, else its group.
+                    let count = match section.section {
+                        Section::Documents => self.documents_count.clone(),
+                        Section::Sheets => self.sheets_count.clone(),
+                        _ => None,
+                    };
+                    let note = match count {
+                        Some(count) => count.into(),
+                        None if searching => SharedString::from("Workspace"),
+                        None => SharedString::default(),
+                    };
                     let row = view_row(
                         id,
                         (section.glyph, section.label.into(), section.description),
-                        if searching { "Workspace" } else { "" },
+                        note,
                         key,
                         selected,
                     );
@@ -2367,7 +2402,7 @@ fn fold_slot() -> Div {
 fn view_row(
     id: SharedString,
     (glyph, label, description): (&'static str, SharedString, &'static str),
-    note: &'static str,
+    note: impl Into<SharedString>,
     key: String,
     selected: bool,
 ) -> gpui::Stateful<Div> {
@@ -3610,5 +3645,20 @@ mod tests {
         assert_eq!(items[1].author, "leo");
         assert_eq!(items[0].shelf, Scope::Sheets);
         assert_eq!(items[0].id, format!("{:032x}", 2));
+    }
+
+    #[test]
+    fn a_workspace_view_counts_what_its_list_read_holds() {
+        assert_eq!(counted(1, false, ("sheet", "sheets")), "1 sheet");
+        assert_eq!(counted(0, false, ("sheet", "sheets")), "0 sheets");
+        assert_eq!(
+            counted(12, false, ("document", "documents")),
+            "12 documents"
+        );
+        // A read that left some out says there are more.
+        assert_eq!(
+            counted(500, true, ("document", "documents")),
+            "500+ documents"
+        );
     }
 }
