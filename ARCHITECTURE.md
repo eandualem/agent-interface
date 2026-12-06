@@ -927,7 +927,12 @@ correction is a new newest answer. The pane's polling worker keeps that
 read for its current request, and reads whole at least once a minute, on
 **Refresh**, and after a read a later page cut short. A response is its correction
 chain, listed once at the answer no correction supersedes and keyed by its
-`conversation_id`, the chain's first answer. Read state is the shared
+`conversation_id`, the chain's first answer, with the time that answer was
+published: the service has begun its numbering again within one profile, so
+the number alone could give a new response an old one's pin. A correction
+takes that time from the first answer among the answers read, or else from
+one read of that answer alone (16 such reads at most per read of the list);
+where it cannot be read, the key is the number alone. Read state is the shared
 per-revision seen store, so a correction reads as unread; pins and the
 archive are app-local sets of those keys alone. Unlike Documents', which
 keep each pinned or archived document's metadata, they list only chains among

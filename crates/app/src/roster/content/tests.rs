@@ -1,5 +1,8 @@
 use super::*;
-use agent_interface_roster::{profiles, views::ReportQuery};
+use agent_interface_roster::{
+    profiles,
+    views::{ReportContent, ReportQuery},
+};
 use agent_interface_test_support::unix_http;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -756,8 +759,10 @@ fn a_failed_document_read_retries_when_hidden_and_revealed() {
 fn a_later_page_too_large_ends_the_inbox_there_and_is_read_again() {
     let mut first = record("a");
     first["id"] = json!(9);
+    first["conversation_id"] = json!(9);
     let mut long = record("b");
     long["id"] = json!(8);
+    long["conversation_id"] = json!(8);
     long["response"]["answer"] = json!("x".repeat(33 * 1024 * 1024));
     let (_dir, connection, server) = provider(
         "a",
@@ -804,6 +809,7 @@ fn an_unchanged_inbox_is_checked_by_its_newest_answer_alone() {
     let page = |id: u64| {
         let mut item = record("a");
         item["id"] = json!(id);
+        item["conversation_id"] = json!(id);
         json!({"items":[item],"has_more":false})
     };
     let (_dir, connection, server) = provider(
@@ -830,5 +836,70 @@ fn an_unchanged_inbox_is_checked_by_its_newest_answer_alone() {
     assert!(format!("{:?}", newer.result.unwrap()).contains("id: 9"));
     // An older page is never reused.
     assert!(!content::Request::Reports(ReportQuery::Responses(Some(7)), None).reusable());
+    server.join().unwrap();
+}
+
+#[test]
+fn each_answer_learns_when_its_chain_began() {
+    let answer = |id: u64, chain: u64, at: &str, superseded_by: Option<u64>| {
+        let mut item = record("a");
+        item["id"] = json!(id);
+        item["conversation_id"] = json!(chain);
+        item["created_at"] = json!(at);
+        item["superseded_by"] = json!(superseded_by);
+        item
+    };
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply::ok(
+                "/api/responses?limit=50",
+                json!({"items":[
+                    answer(9, 7, "2026-12-05T09:00:00Z", None),
+                    answer(8, 8, "2026-12-04T08:00:00Z", None),
+                    answer(6, 5, "2026-12-03T06:00:00Z", None),
+                    answer(5, 5, "2026-12-02T05:00:00Z", Some(6)),
+                    answer(4, 3, "2026-12-01T04:00:00Z", None),
+                ],"has_more":false}),
+            ),
+            // A correction whose first answer the page does not hold has it
+            // read alone, once.
+            Reply::ok(
+                "/api/responses/7",
+                answer(7, 7, "2026-11-30T07:00:00Z", Some(9)),
+            ),
+            // What answers for another chain is not that first answer.
+            Reply::ok(
+                "/api/responses/3",
+                answer(3, 2, "2026-11-29T03:00:00Z", Some(4)),
+            ),
+            roster("a"),
+        ],
+    );
+    let request = content::Request::Reports(ReportQuery::Responses(None), None);
+    let read = content::read(&connection, &request, &|| true)
+        .result
+        .unwrap();
+    let content::Data::Reports(page) = &read else {
+        panic!("{read:?}");
+    };
+    let began: Vec<Option<&str>> = page
+        .items
+        .iter()
+        .map(|item| match &item.content {
+            ReportContent::Response { began, .. } => began.as_deref(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        began,
+        [
+            Some("2026-11-30T07:00:00Z"),
+            Some("2026-12-04T08:00:00Z"),
+            Some("2026-12-02T05:00:00Z"),
+            Some("2026-12-02T05:00:00Z"),
+            None,
+        ]
+    );
     server.join().unwrap();
 }

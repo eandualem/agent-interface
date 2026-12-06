@@ -303,6 +303,7 @@ mod tests {
                 superseded_by: None,
                 blocks: Vec::new(),
                 part_of: None,
+                began: None,
             },
         };
         let restored = Identity {
@@ -338,6 +339,7 @@ mod tests {
                 superseded_by: None,
                 blocks: Vec::new(),
                 part_of: None,
+                began: None,
             },
         };
         let (earlier, later) = (

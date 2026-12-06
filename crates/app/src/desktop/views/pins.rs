@@ -6,7 +6,8 @@
 //! revision, and keeps the metadata of its newest revision as last read, so
 //! the list can show it when it is not on the page read. A workbook's pin
 //! follows its sheet ID, and a response's its first answer, through every
-//! correction.
+//! correction: that answer's number and the time it was published, since
+//! the service has begun its numbering again within one profile.
 
 use std::{
     collections::{BTreeMap, BTreeSet},

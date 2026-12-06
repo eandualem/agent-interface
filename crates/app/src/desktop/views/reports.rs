@@ -1133,6 +1133,7 @@ mod tests {
                 superseded_by,
                 blocks: Vec::new(),
                 part_of: None,
+                began: None,
             },
         };
         let mut state = State {
@@ -1174,6 +1175,7 @@ mod tests {
                 superseded_by: None,
                 blocks: Vec::new(),
                 part_of: None,
+                began: None,
             },
         };
         let page = |ids: &[u64]| ReportPage {
@@ -1213,6 +1215,7 @@ mod tests {
                 superseded_by: None,
                 blocks: Vec::new(),
                 part_of: None,
+                began: None,
             },
         });
         // The name was re-registered to another agent while the record was open.
@@ -1243,6 +1246,7 @@ mod tests {
                 superseded_by: None,
                 blocks: Vec::new(),
                 part_of: None,
+                began: None,
             },
         };
         let page = |id| ReportPage {

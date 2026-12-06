@@ -100,11 +100,22 @@ struct Entry<'a> {
     archived: bool,
 }
 
-/// A response chain's key: its first answer.
+/// A response chain's key: the number of its first answer and, where the
+/// read learned it, when that answer was published. The number alone does
+/// not name a chain: the service has begun its numbering again within one
+/// profile, and a pin or an archive kept for the old number is not the new
+/// response's.
 fn chain(item: &ReportItem) -> String {
-    item.conversation_id
+    let first = item
+        .conversation_id
         .clone()
-        .unwrap_or_else(|| item.id.to_string())
+        .unwrap_or_else(|| item.id.to_string());
+    match &item.content {
+        ReportContent::Response {
+            began: Some(began), ..
+        } => format!("{first}@{began}"),
+        _ => first,
+    }
 }
 
 /// Each response once, at its newest answer, as the page has it.
@@ -1355,8 +1366,29 @@ mod tests {
                 superseded_by,
                 blocks: Vec::new(),
                 part_of: None,
+                began: None,
             },
         }
+    }
+
+    #[test]
+    fn a_response_number_used_again_is_another_chain() {
+        let began = |mut item: ReportItem, time: &str| {
+            if let ReportContent::Response { began, .. } = &mut item.content {
+                *began = Some(time.into());
+            }
+            item
+        };
+        let first = began(response(1, 1, Some(5)), "2026-11-20T10:00:00Z");
+        let correction = began(response(5, 1, None), "2026-11-20T10:00:00Z");
+        let again = began(response(1, 1, None), "2026-12-05T09:00:00Z");
+        // A correction keeps its chain's pin and archive; the same number
+        // begun again has neither.
+        assert_eq!(chain(&first), chain(&correction));
+        assert_ne!(chain(&first), chain(&again));
+        assert_eq!(chain(&again), "1@2026-12-05T09:00:00Z");
+        // A first answer that could not be read leaves the number alone.
+        assert_eq!(chain(&response(5, 1, None)), "1");
     }
 
     fn entry<'a>(item: &'a ReportItem, unread: bool, pinned: bool, archived: bool) -> Entry<'a> {

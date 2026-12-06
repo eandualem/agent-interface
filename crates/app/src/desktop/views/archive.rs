@@ -5,8 +5,8 @@
 //!
 //! A document's archive follows its stable `document_id`, through every
 //! revision; a workbook's follows its sheet ID; a response's follows its
-//! first answer, through every correction. Each belongs to the profile the
-//! item came from.
+//! first answer, by number and time published, through every correction.
+//! Each belongs to the profile the item came from.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
