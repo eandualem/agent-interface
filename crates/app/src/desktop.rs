@@ -2998,16 +2998,16 @@ impl Browser {
         remote: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.saving || self.save_failed {
-            return;
+            return false;
         }
         let owner = self.pane_owner(pane);
         if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
             self.apply(update);
         }
         if owner.is_none() || owner != self.pane_owner(pane) {
-            return;
+            return false;
         }
         let source = match (remote.as_deref(), self.pane_connection(pane)) {
             (Some(profile), Ok(Some(connection)))
@@ -3028,14 +3028,14 @@ impl Browser {
                 let Some(socket) = socket else {
                     self.save_notice = Some("The workspace session source is unavailable.".into());
                     cx.notify();
-                    return;
+                    return false;
                 };
                 Some(socket)
             }
-            _ => return,
+            _ => return false,
         };
         let Some(layout) = &mut self.layout else {
-            return;
+            return false;
         };
         if !layout
             .model()
@@ -3043,32 +3043,35 @@ impl Browser {
             .is_some_and(|tab| !layout.model().focus_mode() || tab.focus == pane)
             || !layout.model_mut().choose_pane(pane)
         {
-            return;
+            return false;
         }
         let Some(destination) = AttachmentEdit::capture(layout.model()) else {
-            return;
+            return false;
         };
         // Another window may have filled the pane since the chooser drew it.
         if !destination.empty {
             self.save_notice = Some("The pane changed. Choose again.".into());
             cx.notify();
-            return;
+            return false;
         }
         let attachment = Attachment {
             remote_profile: remote,
             session: name.into(),
             source_socket: source,
         };
-        if let Some(proposal) = destination.propose(layout, attachment) {
+        let taken = if let Some(proposal) = destination.propose(layout, attachment) {
             self.pending_save = Some(proposal);
             self.save(cx);
+            true
         } else {
             self.save_notice = Some("The pane changed. Choose the session again.".into());
-        }
+            false
+        };
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
         }
         cx.notify();
+        taken
     }
 
     /// Open a session setup points at, such as the agent first-run setup added, in
@@ -4405,6 +4408,13 @@ impl Render for Browser {
                         }
                         let chooser = chooser.read(cx);
                         let pane = chooser.pane().to_owned();
+                        // An agent chosen here counts as gone to only once
+                        // its attach is taken.
+                        let went = match event {
+                            new_pane::NewPaneEvent::Remote(name, _)
+                            | new_pane::NewPaneEvent::Attach(name) => chooser.went_to(name),
+                            _ => None,
+                        };
                         let expected = chooser
                             .connection()
                             .map_or(workspace_profiles::Owner::Standalone, |c| {
@@ -4428,10 +4438,23 @@ impl Render for Browser {
                                 browser.open_terminal_in_empty(&pane, window, cx)
                             }
                             new_pane::NewPaneEvent::Remote(name, remote) => {
-                                browser.attach_into(&pane, name, Some(remote.clone()), window, cx)
+                                if browser.attach_into(
+                                    &pane,
+                                    name,
+                                    Some(remote.clone()),
+                                    window,
+                                    cx,
+                                ) && let Some((profile, agent)) = went.as_ref()
+                                {
+                                    recent_agents::went_to(profile, agent);
+                                }
                             }
                             new_pane::NewPaneEvent::Attach(name) => {
-                                browser.attach_into(&pane, name, None, window, cx)
+                                if browser.attach_into(&pane, name, None, window, cx)
+                                    && let Some((profile, agent)) = went.as_ref()
+                                {
+                                    recent_agents::went_to(profile, agent);
+                                }
                             }
                             new_pane::NewPaneEvent::Browser(agent) => {
                                 browser.show_agent_browser_in(&pane, agent, cx)

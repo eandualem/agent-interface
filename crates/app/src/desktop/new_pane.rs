@@ -1100,6 +1100,9 @@ pub(super) struct NewPane {
     pub(super) placement: Option<(super::navigation_origin::Origin, String)>,
     agents: super::agent_status::LiveAgents,
     origin: Origin,
+    /// The agent last chosen here, for the workspace to count as gone to
+    /// once its attach is taken.
+    chose_agent: Option<String>,
     pane: String,
     field: Entity<NameField>,
     query: String,
@@ -1192,6 +1195,14 @@ impl NewPane {
         self.origin.connection()
     }
 
+    /// The profile and agent to count as gone to once the attach of `name`
+    /// is taken: only an agent chosen here, in a profile's workspace.
+    pub(super) fn went_to(&self, name: &str) -> Option<(String, String)> {
+        let agent = self.chose_agent.as_deref().filter(|agent| *agent == name)?;
+        let profile = self.origin.connection()?.identity().profile_id.clone();
+        Some((profile, agent.to_owned()))
+    }
+
     fn new_with(
         pane: String,
         origin: Origin,
@@ -1271,6 +1282,7 @@ impl NewPane {
             sheets_count: None,
             visible: true,
             origin,
+            chose_agent: None,
             scroll: ScrollHandle::new(),
             session_source,
             team_source,
@@ -1976,10 +1988,9 @@ impl NewPane {
             Row::Heading(..) | Row::Tree(_, false, _) => {}
             Row::Tree(row, true, _) => match *row {
                 agent_groups::Row::Agent { name, .. } | agent_groups::Row::Member { name, .. } => {
-                    // The first screen lists the quiet agents gone to last.
-                    if let Some(connection) = self.origin.connection() {
-                        super::recent_agents::went_to(&connection.identity().profile_id, &name);
-                    }
+                    // Counted as gone to only once the workspace takes the
+                    // attach: see `chose_agent`.
+                    self.chose_agent = Some(name.clone());
                     match self.remote(&name) {
                         Some(remote) => cx.emit(NewPaneEvent::Remote(name, remote)),
                         None => cx.emit(NewPaneEvent::Attach(name)),
