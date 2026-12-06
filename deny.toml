@@ -60,7 +60,7 @@ deny = [
     { crate = "agent-interface-store", wrappers = ["agent-interface-app", "agent-interface-bench"], reason = "only app wires storage; the benchmark harness writes stress-test libraries through it, so they pass the app's own checks" },
     { crate = "agent-interface-tmux", wrappers = ["agent-interface-app", "agent-interface-bench"], reason = "only app connects tmux to the other crates; the benchmark harness measures the same path" },
     { crate = "agent-interface-term", wrappers = ["agent-interface-app", "agent-interface-bench"], reason = "only app connects the terminal engine to the other crates; the benchmark harness measures the same path" },
-    { crate = "agent-interface-roster", wrappers = ["agent-interface-app"], reason = "only app maps roster data into the model" },
+    { crate = "agent-interface-roster", wrappers = ["agent-interface-app", "agent-interface-bench"], reason = "only app maps roster data into the model; the benchmark harness's tests, as a development dependency, read its served records through the app's own readers" },
     { crate = "backbone-release", wrappers = ["agent-interface-install"], reason = "only the installer's commands verify Backbone releases" },
     { crate = "agent-interface-install", wrappers = ["agent-interface-app"], reason = "only app dispatches the installer's Backbone commands" },
     { crate = "agent-interface-test-support", wrappers = [

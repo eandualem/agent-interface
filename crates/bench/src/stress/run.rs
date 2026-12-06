@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use super::host;
 use super::seed::{self, Kind, Pane};
 use super::serve::{self, Profile, Served};
+use super::sheets;
 use super::status;
 use crate::document;
 use crate::options::Options;
@@ -66,6 +67,7 @@ struct Load {
     runs: usize,
     conversation_messages: usize,
     conversation_images: usize,
+    sheets: sheets::Spec,
     opencode: Option<PathBuf>,
     opencode_max: usize,
     opencode_every: Duration,
@@ -127,6 +129,13 @@ impl Load {
             runs: options.get("runs", 0)?,
             conversation_messages: options.get("conversation-messages", 0)?,
             conversation_images: options.get("conversation-images", 0)?,
+            sheets: sheets::Spec {
+                count: options.get("sheets", 0)?,
+                case: match options.required("sheet-case") {
+                    Err(_) => None,
+                    Ok(name) => Some(sheets::Case::parse(name)?),
+                },
+            },
             opencode: match options.required("opencode") {
                 Err(_) => None,
                 // A mistyped path would only count failed starts.
@@ -275,6 +284,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         runs: load.runs,
         conversation_messages: load.conversation_messages,
         conversation_images: load.conversation_images,
+        sheets: load.sheets,
     };
     let served = Served::with_workload(
         profile.clone(),
@@ -459,6 +469,8 @@ pub fn run(options: &Options) -> Result<(), String> {
             "document_json_bytes": load.document_json_bytes,
             "conversation_messages": load.conversation_messages,
             "conversation_images": load.conversation_images,
+            "sheets": load.sheets.count,
+            "sheet_case": load.sheets.case.map(sheets::Case::name),
         },
         "tmux": {
             "tmpdir": tmpdir,

@@ -240,7 +240,8 @@ socket. It answers the app's reads with one large Document per tab (up to 32 MiB
 with optional `--document-json-blocks` and `--document-json-bytes`), generated
 on request, and optional synthetic roster, swarm, run, SSE and conversation
 workloads (`--agents`, `--swarms`, `--runs`, `--show-agents`,
-`--conversation-messages`, `--conversation-images`). Each swarm takes six
+`--conversation-messages`, `--conversation-images`), and Sheets (`--sheets`,
+see [Served Sheets](#served-sheets)). Each swarm takes six
 agents of its own, so `--swarms` is at most a sixth of `--agents`, and the
 agents carry the swarm roles the Access view groups by. Every other
 conversation message is the owner's, with up to four images, so
@@ -267,6 +268,53 @@ the condition named in the directory's `condition` file (`run` without one),
 and `monotonic_s`, seconds of the host's `CLOCK_MONOTONIC`. Host values come
 from the guard's latest reading. Process values are read inside the fixture's
 own process, without starting `ps`, `sysctl` or similar programs.
+
+### Served Sheets
+
+`--sheets N` adds N workbooks to the served profile, in Agent Backbone's Sheets
+shapes: a catalog paged by an opaque cursor, 50 to a page by default and 100
+at most, revision history, and range pages in canonical or saved-view order.
+The first workbook is the large one. Its first tab is a sparse 10,000 by 256
+grid with `top-left` and `bottom-right` in opposite corners, a dense range of
+2,000 numbers in rows 2 to 101 and columns A to T, formulas `=A{row}+B{row}`
+with their results in column U, and a blank that carries only a number format
+at row 3, column 30. Its two immutable revisions hold the same cells and sort
+the saved view by column A, ascending in the first and descending in the
+second, the current one. Row and column identities depend only on the
+canonical index, so they can be compared across sorting and revisions. Every
+other workbook is a small one. A range reply over 4 MiB is refused as
+`range_too_large` and a catalog page over 1 MiB as `response_too_large`, as
+Agent Backbone does, so the app shrinks its request.
+
+`--sheet-case NAME` changes one bound to one unit below (`-below`), exactly at
+(`-at`) or one unit above (`-above`) the app's limit, so a run checks which
+replies the app accepts. Bounds counted in characters use three-byte
+characters and bounds counted in bytes use two-byte characters, and byte
+bounds on a whole reply count its serialized JSON, padded with characters JSON
+escapes. The app reads the catalog to at most 20 pages: serve 950, 1,000 and
+1,001 workbooks to check that bound.
+
+| Case | Bound |
+| --- | --- |
+| `tabs` | 16 tabs in the large workbook |
+| `rows`, `columns` | 10,000 rows and 256 columns in its first tab |
+| `cursor` | 512 characters in each next-page cursor |
+| `title`, `tab-name` | 240 characters of title, 31 of tab name |
+| `text`, `formula` | 16 KiB of text input and 4 KiB of formula input, in row 1, column B |
+| `result`, `display` | 64 KiB of text result and of display text, in the same cell |
+| `metadata-bytes` | 1 MiB for the first catalog page; above it, the page is sent anyway |
+| `range-bytes` | 4 MiB for every range page; above it, the page is sent anyway |
+
+Three cases have no edge: `metadata-shrink` gives every workbook a long
+description, so a full first page is refused and the app asks for fewer;
+`range-shrink` refuses range pages over 64 KiB, so the first viewport shrinks
+before it succeeds; `repeat-cursor` sends the second catalog page with the
+cursor the app has already followed.
+
+These replies come from a stand-in shaped on purpose. What Agent Backbone
+itself admits, such as its 50,000-cell and storage limits, is tested in its own
+repository. The bench's tests read every case through the app's own Sheets
+reader.
 
 ### The guard
 

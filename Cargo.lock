@@ -165,6 +165,7 @@ name = "agent-interface-bench"
 version = "0.4.2"
 dependencies = [
  "agent-interface-core",
+ "agent-interface-roster",
  "agent-interface-store",
  "agent-interface-term",
  "agent-interface-test-support",
