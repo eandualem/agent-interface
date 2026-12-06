@@ -5,7 +5,7 @@ Serves a fixture provider with documents and workbooks, some pinned, one
 archived, some read, and checks each list state by its words: pinned cards,
 the table with its filters, the archived view, the empty states, Undo after
 archiving a document and the question before archiving a sheet. Screenshots
-stay under target/linux-lists-smoke for comparing with the design boards.
+stay under target/linux-desktop-smoke/lists for comparing with the design boards.
 
 Run under xvfb-run + dbus-run-session as a normal user. Uses no live
 provider, real home, credentials or tmux server.
@@ -30,7 +30,8 @@ from linux_smoke import (
     write_library,
 )
 
-OUTPUT = prepare_output(ROOT / "target/linux-lists-smoke", clear_pngs=True)
+# Under the desktop check's folder, which CI keeps when a check fails.
+OUTPUT = prepare_output(ROOT / "target/linux-desktop-smoke/lists", clear_pngs=True)
 NOW = time.time()
 
 
@@ -250,7 +251,10 @@ with tempfile.TemporaryDirectory(prefix="lists-smoke-") as directory:
             shows("Nothing is archived", "Documents: empty archive")
             shot("documents-archive-empty")
             click("archived")
-            click("Find")
+            wait_for(lambda: "Archived by you" not in text(), "back to the list")
+            # Slash puts the keys in the search.
+            move(10, 10)
+            command("xdotool", "key", "--clearmodifiers", "slash")
             command("xdotool", "type", "--clearmodifiers", "zzzz")
             shows("No document matches", "Documents: nothing matches")
             shot("documents-no-match")
