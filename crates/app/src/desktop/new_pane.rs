@@ -3,17 +3,23 @@
 //! One prompt over one list. Without text the list holds Open terminal and,
 //! in a workspace with a profile, the workspace views, the agents that need
 //! you or work, and a row holding the other views. Text searches everything
-//! at once, grouped by kind with the best group first; Tab on a group's row
-//! searches inside it. Nothing is created until a choice is made, and the
-//! owner makes it from the [`NewPaneEvent`] this emits.
+//! at once, documents and sheets among it, grouped by kind with the best
+//! group first; Tab on a group's row searches inside it. Nothing is created
+//! until a choice is made, and the owner makes it from the [`NewPaneEvent`]
+//! this emits.
 
-use std::{collections::HashSet, path::PathBuf};
+use std::{collections::HashSet, path::PathBuf, rc::Rc, time::Duration};
 
 use agent_interface_core::{View, ViewKind};
 use agent_interface_roster::{
     Swarm,
     profiles::{Connection, Error as ProfileError},
-    views::{Data, Member, Team},
+    sheets,
+    views::{
+        Data, Member, ReportContent, ReportPage, Team,
+        decisions::{Link, LinkState, Target},
+        epoch_seconds,
+    },
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
@@ -55,6 +61,8 @@ pub(super) enum NewPaneEvent {
     },
     /// Connections here, on this connection or request, or on none.
     Connections(Option<Selection>),
+    /// The workspace pane, opening this document or sheet in its section.
+    OpenLink(Link),
 }
 
 /// A group the prompt searches inside, named by the chip in it.
@@ -64,6 +72,10 @@ enum Scope {
     More,
     /// Choosing the agent for an agent view.
     Agent,
+    /// The profile's documents, newest first.
+    Documents,
+    /// The profile's sheets, newest first.
+    Sheets,
 }
 
 impl Scope {
@@ -71,6 +83,8 @@ impl Scope {
         match self {
             Self::More => MORE,
             Self::Agent => "Agent",
+            Self::Documents => "Documents",
+            Self::Sheets => "Sheets",
         }
     }
 
@@ -78,6 +92,18 @@ impl Scope {
         match self {
             Self::More => "Filter these views by name",
             Self::Agent => "Filter agents by name",
+            Self::Documents => "Filter documents by name or author",
+            Self::Sheets => "Filter sheets by name or author",
+        }
+    }
+
+    /// For a shelf of documents or sheets: the heading over its items, the
+    /// word that finds them all, and the workspace view listing them in full.
+    fn shelf(self) -> Option<(&'static str, &'static str, Section)> {
+        match self {
+            Self::Documents => Some(("DOCUMENTS", "documents", Section::Documents)),
+            Self::Sheets => Some(("SHEETS", "sheets", Section::Sheets)),
+            Self::More | Self::Agent => None,
         }
     }
 }
@@ -93,6 +119,130 @@ const MORE_DESCRIPTION: &str =
 /// agents that neither need you nor work the first screen lists.
 const GROUP_ROWS: usize = 5;
 const QUIET_AGENTS: usize = 3;
+/// How many documents or sheets a search inside their shelf lists; the
+/// last row opens the whole table.
+const SHELF_ROWS: usize = 50;
+/// How often the documents and sheets are read again while the chooser shows.
+const SHELF_EVERY: Duration = Duration::from_secs(15);
+
+/// A document or sheet, as the list finds and shows it.
+#[derive(Debug, PartialEq)]
+struct Item {
+    /// The shelf it is on: [`Scope::Documents`] or [`Scope::Sheets`].
+    shelf: Scope,
+    /// The document's stable ID, or the sheet's.
+    id: String,
+    title: String,
+    author: String,
+    /// When it was published or last changed, in epoch seconds.
+    at: Option<f64>,
+}
+
+impl Item {
+    /// The link that opens it in its section.
+    fn link(&self) -> Link {
+        let target = match self.shelf {
+            Scope::Sheets => Target::Sheet {
+                sheet_id: self.id.clone(),
+            },
+            _ => Target::Document {
+                document_id: self.id.clone(),
+            },
+        };
+        Link {
+            target,
+            title: self.title.clone(),
+            state: LinkState::default(),
+        }
+    }
+}
+
+/// The documents of a list read, newest first as read.
+fn document_items(page: ReportPage) -> Vec<Rc<Item>> {
+    page.items
+        .into_iter()
+        .filter_map(|item| match item.content {
+            ReportContent::Document(metadata) => Some(Rc::new(Item {
+                shelf: Scope::Documents,
+                author: metadata.author().to_owned(),
+                at: epoch_seconds(&metadata.created_at),
+                id: metadata.document_id,
+                title: metadata.title,
+            })),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The sheets of a shelf read, the one changed last first.
+fn sheet_items(records: Vec<sheets::Record>) -> Vec<Rc<Item>> {
+    let mut items: Vec<Rc<Item>> = records
+        .into_iter()
+        .map(|record| {
+            Rc::new(Item {
+                shelf: Scope::Sheets,
+                id: record.sheet_id.to_string(),
+                at: epoch_seconds(&record.updated_at),
+                author: record.agent_name.unwrap_or(record.author_name),
+                title: record.title,
+            })
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        let at = |item: &Item| item.at.unwrap_or(f64::MIN);
+        at(b).total_cmp(&at(a))
+    });
+    items
+}
+
+/// The items of a shelf that answer the prompt: by title, else by author or
+/// the shelf's name, best first and newest first among equals.
+fn found_items(items: &[Rc<Item>], query: &str) -> Vec<(u8, Row)> {
+    let mut found: Vec<(u8, Row)> = items
+        .iter()
+        .filter_map(|item| {
+            let (_, group, _) = item.shelf.shelf()?;
+            Some((
+                score(&item.title, &[group, &item.author], query)?,
+                Row::Item(item.clone()),
+            ))
+        })
+        .collect();
+    found.sort_by_key(|(score, _)| *score);
+    found
+}
+
+/// Inside a shelf: its items newest first, or those that answer, then,
+/// with text, the row that searches everything for it, and last the row
+/// that opens the whole table.
+fn shelf_rows(shelf: Scope, items: &[Rc<Item>], query: &str, reading: bool) -> Vec<Row> {
+    let Some((heading, ..)) = shelf.shelf() else {
+        return Vec::new();
+    };
+    let found = if query.is_empty() {
+        items
+            .iter()
+            .map(|item| (0, Row::Item(item.clone())))
+            .collect()
+    } else {
+        found_items(items, query)
+    };
+    let note = match (query.is_empty(), found.len()) {
+        _ if reading && items.is_empty() => "looking…".to_owned(),
+        (true, 0) => "none yet".to_owned(),
+        (true, all) if all <= SHELF_ROWS => format!("{all} · newest first"),
+        (true, all) => format!("{SHELF_ROWS} of {all} · newest first"),
+        (false, found) if found <= SHELF_ROWS => format!("{found} of {}", items.len()),
+        (false, found) => format!("{SHELF_ROWS} of {found}"),
+    };
+    let mut rows = vec![Row::Heading(heading, note)];
+    rows.extend(found.into_iter().take(SHELF_ROWS).map(|(_, row)| row));
+    if !query.is_empty() {
+        rows.push(Row::Everything);
+    }
+    rows.push(Row::Whole(shelf));
+    rows
+}
 
 /// How well a row answers the prompt's `query`, lower is better: its label
 /// starts with it, a word of its label does, its label holds it, or
@@ -349,6 +499,66 @@ enum Row {
     View(usize),
     Section(usize),
     Pick(View),
+    /// A document or sheet, which opens in its section.
+    Item(Rc<Item>),
+    /// Inside a shelf: the workspace view with all of it.
+    Whole(Scope),
+}
+
+/// The workspace view of this section.
+fn section_index(section: Section) -> usize {
+    SECTIONS
+        .iter()
+        .position(|choice| choice.section == section)
+        .unwrap_or_default()
+}
+
+/// A group of the search of everything: how well its best row answers, its
+/// heading and note, and its rows.
+type Group = (u8, &'static str, String, Vec<Row>);
+
+/// Add the group of `found`, best first, showing at most `cap` of them.
+fn group(groups: &mut Vec<Group>, heading: &'static str, found: Vec<(u8, Row)>, cap: usize) {
+    let Some(best) = found.first().map(|(best, _)| *best) else {
+        return;
+    };
+    let note = if found.len() > cap {
+        capped(found.len())
+    } else {
+        String::new()
+    };
+    let rows: Vec<Row> = found.into_iter().take(cap).map(|(_, row)| row).collect();
+    groups.push((best, heading, note, rows));
+}
+
+/// The groups as the list shows them: the group with the best answer
+/// first, each under its heading; equals keep their order.
+fn grouped(mut groups: Vec<Group>) -> Vec<Row> {
+    groups.sort_by_key(|(best, ..)| *best);
+    let mut rows = Vec::new();
+    for (_, heading, note, found) in groups {
+        rows.push(Row::Heading(heading, note));
+        rows.extend(found);
+    }
+    rows
+}
+
+/// The views that answer the prompt, best first: the workspace views, the
+/// row holding the others, and the others.
+fn found_views(query: &str) -> Vec<(u8, Row)> {
+    let mut found: Vec<(u8, Row)> = Vec::new();
+    found.extend(SECTIONS.iter().enumerate().filter_map(|(index, section)| {
+        Some((
+            score(section.label, &["workspace"], query)?,
+            Row::Section(index),
+        ))
+    }));
+    found.extend(score(MORE, &["more"], query).map(|score| (score, Row::More)));
+    found.extend(VIEWS.iter().enumerate().filter_map(|(index, view)| {
+        Some((score(view.label, &[view.group()], query)?, Row::View(index)))
+    }));
+    found.sort_by_key(|(score, _)| *score);
+    found
 }
 
 /// The agents tree as the list shows it. Under a filter, every row that
@@ -628,22 +838,36 @@ fn settled(row: &Row) -> bool {
     )
 }
 
-/// Whether the list is still being read: under a search of everything,
-/// until its sessions, its team and, for a profile, its roster with the
-/// swarms have each landed once; choosing an agent, until its team has. A
-/// read that failed has landed. The first screen opens on a row no read
-/// changes.
-fn reading(
-    scope: Option<Scope>,
-    searching: bool,
+/// The reads that have not landed once yet. A read that failed has landed;
+/// one the chooser does not make never waits.
+#[derive(Clone, Copy, Default)]
+struct Unread {
     sessions: bool,
     team: bool,
-    roster: Option<bool>,
-) -> bool {
+    /// For a profile, its roster with the swarms.
+    roster: bool,
+    documents: bool,
+    sheets: bool,
+}
+
+/// Whether the list is still being read: under a search of everything,
+/// until every read has landed once; choosing an agent, until its team
+/// has; inside a shelf, until it has. The first screen opens on a row no
+/// read changes.
+fn reading(scope: Option<Scope>, searching: bool, unread: Unread) -> bool {
     match scope {
-        None => searching && (sessions || team || roster == Some(false)),
-        Some(Scope::Agent) => team,
+        None => {
+            searching
+                && (unread.sessions
+                    || unread.team
+                    || unread.roster
+                    || unread.documents
+                    || unread.sheets)
+        }
+        Some(Scope::Agent) => unread.team,
         Some(Scope::More) => false,
+        Some(Scope::Documents) => unread.documents,
+        Some(Scope::Sheets) => unread.sheets,
     }
 }
 
@@ -721,10 +945,19 @@ pub(super) struct NewPane {
     collapsed_swarms: HashSet<String>,
     /// The connections of this pane's profile, as the panel lists them.
     connections: Vec<peer_rows::Entry>,
+    /// The profile's documents and sheets, newest first, and whether each
+    /// is still being read.
+    documents: Vec<Rc<Item>>,
+    documents_loading: bool,
+    sheets: Vec<Rc<Item>>,
+    sheets_loading: bool,
     visible: bool,
     scroll: ScrollHandle,
     session_source: Option<Sessions>,
     team_source: Option<Source>,
+    documents_source: Option<Source>,
+    /// Reads the sheets while the chooser shows.
+    _sheets: Option<Task<()>>,
     _updates: Task<()>,
     _input: Subscription,
 }
@@ -802,6 +1035,13 @@ impl NewPane {
             Ok(source) => (source, None),
             Err(_) => (None, Some("Session discovery is unavailable.".into())),
         };
+        let documents_wake = wake.clone();
+        let documents_source = origin
+            .documents(SHELF_EVERY, move || {
+                let _ = documents_wake.unbounded_send(());
+            })
+            .ok()
+            .flatten();
         let team_source = origin
             .team(move || {
                 let _ = wake.unbounded_send(());
@@ -815,7 +1055,7 @@ impl NewPane {
                 }
             }
         });
-        Self {
+        let mut chooser = Self {
             placement: None,
             agents,
             pane,
@@ -836,13 +1076,63 @@ impl NewPane {
             expanded: HashSet::new(),
             collapsed_swarms: HashSet::new(),
             connections: Vec::new(),
+            documents: Vec::new(),
+            documents_loading: documents_source.is_some(),
+            sheets: Vec::new(),
+            sheets_loading: origin.has_provider(),
             visible: true,
             origin,
             scroll: ScrollHandle::new(),
             session_source,
             team_source,
+            documents_source,
+            _sheets: None,
             _updates: updates,
             _input: input,
+        };
+        chooser.watch_sheets(cx);
+        chooser
+    }
+
+    /// Read the profile's sheets now and every [`SHELF_EVERY`] after, until
+    /// the chooser is hidden. Reading them is no read of the pane's own.
+    fn watch_sheets(&mut self, cx: &mut Context<Self>) {
+        let Some(connection) = self.origin.connection().cloned() else {
+            return;
+        };
+        self._sheets = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let client = sheets::Client::bound(connection.clone());
+                let read = cx
+                    .background_executor()
+                    .spawn(async move { client.list_all() })
+                    .await;
+                if this
+                    .update(cx, |chooser, cx| chooser.take_sheets(read, cx))
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor().timer(SHELF_EVERY).await;
+            }
+        }));
+    }
+
+    /// A sheets read: one that failed keeps what was read before.
+    fn take_sheets(
+        &mut self,
+        read: Result<Vec<sheets::Record>, sheets::Error>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.visible {
+            return;
+        }
+        let mut changed = keep(&mut self.sheets_loading, false);
+        if let Ok(records) = read {
+            changed |= keep(&mut self.sheets, sheet_items(records));
+        }
+        if changed {
+            cx.notify();
         }
     }
 
@@ -857,13 +1147,24 @@ impl NewPane {
         if let Some(source) = &self.team_source {
             source.set_active(visible);
         }
+        if let Some(source) = &self.documents_source {
+            source.set_active(visible);
+        }
         self.sessions.clear();
         if self.session_source.is_some() {
             self.sessions_error = None;
         }
         self.team = None;
+        self.documents.clear();
+        self.sheets.clear();
         self.loading = self.session_source.is_some();
         self.team_loading = self.team_source.is_some();
+        self.documents_loading = self.documents_source.is_some();
+        self.sheets_loading = self.origin.has_provider();
+        self._sheets = None;
+        if visible {
+            self.watch_sheets(cx);
+        }
         // Hidden, it is not drawn; shown again, it draws afresh.
         if visible {
             cx.notify();
@@ -900,6 +1201,13 @@ impl NewPane {
         if let Some((_, update)) = self.team_source.as_ref().and_then(Source::take_update) {
             changed |=
                 keep(&mut self.team_loading, false) | keep(&mut self.team, drawn_team(update));
+        }
+        // A documents read that failed keeps what was read before.
+        if let Some((_, update)) = self.documents_source.as_ref().and_then(Source::take_update) {
+            changed |= keep(&mut self.documents_loading, false);
+            if let Ok(Data::Reports(page)) = update {
+                changed |= keep(&mut self.documents, document_items(page));
+            }
         }
         if changed {
             cx.notify();
@@ -1038,6 +1346,18 @@ impl NewPane {
         match self.scope {
             Some(Scope::More) => self.more_rows(),
             Some(Scope::Agent) => self.pick_rows(),
+            Some(Scope::Documents) => shelf_rows(
+                Scope::Documents,
+                &self.documents,
+                &self.query_lower,
+                self.documents_loading,
+            ),
+            Some(Scope::Sheets) => shelf_rows(
+                Scope::Sheets,
+                &self.sheets,
+                &self.query_lower,
+                self.sheets_loading,
+            ),
             None if self.query_lower.is_empty() => self.first_rows(),
             None => self.found_rows(),
         }
@@ -1068,43 +1388,12 @@ impl NewPane {
         rows
     }
 
-    /// The views that answer the prompt, best first: the workspace views,
-    /// the row holding the others, and the others.
-    fn found_views(&self) -> Vec<(u8, Row)> {
-        let query = &self.query_lower;
-        let mut found: Vec<(u8, Row)> = Vec::new();
-        found.extend(SECTIONS.iter().enumerate().filter_map(|(index, section)| {
-            Some((
-                score(section.label, &["workspace"], query)?,
-                Row::Section(index),
-            ))
-        }));
-        found.extend(score(MORE, &["more"], query).map(|score| (score, Row::More)));
-        found.extend(VIEWS.iter().enumerate().filter_map(|(index, view)| {
-            Some((score(view.label, &[view.group()], query)?, Row::View(index)))
-        }));
-        found.sort_by_key(|(score, _)| *score);
-        found
-    }
-
     /// Text searches everything at once: a group for each kind that holds
     /// an answer, the group with the best answer first.
     fn found_rows(&self) -> Vec<Row> {
         let query = &self.query_lower;
         let bound = self.origin.has_provider();
-        let mut groups: Vec<(u8, &'static str, String, Vec<Row>)> = Vec::new();
-        let group = |groups: &mut Vec<_>, heading, found: Vec<(u8, Row)>, cap: usize| {
-            let Some(best) = found.first().map(|(best, _)| *best) else {
-                return;
-            };
-            let note = if found.len() > cap {
-                capped(found.len())
-            } else {
-                String::new()
-            };
-            let rows: Vec<Row> = found.into_iter().take(cap).map(|(_, row)| row).collect();
-            groups.push((best, heading, note, rows));
-        };
+        let mut groups: Vec<Group> = Vec::new();
         group(
             &mut groups,
             "TERMINAL",
@@ -1115,7 +1404,19 @@ impl NewPane {
             GROUP_ROWS,
         );
         if bound {
-            group(&mut groups, "VIEWS", self.found_views(), GROUP_ROWS);
+            group(&mut groups, "VIEWS", found_views(query), GROUP_ROWS);
+            group(
+                &mut groups,
+                "DOCUMENTS",
+                found_items(&self.documents, query),
+                GROUP_ROWS,
+            );
+            group(
+                &mut groups,
+                "SHEETS",
+                found_items(&self.sheets, query),
+                GROUP_ROWS,
+            );
         }
         let mut agents = self.agent_groups();
         agents.sort_by_key(|(score, _)| *score);
@@ -1143,13 +1444,7 @@ impl NewPane {
             self.other_sessions(),
             usize::MAX,
         );
-        groups.sort_by_key(|(best, ..)| *best);
-        let mut rows = Vec::new();
-        for (_, heading, note, found) in groups {
-            rows.push(Row::Heading(heading, note));
-            rows.extend(found);
-        }
-        rows
+        grouped(groups)
     }
 
     /// Inside Configure & monitor: its two groups, or those that answer.
@@ -1190,7 +1485,6 @@ impl NewPane {
         rows.push(Row::Everything);
         rows
     }
-
     /// Choosing the agent an agent view opens on: by name, best first.
     fn pick_rows(&self) -> Vec<Row> {
         let mut found: Vec<(u8, View)> = self
@@ -1238,6 +1532,11 @@ impl NewPane {
         match row {
             Row::More => Some(Scope::More),
             Row::View(index) if VIEWS[*index].asks() => Some(Scope::Agent),
+            Row::Section(index) => match SECTIONS[*index].section {
+                Section::Documents => Some(Scope::Documents),
+                Section::Sheets => Some(Scope::Sheets),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -1267,6 +1566,9 @@ impl NewPane {
             Row::View(index) => VIEWS[*index].label.into(),
             Row::Section(index) => SECTIONS[*index].label.into(),
             Row::Pick(_) => "open its card".into(),
+            Row::Item(item) if item.shelf == Scope::Sheets => "open sheet".into(),
+            Row::Item(_) => "open document".into(),
+            Row::Whole(_) => "open the list".into(),
         }
     }
 
@@ -1444,6 +1746,12 @@ impl NewPane {
             },
             Row::Section(index) => cx.emit(NewPaneEvent::OpenSection(SECTIONS[index].section)),
             Row::Pick(view) => cx.emit(NewPaneEvent::OpenView(view)),
+            Row::Item(item) => cx.emit(NewPaneEvent::OpenLink(item.link())),
+            Row::Whole(shelf) => {
+                if let Some((_, _, section)) = shelf.shelf() {
+                    cx.emit(NewPaneEvent::OpenSection(section));
+                }
+            }
         }
     }
 
@@ -1454,8 +1762,12 @@ impl NewPane {
 
 impl Drop for NewPane {
     fn drop(&mut self) {
-        // Both workers may be inside a bounded read; never wait on the UI thread.
-        let sources = (self.session_source.take(), self.team_source.take());
+        // Each worker may be inside a bounded read; never wait on the UI thread.
+        let sources = (
+            self.session_source.take(),
+            self.team_source.take(),
+            self.documents_source.take(),
+        );
         std::thread::spawn(move || drop(sources));
     }
 }
@@ -1477,9 +1789,13 @@ impl Render for NewPane {
         let reading = reading(
             self.scope,
             searching,
-            self.loading,
-            self.team_loading,
-            bound.then(|| self.agents.observed()),
+            Unread {
+                sessions: self.loading,
+                team: self.team_loading,
+                roster: bound && !self.agents.observed(),
+                documents: self.documents_loading,
+                sheets: self.sheets_loading,
+            },
         );
         // A row kept above another to show its place is not an answer.
         let own_flags: Vec<bool> = if searching {
@@ -1652,12 +1968,51 @@ impl Render for NewPane {
                         row.child(ui::choice_peek_slot()).into_any_element()
                     }
                 }
-                Row::Section(section) => {
-                    let section = &SECTIONS[*section];
-                    view_row(
+                Row::Section(index) => {
+                    let section = &SECTIONS[*index];
+                    let row = view_row(
                         id,
                         (section.glyph, section.label.into(), section.description),
                         if searching { "Workspace" } else { "" },
+                        key,
+                        selected,
+                    );
+                    match Self::inside(&Row::Section(*index)) {
+                        Some(shelf) => row.child(peek(shelf, cx)).into_any_element(),
+                        None => row.child(ui::choice_peek_slot()).into_any_element(),
+                    }
+                }
+                Row::Item(item) => {
+                    let glyph = item
+                        .shelf
+                        .shelf()
+                        .map_or("", |(.., section)| SECTIONS[section_index(section)].glyph);
+                    let age = item
+                        .at
+                        .map(|at| {
+                            super::views::ago(agent_interface_roster::views::now() as f64 - at)
+                        })
+                        .unwrap_or_default();
+                    ui::choice_frame(id, selected)
+                        .child(ui::choice_tile(glyph, selected, false))
+                        .child(ui::choice_label(item.title.clone()))
+                        .child(ui::choice_description(format!("by {}", item.author)))
+                        .child(meta(age, c.muted))
+                        .child(ui::choice_key(key))
+                        .child(ui::choice_peek_slot())
+                        .into_any_element()
+                }
+                Row::Whole(shelf) => {
+                    let section = shelf
+                        .shelf()
+                        .map(|(.., section)| &SECTIONS[section_index(section)]);
+                    let (glyph, label, description) = section.map_or(("", "", ""), |section| {
+                        (section.glyph, section.label, section.description)
+                    });
+                    view_row(
+                        id,
+                        (glyph, format!("Open the {label} view").into(), description),
+                        "",
                         key,
                         selected,
                     )
@@ -1716,7 +2071,7 @@ impl Render for NewPane {
         }
         let placeholder = match self.scope {
             Some(scope) => scope.placeholder(),
-            None if bound => "Type a view, an agent, a connection or a session",
+            None if bound => "Type a view, an agent, a document or a sheet",
             None => "Type a session's name",
         };
         let prompt = ui::prompt_frame()
@@ -1904,6 +2259,9 @@ fn row_key(row: &Row) -> String {
         ),
         Row::View(index) => format!("view:{}", VIEWS[*index].label),
         Row::Section(index) => format!("view:{}", SECTIONS[*index].label),
+        Row::Item(item) if item.shelf == Scope::Sheets => format!("sheet:{}", item.id),
+        Row::Item(item) => format!("document:{}", item.id),
+        Row::Whole(shelf) => format!("whole:{}", shelf.label()),
     }
 }
 
@@ -2666,21 +3024,37 @@ mod tests {
 
     #[test]
     fn the_first_choice_waits_until_every_read_has_landed() {
+        let unread = |sessions, team, roster| Unread {
+            sessions,
+            team,
+            roster,
+            ..Unread::default()
+        };
+        let all = Unread {
+            sessions: true,
+            team: true,
+            roster: true,
+            documents: true,
+            sheets: true,
+        };
         // (a) Sessions and team read, the roster with the swarms not yet:
         // a member is still listed alone and the connections are there.
-        assert!(reading(None, true, false, false, Some(false)));
+        assert!(reading(None, true, unread(false, false, true)));
         // (b) The team and roster read, the sessions not yet: only remote
         // agents are listed, some of them members of a local initiator.
-        assert!(reading(None, true, true, false, Some(true)));
-        assert!(reading(None, true, false, true, Some(true)));
-        assert!(!reading(None, true, false, false, Some(true)));
-        // Without a profile there is no roster to wait for.
-        assert!(!reading(None, true, false, false, None));
-        assert!(reading(Some(Scope::Agent), false, false, true, Some(true)));
-        assert!(!reading(Some(Scope::More), true, true, true, Some(false)));
+        assert!(reading(None, true, unread(true, false, false)));
+        assert!(reading(None, true, unread(false, true, false)));
+        // Without a profile no read is left: no roster, documents or sheets.
+        assert!(!reading(None, true, Unread::default()));
+        assert!(reading(
+            Some(Scope::Agent),
+            false,
+            unread(false, true, false)
+        ));
+        assert!(!reading(Some(Scope::More), true, all));
         // The first screen opens on the terminal, which no read changes:
         // Enter alone opens one at once.
-        assert!(!reading(None, false, true, true, Some(false)));
+        assert!(!reading(None, false, all));
         let first = [Row::Terminal, Row::Session("scratch".into())];
         let (mut selected, mut disarmed) = (None, false);
         reconcile_selection(&first, &mut selected, &mut disarmed, true, |_| true);
@@ -2834,7 +3208,13 @@ mod tests {
         let agent = VIEWS.iter().position(ViewChoice::asks).unwrap();
         assert_eq!(NewPane::inside(&Row::View(agent)), Some(Scope::Agent));
         assert_eq!(NewPane::inside(&Row::View(0)), None);
-        assert_eq!(NewPane::inside(&Row::Section(3)), None);
+        // Documents and Sheets hold their shelves; the other workspace views
+        // hold nothing to search inside.
+        let shelf = |section| NewPane::inside(&Row::Section(section_index(section)));
+        assert_eq!(shelf(Section::Documents), Some(Scope::Documents));
+        assert_eq!(shelf(Section::Sheets), Some(Scope::Sheets));
+        assert_eq!(shelf(Section::Waiting), None);
+        assert_eq!(NewPane::inside(&Row::Whole(Scope::Documents)), None);
         assert_eq!(NewPane::inside(&Row::Terminal), None);
         // Enter alone opens the terminal, so it takes no number; nor does
         // the row that leaves a group.
@@ -2973,5 +3353,262 @@ mod tests {
         assert_eq!(listed_order.len(), 2);
         assert_eq!(listed_order[0].name, "alpha");
         assert_eq!(listed_order[1].name, "beta");
+    }
+
+    fn item(shelf: Scope, id: &str, title: &str, author: &str, at: f64) -> Rc<Item> {
+        Rc::new(Item {
+            shelf,
+            id: id.into(),
+            title: title.into(),
+            author: author.into(),
+            at: Some(at),
+        })
+    }
+
+    /// Three documents, newest first as the list is read.
+    fn documents() -> Vec<Rc<Item>> {
+        vec![
+            item(Scope::Documents, "d1", "Release notes", "leo", 300.0),
+            item(
+                Scope::Documents,
+                "d2",
+                "Sheets migration plan",
+                "carol",
+                200.0,
+            ),
+            item(
+                Scope::Documents,
+                "d3",
+                "Onboarding copy review",
+                "leo",
+                100.0,
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_document_answers_by_its_title_then_its_author_or_shelf_newest_first() {
+        let items = documents();
+        // Its title's start, then a word of it.
+        assert_eq!(
+            answers_scored(found_items(&items, "re")),
+            [(0, "document:d1".to_owned()), (1, "document:d3".to_owned())]
+        );
+        // Its author's name: both of leo's, newest first.
+        assert_eq!(
+            keys(&answers(found_items(&items, "leo"))),
+            ["document:d1", "document:d3"]
+        );
+        // The shelf's name finds every document, newest first.
+        assert_eq!(
+            keys(&answers(found_items(&items, "doc"))),
+            ["document:d1", "document:d2", "document:d3"]
+        );
+        assert!(found_items(&items, "budget").is_empty());
+    }
+
+    fn answers_scored(found: Vec<(u8, Row)>) -> Vec<(u8, String)> {
+        found
+            .into_iter()
+            .map(|(score, row)| (score, row_key(&row)))
+            .collect()
+    }
+
+    #[test]
+    fn a_search_ranks_documents_and_sheets_among_the_other_groups() {
+        let sheets = vec![
+            item(Scope::Sheets, "s1", "Shipping tracker", "carol", 50.0),
+            item(Scope::Sheets, "s2", "Budget", "dave", 40.0),
+        ];
+        let search = |query: &str, sessions: Vec<(u8, Row)>| {
+            let mut groups = Vec::new();
+            group(&mut groups, "VIEWS", found_views(query), GROUP_ROWS);
+            group(
+                &mut groups,
+                "DOCUMENTS",
+                found_items(&documents(), query),
+                GROUP_ROWS,
+            );
+            group(
+                &mut groups,
+                "SHEETS",
+                found_items(&sheets, query),
+                GROUP_ROWS,
+            );
+            group(&mut groups, "TMUX SESSIONS", sessions, usize::MAX);
+            keys(&grouped(groups))
+        };
+        // "sh": the Sheets view first, then what starts so, each under its
+        // kind; a sheet by its author's name too.
+        assert_eq!(
+            search("sh", vec![(2, Row::Session("bash".into()))]),
+            [
+                "heading:VIEWS",
+                "view:Sheets",
+                "heading:DOCUMENTS",
+                "document:d2",
+                "heading:SHEETS",
+                "sheet:s1",
+                "sheet:s2",
+                "heading:TMUX SESSIONS",
+                "bash"
+            ]
+        );
+        // A session whose name starts with the text comes before a
+        // document that holds it as a word.
+        assert_eq!(
+            search("migr", vec![(0, Row::Session("migrate".into()))]),
+            [
+                "heading:TMUX SESSIONS",
+                "migrate",
+                "heading:DOCUMENTS",
+                "document:d2"
+            ]
+        );
+        // A kind shows five rows, and its heading says how many it found.
+        let many: Vec<Rc<Item>> = (0..7)
+            .map(|n| item(Scope::Documents, &format!("d{n}"), "Notes", "leo", 0.0))
+            .collect();
+        let mut groups = Vec::new();
+        group(
+            &mut groups,
+            "DOCUMENTS",
+            found_items(&many, "notes"),
+            GROUP_ROWS,
+        );
+        let rows = grouped(groups);
+        assert_eq!(rows.len(), 1 + GROUP_ROWS);
+        assert!(matches!(&rows[0], Row::Heading("DOCUMENTS", note) if note == "5 of 7"));
+    }
+
+    #[test]
+    fn inside_a_shelf_its_items_come_newest_first_and_the_last_row_opens_the_view() {
+        let items = documents();
+        let note = |rows: &[Row]| match &rows[0] {
+            Row::Heading(_, note) => note.clone(),
+            _ => panic!("no heading"),
+        };
+        let rows = shelf_rows(Scope::Documents, &items, "", false);
+        assert_eq!(
+            keys(&rows),
+            [
+                "heading:DOCUMENTS",
+                "document:d1",
+                "document:d2",
+                "document:d3",
+                "whole:Documents"
+            ]
+        );
+        assert_eq!(note(&rows), "3 · newest first");
+        // Text filters by name or author; the row that searches everything
+        // for it comes before the one that opens the view.
+        let rows = shelf_rows(Scope::Documents, &items, "leo", false);
+        assert_eq!(
+            keys(&rows),
+            [
+                "heading:DOCUMENTS",
+                "document:d1",
+                "document:d3",
+                "search:everything",
+                "whole:Documents"
+            ]
+        );
+        assert_eq!(note(&rows), "2 of 3");
+        // Being read, it says so; read and empty, it says that.
+        let rows = shelf_rows(Scope::Sheets, &[], "", true);
+        assert_eq!(keys(&rows), ["heading:SHEETS", "whole:Sheets"]);
+        assert_eq!(note(&rows), "looking…");
+        assert_eq!(note(&shelf_rows(Scope::Sheets, &[], "", false)), "none yet");
+        // A long shelf lists its newest and counts the rest.
+        let many: Vec<Rc<Item>> = (0..SHELF_ROWS + 2)
+            .map(|n| item(Scope::Sheets, &format!("s{n}"), "Tracker", "leo", 0.0))
+            .collect();
+        let rows = shelf_rows(Scope::Sheets, &many, "", false);
+        assert_eq!(rows.len(), SHELF_ROWS + 2);
+        assert_eq!(note(&rows), "50 of 52 · newest first");
+        assert_eq!(
+            note(&shelf_rows(Scope::Sheets, &many, "track", false)),
+            "50 of 52"
+        );
+        // Nothing but a shelf has rows of its own here.
+        assert!(shelf_rows(Scope::More, &items, "", false).is_empty());
+    }
+
+    #[test]
+    fn a_shelf_waits_for_its_own_read_and_a_search_for_every_read() {
+        let documents = Unread {
+            documents: true,
+            ..Unread::default()
+        };
+        let sheets = Unread {
+            sheets: true,
+            ..Unread::default()
+        };
+        assert!(reading(None, true, documents) && reading(None, true, sheets));
+        assert!(!reading(None, false, documents));
+        assert!(reading(Some(Scope::Documents), false, documents));
+        assert!(!reading(Some(Scope::Documents), true, sheets));
+        assert!(reading(Some(Scope::Sheets), false, sheets));
+        assert!(!reading(Some(Scope::Agent), true, sheets));
+    }
+
+    #[test]
+    fn a_document_or_sheet_opens_by_its_link_in_its_section() {
+        let [document, ..] = &documents()[..] else {
+            unreachable!()
+        };
+        assert_eq!(
+            document.link().target,
+            Target::Document {
+                document_id: "d1".into()
+            }
+        );
+        assert_eq!(document.link().title, "Release notes");
+        let sheet = item(Scope::Sheets, "s1", "Tracker", "leo", 0.0);
+        assert_eq!(
+            sheet.link().target,
+            Target::Sheet {
+                sheet_id: "s1".into()
+            }
+        );
+        // A sheet and a document of one ID are two rows.
+        let twin = item(Scope::Documents, "s1", "Tracker", "leo", 0.0);
+        assert_ne!(
+            row_key(&Row::Item(sheet.clone())),
+            row_key(&Row::Item(twin))
+        );
+        assert!(NewPane::selectable(&Row::Item(sheet)));
+        assert!(NewPane::selectable(&Row::Whole(Scope::Sheets)));
+        assert!(!settled(&Row::Whole(Scope::Sheets)));
+    }
+
+    #[test]
+    fn sheets_list_the_one_changed_last_first_and_name_their_owner() {
+        let record = |n: u8, title: &str, updated: &str, agent: Option<&str>| {
+            let id = |n: u8| format!("{n:032x}");
+            serde_json::from_value::<sheets::Record>(serde_json::json!({
+                "sheet_id": id(n), "title": title, "author_id": id(100),
+                "author_name": "first-name", "agent_name": agent,
+                "revision_id": id(200 + n), "current_revision_id": id(200 + n),
+                "parent_revision_id": null,
+                "created_at": "2026-12-01T00:00:00Z", "updated_at": updated,
+                "editor_kind": "agent", "editor_id": null, "editor_name": null,
+                "calculation_engine": "ironcalc", "calculation_version": "0.9.1",
+                "tabs": [], "content_sha256": "0".repeat(64)
+            }))
+            .unwrap()
+        };
+        let items = sheet_items(vec![
+            record(1, "Older", "2026-12-02T00:00:00Z", Some("leo")),
+            record(2, "Newer", "2026-12-05T00:00:00Z", None),
+            record(3, "Unknown time", "not a time", Some("carol")),
+        ]);
+        let titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
+        assert_eq!(titles, ["Newer", "Older", "Unknown time"]);
+        // An owner no longer registered keeps the name it published under.
+        assert_eq!(items[0].author, "first-name");
+        assert_eq!(items[1].author, "leo");
+        assert_eq!(items[0].shelf, Scope::Sheets);
+        assert_eq!(items[0].id, format!("{:032x}", 2));
     }
 }

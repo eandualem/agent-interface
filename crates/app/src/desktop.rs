@@ -1057,9 +1057,10 @@ struct Browser {
     browser_chosen: Option<String>,
     /// The viewport last set for each agent's page, shared by the views.
     browser_shapes: browser_view::Shapes,
-    /// The section each pane opening Reports & updates shows once its view
-    /// appears, and the pane whose save is still deciding its choice.
-    opening_sections: HashMap<String, views::Section>,
+    /// What each pane opening Reports & updates shows once its view appears
+    /// (a section, or a document or sheet in its own), and the pane whose
+    /// save is still deciding its choice.
+    openings: HashMap<String, views::Opening>,
     section_saving: Option<String>,
     /// Revision-gated reconciliation cache for `Browser::render()`.
     reconcile: ReconcileCache,
@@ -2180,7 +2181,7 @@ impl Browser {
                             // A profile's binding that did not land left no shells.
                             browser.binding_report = None;
                             if let Some(pane) = browser.section_saving.take() {
-                                browser.opening_sections.remove(&pane);
+                                browser.openings.remove(&pane);
                             }
                             browser.save_notice = Some("The library changed. Your edit was not saved; repeat it on the latest layout to retry.".into());
                         }
@@ -2266,7 +2267,7 @@ impl Browser {
         let bind = self.bind_after_save.take();
         self.pending_save = None;
         if let Some(pane) = self.section_saving.take() {
-            self.opening_sections.remove(&pane);
+            self.openings.remove(&pane);
         }
         self.pending_creation = None;
         self.creation_from = None;
@@ -2839,6 +2840,26 @@ impl Browser {
         }
         self.save(cx);
         true
+    }
+
+    /// Show the workspace pane in the empty pane `pane`, opening on
+    /// `opening` once its view appears.
+    fn open_workspace_on(
+        &mut self,
+        pane: &str,
+        opening: views::Opening,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open_view(
+            pane,
+            View::of(agent_interface_core::ViewKind::Reports),
+            window,
+            cx,
+        ) {
+            self.openings.insert(pane.to_owned(), opening);
+            self.section_saving = Some(pane.to_owned());
+        }
     }
 
     /// Split `pane` and show `content` in the new pane to its right, saved
@@ -3998,10 +4019,10 @@ impl Render for Browser {
                 if self.window_hidden {
                     pane.read(cx).set_visible(false, false, cx);
                 }
-                if let Some(section) = self.opening_sections.remove(&id)
+                if let Some(opening) = self.openings.remove(&id)
                     && reports
                 {
-                    pane.update(cx, |pane, cx| pane.open_section(section, window, cx));
+                    pane.update(cx, |pane, cx| pane.open_on(opening, window, cx));
                 }
                 self.views
                     .insert(id.clone(), (pane, navigation_origin::ViewEvents::default()));
@@ -4373,17 +4394,19 @@ impl Render for Browser {
                             new_pane::NewPaneEvent::OpenView(view) => {
                                 browser.open_view(&pane, view.clone(), window, cx);
                             }
-                            new_pane::NewPaneEvent::OpenSection(section) => {
-                                if browser.open_view(
+                            new_pane::NewPaneEvent::OpenSection(section) => browser
+                                .open_workspace_on(
                                     &pane,
-                                    View::of(agent_interface_core::ViewKind::Reports),
+                                    views::Opening::Section(*section),
                                     window,
                                     cx,
-                                ) {
-                                    browser.opening_sections.insert(pane.clone(), *section);
-                                    browser.section_saving = Some(pane.clone());
-                                }
-                            }
+                                ),
+                            new_pane::NewPaneEvent::OpenLink(link) => browser.open_workspace_on(
+                                &pane,
+                                views::Opening::Link(link.clone()),
+                                window,
+                                cx,
+                            ),
                             new_pane::NewPaneEvent::Settings => {
                                 window.dispatch_action(Box::new(OpenSettings), cx);
                             }

@@ -207,6 +207,14 @@ pub(super) enum Section {
     Interactions,
 }
 
+/// What a workspace pane a new pane opens shows first: one of its sections,
+/// or a document or sheet open in its own.
+#[derive(Clone)]
+pub(super) enum Opening {
+    Section(Section),
+    Link(views::decisions::Link),
+}
+
 /// Something a list can open in the reader, by the provider's path for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Target {
@@ -916,6 +924,20 @@ impl ViewPane {
             Section::Documents => views::ReportQuery::Documents(None, None),
         };
         self.show_records(query, cx);
+    }
+
+    /// Open on what a new pane chose; the pane does not remember it. A
+    /// document or sheet opens as a link to it would from Waiting on You.
+    pub(super) fn open_on(
+        &mut self,
+        opening: Opening,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match opening {
+            Opening::Section(section) => self.open_section(section, window, cx),
+            Opening::Link(link) => decisions::open_link(self, &link, window, cx),
+        }
     }
 
     /// Show a record feed from its first page.

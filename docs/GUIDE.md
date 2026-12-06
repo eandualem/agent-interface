@@ -272,7 +272,9 @@ each read, Usage after 15 seconds, and Skills, Policies and Tags after 30; an
 open Document is read again only when you refresh it, but checks every three
 seconds for a newer revision. Plans and Interactions are read every 20
 seconds while shown, and the Sheets list every three seconds; an open workbook
-when opened or refreshed.
+when opened or refreshed. An empty pane in a profile's workspace reads the
+documents and sheets lists when it shows and every 15 seconds after, so it can
+find them as you type.
 While a window is hidden, minimised or fully covered, its views stop reading.
 When it shows, they read again at once, and an open Document rereads its
 revision; the Sheets list checks again within three seconds, and an open
@@ -446,6 +448,15 @@ belong to no agent are answers to a search: type a connection's name, or
 `connections`, for a row per connection of the profile and **All
 connections**, each opening Connections in the pane. The number keys choose
 top-level rows only.
+
+Typing also finds documents and sheets, by title or by their author's name,
+under **DOCUMENTS** and **SHEETS**; type `doc` or `sheets` to list them all,
+newest first. Choosing one opens the Workspace view in the pane with that
+document or workbook open. Press Tab on **Documents** or **Sheets**, or click
+its chevron, to search inside it: the prompt shows the group as a chip, the
+list shows its newest 50, text filters them by title or author, and the last
+row, **Open the Documents view** or **Open the Sheets view**, opens the whole
+table. Escape, or Backspace in an empty prompt, goes back to everything.
 
 Attached sessions reconnect automatically when the saved session returns on its
 source server. Attempts run at the two-second window-refresh interval and never

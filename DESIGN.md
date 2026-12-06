@@ -167,11 +167,16 @@ sessions; in a workspace with a verified profile connection it is Open
 terminal, the five workspace views, the agents that need the person or work
 and three of the others as one tree, and one row for the configuration and
 monitoring views. Text searches every kind at once, each under its heading:
-views, agents, the profile's connections and the other sessions, the kind
-with the best answer first and five rows of a kind. Tab on a row that holds
-a group searches inside it, and the prompt names the group in a chip; Escape
-empties the prompt, then leaves the group. A
-chosen section opens once and is not saved with the pane. Each view lives in
+views, documents, sheets, agents, the profile's connections and the other
+sessions, the kind with the best answer first and five rows of a kind, its
+heading noting "5 of N". A document or sheet row is its shelf's tile, its
+title, "by" its author as the description, and its age as meta. Tab on a row
+that holds a group (Documents, Sheets, Configure & monitor, Agent) searches
+inside it, and the prompt names the group in a chip; inside Documents or
+Sheets the list is the newest 50 under a heading that counts them ("N ·
+newest first", or "N of M" for a search), and its last row opens the whole
+view. Escape empties the prompt, then leaves the group. A chosen section, or
+the document or sheet it opens on, opens once and is not saved with the pane. Each view lives in
 `desktop/views/` and follows its design board with its own header
 (`view_header`), controls, list and footer; a view pane has no generic pane
 header. The workspace views share one bar (`view_bar` high): a grid button

@@ -2866,7 +2866,17 @@ cannot inherit a previously rendered number key or click target. The chooser
 exposes only the supported bound agent card; it never builds a
 name-only bound Agent view. Its prompt searches in the app, over what the
 chooser already holds: the fixed list of views, the Team read, the session
-list and the connections the sidebar reads. Typing sends no request.
+list, the connections the sidebar reads, and the documents and sheets lists.
+Typing sends no request. A bound chooser reads the documents list through a
+view `Source` of its own (the Documents view's read, up to five pages) and
+the sheets shelf with `sheets::Client::list_all` on the background executor,
+each when shown and every 15 seconds after, both paused with the chooser;
+a failed read keeps the last list. A search of everything chooses its first
+row only once both have landed, as it waits for sessions, Team and roster.
+Choosing a document or sheet emits a `Link` to it; the window stores it as
+the pane's `views::Opening`, as it stores a chosen section, and once the
+workspace pane exists opens it through `decisions::open_link`, the path a
+link in Waiting on You takes.
 
 Profile first-agent setup uses setup schema 3's request model. Preparation
 captures a served profile's ID and immutable agent choices, each checked as the
