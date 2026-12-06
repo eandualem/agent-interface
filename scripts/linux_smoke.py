@@ -161,6 +161,45 @@ def write_library(root, model):
     return library
 
 
+# Wider than a workspace view's column and the panel beside it, so the column
+# is centred in its pane. The screen has to be wider still.
+WIDE = 2100
+
+
+def one_column(words, widen, starts, ends, slack=3):
+    """Check that a view's bar, content and footer share one column.
+
+    `words()` reads the window as OCR rows and `widen()` makes it `WIDE`.
+    `starts` names a word from each row that keeps its distance to the
+    column's left edge, `ends` a word from each that keeps its distance to
+    the right edge, each the first of its spelling from the top. Widened,
+    the column is centred, so every start moves right by one distance and
+    every end by another; a row on a column of its own moves differently.
+    """
+    def edges():
+        def read():
+            found = {}
+            for row in sorted(words(), key=lambda w: (int(w["top"]), int(w["left"]))):
+                found.setdefault((row.get("text") or "").strip().strip(".,:;?‘'\"“"), row)
+            return found if all(word in found for word in (*starts, *ends)) else None
+
+        found = wait_for(read, f"the words {(*starts, *ends)}", seconds=40)
+        return (
+            [int(found[word]["left"]) for word in starts],
+            [int(found[word]["left"]) + int(found[word]["width"]) for word in ends],
+        )
+
+    before = edges()
+    widen()
+    after = edges()
+    for names, was, now in zip((starts, ends), before, after):
+        moved = [n - w for n, w in zip(now, was)]
+        # Unmoved, the pane is no wider than the column and nothing is shown.
+        assert not moved or min(moved) > 10 * slack, f"the column is not centred: {dict(zip(names, moved))}"
+        assert not moved or max(moved) - min(moved) <= slack, (
+            f"rows on different columns: {dict(zip(names, moved))} moved")
+
+
 def run_command(env, *args, check=True, ocr_timeout=60):
     """Run an X11 or OCR helper command with bounded tesseract concurrency."""
     reading = args[0] == "tesseract"

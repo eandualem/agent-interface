@@ -4,11 +4,12 @@
 Serves a fixture provider with documents and workbooks, some pinned, one
 archived, some read, and checks each list state by its words: pinned cards,
 the table with its filters, the archived view, the empty states, Undo after
-archiving a document and the question before archiving a sheet. Screenshots
+archiving a document, the question before archiving a sheet, and the bar, the
+content and the footer on one column in a wide window. Screenshots
 stay under target/linux-desktop-smoke/lists for comparing with the design boards.
 
-Run under xvfb-run + dbus-run-session as a normal user. Uses no live
-provider, real home, credentials or tmux server.
+Run under xvfb-run + dbus-run-session as a normal user, on a screen wider
+than 2100. Uses no live provider, real home, credentials or tmux server.
 """
 import csv
 import hashlib
@@ -21,6 +22,8 @@ import time
 
 from linux_smoke import (
     ROOT,
+    WIDE,
+    one_column,
     prepare_output,
     prepare_profile_env,
     run_command,
@@ -239,6 +242,16 @@ with tempfile.TemporaryDirectory(prefix="lists-smoke-") as directory:
             shows("Never corrected", "Documents: row quiet line")
             move(10, 10)
             shot("documents")
+            # Wider than the views" column, the bar, the content and the footer
+            # still start and end on the same two edges.
+            def resize(width):
+                command("xdotool", "windowsize", "--sync", window, str(width), "1000")
+                time.sleep(0.6)
+
+            one_column(words, lambda: resize(WIDE), ["Documents", "Pinned", "sessions"], ["CHANGED", "themselves"])
+            checks.append("Wide: the bar, the content and the footer share one column")
+            shot("documents-wide")
+            resize(1440)
             # Hovering a card shows its pin and archive.
             x, y, _ = at("reviews")
             move(x, y)

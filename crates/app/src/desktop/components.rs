@@ -1076,6 +1076,58 @@ pub fn grouped_page(id: impl Into<SharedString>, column: Div) -> Stateful<Div> {
         )
 }
 
+/// A row across a view whose page is a [`grouped_page`], such as its header,
+/// a toolbar under it or its footer, with what it holds on the page's column:
+/// its first and last things stand on the column's two edges however wide the
+/// pane is, while its ground, its rule and its cursor still cross the pane.
+pub fn grouped_strip(strip: Div) -> Div {
+    let t = tokens();
+    on_column(
+        strip,
+        t.size.grouped_width + 2.0 * t.space.s20,
+        t.space.s20,
+        0.0,
+    )
+}
+
+/// [`grouped_strip`] for a header led by an icon button: the button overhangs
+/// the column by its own inset, so its glyph stands on the column's edge.
+pub fn grouped_header(header: Div) -> Div {
+    let t = tokens();
+    on_column(
+        header,
+        t.size.grouped_width + 2.0 * t.space.s20,
+        t.space.s20,
+        (t.size.icon_button - t.size.icon) / 2.0,
+    )
+}
+
+/// [`grouped_strip`] for a workspace view, whose column is the boards'.
+pub fn column_strip(strip: Div) -> Div {
+    let t = tokens();
+    on_column(strip, t.size.list_width, t.space.s24, 0.0)
+}
+
+/// `strip` in a centred column `width` wide with `margin` inside it at each
+/// side, less `lead` at its start.
+fn on_column(mut strip: Div, width: f32, margin: f32, lead: f32) -> Div {
+    let mut frame = div().flex().flex_shrink_0().justify_center();
+    // What crosses the pane moves to the frame; the row keeps the rest.
+    let (from, to) = (strip.style(), frame.style());
+    to.border_widths = std::mem::take(&mut from.border_widths);
+    to.border_color = from.border_color.take();
+    to.background = from.background.take();
+    to.mouse_cursor = from.mouse_cursor.take();
+    to.size.height = from.size.height.take();
+    frame.child(
+        strip
+            .w_full()
+            .max_w(px(width))
+            .pl(px(margin - lead))
+            .pr(px(margin)),
+    )
+}
+
 /// A major section of a grouped list: its title and, under it, one line
 /// saying what the section holds.
 pub fn group_title(title: impl Into<SharedString>, note: impl Into<SharedString>) -> Div {

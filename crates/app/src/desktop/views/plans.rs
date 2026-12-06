@@ -1057,20 +1057,30 @@ pub(super) fn body(
                 .into_any_element()
         }
     };
+    // A notice above the plans, in the views' column as they are.
+    let above = |notice: gpui::Div| {
+        div()
+            .flex()
+            .flex_shrink_0()
+            .justify_center()
+            .px(px(t.space.s24))
+            .pt(px(t.space.s14))
+            .child(notice.w_full().max_w(px(ui::column_inner())))
+    };
     // A failed refresh says so above the plans last read.
     let stale = frame.read.then_some(frame.error).flatten().map(|error| {
-        ui::notice(
+        above(ui::notice(
             "unplug",
             format!("{} These are the plans last read.", error.message()),
             None,
-        )
+        ))
     });
     // A link chosen here that could not be opened.
     let link = pane
         .reports
         .waiting
         .link_failure(super::Shown::Plans)
-        .map(|failure| ui::notice("triangle-alert", failure.to_owned(), None));
+        .map(|failure| above(ui::notice("triangle-alert", failure.to_owned(), None)));
     let content = div()
         .flex()
         .flex_col()

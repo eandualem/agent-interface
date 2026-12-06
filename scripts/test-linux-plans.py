@@ -7,13 +7,14 @@ each level by its words: the fleet with every agent's direction and who waits
 on whom, an agent's plan, a direction opened into its work, a work item into
 its steps, the finished direction looked back on and read with its work, a wait on
 another agent followed to that agent's plan, Escape going out one level at a
-time, the agents without a plan, a failed read keeping the plans last read, and
-the empty fleet.
+time, the agents without a plan, a failed read keeping the plans last read,
+the empty fleet, and the bar, the path, the plans and the legend on one column
+in a wide window.
 Screenshots stay under target/linux-desktop-smoke/plans for comparing with
 the design boards.
 
-Run under xvfb-run + dbus-run-session as a normal user. Uses no live
-provider, real home, credentials or tmux server.
+Run under xvfb-run + dbus-run-session as a normal user, on a screen wider
+than 2100. Uses no live provider, real home, credentials or tmux server.
 """
 import csv
 import http.server
@@ -26,6 +27,8 @@ import time
 
 from linux_smoke import (
     ROOT,
+    WIDE,
+    one_column,
     prepare_output,
     prepare_profile_env,
     run_command,
@@ -162,6 +165,16 @@ with tempfile.TemporaryDirectory(prefix="plans-smoke-") as directory:
             shows("All agents", "Bar: the path")
             shows("tester has not published a plan yet", "Fleet: agents without a plan are named")
             shot("fleet")
+            # Wider than the views' column, the bar, the path, the plans and
+            # the legend still start on the same edge.
+            def resize(width):
+                command("xdotool", "windowsize", "--sync", window, str(width), "1100")
+                time.sleep(0.6)
+
+            one_column(words, lambda: resize(WIDE), ["Plans", "agents", "DIRECTION", "outline"], ["Fleet"])
+            checks.append("Wide: the bar, the path, the plans and the legend share one column")
+            shot("fleet-wide")
+            resize(1440)
             # The keyboard opens a plan: Down onto the first agent, Enter.
             command("xdotool", "key", "--clearmodifiers", "Down")
             command("xdotool", "key", "--clearmodifiers", "Return")

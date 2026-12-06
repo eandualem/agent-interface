@@ -151,12 +151,12 @@ fn index(library: &PolicyLibrary, header: Div, cx: &mut Context<ViewPane>) -> An
         .size_full()
         .flex()
         .flex_col()
-        .child(header)
+        .child(ui::grouped_header(header))
         .child(ui::grouped_page("policy-rows", column))
-        .child(ui::view_footer(
+        .child(ui::grouped_strip(ui::view_footer(
             &[("click", "read the policy")],
             "assigned with backbone templates use NAME [--tag TAG]",
-        ))
+        )))
         .into_any_element()
 }
 

@@ -6,12 +6,13 @@ one with text blocks and the plan item it belongs to, a corrected answer,
 a long question and one older answer in Markdown. Checks each state by its
 words: the Unread list beside an empty reader, a response open with its
 question, blocks and what follows, pinning, archiving with Undo, All, the
-long question shown whole, and the Archived list with Restore. Screenshots
+long question shown whole, the Archived list with Restore, and the bar, the
+content and the footer on one column in a wide window. Screenshots
 stay under target/linux-desktop-smoke/responses for comparing with the
 design board.
 
-Run under xvfb-run + dbus-run-session as a normal user. Uses no live
-provider, real home, credentials or tmux server.
+Run under xvfb-run + dbus-run-session as a normal user, on a screen wider
+than 2100. Uses no live provider, real home, credentials or tmux server.
 """
 import csv
 import http.server
@@ -24,6 +25,8 @@ import time
 
 from linux_smoke import (
     ROOT,
+    WIDE,
+    one_column,
     prepare_output,
     prepare_profile_env,
     run_command,
@@ -188,6 +191,16 @@ with tempfile.TemporaryDirectory(prefix="responses-smoke-") as directory:
             gone("Only the quick start", "List: a corrected answer is its chain once")
             move(10, 10)
             shot("responses-unread")
+            # Wider than the views" column, the bar, the content and the footer
+            # still start and end on the same two edges.
+            def resize(width):
+                command("xdotool", "windowsize", "--sync", window, str(width), "1100")
+                time.sleep(0.6)
+
+            one_column(words, lambda: resize(WIDE), ["Responses", "Unread", "sessions"], ["separately"])
+            checks.append("Wide: the bar, the content and the footer share one column")
+            shot("responses-wide")
+            resize(1440)
             click("rollout")
             shows("YOU ASKED", "Reader: the question")
             shows("Answered by builder", "Reader: who answered")

@@ -287,10 +287,9 @@ pub(super) fn body(
         .flex()
         .flex_col()
         .child(super::reports::controls(pane, &page.agents, false, cx))
-        .children(super::additions::note(
-            pane,
-            super::additions::Kind::Document,
-        ))
+        .children(
+            super::additions::note(pane, super::additions::Kind::Document).map(ui::column_strip),
+        )
         .child(listing::over_bottom(
             listing::page("reports-rows", column, &pane.reports.reveal),
             note,
