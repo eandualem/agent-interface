@@ -1660,13 +1660,14 @@ fn work_row(
     let state = (plan_words::work_state(work), tone(work.shown_as));
     if !open {
         let now = work.shown_as == Shown::Now;
-        let under = if now {
-            plan_words::current_step(work).map(|step| (step, c.text_2))
-        } else if work.shown_as.closed() || focus.level() != 2 || work.summary.is_empty() {
+        // What it is for, at the direction's level; the step it is on comes
+        // under that, each when there is one.
+        let under = if work.shown_as.closed() || focus.level() != 2 || work.summary.is_empty() {
             None
         } else {
             Some((work.summary.clone(), c.muted))
         };
+        let step = now.then(|| plan_words::current_step(work)).flatten();
         let mut row = div().flex().flex_col().child(
             hit(
                 tree,
@@ -1682,7 +1683,17 @@ fn work_row(
                 now,
                 under,
                 Some(state),
-            )),
+            ))
+            .children(step.map(|step| {
+                ui::text(
+                    div()
+                        .pl(px(t.size.plan_dot + t.space.s10))
+                        .pt(px(t.space.s2))
+                        .text_color(c.text_2),
+                    &t.text.status,
+                )
+                .child(step)
+            })),
         );
         if let Some(tags) = tags(
             &plan_words::tags(tree.fleet, work),
@@ -1859,12 +1870,13 @@ fn step_row(tree: &Tree<'_>, step: &Node, cx: &mut Context<ViewPane>) -> Div {
     let id = step.node_id.clone();
     let open = tree.unfolded.step.as_deref() == Some(id.as_str());
     let mut row = div().flex().flex_col().child(
-        // On the open work item's ground, which is the hover ground.
+        // On the open work item's ground, which is the hover ground: a
+        // faint lift under the pointer, apart from the keyboard's place.
         hit_on(
             tree,
             SharedString::from(format!("plans-step-{id}")),
             Some(&id),
-            c.selected,
+            ui::rule(),
         )
         .p(px(t.space.s6))
         .on_click(cx.listener(unfold({
@@ -2003,8 +2015,10 @@ fn links(
             div()
                 .id(SharedString::from(format!("plans-link-{id}-{at}")))
                 .flex()
+                // In a narrow pane the title goes under the word for its kind.
+                .flex_wrap()
                 .items_center()
-                .gap(px(t.space.s6))
+                .gap_x(px(t.space.s6))
                 .max_w_full()
                 .min_h(px(t.size.icon_button))
                 .px(px(t.space.s8))
