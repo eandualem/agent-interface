@@ -136,9 +136,25 @@ struct Item {
     author: String,
     /// When it was published or last changed, in epoch seconds.
     at: Option<f64>,
+    /// Its title and author in lower case, as the prompt is searched, made
+    /// once per read rather than at every key.
+    title_lower: String,
+    author_lower: String,
 }
 
 impl Item {
+    fn new(shelf: Scope, id: String, title: String, author: String, at: Option<f64>) -> Self {
+        Self {
+            shelf,
+            id,
+            title_lower: title.to_lowercase(),
+            author_lower: author.to_lowercase(),
+            title,
+            author,
+            at,
+        }
+    }
+
     /// The link that opens it in its section.
     fn link(&self) -> Link {
         let target = match self.shelf {
@@ -172,13 +188,19 @@ fn document_items(page: ReportPage) -> Vec<Rc<Item>> {
     page.items
         .into_iter()
         .filter_map(|item| match item.content {
-            ReportContent::Document(metadata) => Some(Rc::new(Item {
-                shelf: Scope::Documents,
-                author: metadata.author().to_owned(),
-                at: epoch_seconds(&metadata.created_at),
-                id: metadata.document_id,
-                title: metadata.title,
-            })),
+            ReportContent::Document(metadata) => {
+                let (author, at) = (
+                    metadata.author().to_owned(),
+                    epoch_seconds(&metadata.created_at),
+                );
+                Some(Rc::new(Item::new(
+                    Scope::Documents,
+                    metadata.document_id,
+                    metadata.title,
+                    author,
+                    at,
+                )))
+            }
             _ => None,
         })
         .collect()
@@ -189,13 +211,13 @@ fn sheet_items(records: Vec<sheets::Record>) -> Vec<Rc<Item>> {
     let mut items: Vec<Rc<Item>> = records
         .into_iter()
         .map(|record| {
-            Rc::new(Item {
-                shelf: Scope::Sheets,
-                id: record.sheet_id.to_string(),
-                at: epoch_seconds(&record.updated_at),
-                author: record.agent_name.unwrap_or(record.author_name),
-                title: record.title,
-            })
+            Rc::new(Item::new(
+                Scope::Sheets,
+                record.sheet_id.to_string(),
+                record.title,
+                record.agent_name.unwrap_or(record.author_name),
+                epoch_seconds(&record.updated_at),
+            ))
         })
         .collect();
     items.sort_by(|a, b| {
@@ -211,9 +233,10 @@ fn found_items(items: &[Rc<Item>], query: &str) -> Vec<(u8, Row)> {
     let mut found: Vec<(u8, Row)> = items
         .iter()
         .filter_map(|item| {
+            // The shelf's name is in lower case already.
             let (_, group, _) = item.shelf.shelf()?;
             Some((
-                score(&item.title, &[group, &item.author], query)?,
+                lowered_score(&item.title_lower, &[group, &item.author_lower], query)?,
                 Row::Item(item.clone()),
             ))
         })
@@ -264,7 +287,20 @@ fn parts_words(c: char) -> bool {
 /// something `also` said of it does, as its group's name. `query` is in
 /// lower case; none answers every row.
 fn score(label: &str, also: &[&str], query: &str) -> Option<u8> {
-    let label = label.to_lowercase();
+    label_score(&label.to_lowercase(), query).or_else(|| {
+        also.iter()
+            .any(|text| text.to_lowercase().contains(query))
+            .then_some(3)
+    })
+}
+
+/// [`score`] of a label and what is said of it, all in lower case already.
+fn lowered_score(label: &str, also: &[&str], query: &str) -> Option<u8> {
+    label_score(label, query).or_else(|| also.iter().any(|text| text.contains(query)).then_some(3))
+}
+
+/// How well a label in lower case answers by itself, as [`score`] ranks it.
+fn label_score(label: &str, query: &str) -> Option<u8> {
     if label.starts_with(query) {
         Some(0)
     } else if label.split(parts_words).any(|word| word.starts_with(query)) {
@@ -272,9 +308,7 @@ fn score(label: &str, also: &[&str], query: &str) -> Option<u8> {
     } else if label.contains(query) {
         Some(2)
     } else {
-        also.iter()
-            .any(|text| text.to_lowercase().contains(query))
-            .then_some(3)
+        None
     }
 }
 
@@ -285,13 +319,16 @@ fn matched(label: &str, query: &str) -> Option<std::ops::Range<usize>> {
     if query.is_empty() {
         return None;
     }
-    // Where the query read from `start` ends, case ignored.
+    // Where the query read from `start` ends, case ignored: each letter
+    // lowered in turn must go on with it, and the last end with it.
     let end = |start: usize| {
-        let mut lowered = String::new();
+        let mut rest = query;
         for (offset, ch) in label[start..].char_indices() {
-            lowered.extend(ch.to_lowercase());
-            if lowered.len() >= query.len() {
-                return (lowered == query).then_some(start + offset + ch.len_utf8());
+            for lower in ch.to_lowercase() {
+                rest = rest.strip_prefix(lower)?;
+            }
+            if rest.is_empty() {
+                return Some(start + offset + ch.len_utf8());
             }
         }
         None
@@ -618,19 +655,27 @@ fn grouped(mut groups: Vec<Group>) -> Vec<Row> {
 /// The views that answer the prompt, best first: the workspace views, the
 /// row holding the others, and the others.
 fn found_views(query: &str) -> Vec<(u8, Row)> {
-    let mut found: Vec<(u8, Row)> = Vec::new();
-    found.extend(SECTIONS.iter().enumerate().filter_map(|(index, section)| {
-        Some((
-            score(section.label, &["workspace"], query)?,
-            Row::Section(index),
-        ))
-    }));
-    found.extend(score(MORE, &["more"], query).map(|score| (score, Row::More)));
-    found.extend(VIEWS.iter().enumerate().filter_map(|(index, view)| {
-        Some((score(view.label, &[view.group()], query)?, Row::View(index)))
-    }));
+    let mut found: Vec<(u8, Row)> = (0..SECTIONS.len())
+        .map(Row::Section)
+        .chain([Row::More])
+        .chain((0..VIEWS.len()).map(Row::View))
+        .filter_map(|row| Some((fixed_score(&row, query)?, row)))
+        .collect();
     found.sort_by_key(|(score, _)| *score);
     found
+}
+
+/// How well a row no read changes answers the prompt, as the search of
+/// everything ranks it: the terminal, a view or the row holding the
+/// others. None for any other row.
+fn fixed_score(row: &Row, query: &str) -> Option<u8> {
+    match row {
+        Row::Terminal => score(TERMINAL, &["terminal", TERMINAL_DESCRIPTION], query),
+        Row::More => score(MORE, &["more"], query),
+        Row::View(index) => score(VIEWS[*index].label, &[VIEWS[*index].group()], query),
+        Row::Section(index) => score(SECTIONS[*index].label, &["workspace"], query),
+        _ => None,
+    }
 }
 
 /// The agents tree as the list shows it. Under a filter, every row that
@@ -849,11 +894,26 @@ fn folding(scope: Option<Scope>, query: &str, key: &str) -> Option<bool> {
     }
 }
 
+/// The keys of the rows number keys reach, as drawn: on the first screen
+/// only, where the numbers show.
+fn presented(rows: &[Row], keys: &[String], plain: bool) -> Vec<String> {
+    if !plain {
+        return Vec::new();
+    }
+    rows.iter()
+        .zip(keys)
+        .filter(|(row, _)| NewPane::numbered(row))
+        .map(|(_, key)| key.clone())
+        .collect()
+}
+
 fn numbered_row(presented: &[String], number: usize, choices: Vec<Row>) -> Option<Row> {
     let key = presented.get(number.checked_sub(1)?)?;
     choices.into_iter().find(|row| row_key(row) == *key)
 }
 
+/// [`reconcile_selection_keyed`] on the first screen, where every read
+/// still out both waits and keeps.
 #[cfg(test)]
 fn reconcile_selection(
     rows: &[Row],
@@ -862,8 +922,33 @@ fn reconcile_selection(
     reading: bool,
     own: impl Fn(&Row) -> bool,
 ) {
+    let pending = Pending {
+        wait: reading,
+        keep: reading,
+    };
+    reconcile_in(rows, (None, ""), selected, disarmed, pending, own);
+}
+
+/// [`reconcile_selection_keyed`] in `scope` with the prompt holding `query`.
+#[cfg(test)]
+fn reconcile_in(
+    rows: &[Row],
+    (scope, query): (Option<Scope>, &str),
+    selected: &mut Option<String>,
+    disarmed: &mut bool,
+    pending: Pending,
+    own: impl Fn(&Row) -> bool,
+) {
     let keys: Vec<String> = rows.iter().map(row_key).collect();
-    reconcile_selection_keyed(rows, &keys, selected, disarmed, reading, |_, row| own(row));
+    reconcile_selection_keyed(
+        rows,
+        &keys,
+        selected,
+        disarmed,
+        pending,
+        |_, row| own(row),
+        |row| settled(row, scope, query),
+    );
 }
 
 fn reconcile_selection_keyed(
@@ -871,10 +956,11 @@ fn reconcile_selection_keyed(
     keys: &[String],
     selected: &mut Option<String>,
     disarmed: &mut bool,
-    reading: bool,
+    pending: Pending,
     own: impl Fn(usize, &Row) -> bool,
+    settled: impl Fn(&Row) -> bool,
 ) {
-    if reading && selected.is_some() {
+    if pending.keep && selected.is_some() {
         return;
     }
     let mut choices = rows
@@ -888,26 +974,52 @@ fn reconcile_selection_keyed(
         }
     } else if !*disarmed {
         // Until every read has landed, rows change kind and place: a session
-        // becomes an agent, a member listed alone folds under its agent.
-        // The first choice waits unless it is a row no read changes; a
-        // person's own choice never does. Under a search it takes the first
-        // row that answers by itself, not one kept above another to show
-        // its place.
+        // becomes an agent, a member listed alone folds under its agent,
+        // a better answer arrives above the first. The first choice waits
+        // unless it is a row nothing read can outrank; a person's own
+        // choice never does. Under a search it takes the first row that
+        // answers by itself, not one kept above another to show its place.
         let mut first = choices.clone().filter(|&(idx, row)| own(idx, row));
         *selected = first
             .next()
             .or_else(|| choices.next())
-            .filter(|(_, row)| !reading || settled(row))
+            .filter(|(_, row)| !pending.wait || settled(row))
             .map(|(idx, _)| keys[idx].clone());
     }
 }
 
-/// Whether a row is there whatever is still being read.
-fn settled(row: &Row) -> bool {
-    matches!(
-        row,
-        Row::Terminal | Row::More | Row::Everything | Row::View(_) | Row::Section(_)
-    )
+/// Whether no read still out can put a row above this one, the first: a
+/// row of everything that no read changes and that answers as well as any
+/// row can, at its label's start. Equals keep their order and these rows'
+/// groups come first, so what a read brings goes below it. Inside a group
+/// what is read comes above its fixed rows, so none is settled there.
+fn settled(row: &Row, scope: Option<Scope>, query: &str) -> bool {
+    scope.is_none() && fixed_score(row, query) == Some(0)
+}
+
+/// What the reads still out mean for the selection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Pending {
+    /// A read may bring a row above the first: choose none for the person
+    /// but one nothing can outrank.
+    wait: bool,
+    /// A read may bring back a chosen row that is gone, as one shown again
+    /// reads afresh: keep the choice.
+    keep: bool,
+}
+
+/// What the reads not landed once yet mean in `scope`: a search or a group
+/// waits for those that list its rows ([`reading`]); the first screen
+/// waits for none, as it opens on the terminal, but keeps a chosen agent or
+/// session while those that list them are out.
+fn pending(scope: Option<Scope>, searching: bool, unread: Unread) -> Pending {
+    let wait = reading(scope, searching, unread);
+    let listing =
+        scope.is_none() && !searching && (unread.sessions || unread.team || unread.roster);
+    Pending {
+        wait,
+        keep: wait || listing,
+    }
 }
 
 /// The reads that have not landed once yet. A read that failed has landed;
@@ -1488,7 +1600,7 @@ impl NewPane {
         group(
             &mut groups,
             "TERMINAL",
-            score(TERMINAL, &["terminal", TERMINAL_DESCRIPTION], query)
+            fixed_score(&Row::Terminal, query)
                 .map(|score| (score, Row::Terminal))
                 .into_iter()
                 .collect(),
@@ -1709,6 +1821,67 @@ impl NewPane {
         self.rows().into_iter().filter(Self::selectable).collect()
     }
 
+    /// What the reads still out mean for the selection now.
+    fn pending(&self) -> Pending {
+        pending(
+            self.scope,
+            !self.query_lower.is_empty(),
+            Unread {
+                sessions: self.loading,
+                team: self.team_loading,
+                roster: self.origin.has_provider() && !self.agents.observed(),
+                documents: self.documents_loading,
+                sheets: self.sheets_loading,
+            },
+        )
+    }
+
+    /// Bring the selection in line with `rows`, keyed as `keys`: keep it,
+    /// drop it once its row is gone, or choose the first row once nothing
+    /// better can arrive. What the reads still out mean for it.
+    fn reconcile(&mut self, rows: &[Row], keys: &[String]) -> Pending {
+        let pending = self.pending();
+        // A row kept above another to show its place is not an answer.
+        let own_flags: Vec<bool> = if self.query_lower.is_empty() {
+            vec![true; rows.len()]
+        } else {
+            let (_, listed_first, _) = self.index_team_members();
+            rows.iter()
+                .map(|row| match row {
+                    Row::Tree(line, ..) => tree_score(
+                        line,
+                        |name| listed_first.get(name).copied(),
+                        &self.query_lower,
+                    )
+                    .is_some(),
+                    _ => true,
+                })
+                .collect()
+        };
+        let (scope, query) = (self.scope, &self.query_lower);
+        reconcile_selection_keyed(
+            rows,
+            keys,
+            &mut self.selected,
+            &mut self.disarmed,
+            pending,
+            |idx, _| own_flags[idx],
+            |row| settled(row, scope, query),
+        );
+        pending
+    }
+
+    /// The rows that can be chosen, with the first chosen as the next frame
+    /// would choose it, so a key pressed before that frame acts on it.
+    fn current_choices(&mut self) -> Vec<Row> {
+        let rows = self.rows();
+        if self.selected.is_none() && !self.disarmed {
+            let keys: Vec<String> = rows.iter().map(row_key).collect();
+            self.reconcile(&rows, &keys);
+        }
+        rows.into_iter().filter(Self::selectable).collect()
+    }
+
     fn selected_index(&self, choices: &[Row]) -> Option<usize> {
         let selected = self.selected.as_deref()?;
         choices.iter().position(|row| row_key(row) == selected)
@@ -1717,7 +1890,7 @@ impl NewPane {
     /// Move the selection by `offset` choices, round the ends, and scroll it
     /// into view.
     pub fn move_by(&mut self, offset: isize, cx: &mut Context<Self>) {
-        let choices = self.choices();
+        let choices = self.current_choices();
         if choices.is_empty() {
             return;
         }
@@ -1744,6 +1917,8 @@ impl NewPane {
     fn restart(&mut self, cx: &mut Context<Self>) {
         self.selected = None;
         self.disarmed = false;
+        // The numbers drawn were another list's.
+        self.presented.clear();
         self.scroll.scroll_to_item(0);
         cx.notify();
     }
@@ -1766,7 +1941,7 @@ impl NewPane {
 
     /// Tab: search inside the selected row's group, if it is one.
     fn look_inside(&mut self, cx: &mut Context<Self>) {
-        let choices = self.choices();
+        let choices = self.current_choices();
         if let Some(scope) = self
             .selected_index(&choices)
             .and_then(|at| Self::inside(&choices[at]))
@@ -1778,7 +1953,7 @@ impl NewPane {
     /// Choose the selected row.
     pub fn activate(&mut self, cx: &mut Context<Self>) {
         self.refresh(cx);
-        let mut choices = self.choices();
+        let mut choices = self.current_choices();
         if let Some(at) = self.selected_index(&choices) {
             let row = choices.swap_remove(at);
             self.choose(row, cx);
@@ -1872,53 +2047,21 @@ impl Render for NewPane {
         let (t, c) = (tokens(), colors());
         let rows = self.rows();
         let keys: Vec<String> = rows.iter().map(row_key).collect();
-        self.presented = rows
-            .iter()
-            .zip(&keys)
-            .filter(|(row, _)| Self::numbered(row))
-            .map(|(_, key)| key.clone())
-            .collect();
-        let count = rows.iter().filter(|row| Self::selectable(row)).count();
         let searching = !self.query_lower.is_empty();
-        let bound = self.origin.has_provider();
-        let reading = reading(
-            self.scope,
-            searching,
-            Unread {
-                sessions: self.loading,
-                team: self.team_loading,
-                roster: bound && !self.agents.observed(),
-                documents: self.documents_loading,
-                sheets: self.sheets_loading,
-            },
-        );
-        // A row kept above another to show its place is not an answer.
-        let own_flags: Vec<bool> = if searching {
-            let (_, listed_first, _) = self.index_team_members();
-            rows.iter()
-                .map(|row| match row {
-                    Row::Tree(line, ..) => tree_score(
-                        line,
-                        |name| listed_first.get(name).copied(),
-                        &self.query_lower,
-                    )
-                    .is_some(),
-                    _ => true,
-                })
-                .collect()
-        } else {
-            vec![true; rows.len()]
-        };
-        reconcile_selection_keyed(
-            &rows,
-            &keys,
-            &mut self.selected,
-            &mut self.disarmed,
-            reading,
-            |idx, _| own_flags[idx],
-        );
-        // The first screen: its rows have number keys.
+        // The first screen: its rows have number keys, and only its do.
         let plain = self.scope.is_none() && !searching;
+        self.presented = presented(&rows, &keys, plain);
+        let count = rows.iter().filter(|row| Self::selectable(row)).count();
+        let bound = self.origin.has_provider();
+        let reading = self.reconcile(&rows, &keys).wait;
+        // Each listed member by name, found once for every row that shows one.
+        let (_, listed_first, _) = index_members(
+            self.team
+                .as_ref()
+                .map_or(&[][..], |team| team.members.as_slice()),
+            &self.sessions,
+            &self.origin,
+        );
         let mut list = div()
             .id(SharedString::from(format!("new-pane-rows-{}", self.pane)))
             .flex_1()
@@ -2023,7 +2166,13 @@ impl Render for NewPane {
                     // A top-level row's symbol sits in the middle of its tile's column.
                     ui::nested(
                         depth,
-                        self.tree_row(id, line, (key, chosen.clone(), *choosable), selected, cx),
+                        self.tree_row(
+                            id,
+                            line,
+                            (key, chosen.clone(), *choosable),
+                            (selected, &listed_first),
+                            cx,
+                        ),
                         (t.size.choice_tile - t.size.agent_symbol) / 2.0,
                         // Every level's line goes on through the gap above.
                         (t.space.s2, depth),
@@ -2295,13 +2444,7 @@ impl NewPane {
     /// searches a group they are text.
     pub fn key(&mut self, key: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
         let m = &key.modifiers;
-        // The command key on macOS, Control elsewhere, as the row says.
-        let (command, other) = if cfg!(target_os = "macos") {
-            (m.platform, m.control)
-        } else {
-            (m.control, m.platform)
-        };
-        if key.key == "enter" && command && !other && !m.alt {
+        if opens_terminal(key) {
             cx.emit(NewPaneEvent::OpenTerminal);
             return true;
         }
@@ -2330,6 +2473,19 @@ impl NewPane {
         }
         true
     }
+}
+
+/// Whether `key` is Command-Enter, Control-Enter off macOS, as the
+/// terminal's row says: with no other modifier, so Shift with it stays
+/// another shortcut's.
+fn opens_terminal(key: &gpui::Keystroke) -> bool {
+    let m = &key.modifiers;
+    let (command, other) = if cfg!(target_os = "macos") {
+        (m.platform, m.control)
+    } else {
+        (m.control, m.platform)
+    };
+    key.key == "enter" && command && !other && !m.alt && !m.shift
 }
 
 fn index_members<'a>(
@@ -2542,9 +2698,10 @@ impl NewPane {
         id: SharedString,
         line: &agent_groups::Row,
         (key, chosen, choosable): (String, String, bool),
-        selected: bool,
+        (selected, listed): (bool, &std::collections::HashMap<&str, &Member>),
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let member = |name: &str| listed.get(name).copied();
         let (t, c) = (tokens(), colors());
         let child = || ui::choice_frame(id.clone(), selected).h(px(t.size.row));
         let tag = |machine: &Option<MachineHeader>| {
@@ -2573,7 +2730,7 @@ impl NewPane {
                 children,
                 expanded,
             } => {
-                let member = self.member(name);
+                let member = member(name);
                 let status = self.agents.get(name);
                 let toggled = name.clone();
                 let open = *expanded;
@@ -2650,13 +2807,14 @@ impl NewPane {
                         .flex_shrink_0()
                         .text_color(c.text),
                 )
-                .children(self.member(name).and_then(runtime_badge))
+                .children(member(name).and_then(runtime_badge))
                 .children(tag(machine))
                 .child(fill())
                 // Only a member's row says what Enter does, as the board shows.
                 // As the hint bar says it.
                 .children(selected.then(|| {
-                    attach_hint(if self.remote(name).is_some() {
+                    let remote = member(name).and_then(|m| self.origin.remote_profile(m));
+                    attach_hint(if remote.is_some() {
                         "open remote terminal"
                     } else {
                         "attach here"
@@ -3023,7 +3181,7 @@ mod tests {
     }
 
     #[test]
-    fn number_keys_reach_top_level_rows_only_agents_then_connections_then_sessions() {
+    fn a_connection_answers_by_the_name_it_shows() {
         let entry = |request: &str, name: Option<&str>| peer_rows::Entry {
             selection: Selection::Request(request.into()),
             name: name.map(str::to_owned),
@@ -3042,46 +3200,62 @@ mod tests {
             keys(&answers(connection_rows(&connections, "unnamed"))),
             ["request:r2"]
         );
-        let build = || {
-            let mut rows = vec![Row::Terminal, Row::Heading("AGENTS", String::new())];
-            rows.extend(shown(&["lead"], &[]));
-            rows.push(Row::Heading("CONNECTIONS", String::new()));
-            rows.extend(answers(connection_rows(&connections[..1], "")));
-            rows.push(Row::Heading("OTHER TMUX SESSIONS", String::new()));
-            rows.push(Row::Session("scratch".into()));
-            rows
-        };
-        let rows = build();
-        let presented: Vec<String> = rows
-            .iter()
-            .filter(|row| NewPane::numbered(row))
-            .map(row_key)
-            .collect();
+    }
+
+    /// The first screen of a workspace with a profile: the terminal, the
+    /// workspace views, the agents with `lead` open, and the row holding
+    /// the other views.
+    fn first_screen() -> Vec<Row> {
+        let mut rows = vec![Row::Terminal, Row::Heading("WORKSPACE", String::new())];
+        rows.extend((0..SECTIONS.len()).map(Row::Section));
+        rows.push(Row::Heading("AGENTS", String::new()));
+        rows.extend(shown(&["lead"], &[]));
+        rows.push(Row::Heading("MORE", String::new()));
+        rows.push(Row::More);
+        rows
+    }
+
+    #[test]
+    fn number_keys_reach_the_first_screens_top_level_rows_after_the_terminal() {
+        let rows = first_screen();
+        let presented = presented(&rows, &keys(&rows), true);
+        // The workspace views, the top-level agents, then Configure & monitor;
+        // never the terminal, which Enter alone opens, nor what an agent holds.
         assert_eq!(
             presented,
             [
+                "view:Waiting on You",
+                "view:Responses",
+                "view:Plans",
+                "view:Documents",
+                "view:Sheets",
                 "agent:lead:",
                 "agent:helper:",
                 "agent:solo-coder:",
-                "request:r1",
-                "connections:all",
-                "scratch"
+                "views:more"
             ]
         );
         let choices = || {
-            build()
+            first_screen()
                 .into_iter()
                 .filter(NewPane::selectable)
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            row_key(&numbered_row(&presented, 4, choices()).unwrap()),
-            "request:r1"
+            row_key(&numbered_row(&presented, 3, choices()).unwrap()),
+            "view:Plans"
         );
         assert_eq!(
             row_key(&numbered_row(&presented, 6, choices()).unwrap()),
-            "scratch"
+            "agent:lead:"
         );
+        // A search or a group draws no numbers, so its rows take none: a
+        // number pressed once the prompt is emptied, before the first
+        // screen is drawn again, opens nothing rather than a searched row.
+        let searched = [Row::Heading("VIEWS", String::new()), Row::Section(4)];
+        let none = super::presented(&searched, &keys(&searched), false);
+        assert!(none.is_empty());
+        assert!(numbered_row(&none, 1, choices()).is_none());
     }
 
     #[test]
@@ -3216,6 +3390,192 @@ mod tests {
         let (mut selected, mut disarmed) = (None, false);
         reconcile_selection(&rows[4..6], &mut selected, &mut disarmed, false, |_| true);
         assert_eq!(selected.as_deref(), Some("connections:all"));
+    }
+
+    #[test]
+    fn while_reading_a_fixed_row_is_chosen_only_when_nothing_read_can_outrank_it() {
+        let waiting = Pending {
+            wait: true,
+            keep: true,
+        };
+        let search = |query: &str, documents: &[Rc<Item>]| {
+            let mut groups = Vec::new();
+            group(
+                &mut groups,
+                "TERMINAL",
+                fixed_score(&Row::Terminal, query)
+                    .map(|score| (score, Row::Terminal))
+                    .into_iter()
+                    .collect(),
+                GROUP_ROWS,
+            );
+            group(&mut groups, "VIEWS", found_views(query), GROUP_ROWS);
+            group(
+                &mut groups,
+                "DOCUMENTS",
+                found_items(documents, query),
+                GROUP_ROWS,
+            );
+            grouped(groups)
+        };
+        let choose = |rows: &[Row], scope, query, pending| {
+            let (mut selected, mut disarmed) = (None, false);
+            reconcile_in(
+                rows,
+                (scope, query),
+                &mut selected,
+                &mut disarmed,
+                pending,
+                |_| true,
+            );
+            selected
+        };
+        // "sh": the Sheets view starts so; what a read brings at best ties
+        // it, and ties keep the views first. Enter works at once.
+        let rows = search("sh", &[]);
+        assert_eq!(
+            choose(&rows, None, "sh", waiting).as_deref(),
+            Some("view:Sheets")
+        );
+        // "fold": the terminal answers only by what is said of it, so a
+        // document named so may still come above it. Nothing is chosen...
+        let rows = search("fold", &[]);
+        assert_eq!(keys(&rows), ["heading:TERMINAL", "terminal:open"]);
+        assert_eq!(choose(&rows, None, "fold", waiting), None);
+        // ...until the read lands with it on top.
+        let folder = [item(Scope::Documents, "d9", "Folder layout", "leo", 0.0)];
+        let rows = search("fold", &folder);
+        assert_eq!(
+            choose(&rows, None, "fold", Pending::default()).as_deref(),
+            Some("document:d9")
+        );
+        // Inside a group, what is read comes above its fixed rows: the row
+        // that searches everything waits for the documents...
+        let rows = shelf_rows(Scope::Documents, &[], "release", true);
+        assert_eq!(
+            keys(&rows),
+            ["heading:DOCUMENTS", "search:everything", "whole:Documents"]
+        );
+        assert_eq!(
+            choose(&rows, Some(Scope::Documents), "release", waiting),
+            None
+        );
+        // ...and the document that answers is chosen once they land.
+        let rows = shelf_rows(Scope::Documents, &documents(), "release", false);
+        assert_eq!(
+            choose(&rows, Some(Scope::Documents), "release", Pending::default()).as_deref(),
+            Some("document:d1")
+        );
+        // Choosing an agent waits for the team the same way.
+        let rows = [Row::Heading("AGENTS", String::new()), Row::Everything];
+        assert_eq!(choose(&rows, Some(Scope::Agent), "lead", waiting), None);
+        assert!(!settled(&Row::Everything, Some(Scope::More), "x"));
+        assert!(!settled(&Row::View(0), Some(Scope::More), "pol"));
+        assert!(settled(&Row::View(0), None, "pol"));
+        assert!(!settled(&Row::View(0), None, "config"));
+        assert!(!settled(&Row::Session("scratch".into()), None, "scratch"));
+        // With no text, the first screen still opens on the terminal.
+        assert!(settled(&Row::Terminal, None, ""));
+    }
+
+    #[test]
+    fn a_choice_on_the_first_screen_outlives_the_reads_of_a_reveal() {
+        let unread = Unread {
+            sessions: true,
+            team: true,
+            roster: false,
+            documents: true,
+            sheets: true,
+        };
+        // Shown again, the first screen reads its agents afresh: it waits
+        // for none of them, but keeps what was chosen while they are out.
+        let revealed = pending(None, false, unread);
+        assert_eq!(
+            revealed,
+            Pending {
+                wait: false,
+                keep: true
+            }
+        );
+        // Its documents and sheets only count: nothing chosen waits on them.
+        let counting = Unread {
+            documents: true,
+            sheets: true,
+            ..Unread::default()
+        };
+        assert_eq!(pending(None, false, counting), Pending::default());
+        assert!(pending(None, true, counting).wait);
+        // An agent chosen before the window hid stays chosen while the
+        // reveal has no agents yet, and once they are back.
+        let before = first_screen();
+        let reveal: Vec<Row> = before
+            .iter()
+            .filter(|row| !matches!(row, Row::Tree(..)))
+            .map(|row| match row {
+                Row::Heading(label, note) => Row::Heading(label, note.clone()),
+                Row::Terminal => Row::Terminal,
+                Row::Section(index) => Row::Section(*index),
+                Row::More => Row::More,
+                _ => unreachable!(),
+            })
+            .collect();
+        let (mut selected, mut disarmed) = (Some("agent:helper:".to_owned()), false);
+        reconcile_in(
+            &reveal,
+            (None, ""),
+            &mut selected,
+            &mut disarmed,
+            revealed,
+            |_| true,
+        );
+        assert_eq!(selected.as_deref(), Some("agent:helper:"));
+        assert!(!disarmed);
+        reconcile_in(
+            &before,
+            (None, ""),
+            &mut selected,
+            &mut disarmed,
+            Pending::default(),
+            |_| true,
+        );
+        assert_eq!(selected.as_deref(), Some("agent:helper:"));
+        // With nothing chosen, Enter opens the terminal at once.
+        let (mut fresh, mut fresh_disarmed) = (None, false);
+        reconcile_in(
+            &reveal,
+            (None, ""),
+            &mut fresh,
+            &mut fresh_disarmed,
+            revealed,
+            |_| true,
+        );
+        assert_eq!(fresh.as_deref(), Some("terminal:open"));
+        // Once the reads land without it, the choice is gone.
+        reconcile_in(
+            &reveal,
+            (None, ""),
+            &mut selected,
+            &mut disarmed,
+            Pending::default(),
+            |_| true,
+        );
+        assert!(selected.is_none() && disarmed);
+    }
+
+    #[test]
+    fn only_command_enter_alone_opens_a_terminal() {
+        let command = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let key = |text: String| gpui::Keystroke::parse(&text).unwrap();
+        assert!(opens_terminal(&key(format!("{command}-enter"))));
+        // With Shift it is another shortcut's, bound or not.
+        assert!(!opens_terminal(&key(format!("{command}-shift-enter"))));
+        assert!(!opens_terminal(&key(format!("{command}-alt-enter"))));
+        assert!(!opens_terminal(&key("enter".into())));
+        assert!(!opens_terminal(&key(format!("{command}-t"))));
     }
 
     #[test]
@@ -3535,13 +3895,13 @@ mod tests {
     }
 
     fn item(shelf: Scope, id: &str, title: &str, author: &str, at: f64) -> Rc<Item> {
-        Rc::new(Item {
+        Rc::new(Item::new(
             shelf,
-            id: id.into(),
-            title: title.into(),
-            author: author.into(),
-            at: Some(at),
-        })
+            id.into(),
+            title.into(),
+            author.into(),
+            Some(at),
+        ))
     }
 
     /// Three documents, newest first as the list is read.
@@ -3584,6 +3944,17 @@ mod tests {
             ["document:d1", "document:d2", "document:d3"]
         );
         assert!(found_items(&items, "budget").is_empty());
+        // Title and author are found whatever their case.
+        let shouted = [item(Scope::Sheets, "s1", "ROADMAP Q1", "Carol", 0.0)];
+        assert_eq!(
+            answers_scored(found_items(&shouted, "q1")),
+            [(1, "sheet:s1".to_owned())]
+        );
+        assert_eq!(
+            answers_scored(found_items(&shouted, "carol")),
+            [(3, "sheet:s1".to_owned())]
+        );
+        assert_eq!(found_items(&shouted, "sheets").len(), 1);
     }
 
     fn answers_scored(found: Vec<(u8, Row)>) -> Vec<(u8, String)> {
@@ -3758,7 +4129,11 @@ mod tests {
         );
         assert!(NewPane::selectable(&Row::Item(sheet)));
         assert!(NewPane::selectable(&Row::Whole(Scope::Sheets)));
-        assert!(!settled(&Row::Whole(Scope::Sheets)));
+        assert!(!settled(
+            &Row::Whole(Scope::Sheets),
+            Some(Scope::Sheets),
+            ""
+        ));
     }
 
     #[test]
@@ -3822,6 +4197,9 @@ mod tests {
         // Letters that are more than one byte keep their bounds.
         assert_eq!(at("Café notes", "é n"), Some("é n"));
         assert_eq!(at("ÉCOLE plan", "éco"), Some("ÉCO"));
+        // A letter lowered to two answers only as both.
+        assert_eq!(at("İzmir", "i̇z"), Some("İz"));
+        assert_eq!(matched("İzmir", "iz"), None);
         // Only its group answers, or nothing: no letters are marked.
         assert_eq!(matched("Policies", "config"), None);
         assert_eq!(matched("Plans", ""), None);
