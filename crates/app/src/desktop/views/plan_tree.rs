@@ -260,7 +260,13 @@ pub(super) fn toolbar(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
         }
         zoom = zoom.child(segment);
     }
-    let mut path = div().flex().items_center().gap(px(t.space.s2)).min_w_0();
+    let mut path = div()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .gap(px(t.space.s2));
     if let (Some(focus), Some(plan)) = (tree.focus, plan) {
         let out = match level {
             3 => Some(Focus {
@@ -340,6 +346,10 @@ pub(super) fn toolbar(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
         path = path.child(
             ui::text(
                 div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
                     .px(px(t.space.s6))
                     .text_color(c.text)
                     .font_weight(t.text.row_selected.weight()),
@@ -363,7 +373,6 @@ pub(super) fn toolbar(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
                 .items_center()
                 .gap(px(t.space.s8))
                 .child(path)
-                .child(div().flex_1())
                 .child(zoom)
                 .child(
                     ui::icon_button("plans-refresh", "refresh-cw").on_click(cx.listener(
@@ -458,16 +467,14 @@ fn tag(tag: &Tag, id: SharedString, cx: &mut Context<ViewPane>) -> Stateful<Div>
             .min_h(px(t.size.chip))
             .pl(px(t.space.s8))
             .pr(px(t.space.s10))
+            .py(px(t.space.s2))
             .rounded(px(t.radius.pill))
             .border(px(t.size.hairline)),
         &t.text.status,
     );
     match &tag.to {
         To::Decision(decision) => pill
-            .border_color(gpui::Rgba {
-                a: 0.5,
-                ..c.attention
-            })
+            .border_color(ui::tinted_edge(c.attention))
             .text_color(c.attention_text)
             .cursor_pointer()
             .hover(|el| el.bg(colors().selected))
@@ -476,7 +483,7 @@ fn tag(tag: &Tag, id: SharedString, cx: &mut Context<ViewPane>) -> Stateful<Div>
             .on_click(cx.listener(waiting(Some(decision.clone())))),
         To::Node { author_id, node_id } => {
             let mut pill = pill
-                .border_color(gpui::Rgba { a: 0.45, ..c.info })
+                .border_color(ui::tinted_edge(c.info))
                 .text_color(c.info)
                 .child(ui::icon("link-2", t.size.icon - 2.0, c.info))
                 .child(div().min_w_0().child(tag.text.clone()));
@@ -501,7 +508,7 @@ fn tag(tag: &Tag, id: SharedString, cx: &mut Context<ViewPane>) -> Stateful<Div>
         To::Nothing => pill
             .border_color(ui::rule_strong())
             .text_color(c.text_2)
-            .child(tag.text.clone()),
+            .child(div().min_w_0().child(tag.text.clone())),
     }
 }
 
@@ -561,7 +568,7 @@ fn more_line(id: impl Into<SharedString>, icon: &'static str, text: String) -> S
             .rounded(px(t.radius.row))
             .text_color(c.muted)
             .cursor_pointer()
-            .hover(|el| el.bg(colors().hover).text_color(colors().text)),
+            .hover(|el| el.bg(colors().selected).text_color(colors().text)),
         &t.text.status,
     )
     .child(ui::icon(icon, t.size.icon - 2.0, c.muted))
@@ -918,7 +925,8 @@ fn agent_card(tree: &Tree<'_>, plan: &Plan, cx: &mut Context<ViewPane>) -> State
             direction,
             next,
             above.then(|| ("Next, the moment something above is done".into(), c.muted)),
-            false,
+            // Said beside it when nothing above says what it waits for.
+            !above,
             cx,
         ));
     }
@@ -1352,12 +1360,12 @@ fn direction_view(
     let card = card(SharedString::from(format!("plans-card-dir-{id}")))
         .border_color(ui::rule_strong())
         .my(px(t.space.s4))
-        .when(tree.keyed(id), |el| el.relative().child(tree.sight.mark()))
         .child(
             div()
                 .flex()
                 .items_start()
                 .gap(px(t.space.s10))
+                .when(tree.keyed(id), |el| el.relative().child(tree.sight.mark()))
                 .px(px(t.space.s14))
                 .pt(px(t.space.s14))
                 .pb(px(t.space.s10))
@@ -1716,12 +1724,14 @@ fn work_row(
         .border_color(ui::rule_strong())
         // A step lighter than the direction's card it sits on.
         .bg(c.hover)
-        .when(tree.keyed(id), |el| el.relative().child(tree.sight.mark()))
         .child(
             div()
                 .flex()
                 .items_start()
                 .gap(px(t.space.s10))
+                // Its head is what is kept in sight: the card may be taller
+                // than the pane.
+                .when(tree.keyed(id), |el| el.relative().child(tree.sight.mark()))
                 .child(
                     div()
                         .pt(px(t.space.s4))
@@ -1955,6 +1965,7 @@ fn links(
                 .max_w_full()
                 .min_h(px(t.size.icon_button))
                 .px(px(t.space.s8))
+                .py(px(t.space.s2))
                 .rounded(px(t.radius.icon_button))
                 .border(px(t.size.hairline))
                 .border_color(ui::rule_strong())
@@ -1966,10 +1977,14 @@ fn links(
         });
         // One no longer found, or of a kind this app does not open, is text.
         list = list.child(if link.state == LinkState::Missing {
-            chip.text_color(c.muted)
-                .child(format!("{} (no longer found)", link.title))
+            chip.text_color(c.muted).child(
+                div()
+                    .min_w_0()
+                    .child(format!("{} (no longer found)", link.title)),
+            )
         } else if !super::decisions::opens(&link.target) {
-            chip.text_color(c.text_2).child(link.title.clone())
+            chip.text_color(c.text_2)
+                .child(div().min_w_0().child(link.title.clone()))
         } else {
             chip.text_color(c.text)
                 .cursor_pointer()

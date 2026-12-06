@@ -131,6 +131,7 @@ All in `components.rs` (with conversation primitives in `components/conversation
 | `field_frame` | Text field frame, `accent` border when focused |
 | `view_heading`, `view_toolbar`, `view_footer` | A view's uppercase section label with a note; its control row; its bottom row of keys and a note |
 | `chip`, `segments`, `segment` | Filter pill, filled when on; a segmented control's frame and its choices |
+| `rule`, `rule_strong`, `tinted_edge` | Edges and rules inside a reading surface, made from the text colour at low strength so they stay quiet on any theme's ground; the edge of a chip said in a colour, at half that colour |
 | `pill_group`, `zoom_pill` | A rounded group of pills choosing among a few, such as how far in Plans is; the chosen pill takes the `selected` ground |
 | `meter`, `stacked_meter`, `legend` | A bar filled to a share; a bar split by shares; a swatch, label and value |
 | `badge` | Small mono label, such as an agent's CLI |

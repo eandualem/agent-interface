@@ -1379,6 +1379,12 @@ pub fn rule_strong() -> Rgba {
     }
 }
 
+/// The edge of a chip said in `colour`: that colour at half strength, so the
+/// chip's words carry it and its edge only echoes it.
+pub fn tinted_edge(colour: Rgba) -> Rgba {
+    Rgba { a: 0.5, ..colour }
+}
+
 /// A group of [`zoom_pill`]s choosing among a few, such as how far in a view is.
 pub fn pill_group() -> Div {
     let (t, c) = (tokens(), colors());

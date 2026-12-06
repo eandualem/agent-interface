@@ -430,7 +430,10 @@ impl Plans {
         let other = author(&focus) != author(&self.frame.focus);
         if focus.as_ref().map(|focus| &focus.work) != self.frame.focus.as_ref().map(|f| &f.work) {
             self.frame.unfolded.step = None;
-            self.frame.unfolded.references.clear();
+            // The work item left closes its references; the direction's stay.
+            if let Some(left) = self.frame.focus.as_ref().and_then(|f| f.work.as_ref()) {
+                self.frame.unfolded.references.remove(left);
+            }
         }
         if other {
             self.frame.plan = None;
