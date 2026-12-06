@@ -254,7 +254,10 @@ is still running in one.
 Policies lists the whole policy library by whom each policy is given to: the
 base brief every agent starts with, then the policies for every agent, for a
 role, for the agents of a swarm and for a tag, and last those given to no one.
-A policy given in several ways is listed under each and says the others. Tags
+A policy given in several ways is listed under each and says the others.
+Opening a policy reads its text. Opening the base brief shows its own words
+with the place where an agent's policies go marked between them; a base brief
+with no words of its own says so. Tags
 shows what `all` and each tag bring, and an agent's Policies section shows what
 that agent receives at its next start, in order, with each text's size. Give a
 policy to more agents with `backbone templates give POLICY SCOPE`.

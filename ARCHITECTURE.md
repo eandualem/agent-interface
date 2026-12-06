@@ -859,7 +859,10 @@ catalog, `GET /api/policies`: every policy with its scope words (`all`,
 `persistent`, `role:NAME`, `swarm`, `swarm-member`, `swarm-role:NAME`, any
 other word a tag), listed once under each scope it names in the order the
 service composes a brief's layers, and apart when it has none. The briefs
-supply only the base brief, told by each source's `kind`; an agent's own
+supply only the base brief, told by each source's `kind`. A base or setup
+brief is a frame: `Source::frame` splits it at the service's `{shared_policy}`
+placeholder (policies follow a frame without one), and the reader draws the
+frame's own words with that place marked instead of the placeholder. An agent's own
 Policies section groups its sources by `kind` and by the widest scope that
 gives each, with the sizes the service reports. Tags reads the same scopes for
 what `all` and each tag bring. Policy metadata shares immutable

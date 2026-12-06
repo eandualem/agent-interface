@@ -1085,6 +1085,24 @@ pub struct Source {
     pub size: Size,
 }
 
+/// What a base or setup brief holds once to mark where the agent's policies
+/// go. A brief without it has them after its own words.
+pub const POLICY_PLACE: &str = "{shared_policy}";
+
+impl Source {
+    /// A base or setup brief's own words before and after the place the
+    /// agent's policies take; a brief that marks no place has them after it.
+    /// `None` for a policy or an amendment, and for a brief whose text was
+    /// not read.
+    pub fn frame(&self) -> Option<(&str, &str)> {
+        if !matches!(self.kind, SourceKind::Base | SourceKind::Setup) {
+            return None;
+        }
+        let text = self.text.as_deref()?;
+        Some(text.split_once(POLICY_PLACE).unwrap_or((text, "")))
+    }
+}
+
 /// The instructions one agent receives at its next start, in order.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -1373,6 +1391,37 @@ mod tests {
             super::Instructions::decode(br#"{"sources":[null]}"#).unwrap_err(),
             super::UNREADABLE
         );
+    }
+
+    #[test]
+    fn a_brief_frame_is_split_where_its_policies_go() {
+        use super::{Source, SourceKind};
+        let brief = |kind, text: Option<&str>| Source {
+            kind,
+            text: text.map(Into::into),
+            ..Source::default()
+        };
+        let frame = |kind, text| {
+            brief(kind, Some(text))
+                .frame()
+                .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        };
+        let words = |a: &str, b: &str| Some((a.to_owned(), b.to_owned()));
+        // A frame that is only the place has no words of its own.
+        assert_eq!(
+            frame(SourceKind::Base, "{shared_policy}\n"),
+            words("", "\n")
+        );
+        assert_eq!(
+            frame(SourceKind::Setup, "Top\n{shared_policy}\nEnd"),
+            words("Top\n", "\nEnd")
+        );
+        // Without the place the policies follow the brief.
+        assert_eq!(frame(SourceKind::Base, "Brief."), words("Brief.", ""));
+        // A policy that quotes the placeholder is not a frame.
+        assert_eq!(frame(SourceKind::Policy, "Use {shared_policy}."), None);
+        assert_eq!(frame(SourceKind::Amendment, "{shared_policy}"), None);
+        assert_eq!(brief(SourceKind::Base, None).frame(), None);
     }
 
     #[test]

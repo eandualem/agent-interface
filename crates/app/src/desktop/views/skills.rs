@@ -418,6 +418,8 @@ fn detail(
             count: targets.len(),
             card,
             text: text(open),
+            apart: None,
+            frame: None,
         },
         cx,
     )

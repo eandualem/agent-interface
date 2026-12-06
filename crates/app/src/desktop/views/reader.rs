@@ -6,7 +6,7 @@
 
 use gpui::{AnyElement, Context, Div, div, prelude::*, px};
 
-use super::{ViewPane, markdown, mono};
+use super::{ViewPane, markdown, mono, selection};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
@@ -31,6 +31,64 @@ pub(super) struct Page<'a> {
     /// What it is and who receives it.
     pub card: Div,
     pub text: Text<'a>,
+    /// What the place says instead of a number, for a document the list
+    /// opens and does not count, such as the base brief among the policies.
+    pub apart: Option<&'static str>,
+    /// For a brief's frame: its own words around the place it takes
+    /// policies at, drawn with that place marked instead of as its text.
+    pub frame: Option<Frame<'a>>,
+}
+
+/// A brief's frame, apart at the place its policies go.
+pub(super) struct Frame<'a> {
+    /// Its own words before and after that place; either may be blank.
+    pub before: &'a str,
+    pub after: &'a str,
+    /// What goes there, and which.
+    pub place: &'static str,
+    pub note: &'static str,
+}
+
+/// A frame as the reader draws it: its words, with the place its policies
+/// take marked between them.
+fn framed(frame: &Frame<'_>, pane: &ViewPane, cx: &mut Context<ViewPane>) -> Div {
+    let (t, c) = (tokens(), colors());
+    let words = |text: &str, cx: &mut Context<ViewPane>| {
+        (!text.trim().is_empty()).then(|| markdown::render(&markdown::document(text), pane, cx))
+    };
+    let before = words(frame.before, cx);
+    let after = words(frame.after, cx);
+    let bare = before.is_none() && after.is_none();
+    let place = ui::callout(
+        ui::Callout::Follows,
+        None,
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s2))
+            .child(selection::text(pane, frame.place, cx))
+            .child(
+                ui::text(div().text_color(c.muted), &t.text.meta)
+                    .child(selection::text(pane, frame.note, cx)),
+            ),
+    );
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(t.space.s12))
+        .when(bare, |column| {
+            column.child(
+                ui::text(div().text_color(c.text_2), &t.text.doc_body).child(selection::text(
+                    pane,
+                    "This brief has no words of its own. It only marks where the policies go.",
+                    cx,
+                )),
+            )
+        })
+        .children(before)
+        .child(place)
+        .children(after)
 }
 
 /// The view's header, then the reader in place of its list.
@@ -101,9 +159,10 @@ pub(super) fn render(
         .child(step("reader-previous", "chevron-up", -1, cx))
         .child(
             ui::text(div().flex_shrink_0().text_color(c.muted), &t.text.status).child(
-                match page.at {
-                    Some(at) => format!("{} of {}", at + 1, page.count),
-                    None => "not in this list".into(),
+                match (page.apart, page.at) {
+                    (Some(apart), _) => apart.into(),
+                    (None, Some(at)) => format!("{} of {}", at + 1, page.count),
+                    (None, None) => "not in this list".into(),
                 },
             ),
         )
@@ -121,13 +180,16 @@ pub(super) fn render(
         Text::Failed(error) => ui::text(div().text_color(c.attention_text), &t.text.body)
             .child(error)
             .into_any_element(),
-        Text::Ready(text) => div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(t.space.s12))
-            .child(markdown::render(&markdown::document(text), pane, cx))
-            .into_any_element(),
+        Text::Ready(text) => match &page.frame {
+            Some(frame) => framed(frame, pane, cx).into_any_element(),
+            None => div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s12))
+                .child(markdown::render(&markdown::document(text), pane, cx))
+                .into_any_element(),
+        },
     };
     let body = div()
         .id("reader-page")

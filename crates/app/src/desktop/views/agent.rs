@@ -136,6 +136,8 @@ fn page<'a>(pane: &'a ViewPane, agent: &'a Agent) -> Option<reader::Page<'a>> {
                 count: rows.len(),
                 card,
                 text: skills::text(open),
+                apart: None,
+                frame: None,
             })
         }
     }

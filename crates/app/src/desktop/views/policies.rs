@@ -86,20 +86,24 @@ pub(super) fn body(
         && let Target::Policy(path) = &open.target
     {
         let all = library.all();
-        if let Some(source) = open
+        // The briefs open from this list and are not policies: the place
+        // counts the policies alone.
+        let briefs = library.base.len();
+        let at = all.iter().position(|source| source.path.as_ref() == path);
+        let listed = open
             .bound
             .as_ref()
             .and_then(super::bound_snapshot::Open::policy)
-        {
+            .or_else(|| at.map(|at| all[at]));
+        if let Some(source) = listed {
             let sources = [source];
             let mut displayed = page(&sources, 0, "Policies".into(), false);
-            displayed.at = all.iter().position(|source| source.path.as_ref() == path);
-            displayed.count = all.len();
-            displayed.text = super::skills::text(open);
+            displayed.at = at.and_then(|at| at.checked_sub(briefs));
+            displayed.count = all.len().saturating_sub(briefs);
+            if open.bound.is_some() {
+                displayed.text = super::skills::text(open);
+            }
             return reader::render(pane, header, displayed, cx);
-        }
-        if let Some(at) = all.iter().position(|source| source.path.as_ref() == path) {
-            return reader::render(pane, header, page(&all, at, "Policies".into(), false), cx);
         }
     }
     index(pane, library, header, cx)
@@ -177,8 +181,8 @@ fn index(
     };
     let mut column = div().child(title(
         "Base brief",
-        "Every agent's brief starts with it. The policies follow, each given to the agents \
-         its scopes name; no policy names an agent.",
+        "The frame of every agent's brief: it marks where the policies go. Each policy is \
+         given to the agents its scopes name; no policy names an agent.",
         cx,
     ));
     column = if library.base.is_empty() {
@@ -298,5 +302,29 @@ pub(super) fn page<'a>(
             Some(text) => reader::Text::Ready(text),
             None => reader::Text::Failed("Agent Backbone could not read this file."),
         },
+        // Among the policies a brief has no number; in an agent's brief it
+        // is the first of its texts.
+        apart: (!one_agent)
+            .then_some(match source.kind {
+                SourceKind::Base => Some("the base brief"),
+                SourceKind::Setup => Some("the setup brief"),
+                _ => None,
+            })
+            .flatten(),
+        frame: source.frame().map(|(before, after)| reader::Frame {
+            before,
+            after,
+            place: if one_agent {
+                "This agent's policies go here"
+            } else {
+                "An agent's policies go here"
+            },
+            note: if one_agent {
+                "The policies and amendments listed after this brief, in that order."
+            } else {
+                "Each agent is given the policies whose scopes name it, in the order of the \
+                 Policies page, then any amendment for its CLI or model."
+            },
+        }),
     }
 }
