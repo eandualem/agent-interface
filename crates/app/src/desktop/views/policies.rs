@@ -279,7 +279,7 @@ pub(super) fn page<'a>(
             .gap_y(px(t.space.s6))
             .text_color(c.muted)
             // A source without a file carries its name as its path.
-            .when(source.path != source.name, |facts| {
+            .when(source.file().is_some(), |facts| {
                 facts.child(mono(source.path.to_string()).text_color(c.text_2))
             })
             .child(scope(source))
@@ -302,6 +302,11 @@ pub(super) fn page<'a>(
         card,
         text: match &source.text {
             Some(text) => reader::Text::Ready(text),
+            // The service sends no text for an amendment this agent is not
+            // given.
+            None if !source.applied => reader::Text::Note(
+                "Not applied to this agent, so its text is not part of this brief.",
+            ),
             None => reader::Text::Failed("Agent Backbone could not read this file."),
         },
         // Among the policies a brief has no number; in an agent's brief it

@@ -4,8 +4,9 @@
 //!
 //! Backbone serves skills and briefs per agent, so a library is gathered
 //! from up to [`PREVIEW_LIMIT`] agents' reads within [`BUDGET`] and merged by
-//! file path. A refresh where every such read fails is an error, so the view
-//! keeps its last data and says it is stale.
+//! file path. For skills, a refresh where every such read fails is an error,
+//! so the view keeps its last data and says it is stale; the policies are the
+//! service's catalog, listed whether or not any brief could be read.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -532,6 +533,19 @@ impl PolicyLibrary {
                 // catalog: the base brief shows once a brief can be read.
                 Err(_) => {}
             }
+            // What is kept stays within the view's limits.
+            if !super::bounded_groups(briefs.iter().flat_map(|brief| &brief.sources).map(
+                |source| {
+                    (
+                        1,
+                        source.name.len()
+                            + source.path.len()
+                            + source.text.as_ref().map_or(0, |text| text.len()),
+                    )
+                },
+            )) {
+                return Err(super::POLICY_LIMIT);
+            }
         }
         Ok(Self::gather(&briefs, agents))
     }
@@ -730,7 +744,14 @@ mod tests {
         // One brief past the row limit stops the reads; briefs within it
         // are read whatever their policies add up to, since only a base or
         // setup text is kept from them.
-        for (counts, requested, kept) in [([1, 4097, 1], 2, false), ([2049, 2049, 2049], 3, true)] {
+        // Base texts that are kept count, however many briefs they come from.
+        let policy = "{}";
+        let base = r#"{"kind":"base","name":"base"}"#;
+        for (counts, row, requested, kept) in [
+            ([1, 4097, 1], policy, 2, false),
+            ([2049, 2049, 2049], policy, 3, true),
+            ([2049, 2049, 1], base, 2, false),
+        ] {
             let (_directory, connection, listener) = crate::transport::tests::served_connection();
             listener.set_nonblocking(true).unwrap();
             let stop = Arc::new(AtomicBool::new(false));
@@ -761,7 +782,7 @@ mod tests {
                         line.clear();
                     }
                     requests += 1;
-                    let rows = std::iter::repeat_n("{}", counts[requests - 1])
+                    let rows = std::iter::repeat_n(row, counts[requests - 1])
                         .collect::<Vec<_>>()
                         .join(",");
                     let body = format!("{{\"sources\":[{rows}]}}");

@@ -16,6 +16,8 @@ use crate::desktop::{
 pub(super) enum Text<'a> {
     Loading,
     Failed(&'static str),
+    /// No text, on purpose: a quiet line in its place, not an error.
+    Note(&'static str),
     Ready(&'a std::sync::Arc<str>),
 }
 
@@ -179,6 +181,9 @@ pub(super) fn render(
             .into_any_element(),
         Text::Failed(error) => ui::text(div().text_color(c.attention_text), &t.text.body)
             .child(error)
+            .into_any_element(),
+        Text::Note(note) => ui::text(div().text_color(c.muted), &t.text.body)
+            .child(note)
             .into_any_element(),
         Text::Ready(text) => match &page.frame {
             Some(frame) => framed(frame, pane, cx).into_any_element(),

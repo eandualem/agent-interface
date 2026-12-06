@@ -81,7 +81,7 @@ pub enum Request {
     Document(u64),
     /// Every skill an agent can load, team-wide.
     Skills,
-    /// The layers a brief is built from, team-wide.
+    /// The policy catalog by scope, with the base brief from the agents' briefs.
     Policies,
     /// What each tag brings.
     Tags,
@@ -1090,6 +1090,22 @@ pub struct Source {
 pub const POLICY_PLACE: &str = "{shared_policy}";
 
 impl Source {
+    /// What keys a source without a file: its name, or a brief's name in
+    /// braces, which no policy name can hold, so a policy named `base`
+    /// stays apart from the base brief.
+    fn key(&self) -> std::sync::Arc<str> {
+        match self.kind {
+            SourceKind::Base | SourceKind::Setup => format!("{{{}}}", self.name).into(),
+            _ => self.name.clone(),
+        }
+    }
+
+    /// The file a source was read from; `None` when it has none and its path
+    /// is only its key.
+    pub fn file(&self) -> Option<&str> {
+        (self.path != self.key()).then_some(&*self.path)
+    }
+
     /// A base or setup brief's own words before and after the place the
     /// agent's policies take; a brief that marks no place has them after it.
     /// `None` for a policy or an amendment, and for a brief whose text was
@@ -1171,7 +1187,7 @@ fn policy_sources<'de, D: serde::Deserializer<'de>>(
                     return Ok(sources);
                 };
                 if source.path.is_empty() {
-                    source.path = source.name.clone();
+                    source.path = source.key();
                 }
                 let count = source.scope.split(", ").count();
                 let size = source.name.len()
@@ -1482,6 +1498,21 @@ mod tests {
         assert_eq!(brief.sources[1].kind, SourceKind::Unknown);
         assert_eq!(brief.sources[1].scope.as_ref(), "swarm:alpha");
         assert_eq!(brief.sources[1].text, None);
+    }
+
+    #[test]
+    fn a_policy_named_base_stays_apart_from_the_base_brief() {
+        let brief = Instructions::decode(
+            br##"{"name":"worker","sources":[
+            {"name":"base","kind":"base","path":null,"scope":"base","applied":true,"text":"Hi"},
+            {"name":"base","kind":"policy","path":null,"scope":"all","applied":true,"text":"Rule"},
+            {"name":"rules","kind":"policy","path":"/t/rules.md","scope":"all","applied":true,"text":"R"}]}"##,
+        )
+        .unwrap();
+        let paths: Vec<&str> = brief.sources.iter().map(|source| &*source.path).collect();
+        assert_eq!(paths, ["{base}", "base", "/t/rules.md"]);
+        let files: Vec<Option<&str>> = brief.sources.iter().map(Source::file).collect();
+        assert_eq!(files, [None, None, Some("/t/rules.md")]);
     }
 
     /// The service's own fixture, copied byte for byte from its protocol crate.

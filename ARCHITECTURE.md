@@ -861,7 +861,10 @@ other word a tag), listed once under each scope it names in the order the
 service composes a brief's layers, and apart when it has none. The briefs
 supply only the base brief, told by each source's `kind`: the rest of each
 brief is let go as it is read, and a brief that cannot be read, even every
-one, leaves the catalog listed with the base brief shown once one can be. A base or setup
+one, leaves the catalog listed with the base brief shown once one can be; the
+base and setup texts kept stay within the view's limits. A source without a
+file is keyed by its name, a brief by its name in braces, so a policy named
+`base` never stands for the base brief. A base or setup
 brief is a frame: `Source::frame` splits it at the service's `{shared_policy}`
 placeholder (policies follow a frame without one), and the reader draws the
 frame's own words with that place marked instead of the placeholder. An agent's own
