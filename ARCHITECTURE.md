@@ -881,7 +881,11 @@ service's opaque `older` cursor. Every set the contract may grow decodes an
 unknown value to its stated reading (an unknown state is closed, an unknown
 block kind is drawn as one this version cannot show, and an unknown link kind
 shows its title and opens nothing), so a newer service never makes the queue
-unreadable. Answers go in one
+unreadable. A document link reads only the document's metadata history for
+its newest revision and leaves the reader to read and check the HTML once; an
+issue or pull request link opens on GitHub only when its repository is a
+plain `owner/name`. Only the last link chosen opens, and only while Waiting
+on You still shows the list it was chosen from. Answers go in one
 `POST /api/decisions/answers` of at most 100 answers and 128 KiB, under a
 request ID. A server error other than 503 or 507, a lost connection or an
 unreadable reply leaves the outcome unknown: the submission is kept, its

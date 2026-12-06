@@ -300,6 +300,8 @@ impl Sheets {
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.shown = shown;
         if !shown {
+            // A link waiting on the shelf's first read opens nothing later.
+            self.linked = None;
             self.asking = None;
             self.clock = super::Clock::default();
             self.conversation
@@ -492,10 +494,15 @@ impl Sheets {
         let Some(sheet) = Id::parse(sheet_id) else {
             return;
         };
-        if self.client.is_none() {
-            self.linked = Some(sheet);
-        } else {
+        if self.client.is_some() {
             self.open_linked(sheet, cx);
+        } else {
+            // The shelf's first read opens it; after a failed one, a new
+            // read starts here.
+            self.linked = Some(sheet);
+            if !self.busy {
+                self.catalog(cx);
+            }
         }
     }
 

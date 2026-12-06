@@ -211,19 +211,17 @@ pub fn newest_document(
     finish(&api, result)
 }
 
-/// Document `document_id`'s newest revision, read whole, as a link to the
-/// document opens it; `None` when Backbone has no such document.
+/// Document `document_id`'s newest revision, to open by a link titled
+/// `title`, read from its metadata-only history; `None` when Backbone has no
+/// such document. The reader reads and checks the revision itself.
 pub fn linked_document(
     connection: &Connection,
     document_id: &str,
-) -> Result<Option<super::DocumentRevision>, Error> {
+    title: &str,
+) -> Result<Option<super::DocumentMetadata>, Error> {
     let api = Api::new(connection, &|| true);
-    let result = documents::newest(&api, document_id).and_then(|newest| {
-        match newest.as_ref().and_then(documents::Newest::id) {
-            Some(id) => documents::read(&api, id).map(Some),
-            None => Ok(None),
-        }
-    });
+    let result = documents::newest(&api, document_id)
+        .map(|newest| newest.and_then(|newest| newest.into_metadata(document_id, title)));
     finish(&api, result)
 }
 

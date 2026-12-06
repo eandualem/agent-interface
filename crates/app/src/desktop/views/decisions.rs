@@ -86,6 +86,8 @@ pub(super) struct State {
     written: HashSet<String>,
     /// The wording each card was last drawn with: what the person read.
     rendered: HashMap<String, u32>,
+    /// Counts links chosen, so only the last one chosen opens.
+    links: u64,
     /// Each note field's subscription, dropped with its field.
     _fields: HashMap<String, Subscription>,
     _find: Option<Subscription>,
@@ -130,7 +132,10 @@ impl State {
         self._fields.retain(|id, _| keep(id, revisions, in_flight));
         self.written.retain(|id| keep(id, revisions, in_flight));
         self.refused.retain(|id, _| revisions.contains_key(id));
-        self.stale.retain(|id| revisions.contains_key(id));
+        let (picks, written) = (&self.picks, &self.written);
+        self.stale.retain(|id| {
+            revisions.contains_key(id) && (picks.contains_key(id) || written.contains(id))
+        });
         // A pick is kept only while it holds an answer: see `settle`.
         for (id, pick) in &self.picks {
             if !in_flight.contains(id) && revisions.get(id).is_some_and(|&r| r != pick.revision) {
@@ -149,6 +154,7 @@ impl State {
     /// Back to the newest page of the history, as Refresh asks.
     pub(super) fn newest_page(&mut self) {
         self.pages.clear();
+        self.failure = None;
     }
 
     /// Show the open queue or the history.
@@ -158,6 +164,9 @@ impl State {
         self.shown = None;
         self.trace = false;
         self.choosing_agent = false;
+        self.failure = None;
+        // A link chosen before opens nothing over the other list.
+        self.links += 1;
         if !history {
             self.sent = None;
             self.gone.clear();
@@ -194,10 +203,12 @@ impl State {
     /// After a change to `id`'s answer: one emptied is no answer at all, so
     /// a later wording does not hold it.
     fn settle(&mut self, id: &str) {
-        if !self.written.contains(id)
-            && self.picks.get(id).is_some_and(|pick| pick.option.is_none())
+        if !self.written.contains(id) && self.picks.get(id).is_none_or(|pick| pick.option.is_none())
         {
             self.picks.remove(id);
+            // Nothing is held, so nothing waits on the wording or a refusal.
+            self.stale.remove(id);
+            self.refused.remove(id);
         }
     }
 
@@ -258,7 +269,11 @@ fn answer(state: &State, decision: &Decision, cx: &gpui::App) -> Option<AnswerDr
         .get(&decision.decision_id)
         .map(|field| field.read(cx).value().to_owned())
         .filter(|note| !note.trim().is_empty() && decision.note_accepted);
-    let option = pick.and_then(|pick| pick.option.clone());
+    // An option the wording shown no longer offers is not sent; the card
+    // cannot show it to be cleared.
+    let option = pick
+        .and_then(|pick| pick.option.clone())
+        .filter(|option| decision.options.iter().any(|o| &o.option_id == option));
     if option.is_none() && note.is_none() {
         return None;
     }
@@ -1130,7 +1145,27 @@ fn link_text(link: &Link) -> String {
 
 /// A link's web address, for an issue or a pull request.
 fn web_target(target: &Target) -> Option<String> {
+    // `owner/name`, each part GitHub's letters, digits, `.`, `-` and `_`.
+    let named = |repository: &str| {
+        let part = |part: Option<&str>| {
+            part.is_some_and(|part| {
+                !part.is_empty()
+                    && part != "."
+                    && part != ".."
+                    && part
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+            })
+        };
+        let mut parts = repository.split('/');
+        part(parts.next()) && part(parts.next()) && parts.next().is_none()
+    };
     match target {
+        Target::Issue { repository, .. } | Target::PullRequest { repository, .. }
+            if !named(repository) =>
+        {
+            None
+        }
         Target::Issue { repository, number } => {
             Some(format!("https://github.com/{repository}/issues/{number}"))
         }
@@ -1145,26 +1180,29 @@ fn web_target(target: &Target) -> Option<String> {
 /// and issues and pull requests on GitHub. Another decision, or a kind this
 /// version does not know, shows its title alone.
 fn opens(target: &Target) -> bool {
-    matches!(
-        target,
+    match target {
         Target::Document { .. }
-            | Target::Response { .. }
-            | Target::Sheet { .. }
-            | Target::PlanNode { .. }
-            | Target::Issue { .. }
-            | Target::PullRequest { .. }
-    )
+        | Target::Response { .. }
+        | Target::Sheet { .. }
+        | Target::PlanNode { .. } => true,
+        Target::Issue { .. } | Target::PullRequest { .. } => web_target(target).is_some(),
+        _ => false,
+    }
 }
 
 /// Open what a link names: a document, response or sheet in its section,
 /// a plan in Current plans, an issue or pull request on GitHub. Drafts stay;
 /// Waiting on You's tab brings them back.
-fn open_link(pane: &mut ViewPane, target: Target, window: &mut Window, cx: &mut Context<ViewPane>) {
-    if let Some(url) = web_target(&target) {
+fn open_link(pane: &mut ViewPane, link: &Link, window: &mut Window, cx: &mut Context<ViewPane>) {
+    let waiting = &mut pane.reports.waiting;
+    waiting.failure = None;
+    waiting.links += 1;
+    let chosen = waiting.links;
+    if let Some(url) = web_target(&link.target) {
         cx.open_url(&url);
         return;
     }
-    match target {
+    match link.target.clone() {
         Target::PlanNode { author_id, .. } => pane.show_plan_of(author_id, cx),
         Target::Sheet { sheet_id } => {
             pane.show_sheets(window, cx);
@@ -1189,7 +1227,7 @@ fn open_link(pane: &mut ViewPane, target: Target, window: &mut Window, cx: &mut 
             cx.spawn(async move |pane, cx| {
                 let result = read.await;
                 let _ = pane.update(cx, |pane, cx| {
-                    if !still_waiting(pane) {
+                    if !still_waiting(pane, chosen) {
                         return;
                     }
                     let opened = match result {
@@ -1209,19 +1247,22 @@ fn open_link(pane: &mut ViewPane, target: Target, window: &mut Window, cx: &mut 
             let Some(connection) = pane.connection.clone() else {
                 return;
             };
+            let title = link.title.clone();
+            // Only the newest revision's number is read here; the reader
+            // reads the document itself, once.
             let read = cx
                 .background_executor()
-                .spawn(async move { content::linked_document(&connection, &document_id) });
+                .spawn(async move { content::linked_document(&connection, &document_id, &title) });
             cx.spawn(async move |pane, cx| {
                 let result = read.await;
                 let _ = pane.update(cx, |pane, cx| {
-                    if !still_waiting(pane) {
+                    if !still_waiting(pane, chosen) {
                         return;
                     }
                     match result {
-                        Ok(Some(document)) => {
+                        Ok(Some(metadata)) => {
                             pane.select_records(views::ReportQuery::Documents(None, None), cx);
-                            super::documents::open(pane, document.metadata, cx);
+                            super::documents::open(pane, metadata, cx);
                         }
                         Ok(None) => {
                             pane.reports.waiting.failure =
@@ -1241,11 +1282,13 @@ fn open_link(pane: &mut ViewPane, target: Target, window: &mut Window, cx: &mut 
     }
 }
 
-/// Whether the pane still shows Waiting on You, as when a link was chosen.
-fn still_waiting(pane: &ViewPane) -> bool {
+/// Whether the pane still shows Waiting on You as when link `chosen` was
+/// chosen, the last one chosen.
+fn still_waiting(pane: &ViewPane, chosen: u64) -> bool {
     pane.shown == super::Shown::Records
         && pane.reports.open.is_none()
         && matches!(pane.reports.query, views::ReportQuery::Latest(_))
+        && pane.reports.waiting.links == chosen
 }
 
 /// The links a decision was written with: its context, the work it
@@ -1291,10 +1334,10 @@ fn trace_rows(decision: &Decision, cx: &mut Context<ViewPane>) -> gpui::Div {
                     link_text(link)
                 });
             if !missing && opens(&link.target) {
-                let target = link.target.clone();
-                item = item.cursor_pointer().underline().on_click(cx.listener(
-                    move |pane, _, window, cx| open_link(pane, target.clone(), window, cx),
-                ));
+                let link = link.clone();
+                item = item.cursor_pointer().underline().on_click(
+                    cx.listener(move |pane, _, window, cx| open_link(pane, &link, window, cx)),
+                );
             }
             items = items.child(item);
         }
@@ -1361,7 +1404,12 @@ fn submit_bar(
                         .on_click(cx.listener(|pane, _, _, cx| {
                             let waiting = &mut pane.reports.waiting;
                             waiting.release();
-                            lock(waiting, cx);
+                            waiting.failure = None;
+                            // Unlocked, they meet the queue as it is now.
+                            if let Some(super::Data::Decisions(page)) = &pane.data {
+                                pane.reports.waiting.observe(page);
+                            }
+                            lock(&pane.reports.waiting, cx);
                             cx.notify();
                         })),
                 )
@@ -2427,8 +2475,16 @@ mod tests {
         // So a later wording holds nothing on its card.
         let mut reworded = decision("a", &[]);
         reworded.revision = 3;
-        state.observe(&queue(vec![reworded]));
+        state.observe(&queue(vec![reworded.clone()]));
         assert!(state.stale.is_empty());
+        // An answer held by a new wording, then emptied, holds nothing.
+        state.touch("a", 3).unwrap().option = Some("x".into());
+        reworded.revision = 4;
+        state.observe(&queue(vec![reworded.clone()]));
+        assert!(state.stale.contains("a"));
+        state.touch("a", 3).unwrap().option = None;
+        state.settle("a");
+        assert!(state.stale.is_empty() && state.picks.is_empty());
     }
 
     #[test]

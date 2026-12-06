@@ -258,6 +258,8 @@ pub struct DocumentHead {
 pub(super) struct Newest {
     pub revision_id: String,
     pub created_at: String,
+    #[serde(default)]
+    pub author_id: String,
     pub author_name: String,
     pub agent_name: Option<String>,
 }
@@ -265,6 +267,25 @@ pub(super) struct Newest {
 impl Newest {
     pub fn id(&self) -> Option<u64> {
         self.revision_id.parse().ok().filter(|id| valid_id(*id))
+    }
+
+    /// Document `document_id` at this revision, to open by a link titled
+    /// `title`: its size and digest are unknown until it is read, which
+    /// checks them.
+    pub fn into_metadata(self, document_id: &str, title: &str) -> Option<DocumentMetadata> {
+        Some(DocumentMetadata {
+            id: self.id()?,
+            document_id: document_id.to_owned(),
+            author_id: self.author_id,
+            author_name: self.author_name,
+            agent_name: self.agent_name,
+            title: title.to_owned(),
+            created_at: self.created_at,
+            content_bytes: 0,
+            content_sha256: String::new(),
+            supersedes_id: None,
+            superseded_by: None,
+        })
     }
 
     pub fn into_head(self) -> Option<DocumentHead> {

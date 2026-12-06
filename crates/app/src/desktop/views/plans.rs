@@ -137,6 +137,10 @@ impl Plans {
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         let returning = shown && !self.shown;
         self.shown = shown;
+        if !shown {
+            // A plan a link asked for opens only while Plans is shown.
+            self.reveal = None;
+        }
         if returning {
             self.refresh(cx);
         }
@@ -206,7 +210,11 @@ impl Plans {
             Ok(_) => self.fail(Error::Connection(
                 agent_interface_roster::profiles::Error::BindingMismatch,
             )),
-            Err(error) => self.fail(error),
+            Err(error) => {
+                // A failed read opens no plan later.
+                self.reveal = None;
+                self.fail(error)
+            }
         };
         // A read landing while the plans are not shown is kept; showing
         // them draws it.
