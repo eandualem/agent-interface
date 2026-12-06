@@ -497,7 +497,7 @@ pub(super) fn body(
         .size_full()
         .flex()
         .flex_col()
-        .child(super::reports::controls(pane, &[], true, cx))
+        .child(super::reports::controls(pane, &[], false, cx))
         .child(content)
         .into_any_element()
 }
@@ -1952,7 +1952,7 @@ fn history(
                 .overflow_y_scroll()
                 .child(list.child(paging)),
         )
-        .child(ui::view_footer(
+        .child(ui::column_footer(
             &[],
             "An answer cannot be edited here. To change your mind, tell the agent; the new decision is recorded beside the old one.",
         ))

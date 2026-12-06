@@ -5,12 +5,7 @@ use agent_interface_roster::views::{
 };
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 
-use super::{
-    Shown, ViewPane,
-    additions::{self, Kind},
-    clock::Local,
-    line, markdown, seen, since,
-};
+use super::{Shown, ViewPane, clock::Local, line, markdown, seen, since};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
@@ -175,7 +170,7 @@ fn bar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
     };
     let feed = |index: usize, cx: &mut Context<ViewPane>| {
         let (name, make) = FEEDS[index];
-        ui::segment(
+        ui::choice_pill(
             SharedString::from(format!("reports-{name}")),
             name,
             records(make),
@@ -189,23 +184,27 @@ fn bar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
             .child("Interactions")
             .into_any_element()
     } else {
-        ui::segments()
+        div()
+            .flex()
+            .flex_wrap()
+            .min_w_0()
+            .gap(px(t.space.s2))
             .child(feed(0, cx))
             .child(feed(1, cx))
             .child(
-                ui::segment("reports-Plans", "Plans", pane.shown == Shown::Plans)
+                ui::choice_pill("reports-Plans", "Plans", pane.shown == Shown::Plans)
                     .on_click(cx.listener(|pane, _, _, cx| pane.show_plans(cx))),
             )
             .child(feed(2, cx))
             .child(
-                ui::segment("reports-Sheets", "Sheets", pane.shown == Shown::Sheets)
+                ui::choice_pill("reports-Sheets", "Sheets", pane.shown == Shown::Sheets)
                     .on_click(cx.listener(|pane, _, window, cx| pane.show_sheets(window, cx))),
             )
             .into_any_element()
     };
     div()
         .flex()
-        .flex_shrink_0()
+        .min_w_0()
         .items_center()
         .gap(px(t.space.s8))
         .child(
@@ -216,19 +215,46 @@ fn bar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
             div()
                 .flex_shrink_0()
                 .w(px(t.size.hairline))
-                .h(px(t.size.chip))
-                .bg(c.line),
+                .h(px(t.size.chip - t.space.s4))
+                .bg(ui::rule_strong()),
         )
         .child(place)
+}
+
+/// The frame of the bar: one row in the views' centred column, so the leave
+/// button's glyph and the last control stand on the column's two edges, with
+/// a rule under it across the pane.
+fn bar_frame(row: gpui::Div) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    // The leave button overhangs the column by its own inset.
+    let inset = (t.size.icon_button - t.size.icon) / 2.0;
+    div()
+        .flex()
+        .flex_shrink_0()
+        .justify_center()
+        .border_b(px(t.size.hairline))
+        .border_color(ui::rule())
+        .child(ui::text(
+            row.flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(t.space.s8))
+                .gap_y(px(t.space.s6))
+                .w_full()
+                .max_w(px(t.size.list_width + 2.0 * t.space.s24))
+                .min_h(px(t.size.view_bar))
+                .py(px(t.space.s6))
+                .pl(px(t.space.s24 - inset))
+                .pr(px(t.space.s24))
+                .text_color(c.muted),
+            &t.text.status,
+        ))
 }
 
 /// The bar alone, over something opened from a view, such as a record or a
 /// workbook; that thing's own toolbar follows as the second row.
 fn top_bar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
-    let t = tokens();
-    ui::view_toolbar()
-        .h(px(t.size.view_bar))
-        .child(bar(pane, cx))
+    bar_frame(div().child(bar(pane, cx)))
 }
 
 /// A section with its own view, such as Sheets: the same bar above it.
@@ -241,7 +267,7 @@ pub(super) fn section_frame(
         .size_full()
         .flex()
         .flex_col()
-        .child(controls(pane, &pane.reports.agents, true, cx))
+        .child(controls(pane, &pane.reports.agents, false, cx))
         .child(
             div()
                 .w_full()
@@ -282,7 +308,7 @@ pub(super) fn plain_frame(
 }
 
 pub(super) fn refresh_toolbar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gpui::Div {
-    controls(pane, &pane.reports.agents, false, cx)
+    controls(pane, &pane.reports.agents, true, cx)
 }
 
 /// The author's current runtime state, separate from the report's authored tag.
@@ -894,29 +920,23 @@ pub(super) fn body(
         .size_full()
         .flex()
         .flex_col()
-        .child(controls(pane, &page.agents, true, cx))
+        .child(controls(pane, &page.agents, false, cx))
         .child(ui::grouped_page("reports-rows", column.child(paging)))
         .child(ui::view_footer(&[], note))
         .into_any_element()
 }
 
-/// The section bar, the agent filter and refresh.
+/// The bar with a view's own controls at its right: Open and History for
+/// Waiting on You, the agent filter for Responses. `retry` adds the button
+/// that reads again, for a pane that has nothing to show yet.
 pub(super) fn controls(
     pane: &ViewPane,
     agents: &[String],
-    live: bool,
+    retry: bool,
     cx: &mut Context<ViewPane>,
 ) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    let agent = pane.reports.agent.as_deref().unwrap_or(
-        if matches!(pane.reports.query, ReportQuery::Documents(_, Some(_))) {
-            "Selected author"
-        } else if matches!(pane.reports.query, ReportQuery::Documents(..)) {
-            "All authors"
-        } else {
-            "All agents"
-        },
-    );
+    let agent = pane.reports.agent.as_deref().unwrap_or("All agents");
     let records = pane.shown == Shown::Records;
     // Waiting on You has Open and History in place of the agent filter.
     let waiting = records
@@ -925,33 +945,28 @@ pub(super) fn controls(
     // Documents filter by agent in their own table.
     let documents = matches!(pane.reports.query, ReportQuery::Documents(..));
     let by_agent = records && !waiting && !documents;
-    let toolbar =
-        ui::view_toolbar()
-            .h_auto()
-            .min_h(px(t.size.view_bar))
-            .py(px(t.space.s6))
-            .flex_wrap()
+    let toolbar = bar_frame(
+        div()
             .child(bar(pane, cx))
             .child(div().flex_1())
-            .when(live && !waiting, |toolbar| toolbar.child(ui::live_note()))
             .when(waiting, |toolbar| {
                 let history = pane.reports.waiting.history;
                 toolbar.child(
-                    ui::segments()
-                        .child(
-                            ui::segment("waiting-open", "Open", !history).on_click(cx.listener(
-                                |pane, _, _, cx| {
-                                    pane.reports.waiting.show_history(false);
-                                    pane.refetch(true, cx);
-                                },
-                            )),
-                        )
-                        .child(ui::segment("waiting-history", "History", history).on_click(
+                    ui::pill_group()
+                        .child(ui::choice_pill("waiting-open", "Open", !history).on_click(
                             cx.listener(|pane, _, _, cx| {
-                                pane.reports.waiting.show_history(true);
+                                pane.reports.waiting.show_history(false);
                                 pane.refetch(true, cx);
                             }),
-                        )),
+                        ))
+                        .child(
+                            ui::choice_pill("waiting-history", "History", history).on_click(
+                                cx.listener(|pane, _, _, cx| {
+                                    pane.reports.waiting.show_history(true);
+                                    pane.refetch(true, cx);
+                                }),
+                            ),
+                        ),
                 )
             })
             .when(by_agent, |toolbar| {
@@ -967,20 +982,7 @@ pub(super) fn controls(
                         })),
                 )
             })
-            .when(pane.shown == Shown::Sheets, |toolbar| {
-                toolbar.child(ui::icon_button("sheets-refresh", "refresh-cw").on_click(
-                    cx.listener(|pane, _, _, cx| {
-                        if let Some(sheets) = &pane.sheets {
-                            sheets.update(cx, |sheets, cx| sheets.refresh(cx));
-                        }
-                    }),
-                ))
-            })
-            .when(
-                records && matches!(pane.reports.query, ReportQuery::Documents(..)),
-                |toolbar| toolbar.children(additions::button(pane, Kind::Document, cx)),
-            )
-            .when(records, |toolbar| {
+            .when(retry && records, |toolbar| {
                 toolbar.child(ui::icon_button("reports-refresh", "refresh-cw").on_click(
                     cx.listener(|pane, _, _, cx| {
                         let newest = first(&pane.reports.query);
@@ -994,7 +996,8 @@ pub(super) fn controls(
                         pane.refetch(true, cx);
                     }),
                 ))
-            });
+            }),
+    );
     let mut agent_choices = div().flex().flex_col().flex_shrink_0();
     if pane.reports.choosing_agent && by_agent {
         if let Some(search) = &pane.search {

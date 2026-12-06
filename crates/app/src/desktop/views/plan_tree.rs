@@ -250,7 +250,7 @@ pub(super) fn toolbar(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
             2 => direction.is_some(),
             _ => work.is_some(),
         };
-        let mut segment = ui::zoom_pill(
+        let mut segment = ui::choice_pill(
             SharedString::from(format!("plans-zoom-{at}")),
             label,
             level == at,

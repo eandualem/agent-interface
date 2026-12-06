@@ -658,10 +658,10 @@ pub(super) fn body(
         .size_full()
         .flex()
         .flex_col()
-        .child(super::reports::controls(pane, &page.agents, true, cx))
+        .child(super::reports::controls(pane, &page.agents, false, cx))
         .child(listing::over_bottom(split, undo_note(pane, cx)))
         .child(
-            ui::view_footer(
+            ui::column_footer(
                 &[
                     ("↑↓", "move"),
                     ("E", "archive"),
@@ -723,7 +723,7 @@ fn list(
         .filter(|entry| entry.unread && !entry.archived)
         .count();
     let tab = |id: &'static str, label: &'static str, which: Tab, count: Option<usize>| {
-        ui::segment(id, label, state.tab == which)
+        ui::choice_pill(id, label, state.tab == which)
             .gap(px(t.space.s6))
             .children(
                 count
@@ -743,7 +743,7 @@ fn list(
         .items_center()
         .gap(px(t.space.s8))
         .child(
-            ui::segments()
+            ui::pill_group()
                 .child(tab("responses-unread", "Unread", Tab::Unread, Some(unread)))
                 .child(tab("responses-all", "All", Tab::All, None))
                 .child(tab("responses-archived", "Archived", Tab::Archived, None)),

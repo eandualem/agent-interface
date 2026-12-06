@@ -807,7 +807,7 @@ pub fn tree_line(line: &super::agent_groups::Row) -> Option<(Div, Div)> {
 // keeps a press outside a menu from opening it again on its own button.
 
 /// A "● live from Agent Backbone · read 10:31" note for the right of a
-/// view's header, for records read at `at`; [`live_note`] has no time.
+/// view's header, for records read at `at`.
 pub fn live_read_note(at: &str) -> Div {
     let (t, c) = (tokens(), colors());
     text(
@@ -1279,7 +1279,7 @@ pub fn view_toolbar() -> Div {
             .h(px(t.size.view_toolbar))
             .px(px(t.space.s12))
             .border_b(px(t.size.hairline))
-            .border_color(c.line)
+            .border_color(rule())
             .text_color(c.muted),
         &t.text.status,
     )
@@ -1287,6 +1287,33 @@ pub fn view_toolbar() -> Div {
 
 /// A view's bottom row: keys with what they do, then a note on the right.
 pub fn view_footer(hints: &[(&'static str, &'static str)], note: impl Into<SharedString>) -> Div {
+    let t = tokens();
+    footer_row(hints, note)
+        .px(px(t.space.s14))
+        .border_t(px(t.size.hairline))
+        .border_color(rule())
+}
+
+/// [`view_footer`] for a view drawn in one centred column: its hints and its
+/// note start and end on the column's two edges, however wide the pane is.
+pub fn column_footer(hints: &[(&'static str, &'static str)], note: impl Into<SharedString>) -> Div {
+    let t = tokens();
+    div()
+        .flex()
+        .flex_shrink_0()
+        .justify_center()
+        .border_t(px(t.size.hairline))
+        .border_color(rule())
+        .child(
+            footer_row(hints, note)
+                .w_full()
+                .max_w(px(t.size.list_width + 2.0 * t.space.s24))
+                .px(px(t.space.s24)),
+        )
+}
+
+/// A footer's keys and its note, without its edge or its margins.
+fn footer_row(hints: &[(&'static str, &'static str)], note: impl Into<SharedString>) -> Div {
     let (t, c) = (tokens(), colors());
     let mut footer = text(
         div()
@@ -1295,9 +1322,6 @@ pub fn view_footer(hints: &[(&'static str, &'static str)], note: impl Into<Share
             .items_center()
             .gap(px(t.space.s16))
             .h(px(t.size.view_footer))
-            .px(px(t.space.s14))
-            .border_t(px(t.size.hairline))
-            .border_color(c.line)
             .text_color(c.muted)
             .overflow_hidden()
             .whitespace_nowrap(),
@@ -1307,13 +1331,20 @@ pub fn view_footer(hints: &[(&'static str, &'static str)], note: impl Into<Share
         footer = footer.child(
             div()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
-                .gap(px(t.space.s4))
-                .child(key_hint(*key).text_color(c.text_2))
+                .gap(px(t.space.s6))
+                .child(keycap(*key))
                 .child(*action),
         );
     }
-    footer.child(div().flex_1()).child(note.into())
+    footer.child(div().flex_1()).child(
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .child(note.into()),
+    )
 }
 
 /// A pill that filters a list; filled while it is on.
@@ -1385,7 +1416,7 @@ pub fn tinted_edge(colour: Rgba) -> Rgba {
     Rgba { a: 0.5, ..colour }
 }
 
-/// A group of [`zoom_pill`]s choosing among a few, such as how far in a view is.
+/// A group of [`choice_pill`]s choosing among a few, such as how far in a view is.
 pub fn pill_group() -> Div {
     let (t, c) = (tokens(), colors());
     div()
@@ -1401,7 +1432,7 @@ pub fn pill_group() -> Div {
 }
 
 /// One choice as a pill: its ground lifts when it is the one chosen.
-pub fn zoom_pill(
+pub fn choice_pill(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     on: bool,
@@ -1852,18 +1883,6 @@ pub fn fact(label: impl Into<SharedString>, value: impl IntoElement) -> Div {
 //
 // Authored records from Agent Backbone: the rows that list them and the
 // pieces their readers are made of.
-
-/// A "● live from Agent Backbone" note for the right of a view's header.
-pub fn live_note() -> Div {
-    let (t, c) = (tokens(), colors());
-    div()
-        .flex()
-        .items_center()
-        .gap(px(t.space.s8))
-        .child(div().flex_1())
-        .child(dot(c.ok))
-        .child("live from Agent Backbone")
-}
 
 /// A selected row inside a card: the selected fill with an inset focus ring.
 fn card_selected<E: Styled>(element: E) -> E {

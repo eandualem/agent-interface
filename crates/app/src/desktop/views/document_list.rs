@@ -286,7 +286,7 @@ pub(super) fn body(
         .size_full()
         .flex()
         .flex_col()
-        .child(super::reports::controls(pane, &page.agents, true, cx))
+        .child(super::reports::controls(pane, &page.agents, false, cx))
         .children(super::additions::note(
             pane,
             super::additions::Kind::Document,
@@ -295,7 +295,7 @@ pub(super) fn body(
             listing::page("reports-rows", column, &pane.reports.reveal),
             note,
         ))
-        .child(ui::view_footer(
+        .child(ui::column_footer(
             &[
                 ("↵", "open"),
                 ("P", "pin or unpin"),
@@ -385,7 +385,8 @@ fn table(
         ));
     }
     // One author's documents need no agent chips.
-    for (agent, count) in shown.agents.iter().filter(|_| author.is_none()) {
+    let (agents, folded) = shown.chips(filter);
+    for (agent, count) in agents.into_iter().filter(|_| author.is_none()) {
         let pick = agent.clone();
         chips = chips.child(
             listing::filter_chip(
@@ -400,6 +401,16 @@ fn table(
             })),
         );
     }
+    if author.is_none() && (folded > 0 || filter.every_agent) {
+        chips = chips.child(
+            listing::fold_chip("documents-more-agents", folded).on_click(cx.listener(
+                |pane, _, _, cx| {
+                    pane.reports.list.every_agent = !pane.reports.list.every_agent;
+                    cx.notify();
+                },
+            )),
+        );
+    }
     chips = chips.child(
         listing::filter_chip(
             "documents-changed",
@@ -412,14 +423,21 @@ fn table(
             cx.notify();
         })),
     );
-    toolbar = toolbar.child(chips).child(
-        listing::archived_button("documents-archived", shown.archived, filter.archived).on_click(
-            cx.listener(|pane, _, _, cx| {
-                pane.reports.list.archived = !pane.reports.list.archived;
-                cx.notify();
-            }),
-        ),
-    );
+    toolbar = toolbar
+        .child(chips)
+        // Adding one is the list's own doing, so it sits with the list.
+        .children(super::additions::button(
+            pane,
+            super::additions::Kind::Document,
+            cx,
+        ))
+        .child(
+            listing::archived_button("documents-archived", shown.archived, filter.archived)
+                .on_click(cx.listener(|pane, _, _, cx| {
+                    pane.reports.list.archived = !pane.reports.list.archived;
+                    cx.notify();
+                })),
+        );
     let mut table = listing::table(&pane.reports.width, &cx.entity()).child(toolbar);
     let compact = pane.reports.width.compact();
     if shown.rows.is_empty() {
@@ -503,7 +521,7 @@ fn row(
                 .items_center()
                 .gap(px(t.space.s8))
                 .child(listing::row_title(entry.title.clone()))
-                .children(entry.tag.map(|tag| ui::tag(tag, ui::Tone::Tag)))
+                .children(entry.tag.map(listing::tag))
                 // What it is about, else how it was published.
                 .child(listing::quiet(
                     entry
@@ -638,7 +656,7 @@ fn card(
             .text_center()
             .bg(c.ground)
             .border_b(px(t.size.hairline))
-            .border_color(c.line)
+            .border_color(ui::rule())
             .text_color(c.muted),
         &t.text.status,
     )
