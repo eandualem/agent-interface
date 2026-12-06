@@ -194,17 +194,8 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
     if !relations.is_empty() {
         let mut links = div().flex().flex_col().gap(px(t.space.s6));
         for (n, (relation, inverse)) in relations.into_iter().enumerate() {
-            let label = match (relation.relation.as_str(), inverse) {
-                ("reply_to", false) => "Reply to",
-                ("reply_to", true) => "Reply",
-                ("corrects", false) => "Corrects",
-                ("corrects", true) => "Corrected by",
-                ("for_owner_request", false) => "For your request",
-                ("for_owner_request", true) => "Delegated as",
-                ("asked_in_conversation", _) => "Asked for in your conversation",
-                ("from_report", _) => "Report",
-                _ => "Recorded link",
-            };
+            let label = relation_label(&relation.relation, inverse);
+            let action = link_action(&relation.target);
             let target = relation.target;
             let name = view
                 .items()
@@ -219,45 +210,42 @@ pub(super) fn body(view: &Interactions, cx: &mut Context<Interactions>) -> AnyEl
                     )
                 })
                 .unwrap_or_else(|| format!("{} {}", target.kind, target.id));
-            let id = target.id.clone();
-            let mut link = ui::interaction_chip(
+            let text = format!("{label} · {name}");
+            let Some(action) = action else {
+                // Nothing to open: a plain label, not a control.
+                links = links.child(ui::text(
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_h(px(t.size.chip))
+                        .px(px(t.space.s10))
+                        .text_color(c.muted)
+                        .child(text),
+                    &t.text.meta,
+                ));
+                continue;
+            };
+            let link = ui::interaction_chip(
                 SharedString::from(format!("interaction-link-{n}")),
-                format!("{label} · {name}"),
+                text,
                 false,
             );
-            if matches!(target.kind.as_str(), "interaction" | "owner_request") {
-                link =
-                    link.on_click(cx.listener(move |view, _, _, cx| view.choose(id.clone(), cx)));
-            } else if target.kind == "conversation"
-                && target.artifact_kind.as_deref() == Some("interaction")
-            {
-                link = link.on_click(
+            links = links.child(match action {
+                LinkAction::Choose(id) => {
+                    link.on_click(cx.listener(move |view, _, _, cx| view.choose(id.clone(), cx)))
+                }
+                LinkAction::Discussion(id) => link.on_click(
                     cx.listener(move |view, _, _, cx| view.open_discussion(id.clone(), cx)),
-                );
-            }
-            if target.kind == "conversation"
-                && let Some(kind) = target
-                    .artifact_kind
-                    .as_deref()
-                    .and_then(conversation_kind)
-                    .filter(|kind| {
-                        *kind != agent_interface_roster::conversations::Kind::Interaction
-                    })
-            {
-                let id = target.id.clone();
-                link = link.on_click(cx.listener(move |view, _, window, cx| {
-                    view.open_reference(kind, id.clone(), window, cx)
-                }));
-            }
-            if target.kind == "report"
-                && let Ok(id) = target.id.parse::<u64>()
-            {
-                let response = target.artifact_kind.as_deref() == Some("response");
-                link = link.on_click(
-                    cx.listener(move |view, _, _, cx| view.open_report(id, response, cx)),
-                );
-            }
-            links = links.child(link);
+                ),
+                LinkAction::Reference(kind, id) => {
+                    link.on_click(cx.listener(move |view, _, window, cx| {
+                        view.open_reference(kind, id.clone(), window, cx)
+                    }))
+                }
+                LinkAction::Answer(id) => {
+                    link.on_click(cx.listener(move |view, _, _, cx| view.open_answer(id, cx)))
+                }
+            });
         }
         column = column.child(section("LINKED", "links present in the record", links));
     }
@@ -553,15 +541,63 @@ fn recorded_relations(item: &Interaction, visible: &[Interaction]) -> Vec<(api::
     links
 }
 
+/// What a recorded relation reads as, `inverse` when it was projected onto
+/// its target.
+fn relation_label(relation: &str, inverse: bool) -> &'static str {
+    match (relation, inverse) {
+        ("reply_to", false) => "Reply to",
+        ("reply_to", true) => "Reply",
+        ("corrects", false) => "Corrects",
+        ("corrects", true) => "Corrected by",
+        ("for_owner_request", false) => "For your request",
+        ("for_owner_request", true) => "Delegated as",
+        ("asked_in_conversation", _) => "Asked for in your conversation",
+        // Agent Backbone keeps such records as they were stored, though it
+        // no longer keeps progress reports.
+        ("from_report", _) => "From a progress report",
+        _ => "Recorded link",
+    }
+}
+
+/// What choosing a recorded link opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LinkAction {
+    /// That message, in the list.
+    Choose(String),
+    /// The discussion about that message.
+    Discussion(String),
+    /// The conversation about that artifact.
+    Reference(agent_interface_roster::conversations::Kind, String),
+    /// That answer, over Responses.
+    Answer(u64),
+}
+
+/// What choosing a link to `target` opens; `None` shows it as a plain label.
+/// A progress report, and a report's or a plan's conversation, are among
+/// those: Agent Backbone no longer keeps them, though older records still
+/// name them.
+fn link_action(target: &api::RelationTarget) -> Option<LinkAction> {
+    use agent_interface_roster::conversations::Kind;
+    let artifact = target.artifact_kind.as_deref();
+    match target.kind.as_str() {
+        "interaction" | "owner_request" => Some(LinkAction::Choose(target.id.clone())),
+        "conversation" => match artifact.and_then(conversation_kind)? {
+            Kind::Interaction => Some(LinkAction::Discussion(target.id.clone())),
+            kind => Some(LinkAction::Reference(kind, target.id.clone())),
+        },
+        // A record names its own kind: only an answer is still kept.
+        "report" if artifact == Some("response") => target.id.parse().ok().map(LinkAction::Answer),
+        _ => None,
+    }
+}
+
 fn conversation_kind(kind: &str) -> Option<agent_interface_roster::conversations::Kind> {
     use agent_interface_roster::conversations::Kind;
     Some(match kind {
         "interaction" => Kind::Interaction,
         "document" => Kind::Document,
         "sheet" => Kind::Sheet,
-        "report" => Kind::Report,
         "response" => Kind::Response,
-        "plan" => Kind::Plan,
         "skill" => Kind::Skill,
         "policy" => Kind::Policy,
         _ => return None,
@@ -599,5 +635,93 @@ mod tests {
         assert!(links[0].1);
         assert_eq!(links[0].0.target.id, "child");
         assert_eq!(links[0].0.source_interaction_id.as_deref(), Some("child"));
+    }
+
+    /// Agent Backbone serves older records as they were stored: their links
+    /// to progress reports, and to reports' and plans' conversations, read
+    /// as plain labels, while a record's link to an answer still opens it.
+    #[test]
+    fn links_to_what_backbone_no_longer_keeps_are_plain_labels() {
+        use agent_interface_roster::conversations::Kind;
+        let mut record: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../roster/tests/fixtures/interactions/detail.json"
+        ))
+        .unwrap();
+        let link = |relation: &str, kind: &str, id: &str, artifact: Option<&str>| {
+            serde_json::json!({
+                "source_interaction_id": null,
+                "type": relation,
+                "target": {"kind": kind, "id": id, "artifact_kind": artifact, "entry_id": null},
+                "recorded_at": "2026-10-31T12:00:00+00:00",
+                "provenance": "recorded"
+            })
+        };
+        record["relations"] = serde_json::json!([
+            link("from_report", "report", "12", Some("report")),
+            link("from_report", "report", "13", None),
+            link(
+                "asked_in_conversation",
+                "conversation",
+                "12",
+                Some("report")
+            ),
+            link(
+                "asked_in_conversation",
+                "conversation",
+                "a1b2",
+                Some("plan")
+            ),
+            link("from_report", "report", "14", Some("response")),
+            link(
+                "asked_in_conversation",
+                "conversation",
+                "d0c",
+                Some("document")
+            ),
+        ]);
+        let item: Interaction = serde_json::from_value(record).unwrap();
+        let links = recorded_relations(&item, &[]);
+        let read: Vec<_> = links
+            .iter()
+            .map(|(relation, inverse)| {
+                (
+                    relation_label(&relation.relation, *inverse),
+                    link_action(&relation.target),
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("From a progress report", None),
+                ("From a progress report", None),
+                ("Asked for in your conversation", None),
+                ("Asked for in your conversation", None),
+                ("From a progress report", Some(LinkAction::Answer(14))),
+                (
+                    "Asked for in your conversation",
+                    Some(LinkAction::Reference(Kind::Document, "d0c".into()))
+                ),
+            ]
+        );
+        // The links the record already held still open what they did.
+        for (target, action) in [
+            (
+                ("owner_request", "o1", None),
+                LinkAction::Choose("o1".into()),
+            ),
+            (
+                ("conversation", "m1", Some("interaction")),
+                LinkAction::Discussion("m1".into()),
+            ),
+        ] {
+            let target = api::RelationTarget {
+                kind: target.0.into(),
+                id: target.1.into(),
+                artifact_kind: target.2.map(Into::into),
+                entry_id: None,
+            };
+            assert_eq!(link_action(&target), Some(action));
+        }
     }
 }

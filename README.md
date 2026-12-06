@@ -7,7 +7,7 @@
 **The native desktop for your agent team.**
 
 Run Claude Code, Codex, OpenCode and Antigravity agents in real terminals, see at a glance
-which one needs you, and read their reports and documents beside the work.
+which one needs you, and read their answers and documents beside the work.
 
 [![Release](https://img.shields.io/github/v/release/eandualem/agent-interface)](https://github.com/eandualem/agent-interface/releases)
 [![CI](https://github.com/eandualem/agent-interface/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/eandualem/agent-interface/actions/workflows/ci.yml)
@@ -52,7 +52,7 @@ Without Agent Backbone, Agent Interface is still a native workspace for tmux.
 flowchart LR
   you([You]) --> app[Agent Interface]
   app -- terminals --> tmux[tmux]
-  app -- "team, reports, documents" --> backbone[Agent Backbone]
+  app -- "team, answers, documents" --> backbone[Agent Backbone]
   backbone -- "messages and state" --> agents["Agents: Claude Code, Codex, OpenCode, Antigravity"]
   tmux --- agents
 ```
@@ -100,7 +100,7 @@ The [user guide](docs/GUIDE.md) covers every view, shortcut and setting.
 
 ## Documentation
 
-- [User guide](docs/GUIDE.md): workspaces, sessions, agent views, reports, shortcuts and libraries.
+- [User guide](docs/GUIDE.md): workspaces, sessions, agent views, answers and documents, shortcuts and libraries.
 - [Installation](docs/INSTALL.md): packages, prerequisites, Agent Backbone connection, updates and removal.
 - [Architecture](ARCHITECTURE.md): processes, crate boundaries, data flow and dependencies.
 - [Security](SECURITY.md): the security model, how the app is tested, open security work and how to report a vulnerability.

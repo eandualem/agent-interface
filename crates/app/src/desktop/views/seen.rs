@@ -185,7 +185,6 @@ fn lock() -> std::sync::MutexGuard<'static, Seen> {
 /// Keys for one revision of a record, then for the record across revisions.
 fn keys(item: &ReportItem, origin: &Identity) -> (String, Option<String>) {
     let (kind, thing) = match &item.content {
-        ReportContent::Progress { .. } => ("report", None),
         ReportContent::Response { .. } => ("response", None),
         ReportContent::Document(metadata) => ("document", Some(metadata.document_id.clone())),
     };
@@ -233,7 +232,6 @@ impl<'a> Lookup<'a> {
     /// any revision of the same record has been opened.
     pub(super) fn item(&mut self, item: &ReportItem) -> (bool, bool) {
         let (kind, thing) = match &item.content {
-            ReportContent::Progress { .. } => ("report", None),
             ReportContent::Response { .. } => ("response", None),
             ReportContent::Document(metadata) => ("document", Some(metadata.document_id.as_str())),
         };

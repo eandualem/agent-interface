@@ -63,19 +63,13 @@ impl Source {
         api::Client::new(self.connection().clone()).detail(id)
     }
 
-    /// The progress report or answer a message links to, as a one-record page.
-    pub fn report(
+    /// The answer a message links to, as a one-record page.
+    pub fn answer(
         &self,
         id: u64,
-        response: bool,
     ) -> Result<agent_interface_roster::views::ReportPage, &'static str> {
         use agent_interface_roster::views::{self, content};
-        let request = if response {
-            content::Request::Response(id)
-        } else {
-            content::Request::Report(id)
-        };
-        content::read(self.connection(), &request, &|| true)
+        content::read(self.connection(), &content::Request::Response(id), &|| true)
             .result
             .and_then(|data| match data {
                 content::Data::Reports(page) => Ok(page),
@@ -151,14 +145,13 @@ pub(super) struct Interactions {
     subscriptions: Vec<Subscription>,
 }
 
-/// A report or answer the selected message links to, asked to be opened.
-pub(super) struct Report {
+/// An answer the selected message links to, asked to be opened.
+pub(super) struct Answer {
     pub id: u64,
-    pub response: bool,
     pub request: u64,
     pub anchor: String,
 }
-impl gpui::EventEmitter<Report> for Interactions {}
+impl gpui::EventEmitter<Answer> for Interactions {}
 
 /// Backing out of the agent opened from another view goes back to that view.
 pub struct Returned;
@@ -356,15 +349,14 @@ impl Interactions {
         }
     }
 
-    fn open_report(&mut self, id: u64, response: bool, cx: &mut Context<Self>) {
+    fn open_answer(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(selected) = &self.selected else {
             return;
         };
         self.link_generation += 1;
         self.link_error = None;
-        cx.emit(Report {
+        cx.emit(Answer {
             id,
-            response,
             request: self.link_generation,
             anchor: selected.id.clone(),
         });

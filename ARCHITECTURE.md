@@ -734,8 +734,8 @@ When the read could not be made (a timeout or no connection), unlike a
 refusal, the AGENTS and CONNECTIONS headers say "not answering" and the agents
 row says how long ago the last good read was. A view's banner over its last
 data says the same. No global selected source supplies
-status to readers. Authored reports and historical events never update this model.
-`roster::views::content` reads only retained Reports, Responses and Documents
+status to readers. Authored records and historical events never update this model.
+`roster::views::content` reads only retained Responses and Documents
 through a captured connection, including pagination and roster enrichment.
 Document fetches keep their larger wire limit and digest validation. Transport
 failures remain typed and invalidate the whole read even during optional
@@ -903,17 +903,24 @@ the stream's `decisions.changed`. The protocol fixtures under
 `crates/roster/src/views/fixtures` are Agent Backbone's, copied to test the
 decoding against.
 
-Reports use Backbone's existing read-only `/api/reports` and `/api/responses`
-feeds. The native pane keeps report history and retained answers distinct; a
-report opened from Interactions still opens over Waiting on You. Pagination follows each feed's cursor; Refresh starts at the
-newest page. An optional agent filter is sent to both feeds and retained across
-view changes and pagination; choosing another agent restarts at the newest page.
-The picker reads configured agents, with page authors as a fallback when the
-roster is unavailable. Each row opens the complete authored record, including
-its sections and links. An open record keeps its contents through background refreshes.
-A Response open in the record reader, as from a link, is polled by ID so its
-correction metadata stays current even after newer publications move it off
-its former list page.
+Answers come from Backbone's read-only `/api/responses` feed. The app reads no
+progress reports: Agent Backbone no longer keeps them, nor conversations about a
+report or a plan. Older Interactions records may still link to them (relation
+`from_report`, a record target of kind `report`, or a conversation target
+naming `report` or `plan`); such a link, like any link in a message that
+opens nothing, shows as a plain label rather than a control, its relation read
+as "From a progress report". A record target of kind
+`report` whose own kind is `response` still opens that answer. Waiting on You
+is a section of the pane, not a feed (`ReportQuery::Waiting`): a pane opens on
+it, and it reads the Decisions routes, even while another section such as
+Plans is shown over it. Pagination follows each feed's cursor; Refresh starts
+at the newest page. An optional agent filter is sent to the feed and retained
+across view changes and pagination; choosing another agent restarts at the
+newest page. The picker reads configured agents, with page authors as a
+fallback when the roster is unavailable. An open record keeps its contents
+through background refreshes. A Response open in the record reader, as from a
+link, is polled by ID so its correction metadata stays current even after newer
+publications move it off its former list page.
 
 Responses are an inbox (`desktop/views/inbox.rs`): the list and the open
 response side by side, read as up to ten pages of 50 from `/api/responses`
@@ -966,9 +973,6 @@ it was opened. A pane narrower than the list and the reader's minimum shows
 one at a time. A Response opened by a link from Waiting on You still opens
 in the record reader, with its conversation, and draws its blocks the same
 way.
-Report tags explicitly identify the authored report status; the adjacent agent
-symbol comes from the shared live model. Authored status and blocker text do not
-change runtime state or grant approval.
 
 Every reader places one native conversation (`views/conversation.rs`) beside
 the authored content: a pill at the end of the reader's toolbar while
@@ -990,8 +994,8 @@ is marked without automatic resubmission. That is the path for a record
 Backbone keeps no conversation for.
 
 Otherwise `roster::conversations` reads and writes the record's conversation (`/api/conversations/{kind}/{id}`). A record names its
-conversation: a document by its stable document ID, a report or answer by the
-root of its correction chain. Requests go only to the provider the record was
+conversation: a document by its stable document ID, an answer by the root of
+its correction chain. Requests go only to the provider the record was
 read from; after a connection change they are refused until it is reopened.
 Only the conversation shown in a visible pane polls, every 5 seconds while
 open and every 25 while closed, and re-reads the newest page; entries that page
@@ -1062,7 +1066,7 @@ applying an update. Document revision navigation retains the same pane origin.
 
 Bound seen-state and discussion keys include the profile and machine IDs,
 so one profile's records are never marked seen by another's. The explicit
-constructor currently supports Reports,
+constructor currently supports
 Responses, Documents, Usage, Activity and Skills and requires matching live-status
 ownership. Usage range changes and Activity refreshes share the bound content
 worker, including generation checks, hidden-pane cancellation and the original
@@ -1111,7 +1115,7 @@ per document, not per author. The list filters by agent itself, over its whole
 read; **More from** asks Backbone for one stable author's documents instead,
 until **All agents** returns to everyone's. The reader keeps the selected revision until an explicit navigation;
 checking for a correction does not replace its contents. Document lists poll
-like the report feeds; a body is read on an explicit request, on reveal if a
+like the answer feed; a body is read on an explicit request, on reveal if a
 prior read has not yet satisfied that revision, or on reveal of a parked older
 openable revision when a newer head exists (`NeedsExactValidation`) so its
 continued availability is verified via the exact revision endpoint.
@@ -1177,7 +1181,7 @@ document's metadata as last read. A card shows it under the title on up to two
 lines, a row in place of its quiet line (a document's publication note, a
 workbook's tab names), and the search matches it.
 An open HTML reader remains uncached so native child creation is replayed when
-overlays close; native report lists retain their usual rendering cache.
+overlays close; native record lists retain their usual rendering cache.
 
 Only exact-document reads allow a response of `6 × 32 MiB + 8192` bytes, covering
 JSON escaping of the bounded UTF-8 HTML. The native adapter validates the decoded
@@ -1600,7 +1604,7 @@ build-time advisory exception are described below.
   Each is MIT OR Apache-2.0.
 - **`pulldown-cmark` 0.13.6:** MIT-licensed CommonMark parser, pinned exactly
   with default features off, behind the one Markdown reader that skills,
-  policies, reports, answers, conversation messages, interaction messages and
+  policies, answers, conversation messages, interaction messages and
   plan step details use (`views/markdown.rs`).
   Authored messages treat a leading `---` as a rule rather than front matter.
   It adds tables,
@@ -2154,7 +2158,7 @@ unknown. A reverse relation keeps its recorded source ID. Full-body retention is
 separate from the start of retained history.
 
 Explicitly bound interaction panes retain one verified connection for summary,
-state/history reads, detail navigation and linked reports or responses. Deferred
+state/history reads, detail navigation and linked responses. Deferred
 snapshots and link requests check the full origin. Interaction and referenced
 artifact discussions retain the same connection and profile-scoped draft keys;
 unavailable or refused bound reads are shown as such.

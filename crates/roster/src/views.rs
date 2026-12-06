@@ -30,7 +30,7 @@ pub use documents::{
     DocumentRevision,
 };
 
-pub use reports::{ReportContent, ReportItem, ReportPage, ReportQuery, ReportSection};
+pub use reports::{ReportContent, ReportItem, ReportPage, ReportQuery};
 
 pub use library::{
     Loadout, LocalSkill, PREVIEW_LIMIT, Place, PolicyLibrary, Reason, SkillLibrary, TagCard,
@@ -73,7 +73,7 @@ pub enum Request {
     Usage(Range),
     /// Recent deliveries and inbound events.
     Activity,
-    /// Authored progress reports or retained answers, one page at a time.
+    /// Retained answers or documents, one page at a time.
     Reports(ReportQuery, Option<String>),
     /// Refresh an open answer independently of its former list page.
     Response(u64),

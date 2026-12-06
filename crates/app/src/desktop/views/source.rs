@@ -99,8 +99,6 @@ impl Source {
             content::Request::Activity => views::Request::Activity,
             content::Request::Reports(query, agent) => views::Request::Reports(query, agent),
             content::Request::Response(id) => views::Request::Response(id),
-            // A linked report is read by Interactions directly, never by a pane.
-            content::Request::Report(_) => unreachable!("a pane never asks for a linked report"),
             content::Request::Document(id) => views::Request::Document(id),
             content::Request::Decisions(query) => views::Request::Decisions(query),
         };

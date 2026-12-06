@@ -95,7 +95,7 @@ fn bound_interaction_navigation_and_discussions_keep_the_snapshot_origin() {
         source_a.detail(id).unwrap().body.text.as_deref(),
         Some("sentinel-a")
     );
-    assert!(format!("{:?}", source_a.report(7, true).unwrap()).contains("sentinel-a-link"));
+    assert!(format!("{:?}", source_a.answer(7).unwrap()).contains("sentinel-a-link"));
     for (kind, id) in [(Kind::Interaction, id), (Kind::Document, "7")] {
         let target = super::super::conversation::ReferenceTarget {
             connection: source_a.connection().clone(),

@@ -1316,7 +1316,7 @@ pub(super) fn open_link(
                         return;
                     }
                     let opened = match result {
-                        Ok(content::Data::Reports(page)) => pane.open_linked(page, true, cx),
+                        Ok(content::Data::Reports(page)) => pane.open_linked(page, cx),
                         _ => false,
                     };
                     if !opened {
@@ -1383,8 +1383,7 @@ fn still_waiting(
         && pane.shown == from
         && plan_moves(pane, cx) == moves
         && (from != super::Shown::Records
-            || (pane.reports.open.is_none()
-                && matches!(pane.reports.query, views::ReportQuery::Latest(_))))
+            || (pane.reports.open.is_none() && pane.reports.query == views::ReportQuery::Waiting))
 }
 
 /// How often Plans changed focus, while they are shown.

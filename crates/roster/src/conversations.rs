@@ -3,8 +3,8 @@
 //!
 //! A conversation lasts across all of an artifact's versions. Its entries are
 //! owner and agent messages, and the events the artifact produces when a new
-//! version or plan step appears. Transport and parsing run on I/O workers,
-//! never the UI thread.
+//! version appears. Transport and parsing run on I/O workers, never the UI
+//! thread.
 
 use serde::{Deserialize, Serialize};
 
@@ -20,10 +20,6 @@ pub enum Kind {
     Sheet,
     /// An answer and its corrections.
     Response,
-    /// A progress report and its corrections.
-    Report,
-    /// An agent's current plan.
-    Plan,
     /// A shared skill.
     Skill,
     /// A policy.
@@ -77,11 +73,6 @@ pub enum Body {
     Revision {
         /// The version.
         revision: Revision,
-    },
-    /// A newly published plan changed a step's status.
-    Step {
-        /// The step and its new state.
-        step: Step,
     },
 }
 
@@ -156,7 +147,7 @@ pub enum Delivery {
     Unknown,
 }
 
-/// Where an entry points: a version, and a range or plan item within it.
+/// Where an entry points: a version, and a range within it.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct Anchor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,9 +156,6 @@ pub struct Anchor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// Sheets: the selected cells.
     pub sheet: Option<SheetAnchor>,
-    /// A plan item or dependency.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub item_id: Option<String>,
     /// The text shown when it was written, such as `Runs!B3:D5`; display only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -205,20 +193,6 @@ pub struct Changed {
     pub sheet: SheetAnchor,
 }
 
-/// A plan step's new state.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct Step {
-    /// Stable across plan revisions.
-    pub item_id: String,
-    /// What the step is.
-    pub title: String,
-    /// `pending`, `in_progress`, `blocked` or `done`.
-    pub status: String,
-    /// `now`, `next` or `later`.
-    #[serde(default)]
-    pub section: String,
-}
-
 /// The most a response may hold; the provider caps a page at 1 MiB.
 const LIMIT: usize = 1024 * 1024 + 64 * 1024;
 
@@ -229,8 +203,6 @@ impl Kind {
             Self::Document => "document",
             Self::Sheet => "sheet",
             Self::Response => "response",
-            Self::Report => "report",
-            Self::Plan => "plan",
             Self::Skill => "skill",
             Self::Policy => "policy",
             Self::Interaction => "interaction",
@@ -730,7 +702,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn entries_read_messages_revisions_and_steps() {
+    fn entries_read_messages_and_revisions() {
         let entries: Vec<Entry> = serde_json::from_str(
             r#"[
               {"id":4182,"kind":"message","created_at":"2026-10-27T14:30:00Z",
@@ -744,10 +716,7 @@ mod tests {
               {"id":4184,"kind":"revision","created_at":"2026-10-27T14:42:00Z",
                "author":{"type":"agent","agent_id":"a1","name":"builder"},
                "revision":{"revision_id":"r12","label":"rev 12","changed":[
-                 {"label":"Runs!D4","sheet":{"tab_id":"t","row_ids":["r4"],"column_ids":["c4"]}}]}},
-              {"id":4185,"kind":"step","created_at":"2026-10-27T14:43:00Z",
-               "author":{"type":"agent","agent_id":"a1","name":"builder"},
-               "step":{"item_id":"b","title":"Verify candidate","status":"in_progress","section":"now"}}
+                 {"label":"Runs!D4","sheet":{"tab_id":"t","row_ids":["r4"],"column_ids":["c4"]}}]}}
             ]"#,
         )
         .unwrap();
@@ -786,13 +755,12 @@ mod tests {
         assert!(
             matches!(&entries[2].body, Body::Revision { revision } if revision.changed[0].label == "Runs!D4")
         );
-        assert!(matches!(&entries[3].body, Body::Step { step } if step.status == "in_progress"));
     }
 
     #[test]
     fn a_page_reads_its_header_and_cursors() {
         let page: Conversation = parse(
-            br#"{"kind":"report","artifact_id":"3144",
+            br#"{"kind":"response","artifact_id":"3144",
               "responsible":{"agent_id":"6bff","name":"builder","status":"active"},
               "participants":[{"agent_id":"6bff","name":"builder","status":"active","responsible":true}],
               "total":4,"unread":2,"read_through":4180,"entries":[],
@@ -802,11 +770,11 @@ mod tests {
         assert_eq!((page.unread, page.read_through), (2, Some(4180)));
         assert_eq!(page.older.as_deref(), Some("e4178"));
         assert!(page.participants[0].responsible);
-        assert!(token("c2:report:3144") && !token("a/b") && !token("x&y"));
+        assert!(token("c2:response:3144") && !token("a/b") && !token("x&y"));
         assert!(!token(".") && !token("..") && token("v1.2"));
         assert_eq!(
-            show_path(Kind::Report, "3144", &Page::Before("e4178".into())).as_deref(),
-            Some("/api/conversations/report/3144?limit=50&before=e4178")
+            show_path(Kind::Response, "3144", &Page::Before("e4178".into())).as_deref(),
+            Some("/api/conversations/response/3144?limit=50&before=e4178")
         );
         assert!(show_path(Kind::Sheet, "../x", &Page::Newest).is_none());
         assert_eq!(
@@ -814,7 +782,7 @@ mod tests {
             Some("/api/conversations/document/d?limit=50&entries=4182,4190")
         );
         assert!(show_path(Kind::Document, "d", &Page::Entries(Vec::new())).is_none());
-        assert!(show_path(Kind::Plan, "a", &Page::Before("x y".into())).is_none());
+        assert!(show_path(Kind::Sheet, "a", &Page::Before("x y".into())).is_none());
     }
 
     #[test]
@@ -842,7 +810,7 @@ mod tests {
         );
         assert_eq!(reply(502, "gateway"), Outcome::Unknown);
         assert_eq!(
-            missing(br#"{"detail":{"code":"not_found","message":"No report 9999."}}"#),
+            missing(br#"{"detail":{"code":"not_found","message":"No response 9999."}}"#),
             Error::UnknownArtifact
         );
         assert_eq!(missing(b"Not Found"), Error::Unavailable);

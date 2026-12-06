@@ -24,8 +24,6 @@ pub enum Request {
     Reports(ReportQuery, Option<String>),
     /// An explicitly opened answer or correction.
     Response(u64),
-    /// An explicitly opened progress report.
-    Report(u64),
     /// An explicitly opened HTML revision.
     Document(u64),
     /// The open decisions, or a page of the answered ones.
@@ -61,7 +59,7 @@ pub enum Data {
     Usage(super::Usage),
     /// Deliveries, events and state history from the originating connection.
     Activity(super::Activity),
-    /// A feed page or a single report/answer.
+    /// A feed page or a single answer.
     Reports(ReportPage),
     /// Size- and digest-checked HTML from the originating connection.
     Document(DocumentRevision),
@@ -150,7 +148,6 @@ pub fn read_knowing(
             reports::read_knowing(&api, query, agent.as_deref(), known).map(Data::Reports)
         }
         Request::Response(id) => reports::read_response(&api, *id).map(Data::Reports),
-        Request::Report(id) => reports::read_report(&api, *id).map(Data::Reports),
         Request::Document(id) => documents::read(&api, *id).map(Data::Document),
         Request::Decisions(query) => decisions::read(&api, query).map(Data::Decisions),
     };

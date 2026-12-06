@@ -1,11 +1,11 @@
-//! Read authored updates and answers in the same native pane as other views.
+//! Read authored answers and documents in the same native pane as other views.
 
 use agent_interface_roster::views::{
     ReportContent, ReportItem, ReportPage, ReportQuery, epoch_seconds,
 };
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 
-use super::{Shown, ViewPane, clock::Local, line, markdown, seen, since};
+use super::{Shown, ViewPane, clock::Local, markdown, seen};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
@@ -134,8 +134,7 @@ impl State {
 
 fn first(query: &ReportQuery) -> ReportQuery {
     match query {
-        ReportQuery::Latest(_) => ReportQuery::Latest(None),
-        ReportQuery::Recent(_) => ReportQuery::Recent(None),
+        ReportQuery::Waiting => ReportQuery::Waiting,
         ReportQuery::Responses(_) => ReportQuery::Responses(None),
         ReportQuery::Documents(_, author) => ReportQuery::Documents(None, author.clone()),
     }
@@ -146,7 +145,7 @@ type Feed = (&'static str, fn() -> ReportQuery);
 
 /// The record feeds among the workspace views, in the bar's order.
 const FEEDS: [Feed; 3] = [
-    ("Waiting on You", || ReportQuery::Latest(None)),
+    ("Waiting on You", || ReportQuery::Waiting),
     ("Responses", || ReportQuery::Responses(None)),
     ("Documents", || ReportQuery::Documents(None, None)),
 ];
@@ -327,42 +326,6 @@ pub(super) fn refresh_toolbar(pane: &ViewPane, cx: &mut Context<ViewPane>) -> gp
     controls(pane, &pane.reports.agents, true, cx)
 }
 
-/// The author's current runtime state, separate from the report's authored tag.
-pub(super) fn mark(
-    item: &ReportItem,
-    agents: &crate::desktop::agent_status::LiveAgents,
-) -> Option<gpui::Div> {
-    let ReportContent::Progress { .. } = &item.content else {
-        return None;
-    };
-    Some(ui::agent_symbol(current_state(item, agents)))
-}
-
-fn current_state(
-    item: &ReportItem,
-    agents: &crate::desktop::agent_status::LiveAgents,
-) -> ui::AgentState {
-    if item.registered {
-        agents.get(&item.author).state
-    } else {
-        ui::AgentState::Unknown
-    }
-}
-
-/// A report's authored state as a tag.
-fn state_tag(item: &ReportItem, status: &str) -> gpui::Div {
-    if item.needs_owner() {
-        return ui::tag("report: blocked · you", ui::Tone::Attention);
-    }
-    let tone = match status {
-        "active" => ui::Tone::Tag,
-        "blocked" => ui::Tone::Attention,
-        "complete" => ui::Tone::Done,
-        _ => ui::Tone::Quiet,
-    };
-    ui::tag(format!("report: {status}"), tone)
-}
-
 /// "Today 14:32", "Mon 27 Oct 09:05".
 pub(super) fn when(created_at: &str) -> String {
     let local = epoch_seconds(created_at).and_then(Local::at);
@@ -370,58 +333,6 @@ pub(super) fn when(created_at: &str) -> String {
         (Some(local), Some(now)) => format!("{} {}", local.day_name(&now), local.time()),
         _ => created_at.to_owned(),
     }
-}
-
-type DayGroup<'a> = (Option<Local>, Vec<(&'a ReportItem, bool)>);
-
-/// Records grouped by their local day, newest first as the feed gives them.
-fn by_day<'a>(items: impl Iterator<Item = (&'a ReportItem, bool)>) -> Vec<DayGroup<'a>> {
-    let mut days: Vec<DayGroup<'a>> = Vec::new();
-    for (item, seen) in items {
-        let local = epoch_seconds(&item.created_at).and_then(Local::at);
-        match days.last_mut() {
-            Some((day, items))
-                if match (&*day, &local) {
-                    (Some(day), Some(local)) => day.same_day(local),
-                    (None, None) => true,
-                    _ => false,
-                } =>
-            {
-                items.push((item, seen))
-            }
-            _ => days.push((local, vec![(item, seen)])),
-        }
-    }
-    days
-}
-
-/// A day's label above its card: the day's name, then its date and a count.
-fn day_label(day: Option<Local>, count: usize, noun: &str) -> gpui::Div {
-    let (t, c) = (tokens(), colors());
-    let now = Local::now();
-    let (name, note) = match (day, now) {
-        (Some(day), Some(now)) => {
-            let name = day.day_name(&now);
-            let note = if name == day.date() {
-                format!("{count} {noun}")
-            } else {
-                format!("{} · {count} {noun}", day.date())
-            };
-            (name, note)
-        }
-        _ => ("Undated".to_owned(), format!("{count} {noun}")),
-    };
-    ui::group_label(
-        div()
-            .text_color(c.text_2)
-            .font_weight(t.text.row_selected.weight())
-            .child(name),
-        note,
-    )
-}
-
-fn plural(count: usize, one: &'static str, many: &'static str) -> &'static str {
-    if count == 1 { one } else { many }
 }
 
 pub(super) fn open_record(pane: &mut ViewPane, item: ReportItem, cx: &mut Context<ViewPane>) {
@@ -435,13 +346,13 @@ pub(super) fn open_record(pane: &mut ViewPane, item: ReportItem, cx: &mut Contex
     super::documents::watch_unread(pane, cx);
 }
 
-/// The records of `page` a reader can step through, in list order.
+/// The records of `page` a reader can step through, in list order: none
+/// over Waiting on You, which lists decisions rather than records.
 pub(super) fn listed<'a>(pane: &ViewPane, page: &'a ReportPage) -> Vec<&'a ReportItem> {
-    let waiting = matches!(pane.reports.query, ReportQuery::Latest(_));
-    page.items
-        .iter()
-        .filter(|item| !waiting || item.needs_owner())
-        .collect()
+    if pane.reports.query == ReportQuery::Waiting {
+        return Vec::new();
+    }
+    page.items.iter().collect()
 }
 
 /// Open the newer (`by < 0`) or older record beside the open one.
@@ -556,34 +467,15 @@ fn runtime(pane: &ViewPane, item: &ReportItem) -> Option<gpui::Div> {
     (!runtime.is_empty()).then(|| ui::badge(runtime.clone()))
 }
 
-/// Where a link leads, short enough for the right of its row: the site and
-/// the last part of the path, such as `github.com · issues/516`.
-fn place(url: &str) -> String {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let host = host.strip_prefix("www.").unwrap_or(host);
-    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
-    match parts.len() {
-        0 => host.to_owned(),
-        1 => format!("{host} · {}", parts[0]),
-        n => format!("{host} · {}/{}", parts[n - 2], parts[n - 1]),
-    }
-}
-
-/// Only web addresses open from a report.
-fn web(url: &str) -> bool {
-    url.starts_with("https://") || url.starts_with("http://")
-}
-
-/// An open report or answer, read-only, with its conversation beside it.
 /// Whether the open record stands alone, `listed` saying whether it is in
-/// the list read for it: one opened from Interactions, or by link over
-/// Waiting on You without being in it. It has no list to move through, and
-/// none of its author's records to show.
+/// the list read for it: one opened from Interactions, or over Waiting on
+/// You, which lists no records. It has no list to move through, and none of
+/// its author's records to show.
 fn alone(pane: &ViewPane, listed: bool) -> bool {
-    pane.from_interactions || (!listed && matches!(pane.reports.query, ReportQuery::Latest(_)))
+    pane.from_interactions || (!listed && pane.reports.query == ReportQuery::Waiting)
 }
 
+/// An open answer, read-only, with its conversation beside it.
 fn reader(
     pane: &ViewPane,
     page: &ReportPage,
@@ -591,8 +483,8 @@ fn reader(
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
     let (t, c) = (tokens(), colors());
-    // The board's reading styles: body text, the goal as a title, and the
-    // person's question; each paragraph 8 px apart.
+    // The board's reading styles: body text and the person's question; each
+    // paragraph 8 px apart.
     let look = |style, line_height| markdown::Look {
         style,
         color: c.text,
@@ -608,74 +500,6 @@ fn reader(
     let mut column = ui::reader_column().gap(px(t.space.s16));
     match &item.content {
         ReportContent::Document(_) => unreachable!("document has an isolated reader"),
-        ReportContent::Progress { status, sections } => {
-            column = column.gap_0().child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(t.space.s8))
-                    .pb(px(t.space.s10))
-                    .children(mark(item, &pane.agents))
-                    .child(super::mono(item.author.clone()).text_color(c.text))
-                    .children(runtime(pane, item))
-                    .child(state_tag(item, status))
-                    .child(div().flex_1())
-                    .child(
-                        ui::text(div().text_color(c.muted), &t.text.meta).child(format!(
-                            "{} · #{}",
-                            when(&item.created_at),
-                            item.id
-                        )),
-                    ),
-            );
-            let mut links = Vec::new();
-            for (name, value) in sections {
-                links.extend(value.links.iter().cloned());
-                if *name == "Goal" {
-                    column = column.child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap(px(t.space.s4))
-                            .pb(px(t.space.s16))
-                            .child(ui::reader_label("GOAL"))
-                            .child(authored(&value.text, &look(&t.text.doc_title, 1.3), cx)),
-                    );
-                    continue;
-                }
-                let body = if *name == "Blocker" && value.kind == "owner" {
-                    ui::callout(
-                        ui::Callout::Attention,
-                        Some("Waiting on you"),
-                        authored(&value.text, &body, cx),
-                    )
-                    .into_any_element()
-                } else if value.text.trim().is_empty() {
-                    div().text_color(c.muted).child("None.").into_any_element()
-                } else {
-                    authored(&value.text, &body, cx).into_any_element()
-                };
-                column = column.child(ui::reader_section(name.to_uppercase(), body));
-            }
-            if !links.is_empty() {
-                let mut list = div().flex().flex_col().gap(px(t.space.s6));
-                for (index, link) in links.iter().enumerate() {
-                    let url = link.url.clone();
-                    list = list.child(
-                        ui::reference(
-                            SharedString::from(format!("report-link-{index}")),
-                            link.title.clone(),
-                            place(&link.url),
-                        )
-                        .when(web(&url), |row| {
-                            row.on_click(move |_, _, cx| cx.open_url(&url))
-                        }),
-                    );
-                }
-                column = column.child(ui::reader_section("LINKS", list));
-            }
-        }
         ReportContent::Response {
             question,
             answer,
@@ -747,10 +571,7 @@ fn reader(
                     ));
         }
     }
-    let note = match item.content {
-        ReportContent::Response { .. } => "authored answer · read-only",
-        _ => "authored record · read-only",
-    };
+    let note = "authored answer · read-only";
     let feed = pane.reports.feed.as_ref().unwrap_or(page);
     let listed = listed(pane, feed).iter().any(|listed| listed.id == item.id);
     let mut hints = vec![("esc", "back")];
@@ -789,7 +610,6 @@ pub(super) fn body(
     window: &gpui::Window,
     cx: &mut Context<ViewPane>,
 ) -> AnyElement {
-    let (t, c) = (tokens(), colors());
     if let Some(item) = &pane.reports.open {
         return reader(pane, page, item, cx);
     }
@@ -799,147 +619,13 @@ pub(super) fn body(
     if matches!(pane.reports.query, ReportQuery::Responses(_)) {
         return super::inbox::body(pane, page, window, cx);
     }
-    let listed = listed(pane, page);
-    let origin_key = pane
-        .connection
-        .as_ref()
-        .map(|connection| seen::origin_key(connection.identity()));
-    let mut column = div();
-    let rows = |items: &[(&ReportItem, bool)], cx: &mut Context<ViewPane>| {
-        let mut card = ui::group_card();
-        for (index, (item, seen_revision)) in items.iter().enumerate() {
-            let open = (*item).clone();
-            let ago = since(epoch_seconds(&item.created_at));
-            let id = SharedString::from(format!("report-{}", item.id));
-            let row = match &item.content {
-                ReportContent::Progress { status, sections } => {
-                    let summary = if item.needs_owner() {
-                        sections
-                            .iter()
-                            .find(|(name, _)| *name == "Blocker")
-                            .map_or(item.title(), |(_, value)| value.text.as_str())
-                    } else {
-                        item.title()
-                    };
-                    ui::record_row(
-                        id,
-                        index == 0,
-                        !*seen_revision,
-                        mark(item, &pane.agents).unwrap_or_else(|| div()),
-                        item.author.clone(),
-                        line(summary),
-                        state_tag(item, status),
-                        ago,
-                    )
-                }
-                ReportContent::Response {
-                    question,
-                    answer,
-                    superseded_by,
-                    ..
-                } => ui::question_row(
-                    id,
-                    index == 0,
-                    !*seen_revision,
-                    item.author.clone(),
-                    line(question),
-                    line(answer),
-                    superseded_by.map(|id| ui::tag(format!("corrected · #{id}"), ui::Tone::Tag)),
-                    ago,
-                ),
-                ReportContent::Document(_) => unreachable!("documents are on a shelf"),
-            };
-            card =
-                card.child(row.on_click(
-                    cx.listener(move |pane, _, _, cx| open_record(pane, open.clone(), cx)),
-                ));
-        }
-        card
-    };
-    match pane.reports.query {
-        ReportQuery::Latest(_) => {
-            column = column.child(ui::group_label(
-                div()
-                    .text_color(c.text_2)
-                    .font_weight(t.text.row_selected.weight())
-                    .child("Waiting on you"),
-                "owner blockers from each agent's latest report",
-            ));
-            if listed.is_empty() {
-                column = column.child(ui::group_note("Nothing is waiting on you on this page."));
-            } else {
-                let seen_flags: Vec<bool> = match origin_key.as_deref() {
-                    Some(origin) => seen::lookup(origin, |seen| {
-                        listed.iter().map(|item| seen.item(item).0).collect()
-                    }),
-                    None => vec![false; listed.len()],
-                };
-                let items: Vec<_> = listed.iter().copied().zip(seen_flags).collect();
-                column = column.child(rows(&items, cx));
-            }
-        }
-        ReportQuery::Documents(..) => unreachable!("documents have their own list"),
-        ReportQuery::Recent(_) | ReportQuery::Responses(_) => {
-            let (one, many) = if matches!(pane.reports.query, ReportQuery::Responses(_)) {
-                ("answer", "answers")
-            } else {
-                ("update", "updates")
-            };
-            let seen_flags: Vec<bool> = match origin_key.as_deref() {
-                Some(origin) => seen::lookup(origin, |seen| {
-                    listed.iter().map(|item| seen.item(item).0).collect()
-                }),
-                None => vec![false; listed.len()],
-            };
-            for (day, items) in by_day(listed.iter().copied().zip(seen_flags)) {
-                column = column
-                    .child(day_label(day, items.len(), plural(items.len(), one, many)))
-                    .child(rows(&items, cx));
-            }
-            if listed.is_empty() {
-                column = column.child(ui::group_note("No records on this page."));
-            }
-        }
-    }
-    let mut paging = div()
-        .flex()
-        .justify_center()
-        .gap(px(t.space.s8))
-        .pt(px(t.space.s14));
-    if !pane.reports.previous.is_empty() {
-        paging = paging.child(
-            ui::chip("reports-previous", "Newer", false).on_click(cx.listener(|pane, _, _, cx| {
-                if let Some(query) = pane.reports.previous.pop() {
-                    pane.reports.query = query;
-                    pane.refetch(true, cx);
-                }
-            })),
-        );
-    }
-    if let Some(next) = page.next.clone() {
-        paging = paging.child(
-            ui::chip("reports-next", "Show older", false).on_click(cx.listener(
-                move |pane, _, _, cx| {
-                    pane.reports.previous.push(pane.reports.query.clone());
-                    pane.reports.query = next.clone();
-                    pane.refetch(true, cx);
-                },
-            )),
-        );
-    }
-    let note = match pane.reports.query {
-        ReportQuery::Latest(_) => "latest authored owner blockers · age is not resolution",
-        ReportQuery::Recent(_) => "authored progress reports · newest first · unread in bold",
-        ReportQuery::Responses(_) => "your questions, newest answer first · unread in bold",
-        ReportQuery::Documents(..) => unreachable!("documents have their own list"),
-    };
+    // Waiting on You reads decisions, not records: a page of records read
+    // for it has nothing to list.
     div()
         .size_full()
         .flex()
         .flex_col()
         .child(controls(pane, &page.agents, false, cx))
-        .child(ui::grouped_page("reports-rows", column.child(paging)))
-        .child(ui::view_footer(&[], note))
         .into_any_element()
 }
 
@@ -956,9 +642,8 @@ pub(super) fn controls(
     let agent = pane.reports.agent.as_deref().unwrap_or("All agents");
     let records = pane.shown == Shown::Records;
     // Waiting on You has Open and History in place of the agent filter.
-    let waiting = records
-        && pane.reports.open.is_none()
-        && matches!(pane.reports.query, ReportQuery::Latest(_));
+    let waiting =
+        records && pane.reports.open.is_none() && pane.reports.query == ReportQuery::Waiting;
     // Documents filter by agent in their own table.
     let documents = matches!(pane.reports.query, ReportQuery::Documents(..));
     let by_agent = records && !waiting && !documents;
@@ -1076,45 +761,11 @@ mod tests {
     #[test]
     fn a_new_pane_opens_on_waiting_and_closes_the_agent_list_once() {
         let mut state = State::default();
-        assert_eq!(state.query, ReportQuery::Latest(None));
+        assert_eq!(state.query, ReportQuery::Waiting);
         assert!(!state.dismiss_agents());
         state.choosing_agent = true;
         assert!(state.dismiss_agents());
         assert!(!state.dismiss_agents());
-    }
-
-    #[test]
-    fn active_report_uses_live_agent_state_even_while_the_record_stays_open() {
-        let mut item = ReportItem {
-            id: 1,
-            author: "worker".into(),
-            author_id: None,
-            registered: true,
-            created_at: String::new(),
-            conversation_id: None,
-            content: ReportContent::Progress {
-                status: "active".into(),
-                sections: vec![],
-            },
-        };
-        let agents = crate::desktop::agent_status::LiveAgents::default();
-        let mut snapshot = agent_interface_roster::Snapshot::default();
-        snapshot.update(br#"{"items":[{"name":"worker","state":"busy"}]}"#);
-        agents.update(snapshot.clone());
-        assert_eq!(current_state(&item, &agents), ui::AgentState::Working);
-        snapshot.update(br#"{"items":[{"name":"worker","state":"offline"}]}"#);
-        agents.update(snapshot.clone());
-        assert_eq!(current_state(&item, &agents), ui::AgentState::Offline);
-        assert!(
-            matches!(&item.content, ReportContent::Progress { status, .. } if status == "active")
-        );
-        snapshot.unavailable();
-        snapshot.observed_at =
-            std::time::Instant::now().checked_sub(crate::desktop::agent_status::TOLERANCE);
-        agents.update(snapshot);
-        assert_eq!(current_state(&item, &agents), ui::AgentState::Unavailable);
-        item.registered = false;
-        assert_eq!(current_state(&item, &agents), ui::AgentState::Unknown);
     }
 
     #[test]
@@ -1271,17 +922,6 @@ mod tests {
         assert_eq!(state.pending_correction(), None);
         state.observe(&page(11));
         assert!(state.open.is_none() && state.opening.is_none());
-    }
-
-    #[test]
-    fn a_link_names_its_site_and_where_on_it() {
-        assert_eq!(
-            place("https://github.com/example/project/issues/516"),
-            "github.com · issues/516"
-        );
-        assert_eq!(place("https://www.example.com/"), "example.com");
-        assert_eq!(place("https://example.com/docs"), "example.com · docs");
-        assert!(web("https://example.com") && !web("file:///etc/passwd"));
     }
 
     #[test]

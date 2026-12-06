@@ -114,7 +114,9 @@ pub(super) struct Conversation {
     agent: String,
     about: &'static str,
     anchor: Option<String>,
-    plan_anchor: Option<stored::Anchor>,
+    /// The anchor every message carries in a conversation not about a
+    /// record, such as a snapshot's or a message's.
+    fixed_anchor: Option<stored::Anchor>,
     /// Input is held while the owning view cannot accept a message.
     blocked: bool,
     field: Entity<NameField>,
@@ -539,8 +541,6 @@ impl Conversation {
             Kind::Document => "about this document",
             Kind::Sheet => "about this sheet",
             Kind::Response => "about this answer",
-            Kind::Report => "about this report",
-            Kind::Plan => "about this plan",
             Kind::Skill => "about this skill",
             Kind::Policy => "about this policy",
             Kind::Interaction => "about this message",
@@ -582,7 +582,7 @@ impl Conversation {
         let mut conversation = Self::about_reference(target, visible, window, cx);
         conversation.open = false;
         conversation.candidates = candidates;
-        conversation.plan_anchor = Some(stored::Anchor {
+        conversation.fixed_anchor = Some(stored::Anchor {
             revision_id: Some(snapshot.revision_id.clone()),
             label: Some(snapshot.label.clone()),
             ..Default::default()
@@ -628,7 +628,7 @@ impl Conversation {
             &conversation.interaction_roles,
             focus,
         );
-        conversation.plan_anchor = Some(stored::Anchor {
+        conversation.fixed_anchor = Some(stored::Anchor {
             revision_id: Some(item.id.clone()),
             label: conversation.anchor.clone(),
             ..Default::default()
@@ -800,7 +800,7 @@ impl Conversation {
             agent: String::new(),
             about,
             anchor: None,
-            plan_anchor: None,
+            fixed_anchor: None,
             blocked: false,
             field,
             surface: None,
@@ -1494,8 +1494,7 @@ impl Conversation {
         let field = self.field.read(cx);
         // A skill or policy sends only once Backbone has its conversation.
         let ready = self.stored.as_ref().is_none_or(|stored| {
-            (self.record.is_some() && !matches!(stored.kind, Kind::Plan | Kind::Interaction))
-                || stored.live()
+            (self.record.is_some() && stored.kind != Kind::Interaction) || stored.live()
         });
         ready
             && !self.blocked
@@ -1523,7 +1522,7 @@ impl Conversation {
             recipient: None,
             text,
             anchor: self.anchor.clone(),
-            stored_anchor: self.plan_anchor.clone().or_else(|| {
+            stored_anchor: self.fixed_anchor.clone().or_else(|| {
                 self.record.as_ref().map(|(item, _)| stored::Anchor {
                     revision_id: Some(item.id.to_string()),
                     label: self.anchor.clone(),
@@ -1549,12 +1548,12 @@ impl Conversation {
                 cx.notify();
             }
             _ if self.record.is_some() => self.deliver(index, cx),
-            _ if self.plan_anchor.is_some() => {
+            _ if self.fixed_anchor.is_some() => {
                 let what = match self.stored.as_ref().map(|stored| stored.kind) {
                     Some(Kind::Interaction) => "message discussion",
                     Some(Kind::Skill) => "skill discussion",
                     Some(Kind::Policy) => "policy discussion",
-                    _ => "plan conversation",
+                    _ => "conversation",
                 };
                 self.messages[index].delivery = Delivery::NotSent(format!(
                     "Agent Backbone could not open this {what}. Nothing was sent."
@@ -2238,7 +2237,6 @@ fn feedback_worker() -> Option<&'static std::sync::mpsc::Sender<FeedbackSend>> {
 /// What the conversation is about, as its header and composer name it.
 fn subject(item: &ReportItem) -> &'static str {
     match item.content {
-        ReportContent::Progress { .. } => "about this report",
         ReportContent::Response { .. } => "about this answer",
         ReportContent::Document(_) => "about this document",
     }
@@ -2781,28 +2779,6 @@ impl Conversation {
                         subject,
                         time,
                     ))
-                    .into_any_element()
-                }
-                Body::Step { step } => {
-                    let blocked = step.status == "blocked";
-                    let (mark, happened) = match step.status.as_str() {
-                        "in_progress" => ("corner-down-right", "Started"),
-                        "done" => ("check", "Finished"),
-                        "blocked" => ("info", "Blocked on"),
-                        _ => ("clock", "Queued"),
-                    };
-                    ui::thread_event(
-                        ui::icon(
-                            mark,
-                            t.size.icon - 2.0,
-                            if blocked { c.attention_text } else { c.muted },
-                        ),
-                        happened,
-                        step.title.clone(),
-                        format!("· {time}"),
-                    )
-                    .py(px(t.space.s4))
-                    .when(blocked, |el| el.text_color(c.attention_text))
                     .into_any_element()
                 }
             });
@@ -3606,7 +3582,7 @@ mod tests {
             })
             .collect();
         serde_json::from_value(serde_json::json!({
-            "kind": "report", "artifact_id": "1",
+            "kind": "response", "artifact_id": "1",
             "responsible": {"agent_id": "a", "name": "builder", "status": "active"},
             "total": 0, "unread": 0, "read_through": null,
             "entries": entries, "older": older, "newer": null
@@ -3656,7 +3632,7 @@ mod tests {
         let reply = |entry, status, body| Reply {
             capture: Some(capture.clone()),
             ..Reply::post(
-                &format!("/api/conversations/report/1/messages/{entry}/redeliver"),
+                &format!("/api/conversations/response/1/messages/{entry}/redeliver"),
                 status,
                 body,
             )
@@ -3680,7 +3656,7 @@ mod tests {
         let client = stored::Client::new(
             connection.clone(),
             connection.identity(),
-            Kind::Report,
+            Kind::Response,
             "1".into(),
         )
         .unwrap();
@@ -3718,8 +3694,8 @@ mod tests {
         let mut stored = Stored {
             supported: Some(true),
             ..Stored::new(
-                stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
-                Kind::Report,
+                stored::Client::new(connection, &origin, Kind::Response, "1".into()).unwrap(),
+                Kind::Response,
             )
         };
         let ids = |entries: &[stored::Entry]| entries.iter().map(|e| e.id).collect::<Vec<_>>();
@@ -3824,8 +3800,8 @@ mod tests {
                 (13, unconfirmed(before)),
             ]),
             ..Stored::new(
-                stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
-                Kind::Report,
+                stored::Client::new(connection, &origin, Kind::Response, "1".into()).unwrap(),
+                Kind::Response,
             )
         };
 
@@ -4022,8 +3998,8 @@ mod tests {
         let mut stored = Stored {
             supported: Some(true),
             ..Stored::new(
-                stored::Client::new(connection, &origin, Kind::Report, "1".into()).unwrap(),
-                Kind::Report,
+                stored::Client::new(connection, &origin, Kind::Response, "1".into()).unwrap(),
+                Kind::Response,
             )
         };
 
