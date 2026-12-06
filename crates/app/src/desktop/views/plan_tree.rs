@@ -879,7 +879,7 @@ fn agent_card(tree: &Tree<'_>, plan: &Plan, cx: &mut Context<ViewPane>) -> State
             .items_center()
             .gap(px(t.space.s8))
             .p(px(t.space.s8))
-            .child(initial(plan.name()))
+            .child(ui::agent_tile(plan.name(), t.size.chip))
             .child(
                 ui::text(div().min_w_0().text_color(c.text), &t.text.card_title)
                     .child(plan.name().to_owned()),
@@ -1068,30 +1068,6 @@ fn work_link(
     ))
 }
 
-/// An agent's initial on its tile.
-fn initial(name: &str) -> Div {
-    let (t, c) = (tokens(), colors());
-    ui::text(
-        div()
-            .flex_shrink_0()
-            .size(px(t.size.chip))
-            .rounded(px(t.radius.icon_button))
-            .bg(c.selected)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(c.text)
-            .font_weight(t.text.label.weight()),
-        &t.text.label,
-    )
-    .child(
-        name.chars()
-            .next()
-            .map(|ch| ch.to_uppercase().to_string())
-            .unwrap_or_default(),
-    )
-}
-
 /// One agent's plan, at the focus: its directions, one opened into its
 /// work, one work item into its steps.
 pub(super) fn agent(
@@ -1115,7 +1091,7 @@ pub(super) fn agent(
             .gap_x(px(t.space.s10))
             .gap_y(px(t.space.s6))
             .pb(px(t.space.s6))
-            .child(initial(plan.name()))
+            .child(ui::agent_tile(plan.name(), t.size.chip))
             .child(
                 ui::text(div().text_color(c.text), &t.text.page_title)
                     .child(plan.name().to_owned()),

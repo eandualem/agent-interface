@@ -231,7 +231,7 @@ impl Shown {
         }
         let mut most: Vec<&(Agent, usize)> = self.agents.iter().collect();
         // Stable: agents with as many items stay in name order.
-        most.sort_by(|a, b| b.1.cmp(&a.1));
+        most.sort_by_key(|agent| std::cmp::Reverse(agent.1));
         most.truncate(AGENT_CHIPS);
         let shown: Vec<&(Agent, usize)> = self
             .agents
@@ -1305,7 +1305,7 @@ mod tests {
         // One past the few is shown rather than folded alone.
         let few: Vec<Entry> = entries
             .iter()
-            .filter(|e| e.who > "b".to_owned())
+            .filter(|e| e.who.as_str() > "b")
             .cloned()
             .collect();
         let filter = Filter::default();

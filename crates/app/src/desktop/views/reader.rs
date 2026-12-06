@@ -90,7 +90,7 @@ pub(super) fn render(
         .h(px(t.size.row + t.space.s10))
         .px(px(t.space.s10))
         .border_b(px(t.size.hairline))
-        .border_color(c.line)
+        .border_color(ui::rule())
         .child(
             ui::back_button("reader-back", page.back).on_click(cx.listener(|pane, _, _, cx| {
                 pane.close(cx);

@@ -810,7 +810,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
             .pr(px(t.space.s10))
             .bg(c.accent_soft)
             .border_b(px(t.size.hairline))
-            .border_color(c.line)
+            .border_color(ui::rule())
             .child(ui::icon("history", t.size.icon, c.accent_text))
             .child(
                 ui::text(div().flex_1().min_w_0().text_color(c.text), &t.text.body)
@@ -898,7 +898,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                     .h(px(t.size.pane_header))
                     .px(px(t.space.s16))
                     .border_b(px(t.size.hairline))
-                    .border_color(c.line)
+                    .border_color(ui::rule())
                     .text_color(c.muted),
                 &t.text.meta,
             )

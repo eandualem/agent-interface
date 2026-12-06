@@ -1641,6 +1641,31 @@ pub fn agent_mark(name: &str, size: f32) -> Div {
     .child(letter)
 }
 
+/// An agent's mark in the workspace views: the first letter of its name,
+/// upper case, on a square tile of the `selected` ground.
+pub fn agent_tile(name: &str, size: f32) -> Div {
+    let (t, c) = (tokens(), colors());
+    text(
+        div()
+            .flex_shrink_0()
+            .size(px(size))
+            .rounded(px(t.radius.icon_button))
+            .bg(c.selected)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(c.text)
+            .font_weight(t.text.label.weight()),
+        &t.text.label,
+    )
+    .child(
+        name.chars()
+            .next()
+            .map(|ch| ch.to_uppercase().to_string())
+            .unwrap_or_default(),
+    )
+}
+
 /// A view's bottom row with a note on the left and another, in mono, on the
 /// right, such as the command that shows the same thing.
 pub fn note_footer(note: impl Into<SharedString>, aside: impl Into<SharedString>) -> Div {

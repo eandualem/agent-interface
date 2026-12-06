@@ -637,11 +637,16 @@ pub(super) fn body(
     let open = current(state, &entries, &order, query, marks_in(pane));
     let narrow = narrow(state);
     let back = narrow && open.is_some();
+    // The list and the reader share the views' centred column, so the list
+    // starts under the bar's tabs however wide the pane is.
     let mut split = div()
         .relative()
         .flex_1()
         .min_h_0()
         .w_full()
+        .max_w(px(t.size.list_width + 2.0 * t.space.s24))
+        .mx_auto()
+        .px(px(t.space.s24))
         .flex()
         .child(listing::measure(&state.width, &cx.entity()));
     split = match (narrow, open) {
@@ -742,6 +747,7 @@ fn list(
         .flex()
         .items_center()
         .gap(px(t.space.s8))
+        .pr(px(t.space.s12))
         .child(
             ui::pill_group()
                 .child(tab("responses-unread", "Unread", Tab::Unread, Some(unread)))
@@ -761,7 +767,12 @@ fn list(
                 },
             )),
         );
-    head = div().flex().flex_col().gap(px(t.space.s8)).child(head);
+    head = div()
+        .flex()
+        .flex_col()
+        .gap(px(t.space.s8))
+        .pl(px(t.space.s10))
+        .child(head);
     if (state.finding || !pane.reports.list.query.is_empty())
         && let Some(field) = &pane.find
     {
@@ -774,7 +785,11 @@ fn list(
             cx,
         ));
     }
-    let mut rows = div().flex().flex_col().gap(px(t.space.s2));
+    let mut rows = div()
+        .flex()
+        .flex_col()
+        .gap(px(t.size.hairline))
+        .pr(px(t.space.s8));
     let count: usize = groups.iter().map(|(_, group)| group.len()).sum();
     for (label, group) in groups {
         if let Some(label) = label
@@ -782,7 +797,7 @@ fn list(
         {
             rows = rows.child(
                 ui::reader_label(*label)
-                    .px(px(t.space.s8))
+                    .px(px(t.space.s10))
                     .pt(px(t.space.s10))
                     .pb(px(t.space.s4)),
             );
@@ -810,7 +825,7 @@ fn list(
         Tab::Archived if count == 0 => "Nothing is archived.".to_owned(),
         Tab::Archived => "Archived responses stay here until you restore them.".to_owned(),
     };
-    rows = rows.child(ui::group_note(note));
+    rows = rows.child(ui::group_note(note).px(px(t.space.s10)).pt(px(t.space.s14)));
     if let Some(next) = page.next.clone() {
         rows = rows.child(div().flex().justify_center().pt(px(t.space.s8)).child(
             ui::chip("responses-older", "Older responses", false).on_click(cx.listener(
@@ -845,17 +860,30 @@ fn list(
             el.w(px(t.size.inbox_list))
                 .flex_shrink_0()
                 .border_r(px(t.size.hairline))
-                .border_color(c.line)
+                .border_color(ui::rule())
         })
         .h_full()
         .flex()
         .flex_col()
         .gap(px(t.space.s8))
-        .p(px(t.space.s12))
+        // A row's ground overhangs the column's edge by its own inset, so
+        // its dot and question start on that edge.
+        .ml(px(-t.space.s10))
+        .pt(px(t.space.s10))
+        .pb(px(t.space.s12))
         .overflow_y_scroll()
         .track_scroll(state.reveal.handle())
         .child(head)
         .child(rows)
+}
+
+/// How long ago a response was written, in the lists' words; its time as
+/// served when that does not read as one.
+fn asked(created_at: &str) -> String {
+    match agent_interface_roster::views::epoch_seconds(created_at) {
+        Some(at) if at > 0.0 => listing::age(at),
+        _ => created_at.to_owned(),
+    }
 }
 
 /// One response in the list: a dot while unread, its question, who answered
@@ -864,11 +892,7 @@ fn row(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpui::
     let (t, c) = (tokens(), colors());
     let state = &pane.reports.inbox;
     let selected = state.selected.as_deref() == Some(entry.key.as_str());
-    let mut meta = format!(
-        "{} · {}",
-        entry.item.author,
-        super::reports::when(&entry.item.created_at)
-    );
+    let mut meta = format!("{} · {}", entry.item.author, asked(&entry.item.created_at));
     if selected {
         meta.push_str(" · reading now");
     }
@@ -879,13 +903,13 @@ fn row(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpui::
             .relative()
             .w_full()
             .flex()
-            .gap(px(t.space.s8))
-            .px(px(t.space.s8))
+            .gap(px(t.space.s10))
+            .px(px(t.space.s10))
             .py(px(t.space.s8))
             .rounded(px(t.radius.row))
             .cursor_pointer()
             .when(selected, |el| el.bg(c.selected).child(state.reveal.mark()))
-            .when(!selected, |el| el.hover(|el| el.bg(colors().selected))),
+            .when(!selected, |el| el.hover(|el| el.bg(colors().hover))),
         &t.text.row,
     )
     .child(
@@ -908,11 +932,11 @@ fn row(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpui::
             .flex_col()
             .gap(px(t.space.s2))
             .child(
+                // Read or not, a question reads the same: the dot alone says
+                // which is unread.
                 div()
-                    .text_color(if entry.unread { c.text } else { c.text_2 })
-                    .when(entry.unread, |el| {
-                        el.font_weight(t.text.row_selected.weight())
-                    })
+                    .text_color(c.text)
+                    .font_weight(t.text.row_selected.weight())
                     .line_clamp(2)
                     .child(line(entry.question)),
             )
@@ -925,7 +949,7 @@ fn row(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpui::
 
 /// The reader with nothing open.
 fn empty_reader(pane: &ViewPane, entries: &[Entry<'_>]) -> Div {
-    let c = colors();
+    let (t, c) = (tokens(), colors());
     let state = &pane.reports.inbox;
     let caught_up =
         state.tab == Tab::Unread && !entries.iter().any(|entry| entry.unread && !entry.archived);
@@ -937,28 +961,36 @@ fn empty_reader(pane: &ViewPane, entries: &[Entry<'_>]) -> Div {
     } else {
         ("Nothing is open", "Pick a response on the left to read it.")
     };
-    div().flex_1().min_w_0().h_full().child(ui::empty_state(
-        ui::empty_tile(
-            if caught_up {
-                "check-check"
-            } else {
-                "message-square"
-            },
-            c.panel,
-            c.muted,
-        ),
-        title,
-        body,
-    ))
+    div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(t.space.s6))
+        .px(px(t.space.s16))
+        .child(ui::text(div().text_color(c.text), &t.text.empty_title).child(title))
+        .child(
+            ui::text(
+                div()
+                    .max_w(px(t.size.empty_width))
+                    .text_center()
+                    .text_color(c.muted),
+                &t.text.row,
+            )
+            .child(body),
+        )
 }
 
 /// How an answer's own text reads: body text a little more open than a
 /// record's, and tables with a quiet header.
-fn look<'a>(style: &'a TextStyle, line_height: f32) -> markdown::Look<'a> {
-    let (t, c) = (tokens(), colors());
+fn look<'a>(style: &'a TextStyle, color: gpui::Rgba, line_height: f32) -> markdown::Look<'a> {
+    let t = tokens();
     markdown::Look {
         style,
-        color: c.text,
+        color,
         line_height,
         gap: t.space.s8,
         compact: false,
@@ -974,8 +1006,9 @@ pub(super) fn answer<V: super::selection::Selectable>(
     blocks: &[Block],
     cx: &mut Context<V>,
 ) -> Div {
-    let t = tokens();
-    let body = look(&t.text.doc_body, 1.6);
+    let (t, c) = (tokens(), colors());
+    // The body a step quieter than its headings and its opening.
+    let body = look(&t.text.doc_body, c.text_2, 1.6);
     if plain(answer, blocks) {
         return div().w_full().child(markdown::render_in(
             &markdown::authored(answer),
@@ -995,7 +1028,12 @@ pub(super) fn answer<V: super::selection::Selectable>(
         .flex_col()
         .gap(px(t.space.s14))
         .children(lead.map(|lead| {
-            markdown::render_in(&markdown::paragraph(&lead), &look(&style, 1.55), view, cx)
+            markdown::render_in(
+                &markdown::paragraph(&lead),
+                &look(&style, c.text, 1.55),
+                view,
+                cx,
+            )
         }))
         .child(markdown::render_in(&rest, &body, view, cx))
 }
@@ -1025,7 +1063,11 @@ fn reader(
         return div().id(id);
     };
     let (pinned, archived) = marks(pane, key);
-    let mut meta = div().flex().items_center().gap(px(t.space.s8));
+    let mut meta = div()
+        .flex()
+        .items_center()
+        .gap(px(t.space.s4))
+        .min_h(px(t.size.row));
     if alone {
         meta = meta.child(
             ui::icon_button("response-back", "chevron-left")
@@ -1034,23 +1076,27 @@ fn reader(
     }
     meta = meta
         .child(
-            ui::text(div().text_color(c.muted), &t.text.meta).child(format!(
+            ui::text(div().text_color(c.muted), &t.text.status).child(format!(
                 "Answered by {} · {}",
                 item.author,
-                super::reports::when(&item.created_at)
+                asked(&item.created_at)
             )),
         )
         .child(div().flex_1());
     if archived {
         meta = meta
-            .child(ui::text(div().text_color(c.muted), &t.text.meta).child("Archived"))
+            .child(
+                ui::text(div().pr(px(t.space.s6)).text_color(c.muted), &t.text.status)
+                    .child("Archived"),
+            )
             .child(
                 ui::button("response-restore", "Restore", ui::Button::Secondary)
                     .on_click(cx.listener(|pane, _, _, cx| restore_open(pane, cx))),
             );
     } else {
+        // Pinned, the pin itself is in the accent: no ground behind it.
         let pin = if pinned {
-            ui::icon_button_in("response-pin", "pin", c.accent_text).bg(c.accent_soft)
+            ui::icon_button_in("response-pin", "pin", c.accent_text)
         } else {
             ui::icon_button("response-pin", "pin")
         };
@@ -1065,7 +1111,7 @@ fn reader(
     // whole, it can be selected.
     let long = question.chars().count() > 240 || question.lines().count() > 3;
     let full = pane.reports.inbox.full;
-    let question_look = look(&t.text.quote, 1.45);
+    let question_look = look(&t.text.doc_body, c.text, 1.55);
     let mut asked = div()
         .w_full()
         .flex()
@@ -1075,11 +1121,19 @@ fn reader(
         .py(px(t.space.s12))
         .rounded(px(t.radius.popover))
         .bg(c.field)
+        .border(px(t.size.hairline))
+        .border_color(ui::rule_strong())
         .child(ui::reader_label("YOU ASKED"))
         .child(if long && !full {
-            ui::text(div().text_color(c.text).line_clamp(3), &t.text.quote)
-                .child(question.clone())
-                .into_any_element()
+            ui::text(
+                div()
+                    .text_color(c.text)
+                    .line_height(gpui::relative(question_look.line_height))
+                    .line_clamp(3),
+                &t.text.doc_body,
+            )
+            .child(question.clone())
+            .into_any_element()
         } else {
             markdown::render_in(&markdown::paragraph(question), &question_look, pane, cx)
                 .into_any_element()
@@ -1090,8 +1144,9 @@ fn reader(
                 div()
                     .id("response-question-whole")
                     .cursor_pointer()
-                    .text_color(c.accent_text),
-                &t.text.meta,
+                    .text_color(c.muted)
+                    .hover(|el| el.text_color(colors().text)),
+                &t.text.status,
             )
             .child(if full { "Show less" } else { "Show all of it" })
             .on_click(cx.listener(|pane, _, _, cx| {
@@ -1117,29 +1172,40 @@ fn reader(
         .child(self::answer(pane, answer, blocks, cx));
     // The plan item it belongs to, which opens in Plans.
     if let Some(link) = part_of {
-        let line = ui::text(
-            div().id(SharedString::from(format!("response-part-of-{}", item.id))),
-            &t.text.meta,
-        );
+        let line = |tone: gpui::Rgba| {
+            ui::text(
+                div()
+                    .id(SharedString::from(format!("response-part-of-{}", item.id)))
+                    // As wide as its words, so only they open the item.
+                    .self_start()
+                    .max_w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s6))
+                    .mt(px(t.space.s6))
+                    .text_color(tone),
+                &t.text.status,
+            )
+            .child(ui::icon("link-2", t.size.icon - 2.0, tone))
+            .child(div().min_w_0().child(format!("Part of {}", link.title)))
+        };
         use agent_interface_roster::views::decisions::{LinkState, Target};
         // Only a plan item opens: Plans is where its failures show.
         let plan_item = matches!(link.target, Target::PlanNode { .. });
         column = column.child(if link.state == LinkState::Missing || !plan_item {
-            line.text_color(c.muted)
-                .child(format!("Part of {}", link.title))
+            line(c.muted)
         } else {
             let link = link.clone();
-            line.text_color(c.info)
+            line(c.info)
                 .cursor_pointer()
                 .hover(|el| el.text_color(colors().text))
-                .child(format!("Part of {}", link.title))
                 .on_click(cx.listener(move |pane, _, window, cx| {
                     super::decisions::open_link(pane, &link, window, cx);
                 }))
         });
     }
     if !action.trim().is_empty() {
-        let body = look(&t.text.doc_body, 1.6);
+        let body = look(&t.text.doc_body, c.text_2, 1.6);
         column = column.child(
             div()
                 .w_full()
@@ -1162,7 +1228,6 @@ fn reader(
         .h_full()
         .overflow_y_scroll()
         .flex()
-        .justify_center()
         .items_start()
         .pt(px(t.space.s14))
         .pr(px(t.space.s16))

@@ -713,8 +713,8 @@ Choosing an option again clears it. Enter in a note starts a new line.
 item your answer unblocks (choose it to open that agent's plan), and the
 sources it had: documents, responses and sheets open in their sections, and
 issues and pull requests on GitHub. Your answers stay; **Waiting on You** in
-the bar brings you back to them. The agent's name **in Interactions** opens
-what it has been doing there; going back from that agent returns here.
+the bar brings you back to them. **Chat with** the agent's name opens what it
+has been doing in Interactions; going back from that agent returns here.
 
 Nothing is sent until you submit. The bar under the queue counts the answers
 ready and says which agents receive them, one message each; **Submit**, or

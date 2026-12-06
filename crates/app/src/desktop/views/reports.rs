@@ -714,7 +714,7 @@ fn reader(
                             .rounded(px(t.radius.popover))
                             .bg(c.field)
                             .border(px(t.size.hairline))
-                            .border_color(c.line)
+                            .border_color(ui::rule())
                             .child(authored(question, &look(&t.text.quote, 1.45), cx))
                             .into_any_element(),
                     ))

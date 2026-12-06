@@ -161,7 +161,7 @@ with tempfile.TemporaryDirectory(prefix="waiting-smoke-") as directory:
             shows("Resume the paused builds tonight", "Queue: a card's question")
             shows("Recommended", "Queue: the recommended option")
             shows("say what to do instead", "Queue: the note field")
-            shows("orchestrator in Interactions", "Queue: the asking agent in Interactions")
+            shows("Chat with orchestrator", "Queue: a chat with the asking agent")
             shows("Nothing is sent until", "Submit bar: before any answer")
             shows("History", "Bar: Open and History")
             move(10, 10)
