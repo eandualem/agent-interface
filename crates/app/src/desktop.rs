@@ -1513,13 +1513,10 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // An empty pane lists the quiet agents gone to last.
-        if let Some(profile) = target.origin.profile() {
-            recent_agents::went_to(profile, &target.name);
-        }
         let current = target.remote_profile.is_none() || self.remote_target_is_current(target);
-        if current && self.select_agent_target(target) {
+        let went = if current && self.select_agent_target(target) {
             self.save_notice = None;
+            true
         } else if current
             && target.remote_profile.is_some()
             && !self.saving
@@ -1528,18 +1525,25 @@ impl Browser {
             && let Some(layout) = &self.layout
         {
             let (base, mut proposed) = layout.save_snapshot();
-            if proposed.add_tab(Some(target.name.clone()), "/".into(), true)
+            let opened = proposed.add_tab(Some(target.name.clone()), "/".into(), true)
                 && proposed.attach(Some(Attachment {
                     session: target.name.clone(),
                     remote_profile: target.remote_profile.clone(),
                     source_socket: None,
-                }))
-            {
+                }));
+            if opened {
                 self.creation_from = Some(Selection::capture(layout.model()));
                 self.save_edit((base, proposed), window, cx);
             }
+            opened
         } else {
             self.save_notice = Some("The original agent destination is unavailable.".into());
+            false
+        };
+        // An empty pane lists the quiet agents gone to last: only those
+        // actually gone to.
+        if went && let Some(profile) = target.origin.profile() {
+            recent_agents::went_to(profile, &target.name);
         }
         self.close_menus();
         if let Some(focus) = &self.navigation {
