@@ -524,8 +524,9 @@ pub fn submit(
     }
     let response = match connection.post("/api/decisions/answers", body, request_id, READ_LIMIT) {
         Ok(response) => response,
-        // Perhaps sent before the connection failed.
-        Err(Error::Unavailable) => return Err(SubmitError::Unknown),
+        // Perhaps sent before the connection failed, or sent and answered
+        // with more than can be read.
+        Err(Error::Unavailable | Error::Invalid) => return Err(SubmitError::Unknown),
         Err(_) => {
             return Err(SubmitError::Refused(
                 "Agent Backbone could not be reached safely, so nothing was sent.".into(),
@@ -539,16 +540,20 @@ pub fn submit(
     // does: a repeat under the same key reads it again.
     let submitted: Submitted =
         serde_json::from_slice(&response.body).map_err(|_| SubmitError::Unknown)?;
-    if submitted.results.len() != answers.len() {
+    // An acceptance must bring the decision it closed.
+    if submitted.results.len() != answers.len()
+        || submitted
+            .results
+            .iter()
+            .any(|result| result.result == "accepted" && result.decision.is_none())
+    {
         return Err(SubmitError::Unknown);
     }
     Ok(submitted
         .results
         .into_iter()
         .map(|result| match result.result.as_str() {
-            "accepted" if result.decision.is_some() => {
-                Judged::Accepted(Box::new(result.decision.expect("checked above")))
-            }
+            "accepted" => Judged::Accepted(Box::new(result.decision.expect("checked above"))),
             // A result this version does not know was not submitted.
             _ => Judged::Refused {
                 reason: result.reason.unwrap_or_default(),

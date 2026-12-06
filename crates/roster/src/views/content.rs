@@ -211,6 +211,22 @@ pub fn newest_document(
     finish(&api, result)
 }
 
+/// Document `document_id`'s newest revision, read whole, as a link to the
+/// document opens it; `None` when Backbone has no such document.
+pub fn linked_document(
+    connection: &Connection,
+    document_id: &str,
+) -> Result<Option<super::DocumentRevision>, Error> {
+    let api = Api::new(connection, &|| true);
+    let result = documents::newest(&api, document_id).and_then(|newest| {
+        match newest.as_ref().and_then(documents::Newest::id) {
+            Some(id) => documents::read(&api, id).map(Some),
+            None => Ok(None),
+        }
+    });
+    finish(&api, result)
+}
+
 /// A read chain's result, failed by the first transport failure in it.
 fn finish<T>(api: &Api<'_>, result: Result<T, &'static str>) -> Result<T, Error> {
     match api.error.get() {

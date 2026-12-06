@@ -687,8 +687,10 @@ Choose an option, write a note, or both; a note alone is your own answer.
 Choosing an option again clears it. Enter in a note starts a new line.
 **Details** opens what the agent wrote under the question in place, the plan
 item your answer unblocks (choose it to open that agent's plan), and the
-sources it had. The agent's name **in Interactions** opens what it has been
-doing there.
+sources it had: documents, responses and sheets open in their sections, and
+issues and pull requests on GitHub. Your answers stay; **Waiting on You** in
+the bar brings you back to them. The agent's name **in Interactions** opens
+what it has been doing there; going back from that agent returns here.
 
 Nothing is sent until you submit. The bar under the queue counts the answers
 ready and says which agents receive them, one message each; **Submit**, or
@@ -699,9 +701,11 @@ answers. Each answer is judged on its own: one refused stays on its card with
 the reason, or, when its question has left the queue, is listed above it. An
 answer to a question reworded since you wrote it is held: read the question
 again, then change your answer or choose **Keep my answer**. An answer whose
-note is over 2,000 characters waits until it is shortened. When Agent Backbone
+note is over 2,000 characters waits until it is shortened, and one whose
+question no longer takes a note waits until you discard the note. When Agent Backbone
 does not confirm a submission, **Submit again** sends the same answers, which
-are taken once; **Change answers** unlocks them instead. Leaving the view with
+are taken once; **Change answers** unlocks them instead. If sending them
+again is refused, the earlier submission is still unconfirmed and stays. Leaving the view with
 answers not sent says so first; leave again to discard them.
 
 **History**, at the right of the bar, lists the decisions answered, withdrawn

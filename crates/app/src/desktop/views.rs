@@ -1055,7 +1055,7 @@ impl ViewPane {
     }
 
     /// Open the conversation with the agent whose author ID is `author_id`,
-    /// in Interactions.
+    /// in Interactions, from Waiting on You: backing out of it comes back.
     fn chat_with(&mut self, author_id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.show_interactions(window, cx);
         if let Some(view) = self
@@ -1063,8 +1063,41 @@ impl ViewPane {
             .clone()
             .filter(|_| self.shown == Shown::Interactions)
         {
-            view.update(cx, |view, cx| view.open_agent(author_id, cx));
+            view.update(cx, |view, cx| view.open_agent_returning(author_id, cx));
         }
+    }
+
+    /// Open the one record `page` holds over its feed, as a link to it asks;
+    /// whether it held one.
+    fn open_linked(
+        &mut self,
+        page: views::ReportPage,
+        response: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(item) = page.items.first().cloned() else {
+            return false;
+        };
+        // One read, for the record, once it is installed.
+        if let Some(source) = &self.source {
+            source.set_active(false);
+        }
+        // A record's own list is not shown; it opens over its feed.
+        self.select_records(
+            if response {
+                views::ReportQuery::Responses(None)
+            } else {
+                views::ReportQuery::Latest(None)
+            },
+            cx,
+        );
+        self.reports.open = Some(item);
+        self.data = Some(Data::Reports(page));
+        self.read_at = Some(std::time::Instant::now());
+        // Follow the opened record so its updates are kept.
+        self.refetch(false, cx);
+        self.pace();
+        true
     }
 
     fn show_interactions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1086,6 +1119,13 @@ impl ViewPane {
                 interactions::Interactions::new(source, visible, self.agents.clone(), window, cx)
             });
             self._search.push(cx.observe(&view, |_, _, cx| cx.notify()));
+            self._search.push(
+                cx.subscribe(&view, |pane, _, _: &interactions::Returned, cx| {
+                    if pane.shown == Shown::Interactions {
+                        pane.show_records(views::ReportQuery::Latest(None), cx);
+                    }
+                }),
+            );
             self._search.push(cx.subscribe(
                 &view,
                 move |_, _, event: &interactions::Report, cx| {
@@ -1116,29 +1156,9 @@ impl ViewPane {
                             }
                             let link_error = result.as_ref().err().copied();
                             if let Ok(page) = result
-                                && let Some(item) = page.items.first()
+                                && pane.open_linked(page, response, cx)
                             {
-                                // One read, for the answer, once it is installed.
-                                if let Some(source) = &pane.source {
-                                    source.set_active(false);
-                                }
-                                // A report's own list is no longer shown; it
-                                // opens over Waiting on You.
-                                pane.select_records(
-                                    if response {
-                                        views::ReportQuery::Responses(None)
-                                    } else {
-                                        views::ReportQuery::Latest(None)
-                                    },
-                                    cx,
-                                );
-                                pane.reports.open = Some(item.clone());
                                 pane.from_interactions = true;
-                                pane.data = Some(Data::Reports(page));
-                                pane.read_at = Some(std::time::Instant::now());
-                                // Follow the opened record so its updates are kept.
-                                pane.refetch(false, cx);
-                                pane.pace();
                             } else if let Some(error) = link_error
                                 && let Some(view) = &pane.interactions
                             {

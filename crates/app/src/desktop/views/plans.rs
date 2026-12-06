@@ -242,19 +242,22 @@ impl Plans {
     /// Open `author`'s plan, now or once the plans are read; an agent
     /// without one is selected on the list.
     pub fn reveal(&mut self, author: String, cx: &mut Context<Self>) {
-        // Opened at once when its plan was read, and again by the read the
-        // section just asked for, which may bring a plan published since.
-        if !self.frame.open(author.clone()) {
+        // Opened at once when its plan was read; otherwise by the read the
+        // section just asked for, unless the person moves first.
+        if self.frame.open(author.clone()) {
+            self.reveal = None;
+        } else {
             self.frame.open = None;
             self.frame.step = None;
             self.frame.selected = Some(author.clone());
+            self.reveal = Some(author);
         }
-        self.reveal = Some(author);
         cx.notify();
     }
 
     /// Open `author`'s plan; an agent without one stays on the list.
     fn open(&mut self, author: String, cx: &mut Context<Self>) {
+        self.reveal = None;
         if self.frame.open(author) {
             cx.notify();
         }
@@ -262,6 +265,7 @@ impl Plans {
 
     /// Show `step`'s detail under `author`'s card, or hide it when shown.
     fn choose_card_step(&mut self, author: String, step: String, cx: &mut Context<Self>) {
+        self.reveal = None;
         let frame = &mut self.frame;
         let chosen = (author.clone(), step);
         frame.card_step = (frame.card_step.as_ref() != Some(&chosen)).then_some(chosen);
@@ -270,6 +274,7 @@ impl Plans {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.reveal = None;
         self.frame.open = None;
         self.frame.step = None;
         cx.notify();
@@ -277,6 +282,7 @@ impl Plans {
 
     /// Move the keyboard `by` cards on the list as `agent` filters it.
     fn move_card(&mut self, by: isize, agent: Option<&str>, cx: &mut Context<Self>) {
+        self.reveal = None;
         let frame = &mut self.frame;
         let authors: Vec<String> = frame
             .entries(agent)

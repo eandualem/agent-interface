@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use agent_interface_roster::views::{
+    self as views, content,
     decisions::{
         self, AnswerDraft, Block, Decision, DecisionPage, DecisionQuery, DecisionState, Event,
         Judged, Link, SubmitError, Target,
@@ -64,7 +65,7 @@ pub(super) struct State {
     /// Refusals for decisions no longer in the queue: the question and why.
     gone: Vec<(String, &'static str)>,
     /// Whom the last submission went to, for its confirmation.
-    sent: Option<(String, bool)>,
+    sent: Option<String>,
     /// Decisions whose answers are being sent, or were sent and not
     /// confirmed: locked until their outcome is read.
     in_flight: HashSet<String>,
@@ -83,6 +84,8 @@ pub(super) struct State {
     choosing_agent: bool,
     /// Decisions whose note holds more than spaces.
     written: HashSet<String>,
+    /// The wording each card was last drawn with: what the person read.
+    rendered: HashMap<String, u32>,
     /// Each note field's subscription, dropped with its field.
     _fields: HashMap<String, Subscription>,
     _find: Option<Subscription>,
@@ -161,23 +164,30 @@ impl State {
         }
     }
 
-    /// The person took `id`'s answer up on the wording shown, `shown` when
-    /// none was read: a new answer, or one written on an earlier wording,
-    /// answers it.
+    /// The person took `id`'s answer up on the wording its card shows,
+    /// `shown` when it was never drawn: a new answer, or one written on an
+    /// earlier wording, answers that one. A wording read since it was drawn
+    /// leaves the answer waiting to be taken again.
     fn touch(&mut self, id: &str, shown: u32) -> Option<&mut Pick> {
         if self.in_flight.contains(id) {
             return None;
         }
-        let shown = self.revisions.get(id).copied().unwrap_or(shown);
+        let shown = self.rendered.get(id).copied().unwrap_or(shown);
         self.refused.remove(id);
-        let stale = self.stale.remove(id);
+        if self
+            .revisions
+            .get(id)
+            .is_some_and(|&latest| latest != shown)
+        {
+            self.stale.insert(id.to_owned());
+        } else {
+            self.stale.remove(id);
+        }
         let pick = self.picks.entry(id.to_owned()).or_insert(Pick {
             revision: shown,
             option: None,
         });
-        if stale {
-            pick.revision = shown;
-        }
+        pick.revision = shown;
         Some(pick)
     }
 
@@ -236,7 +246,10 @@ impl State {
 /// One answer as the person wrote it, if they wrote one for the wording
 /// shown. A note goes as it was written.
 fn answer(state: &State, decision: &Decision, cx: &gpui::App) -> Option<AnswerDraft> {
-    if state.stale.contains(&decision.decision_id) || over_limit(state, decision, cx).is_some() {
+    if state.stale.contains(&decision.decision_id)
+        || over_limit(state, decision, cx).is_some()
+        || unwanted_note(state, decision)
+    {
         return None;
     }
     let pick = state.picks.get(&decision.decision_id);
@@ -255,6 +268,12 @@ fn answer(state: &State, decision: &Decision, cx: &gpui::App) -> Option<AnswerDr
         option_id: option,
         note,
     })
+}
+
+/// Whether a note is written for `decision`, whose wording now takes none:
+/// its answer waits until the note is discarded.
+fn unwanted_note(state: &State, decision: &Decision) -> bool {
+    !decision.note_accepted && state.written.contains(&decision.decision_id)
 }
 
 /// How long `decision`'s note is, when longer than the service takes. Such
@@ -356,6 +375,9 @@ fn note_field(
     let subscription = cx.subscribe(&field, move |pane, _, event: &NameEvent, cx| {
         if let NameEvent::Save = event {
             submit(pane, cx);
+        } else if let NameEvent::Cancel = event {
+            pane.reports.waiting.escape();
+            cx.notify();
         } else if let NameEvent::Changed(value) = event {
             let waiting = &mut pane.reports.waiting;
             if waiting.touch(&id, revision).is_some() {
@@ -449,8 +471,8 @@ fn queue(
                         .child("Oldest first. Answer any, in any order, then submit once."),
                 ),
         );
-    if let Some((to, moving)) = pane.reports.waiting.sent.clone() {
-        list = list.child(sent(&to, moving, cx));
+    if let Some(to) = pane.reports.waiting.sent.clone() {
+        list = list.child(sent(&to, cx));
     }
     for (question, reason) in &pane.reports.waiting.gone {
         list = list.child(ui::notice(
@@ -487,6 +509,11 @@ fn queue(
                 ),
         );
     }
+    // What each card shows is what its answer is given on.
+    pane.reports.waiting.rendered = open
+        .iter()
+        .map(|d| (d.decision_id.clone(), d.revision))
+        .collect();
     // Each answer, read once for the frame.
     let answers: Vec<Option<AnswerDraft>> = open
         .iter()
@@ -516,13 +543,9 @@ fn queue(
 }
 
 /// The confirmation after a submission.
-fn sent(to: &str, moving: bool, cx: &mut Context<ViewPane>) -> gpui::Div {
+fn sent(to: &str, cx: &mut Context<ViewPane>) -> gpui::Div {
     let (t, c) = (tokens(), colors());
-    let line = if moving {
-        format!("Sent to {to}. The plan items that waited on them are moving again.")
-    } else {
-        format!("Sent to {to}.")
-    };
+    let line = format!("Sent to {to}.");
     ui::text(
         div()
             .flex()
@@ -757,6 +780,45 @@ fn card(
                         {
                             pick.option = None;
                         }
+                        pane.reports.waiting.settle(&id);
+                        cx.notify();
+                    })),
+            ),
+        );
+    }
+    if unwanted_note(waiting, decision)
+        && let Some(field) = waiting.notes.get(&id).cloned()
+    {
+        let note = field.read(cx).value().trim().to_owned();
+        let id = id.clone();
+        card = card.child(
+            ui::text(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(t.space.s10))
+                    .text_color(c.attention_text),
+                &t.text.status,
+            )
+            .child(format!(
+                "This question no longer takes a note, so your answer is not sent. Your note: “{}”",
+                clip(&note, 160)
+            ))
+            .child(
+                act(SharedString::from(format!("waiting-discard-{id}")))
+                    .text_color(c.text)
+                    .child("Discard note")
+                    .on_click(cx.listener(move |pane, _, _, cx| {
+                        let waiting = &mut pane.reports.waiting;
+                        if waiting.in_flight.contains(&id) {
+                            return;
+                        }
+                        if let Some(field) = waiting.notes.get(&id) {
+                            field.update(cx, |field, cx| field.clear(cx));
+                        }
+                        waiting.written.remove(&id);
+                        waiting.settle(&id);
                         cx.notify();
                     })),
             ),
@@ -766,6 +828,14 @@ fn card(
         card = card.child(details(pane, decision, cx));
     }
     card
+}
+
+/// `text` cut to `most` characters, with an ellipsis when cut.
+fn clip(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_owned(),
+    }
 }
 
 /// A quiet button in a card's action row.
@@ -1059,8 +1129,8 @@ fn link_text(link: &Link) -> String {
 }
 
 /// A link's web address, for an issue or a pull request.
-fn web(link: &Link) -> Option<String> {
-    match &link.target {
+fn web_target(target: &Target) -> Option<String> {
+    match target {
         Target::Issue { repository, number } => {
             Some(format!("https://github.com/{repository}/issues/{number}"))
         }
@@ -1069,6 +1139,113 @@ fn web(link: &Link) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Whether a link to `target` opens anything: records in the app, plans,
+/// and issues and pull requests on GitHub. Another decision, or a kind this
+/// version does not know, shows its title alone.
+fn opens(target: &Target) -> bool {
+    matches!(
+        target,
+        Target::Document { .. }
+            | Target::Response { .. }
+            | Target::Sheet { .. }
+            | Target::PlanNode { .. }
+            | Target::Issue { .. }
+            | Target::PullRequest { .. }
+    )
+}
+
+/// Open what a link names: a document, response or sheet in its section,
+/// a plan in Current plans, an issue or pull request on GitHub. Drafts stay;
+/// Waiting on You's tab brings them back.
+fn open_link(pane: &mut ViewPane, target: Target, window: &mut Window, cx: &mut Context<ViewPane>) {
+    if let Some(url) = web_target(&target) {
+        cx.open_url(&url);
+        return;
+    }
+    match target {
+        Target::PlanNode { author_id, .. } => pane.show_plan_of(author_id, cx),
+        Target::Sheet { sheet_id } => {
+            pane.show_sheets(window, cx);
+            if pane.shown == super::Shown::Sheets
+                && let Some(sheets) = pane.sheets.clone()
+            {
+                sheets.update(cx, |sheets, cx| sheets.open_sheet(&sheet_id, cx));
+            }
+        }
+        Target::Response { conversation_id } => {
+            let Some(connection) = pane.connection.clone() else {
+                return;
+            };
+            let read = cx.background_executor().spawn(async move {
+                content::read(
+                    &connection,
+                    &content::Request::Response(conversation_id),
+                    &|| true,
+                )
+                .result
+            });
+            cx.spawn(async move |pane, cx| {
+                let result = read.await;
+                let _ = pane.update(cx, |pane, cx| {
+                    if !still_waiting(pane) {
+                        return;
+                    }
+                    let opened = match result {
+                        Ok(content::Data::Reports(page)) => pane.open_linked(page, true, cx),
+                        _ => false,
+                    };
+                    if !opened {
+                        pane.reports.waiting.failure =
+                            Some("That response could not be opened.".into());
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        Target::Document { document_id } => {
+            let Some(connection) = pane.connection.clone() else {
+                return;
+            };
+            let read = cx
+                .background_executor()
+                .spawn(async move { content::linked_document(&connection, &document_id) });
+            cx.spawn(async move |pane, cx| {
+                let result = read.await;
+                let _ = pane.update(cx, |pane, cx| {
+                    if !still_waiting(pane) {
+                        return;
+                    }
+                    match result {
+                        Ok(Some(document)) => {
+                            pane.select_records(views::ReportQuery::Documents(None, None), cx);
+                            super::documents::open(pane, document.metadata, cx);
+                        }
+                        Ok(None) => {
+                            pane.reports.waiting.failure =
+                                Some("That document is no longer in Agent Backbone.".into());
+                        }
+                        Err(_) => {
+                            pane.reports.waiting.failure =
+                                Some("That document could not be opened.".into());
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        _ => {}
+    }
+}
+
+/// Whether the pane still shows Waiting on You, as when a link was chosen.
+fn still_waiting(pane: &ViewPane) -> bool {
+    pane.shown == super::Shown::Records
+        && pane.reports.open.is_none()
+        && matches!(pane.reports.query, views::ReportQuery::Latest(_))
 }
 
 /// The links a decision was written with: its context, the work it
@@ -1113,11 +1290,11 @@ fn trace_rows(decision: &Decision, cx: &mut Context<ViewPane>) -> gpui::Div {
                 } else {
                     link_text(link)
                 });
-            if let Some(url) = web(link) {
-                item = item
-                    .cursor_pointer()
-                    .underline()
-                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)));
+            if !missing && opens(&link.target) {
+                let target = link.target.clone();
+                item = item.cursor_pointer().underline().on_click(cx.listener(
+                    move |pane, _, window, cx| open_link(pane, target.clone(), window, cx),
+                ));
             }
             items = items.child(item);
         }
@@ -1317,17 +1494,22 @@ pub(super) fn submit(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
     cx.spawn(async move |pane, cx| {
         let result = worker.await;
         let _ = pane.update(cx, |pane, cx| {
-            let current = judge(&mut pane.reports.waiting, batch, result);
-            // A refusal brings the decision as it stands: its card shows that
-            // wording at once, so an answer kept is kept on what is shown.
-            if let Some(super::Data::Decisions(page)) = &mut pane.data {
-                for decision in current {
-                    if let Some(card) = page
-                        .items
-                        .iter_mut()
-                        .find(|d| d.decision_id == decision.decision_id)
-                    {
-                        *card = decision;
+            let settled = judge(&mut pane.reports.waiting, batch, result);
+            // The receipt is the newest word on each decision: a closed one
+            // leaves the queue at once, and a refused one shows the wording
+            // it brought, so an answer kept is kept on what is shown.
+            if !pane.reports.waiting.history
+                && let Some(super::Data::Decisions(page)) = &mut pane.data
+            {
+                for (id, now) in settled {
+                    match now {
+                        Some(decision) => {
+                            if let Some(card) = page.items.iter_mut().find(|d| d.decision_id == id)
+                            {
+                                *card = decision;
+                            }
+                        }
+                        None => page.items.retain(|d| d.decision_id != id),
                     }
                 }
                 pane.reports.waiting.observe(page);
@@ -1348,15 +1530,16 @@ fn lock(waiting: &State, cx: &mut gpui::App) {
     }
 }
 
-/// Read a submission's outcome into the queue's state. Returns the open
-/// decisions refusals brought, as they stand now.
+/// Read a submission's outcome into the queue's state. Returns each
+/// decision the receipt settled: as it stands when still open, `None` when
+/// it left the queue.
 fn judge(
     waiting: &mut State,
     batch: Batch,
     result: Result<Vec<Judged>, SubmitError>,
-) -> Vec<Decision> {
+) -> Vec<(String, Option<Decision>)> {
     waiting.sending = false;
-    let mut current = Vec::new();
+    let mut settled = Vec::new();
     match result {
         Ok(judged) => {
             waiting.unconfirmed = None;
@@ -1369,6 +1552,7 @@ fn judge(
                 match judged {
                     Judged::Accepted(decision) => {
                         waiting.forget(id);
+                        settled.push((id.clone(), None));
                         accepted.push(*decision);
                     }
                     Judged::Refused { reason, decision } => {
@@ -1378,16 +1562,17 @@ fn judge(
                             None => {
                                 waiting.forget(id);
                                 waiting.gone.push((question.clone(), text));
+                                settled.push((id.clone(), None));
                             }
                             // Reworded: the answer waits to be taken again
                             // on the new wording.
                             Some(decision) if decision.revision != answer.revision => {
                                 waiting.stale.insert(id.clone());
-                                current.push(*decision);
+                                settled.push((id.clone(), Some(*decision)));
                             }
                             Some(decision) => {
                                 waiting.refused.insert(id.clone(), text);
-                                current.push(*decision);
+                                settled.push((id.clone(), Some(*decision)));
                             }
                         }
                     }
@@ -1395,9 +1580,15 @@ fn judge(
             }
             if !accepted.is_empty() {
                 let sent: Vec<&Decision> = accepted.iter().collect();
-                let moving = accepted.iter().any(|d| !d.holds_up.is_empty());
-                waiting.sent = Some((routing(&sent), moving));
+                waiting.sent = Some(routing(&sent));
             }
+        }
+        // A retry refused says only that the retry did not run: the first
+        // try's outcome is still unknown, and it stays to be sent again.
+        Err(SubmitError::Refused(reason)) if waiting.unconfirmed.is_some() => {
+            waiting.failure = Some(format!(
+                "Not sent again: {reason} Agent Backbone has still not confirmed the earlier submission."
+            ));
         }
         // Refused whole: nothing was taken, and the answers can change.
         Err(SubmitError::Refused(reason)) => {
@@ -1407,7 +1598,7 @@ fn judge(
         // Perhaps taken: the same answers go again under the same ID.
         Err(SubmitError::Unknown) => waiting.unconfirmed = Some(batch),
     }
-    current
+    settled
 }
 
 /// The answered, withdrawn and replaced decisions, by the day they closed.
@@ -1423,10 +1614,15 @@ fn history(
         None => {
             let field = cx.new(|cx| NameField::bare_filter(window, cx));
             let subscription = cx.subscribe(&field, |pane, _, event: &NameEvent, cx| {
-                if let NameEvent::Changed(query) = event {
-                    pane.reports.waiting.query = query.clone();
-                    cx.notify();
+                match event {
+                    NameEvent::Changed(query) => pane.reports.waiting.query = query.clone(),
+                    // The field keeps Escape: it closes what is open over the list.
+                    NameEvent::Cancel => {
+                        pane.reports.waiting.escape();
+                    }
+                    NameEvent::Save => {}
                 }
+                cx.notify();
             });
             pane.reports.waiting._find = Some(subscription);
             pane.reports.waiting.find = Some(field.clone());
@@ -1501,6 +1697,9 @@ fn history(
         .pb(px(t.space.s24))
         .gap(px(t.space.s6))
         .child(head);
+    if let Some(failure) = waiting.failure.clone() {
+        list = list.child(ui::notice("triangle-alert", failure, None));
+    }
     if waiting.choosing_agent {
         let mut choices = div().flex().flex_col().pb(px(t.space.s8));
         for agent in std::iter::once(None).chain(agents.iter().cloned().map(Some)) {
@@ -2061,17 +2260,63 @@ mod tests {
         // The fixture is at its second wording.
         assert!(state.observe(&queue(vec![decision("a", &[])])));
         assert!(state.stale.contains("a"));
+        // Its card is drawn on the new wording, and the person takes it up.
+        state.rendered.insert("a".into(), 2);
         let taken = state.touch("a", 1).unwrap();
         assert_eq!(taken.revision, 2);
         assert!(!state.stale.contains("a"));
     }
 
     #[test]
-    fn a_first_answer_takes_the_wording_last_read() {
+    fn an_answer_takes_the_wording_its_card_shows() {
         let mut state = State::default();
         state.observe(&queue(vec![decision("a", &[])]));
-        // The card's field was made on the first wording.
+        // The card's field was made on the first wording; it now shows the second.
+        state.rendered.insert("a".into(), 2);
         assert_eq!(state.touch("a", 1).unwrap().revision, 2);
+        assert!(state.stale.is_empty());
+        // A new wording read before the card is drawn again: a click on the
+        // card still showing the second is not an answer to the third.
+        let mut third = decision("a", &[]);
+        third.revision = 3;
+        state.observe(&queue(vec![third]));
+        assert_eq!(state.touch("a", 2).unwrap().revision, 2);
+        assert!(state.stale.contains("a"));
+    }
+
+    #[test]
+    fn a_refused_retry_keeps_the_unconfirmed_submission() {
+        let mut state = State {
+            unconfirmed: Some(batch(&["a"])),
+            ..State::default()
+        };
+        state.in_flight.insert("a".into());
+        judge(
+            &mut state,
+            batch(&["a"]),
+            Err(SubmitError::Refused("Busy.".into())),
+        );
+        assert!(state.unconfirmed.is_some() && state.in_flight.contains("a"));
+        // A first try refused took nothing.
+        state.unconfirmed = None;
+        judge(
+            &mut state,
+            batch(&["a"]),
+            Err(SubmitError::Refused("Busy.".into())),
+        );
+        assert!(state.in_flight.is_empty());
+    }
+
+    #[test]
+    fn a_note_the_wording_no_longer_takes_holds_its_answer() {
+        let mut state = State::default();
+        let mut d = decision("a", &[]);
+        d.note_accepted = false;
+        state.observe(&queue(vec![d.clone()]));
+        state.written.insert("a".into());
+        assert!(unwanted_note(&state, &d));
+        d.note_accepted = true;
+        assert!(!unwanted_note(&state, &d));
     }
 
     #[test]
@@ -2145,16 +2390,28 @@ mod tests {
         );
         assert!(state.stale.contains("reworded") && state.picks.contains_key("reworded"));
         // The refusals bring the decisions as they stand, for their cards.
-        let ids: Vec<&str> = current.iter().map(|d| d.decision_id.as_str()).collect();
-        assert_eq!(ids, ["reworded", "refused"]);
-        state.observe(&queue(current));
+        let ids: Vec<(&str, bool)> = current
+            .iter()
+            .map(|(id, now)| (id.as_str(), now.is_some()))
+            .collect();
+        // Closed ones leave the queue; open ones are as the refusal brought them.
+        assert_eq!(
+            ids,
+            [
+                ("taken", false),
+                ("gone", false),
+                ("reworded", true),
+                ("refused", true)
+            ]
+        );
+        state.observe(&queue(current.into_iter().filter_map(|(_, d)| d).collect()));
         assert_eq!(state.revisions["reworded"], 3);
         assert!(state.stale.contains("reworded"));
         assert_eq!(
             state.refused["refused"],
             decisions::refusal_text("unknown_option")
         );
-        assert_eq!(state.sent, Some(("builder (1)".to_owned(), true)));
+        assert_eq!(state.sent, Some("builder (1)".to_owned()));
         assert!(state.in_flight.is_empty() && state.unconfirmed.is_none());
     }
 

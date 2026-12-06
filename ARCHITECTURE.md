@@ -886,9 +886,11 @@ unreadable. Answers go in one
 request ID. A server error other than 503 or 507, a lost connection or an
 unreadable reply leaves the outcome unknown: the submission is kept, its
 answers locked, and sent again as it was under the same ID, so it is taken
-once; any other refusal took nothing. A refusal brings the decision as it
-stands, which replaces its card at once. Each answer
-names the revision it was written on and is judged on its own. Chosen options
+once; any other refusal took nothing, though a retry refused leaves the
+earlier submission unconfirmed. The receipt is applied to the queue at once:
+a closed decision leaves it, and a refusal's decision, as it stands,
+replaces its card. Each answer names the revision its card was drawn with,
+so a wording read but not yet drawn holds it, and is judged on its own. Chosen options
 and notes live in the pane until they are sent; a decision that leaves the
 queue drops them, and one reworded since holds its answer until the person
 takes it again. The queue and each receipt are read up to 32 MiB, since the
