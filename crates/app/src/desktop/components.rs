@@ -1361,6 +1361,69 @@ pub fn segments() -> Div {
         .bg(c.panel)
 }
 
+/// A rule or a card's edge inside a reading surface: the text colour, faint.
+/// Made from the text and not from the theme's `line`, which may be far from
+/// the ground it lies on, so it stays quiet on any theme's ground.
+pub fn rule() -> Rgba {
+    Rgba {
+        a: 0.07,
+        ..colors().text
+    }
+}
+
+/// [`rule`] a step stronger: the edge of what is in focus, and of chips.
+pub fn rule_strong() -> Rgba {
+    Rgba {
+        a: 0.12,
+        ..colors().text
+    }
+}
+
+/// A group of [`zoom_pill`]s choosing among a few, such as how far in a view is.
+pub fn pill_group() -> Div {
+    let (t, c) = (tokens(), colors());
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(t.space.s2))
+        .p(px(t.space.s2))
+        .rounded(px(t.radius.pill + t.space.s2))
+        .border(px(t.size.hairline))
+        .border_color(rule())
+        .bg(c.panel)
+}
+
+/// One choice as a pill: its ground lifts when it is the one chosen.
+pub fn zoom_pill(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    on: bool,
+) -> Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    text(
+        div()
+            .id(id.into())
+            .flex()
+            .items_center()
+            .h(px(t.size.chip))
+            .px(px(t.space.s10))
+            .rounded(px(t.radius.pill))
+            .cursor_pointer(),
+        &t.text.status,
+    )
+    .when(on, |el| {
+        el.bg(c.selected)
+            .text_color(c.text)
+            .font_weight(t.text.row_selected.weight())
+    })
+    .when(!on, |el| {
+        el.text_color(c.muted)
+            .hover(|el| el.text_color(colors().text))
+    })
+    .child(label.into())
+}
+
 /// One choice in a segmented control.
 pub fn segment(
     id: impl Into<SharedString>,
@@ -2005,7 +2068,7 @@ pub fn step_dot_still(step: Step) -> Div {
             .border_color(c.accent)
             .child(
                 div()
-                    .size(px(t.size.plan_dot / 3.0))
+                    .size(px((t.size.plan_dot * 3.0 / 7.0).round()))
                     .rounded_full()
                     .bg(c.accent),
             ),
@@ -2030,8 +2093,18 @@ pub fn step_dot(step: Step) -> Div {
             .border_color(color)
     };
     match step {
-        Step::Done => ring(frame, c.ok).child(icon("step-check", size * 2.0 / 3.0, c.ok)),
-        Step::Now => ring(frame, c.accent_soft).child(turning_arc(size)),
+        Step::Done => ring(frame, c.ok)
+            .bg(gpui::Rgba { a: 0.14, ..c.ok })
+            .child(icon("step-check", size * 2.0 / 3.0, c.ok)),
+        // A dot at its centre, so it reads as working when the arc is still.
+        Step::Now => ring(frame, gpui::Rgba { a: 0.3, ..c.accent })
+            .child(turning_arc(size))
+            .child(
+                div()
+                    .size(px((size * 3.0 / 7.0).round()))
+                    .rounded_full()
+                    .bg(c.accent),
+            ),
         Step::Unmarked => frame,
         Step::Dropped => ring(frame, c.faint).child(
             div()
@@ -2040,7 +2113,7 @@ pub fn step_dot(step: Step) -> Div {
                 .rounded(px(1.0))
                 .bg(c.muted),
         ),
-        Step::Ahead => ring(frame, c.faint),
+        Step::Ahead => ring(frame, c.muted),
         Step::Outline => ring(frame, c.faint).border_dashed(),
         Step::WaitsOnAgent => {
             let bar = || {

@@ -352,7 +352,7 @@ composer_field = 56.0       # the message field in a conversation
 send_button = 30.0
 anchor = 18.0               # what a message refers to: a revision or cells
 chooser_height = 84.0       # the most the recipient chooser takes before it scrolls
-plan_dot = 12.0             # the mark beside a direction, work item or step
+plan_dot = 14.0             # the mark beside a direction, work item or step
 plan_card = 340.0           # an agent's card in the fleet of plans, before it shrinks to fit
 
 # Interactions: row-aligned timeline and message reader.
