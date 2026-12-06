@@ -329,7 +329,7 @@ selection stays where it was.
 The existing pane remains intact and the new pane asks what it should run,
 with one prompt over one list. Enter alone opens a terminal, the first row.
 Type to search everything the pane can open at once: a view, an agent, a
-connection or a tmux session, each kind under its own heading, the kind with
+connection, a tmux session, a document or a sheet, each kind under its own heading, the kind with
 the best match first and at most five rows of a kind (the heading says so,
 as `5 of 12`; sessions are all listed). Up and Down move through the rows and
 come round at either end, Enter opens the chosen row, and Command-Enter
@@ -456,8 +456,8 @@ top-level rows only.
 Once their lists are read, **Documents** and **Sheets** show how many they
 hold. The letters of a row's name that match what you typed are drawn in the
 accent colour. Typing also finds documents and sheets, by title or by their author's name,
-under **DOCUMENTS** and **SHEETS**; type `doc` or `sheets` to list them all,
-newest first. Choosing one opens the Workspace view in the pane with that
+under **DOCUMENTS** and **SHEETS**; type `doc` or `sheets` for the newest
+five of that kind, the heading counting them all. Choosing one opens the Workspace view in the pane with that
 document or workbook open. Press Tab on **Documents** or **Sheets**, or click
 its chevron, to search inside it: the prompt shows the group as a chip, the
 list shows its newest 50, text filters them by title or author, and the last
@@ -623,7 +623,7 @@ and the row opens it again.
 
 **Connections** shows a profile's links with other Agent Backbone profiles. Open
 it from the sidebar's **CONNECTIONS** section, from Jump, or in an empty pane
-under **CONNECTIONS**, as **All connections**; a workspace has one Connections pane. The
+by typing `connections` and choosing **All connections**; a workspace has one Connections pane. The
 section lists each connection and request by name with what waits on you.
 Clicking one shows it in the workspace's Connections pane; with none open,
 Connections takes an empty pane in the current tab, else opens beside the
@@ -1027,7 +1027,7 @@ configurable commands. Saved shortcut strings keep their literal meaning:
 
 ## Plans
 
-**Workspace → Plans** shows the plans agents publish to Agent Backbone, one
+**Plans**, under **WORKSPACE** in an empty pane, shows the plans agents publish to Agent Backbone, one
 per agent: the directions it is heading in, the work in each and the steps of
 that work, in the order it means to take them. A plan is an order, not a
 schedule: it has no dates. Plans are kept current by their agents; the view
@@ -1103,7 +1103,7 @@ inspect the results and send feedback. Documents hold the longer explanation,
 Plans record progress, and Responses answer specific questions; link to the
 workbook from those artifacts so readers can inspect the underlying data.
 
-Open **Workspace → Sheets**, choose a workbook, then a tab. The workspace's
+Choose **Sheets** under **WORKSPACE** in an empty pane, then a workbook, then a tab. The workspace's
 profile must be one that Agent Backbone serves. While the list is shown, a
 workbook an agent creates or changes appears within a few seconds. Pinned
 workbooks show as cards with their tabs and first rows; the rest are in one

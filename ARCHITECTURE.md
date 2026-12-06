@@ -2879,11 +2879,22 @@ view `Source` of its own (the Documents view's read, up to five pages) and
 the sheets shelf with `sheets::Client::list_all` on the background executor,
 each when shown and every 15 seconds after, both paused with the chooser;
 a failed read keeps the last list. A search of everything chooses its first
-row only once both have landed, as it waits for sessions, Team and roster.
+row only once both have landed, as it waits for sessions, Team and roster,
+unless that row is the terminal or a view answering at its label's start:
+nothing a read brings can rank above it. Inside a group nothing is chosen
+until the group's read lands, since what it reads comes above the group's
+fixed rows. The first screen waits for no read but keeps a chosen agent or
+session while those reads are out, so a reveal keeps it. Keys pressed before
+the next frame act on the selection that frame would draw, and number keys
+reach only rows numbered on a first screen already drawn.
 Choosing a document or sheet emits a `Link` to it; the window stores it as
-the pane's `views::Opening`, as it stores a chosen section, and once the
-workspace pane exists opens it through `decisions::open_link`, the path a
-link in Waiting on You takes.
+the pane's `views::Opening`, as it stores a chosen section, with the pane's
+workspace and owner (its profile connection, or none). It opens only in that
+pane of that workspace and owner once the workspace pane exists, through
+`decisions::open_link`, the path a link in Waiting on You takes. Openings
+are dropped when another library opens, and once a layout or profile change
+leaves the pane gone, showing something else, moved or rebound, unless its
+save is still out.
 
 Profile first-agent setup uses setup schema 3's request model. Preparation
 captures a served profile's ID and immutable agent choices, each checked as the
