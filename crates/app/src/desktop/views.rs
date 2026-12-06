@@ -41,6 +41,7 @@ mod access;
 mod activity;
 mod additions;
 mod agent;
+mod archive;
 pub(super) mod artifact_web;
 mod artifacts;
 mod bound_snapshot;
@@ -54,8 +55,10 @@ pub(super) mod peer_rows {
 }
 mod conversation;
 pub(super) use conversation::ImageCover;
+mod document_list;
 mod documents;
 mod interactions;
+mod listing;
 mod markdown;
 mod pins;
 mod plans;
@@ -229,6 +232,10 @@ fn reports_request(reports: &reports::State) -> Request {
         Some(item) if matches!(item.content, views::ReportContent::Response { .. }) => {
             Request::Response(item.id)
         }
+        // The Documents list reads every document, and filters by agent itself.
+        _ if matches!(reports.query, views::ReportQuery::Documents(..)) => {
+            Request::Reports(reports.query.clone(), None)
+        }
         _ => Request::Reports(reports.query.clone(), reports.agent.clone()),
     }
 }
@@ -272,6 +279,8 @@ pub(super) struct ViewPane {
     section: AgentSection,
     query: String,
     search: Option<Entity<NameField>>,
+    /// The Documents list's search, drawn in its table's toolbar.
+    find: Option<Entity<NameField>>,
     /// What is open in place of the list, found by its file so a refresh
     /// never swaps it for another.
     open: Option<Open>,
@@ -567,6 +576,7 @@ impl ViewPane {
             section: AgentSection::default(),
             query: String::new(),
             search: None,
+            find: None,
             open: None,
             copied: false,
             carriers_of: None,
@@ -603,6 +613,18 @@ impl ViewPane {
                     cx.notify();
                 }
             }));
+        // Something archived or restored in any pane leaves or rejoins a list.
+        pane._search.push(
+            cx.observe_global::<archive::Archived>(|pane: &mut Self, cx| {
+                if pane.visible.get()
+                    && pane.view.kind == ViewKind::Reports
+                    && pane.shown == Shown::Records
+                    && pane.reports.open.is_none()
+                {
+                    cx.notify();
+                }
+            }),
+        );
         // A pin added or removed in any pane reorders the lists showing it.
         pane._search
             .push(cx.observe_global::<pins::Pinned>(|pane: &mut Self, cx| {
@@ -717,6 +739,23 @@ impl ViewPane {
                     }
                 }));
             pane.search = Some(field);
+        }
+        if pane.view.kind == ViewKind::Reports {
+            let field = cx.new(|cx| NameField::bare_filter(window, cx));
+            pane._search
+                .push(cx.subscribe(&field, |pane, _, event, cx| match event {
+                    NameEvent::Changed(query) => {
+                        pane.reports.list.query = query.clone();
+                        cx.notify();
+                    }
+                    // Escape in the search gives the keys back to the list.
+                    NameEvent::Cancel => {
+                        cx.emit(ViewEvent::Focus);
+                        cx.notify();
+                    }
+                    _ => {}
+                }));
+            pane.find = Some(field);
         }
         // Backbone collects usage about once a minute, and a library gathers
         // many agents' previews and changes rarely; everything else is live.
@@ -1441,6 +1480,26 @@ impl ViewPane {
         if self.selection.borrow_mut().key(key, cx) {
             return true;
         }
+        // The Documents list's own keys, unless its search has them.
+        if self.shown == Shown::Records
+            && self.reports.open.is_none()
+            && matches!(self.reports.query, views::ReportQuery::Documents(..))
+            && !self
+                .find
+                .as_ref()
+                .is_some_and(|field| field.read(cx).focus.is_focused(window))
+            && let Some(Data::Reports(page)) = self.data.clone()
+            && document_list::key(self, &page, key, window, cx)
+        {
+            return true;
+        }
+        // The Sheets list's keys also work before its body has the focus,
+        // as when Sheets has just been chosen from the bar.
+        if let Some(sheets) = self.sheets.clone().filter(|_| self.shown == Shown::Sheets)
+            && sheets.update(cx, |sheets, cx| sheets.list_key(key, window, cx))
+        {
+            return true;
+        }
         if key.modifiers.modified() {
             return false;
         }
@@ -1481,12 +1540,12 @@ impl ViewPane {
                 self.close(cx);
                 return true;
             }
-            // An open workbook goes back to the shelf, as its Back button does.
-            if let Some(sheets) = self
-                .sheets
-                .clone()
-                .filter(|sheets| self.shown == Shown::Sheets && sheets.read(cx).is_open())
-            {
+            // An open workbook goes back to the list, as its Back button
+            // does; an open archive question closes.
+            if let Some(sheets) = self.sheets.clone().filter(|sheets| {
+                self.shown == Shown::Sheets
+                    && (sheets.read(cx).is_open() || sheets.read(cx).is_asking())
+            }) {
                 if key.key != "escape" {
                     return false;
                 }
@@ -1849,7 +1908,7 @@ impl ViewPane {
                     Some(Data::Agent(data)) => agent::body(self, data, cx),
                     Some(Data::Policies(data)) => policies::body(self, data, cx),
                     Some(Data::Tags(data)) => tags::body(self, data, cx),
-                    Some(Data::Reports(data)) => reports::body(self, data, cx),
+                    Some(Data::Reports(data)) => reports::body(self, data, window, cx),
                     Some(Data::Document(_)) => unreachable!("document data has a selected reader"),
                 }
             };

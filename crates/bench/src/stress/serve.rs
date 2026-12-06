@@ -387,14 +387,14 @@ const ROUTES: &[Route] = &[
     },
 ];
 
-/// A page of revisions, newest first: at most `limit` (20 at most) before
-/// `before_id`.
+/// A page of revisions, newest first: at most `limit` (100 at most, as
+/// Agent Backbone allows) before `before_id`.
 fn document_list(served: &Served, _: &[&str], query: &Query) -> (u16, Value) {
     let limit = query
         .get("limit")
         .and_then(|limit| limit.parse::<usize>().ok())
         .unwrap_or(20)
-        .clamp(1, 20);
+        .clamp(1, 100);
     let before = query.get("before_id").and_then(|id| id.parse::<u64>().ok());
     let mut older = served
         .revisions
