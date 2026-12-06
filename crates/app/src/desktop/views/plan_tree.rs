@@ -52,7 +52,8 @@ impl Focus {
 pub(super) struct Unfolded {
     pub step: Option<String>,
     pub earlier: bool,
-    pub references: bool,
+    /// The nodes whose reference lines are shown.
+    pub references: HashSet<String>,
     pub why: HashSet<String>,
     pub finished: HashSet<String>,
 }
@@ -313,10 +314,9 @@ pub(super) fn toolbar(tree: &Tree<'_>, cx: &mut Context<ViewPane>) -> Div {
                 div()
                     .id(SharedString::from(format!("plans-crumb-{at}")))
                     .min_w_0()
-                    .flex()
-                    .items_center()
-                    .h(px(t.size.icon_button))
+                    .overflow_hidden()
                     .px(px(t.space.s6))
+                    .py(px(t.space.s4))
                     .rounded(px(t.radius.icon_button))
                     .whitespace_nowrap()
                     .text_ellipsis()
@@ -1352,6 +1352,7 @@ fn direction_view(
     let card = card(SharedString::from(format!("plans-card-dir-{id}")))
         .border_color(ui::rule_strong())
         .my(px(t.space.s4))
+        .when(tree.keyed(id), |el| el.relative().child(tree.sight.mark()))
         .child(
             div()
                 .flex()
@@ -1715,6 +1716,7 @@ fn work_row(
         .border_color(ui::rule_strong())
         // A step lighter than the direction's card it sits on.
         .bg(c.hover)
+        .when(tree.keyed(id), |el| el.relative().child(tree.sight.mark()))
         .child(
             div()
                 .flex()
@@ -1870,7 +1872,7 @@ fn references(
     if lines.is_empty() {
         return None;
     }
-    let shown = tree.unfolded.references;
+    let shown = tree.unfolded.references.contains(id);
     let mut column = div()
         .flex()
         .flex_col()
@@ -1886,8 +1888,13 @@ fn references(
                 },
                 "References and the context the agent had".to_owned(),
             )
-            .on_click(cx.listener(unfold(|unfolded| {
-                unfolded.references = !unfolded.references;
+            .on_click(cx.listener(unfold({
+                let id = id.to_owned();
+                move |unfolded| {
+                    if !unfolded.references.remove(&id) {
+                        unfolded.references.insert(id.clone());
+                    }
+                }
             }))),
         );
     if shown {
