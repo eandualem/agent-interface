@@ -437,9 +437,6 @@ impl Stream {
         Self::open_on(Source::Endpoint { endpoint, target }, wake)
     }
 
-    /// Watch the page `target` of the Chrome whose DevTools port is `port`,
-    /// or its first page when there is no target or Chrome no longer lists
-    /// it, found again before each connection.
     /// Watch the page `source` leads to, found again before each connection.
     fn open_on(source: Source, wake: impl Fn() + Send + 'static) -> Self {
         let shared = Arc::new(Shared::default());
@@ -1502,6 +1499,174 @@ mod tests {
             several(&requests),
             ["version", "connect", "version", "version"]
         );
+    }
+
+    #[test]
+    // tungstenite's handshake callback returns its HTTP response as the error.
+    #[allow(clippy::result_large_err)]
+    fn a_page_behind_a_browser_endpoint_is_found_attached_and_watched_in_its_session() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sent, received) = mpsc::channel();
+        let (acked, first_ack) = mpsc::channel();
+        let (inserted, text_arrived) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            // Nothing else is served on the port: a reconnection is refused.
+            drop(listener);
+            let mut path = String::new();
+            let mut socket = tungstenite::accept_hdr(
+                stream,
+                |request: &tungstenite::handshake::server::Request, response| {
+                    path = request.uri().to_string();
+                    Ok(response)
+                },
+            )
+            .unwrap();
+            let data = jpeg();
+            let in_session = |text: String, session: &str| {
+                let mut message: Value = serde_json::from_str(&text).unwrap();
+                message["sessionId"] = session.into();
+                Message::text(message.to_string())
+            };
+            let mut messages = Vec::new();
+            while let Ok(message) = socket.read() {
+                let Message::Text(text) = message else {
+                    if matches!(message, Message::Close(_)) {
+                        break;
+                    }
+                    continue;
+                };
+                let message: Value = serde_json::from_str(&text).unwrap();
+                let id = message["id"].clone();
+                let answer = |result: Value| {
+                    let mut answer = serde_json::json!({"id": id, "result": result});
+                    if let Some(session) = message.get("sessionId") {
+                        answer["sessionId"] = session.clone();
+                    }
+                    Message::text(answer.to_string())
+                };
+                match message["method"].as_str().unwrap() {
+                    "Target.getTargets" => {
+                        let _ = socket.send(answer(serde_json::json!({"targetInfos": [
+                            {"targetId": "W", "type": "service_worker", "url": "", "title": ""},
+                            {"targetId": "FIRST", "type": "page", "url": "https://first.example/", "title": "First"},
+                            {"targetId": "PAGE", "type": "page", "url": "https://example.com/", "title": "Example"},
+                        ]})));
+                    }
+                    "Target.attachToTarget" => {
+                        // An event of the browser's comes before the answer.
+                        let _ = socket.send(Message::text(
+                            r#"{"method":"Target.targetCreated","params":{"targetInfo":{"targetId":"NEW"}}}"#,
+                        ));
+                        let _ = socket.send(answer(serde_json::json!({"sessionId": "S1"})));
+                    }
+                    "Page.startScreencast" => {
+                        // A frame of another attachment's page is not this one's.
+                        let _ = socket.send(in_session(frame(1, &data), "S2"));
+                        let _ = socket.send(in_session(frame(2, &data), "S1"));
+                    }
+                    "Target.getTargetInfo" => {
+                        let _ = socket.send(answer(serde_json::json!({"targetInfo": {
+                            "targetId": "PAGE", "type": "page",
+                            "url": "https://example.com/", "title": "Example",
+                        }})));
+                    }
+                    "Page.screencastFrameAck" => {
+                        let _ = acked.send(());
+                    }
+                    "Input.insertText" => {
+                        let _ = socket.send(answer(serde_json::json!({})));
+                        let _ = inserted.send(());
+                        // Another attachment ending leaves this one; its own ending
+                        // ends the connection.
+                        let _ = socket.send(Message::text(
+                            r#"{"method":"Target.detachedFromTarget","params":{"sessionId":"S2"}}"#,
+                        ));
+                        let _ = socket.send(Message::text(
+                            r#"{"method":"Target.detachedFromTarget","params":{"sessionId":"S1"}}"#,
+                        ));
+                    }
+                    _ => {}
+                }
+                messages.push(message);
+            }
+            sent.send((path, messages)).unwrap();
+        });
+
+        let stream = Stream::open_endpoint(
+            format!("ws://127.0.0.1:{port}/devtools/browser/TOKEN1"),
+            Some("PAGE".into()),
+            || {},
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut drawn = Vec::new();
+        while drawn.is_empty() || stream.page().0.is_none() {
+            assert!(Instant::now() < deadline, "the page never delivered");
+            drawn.extend(stream.take_frame().map(|frame| frame.id));
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(drawn, [2]);
+        assert_eq!(
+            stream.page(),
+            (Some("https://example.com/".into()), Some("Example".into()))
+        );
+        first_ack
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the client acknowledged a frame");
+        stream.send(Input::Text("é".into()));
+        text_arrived
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the input arrived");
+        let (path, messages) = received.recv_timeout(Duration::from_secs(10)).unwrap();
+        server.join().unwrap();
+        // The attachment ended and the endpoint is gone: the view says so.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while stream.state() != State::Unreachable {
+            assert!(
+                Instant::now() < deadline,
+                "the ended attachment went unseen"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        drop(stream);
+
+        assert_eq!(path, "/devtools/browser/TOKEN1");
+        let methods: Vec<&str> = messages
+            .iter()
+            .map(|message| message["method"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            methods[..3],
+            [
+                "Target.getTargets",
+                "Target.attachToTarget",
+                "Page.startScreencast"
+            ]
+        );
+        assert_eq!(messages[1]["params"]["targetId"], "PAGE");
+        assert_eq!(messages[1]["params"]["flatten"], true);
+        for message in &messages {
+            let method = message["method"].as_str().unwrap();
+            // The browser's own requests go outside any session; every
+            // message to the page goes in the attachment's.
+            let session = message.get("sessionId").and_then(Value::as_str);
+            if method.starts_with("Target.") {
+                assert_eq!(session, None, "{method}");
+                if method == "Target.getTargetInfo" {
+                    assert_eq!(message["params"]["targetId"], "PAGE");
+                }
+            } else {
+                assert_eq!(session, Some("S1"), "{method}");
+            }
+        }
+        let acks: Vec<&Value> = messages
+            .iter()
+            .filter(|message| message["method"] == "Page.screencastFrameAck")
+            .map(|message| &message["params"]["sessionId"])
+            .collect();
+        assert_eq!(acks, [&Value::from(2)]);
+        assert!(methods.contains(&"Input.insertText"));
     }
 
     #[test]
