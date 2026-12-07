@@ -179,11 +179,11 @@ fn a_profile_that_serves_another_now_isnt_told_to_start() {
         Error::BindingMismatch,
         Error::Unsupported,
     ] {
-        assert_eq!(unconnected(error), CHANGED);
+        assert_eq!(unconnected(error, UNREACHABLE), CHANGED);
     }
     for error in [Error::Unavailable, Error::NotReady, Error::Invalid] {
         assert_eq!(
-            unconnected(error),
+            unconnected(error, UNREACHABLE),
             "The profile can't be reached, so its secrets can't be shown."
         );
     }

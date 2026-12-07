@@ -771,11 +771,7 @@ pub(super) fn key(
     window: &mut Window,
     cx: &mut Context<ViewPane>,
 ) -> bool {
-    let command = if cfg!(target_os = "macos") {
-        key.modifiers.platform
-    } else {
-        key.modifiers.control
-    };
+    let command = crate::desktop::shortcuts::command_modifier(key.modifiers);
     if command && key.key == "z" && !key.modifiers.shift {
         let Some((id, _)) = pane.reports.undo.clone() else {
             return false;

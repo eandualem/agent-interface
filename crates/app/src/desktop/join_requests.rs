@@ -6,7 +6,7 @@ use agent_interface_roster::profiles::{
     join_requests::{Closed, Outcome, Request},
 };
 use futures::{StreamExt, channel::mpsc};
-use gpui::{App, AppContext, Context, Entity, Global, Task, WeakEntity};
+use gpui::{App, Context, Entity, Global, Task, WeakEntity};
 use std::{collections::HashMap, time::Duration};
 
 /// Quarter seconds between attempts to open the stream, and the most they
@@ -77,22 +77,13 @@ impl Drop for Requests {
 
 impl Requests {
     pub fn shared(connection: &Connection, cx: &mut App) -> Entity<Self> {
-        let key = connection.connection_key();
-        if let Some(existing) = cx
-            .try_global::<Sources>()
-            .and_then(|s| s.0.get(&key))
-            .and_then(|e| e.upgrade())
-        {
-            return existing;
-        }
-        let requests = cx.new(|cx| Self::new(connection.clone(), cx));
-        if !cx.has_global::<Sources>() {
-            cx.set_global(Sources::default());
-        }
-        let sources = cx.global_mut::<Sources>();
-        sources.0.retain(|_, e| e.upgrade().is_some());
-        sources.0.insert(key, requests.downgrade());
-        requests
+        super::connections::shared_entity::<Sources, Self>(
+            connection.connection_key(),
+            |s| &s.0,
+            |s| &mut s.0,
+            |cx| Self::new(connection.clone(), cx),
+            cx,
+        )
     }
 
     fn new(service: Connection, cx: &mut Context<Self>) -> Self {
@@ -122,15 +113,13 @@ impl Requests {
                     }
                     // The list is read again once the stream opens again.
                     let _ = tx.unbounded_send(None);
-                    let quarters = wait;
-                    if refused {
-                        wait = (wait * 2).min(RETRY_REFUSED_MAX);
-                    }
-                    for _ in 0..quarters {
-                        if !running.is_live() {
-                            return;
-                        }
-                        std::thread::sleep(Duration::from_millis(250));
+                    if !super::connections::sleep_backoff(
+                        &running,
+                        &mut wait,
+                        refused,
+                        RETRY_REFUSED_MAX,
+                    ) {
+                        return;
                     }
                 }
             });

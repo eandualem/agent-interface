@@ -167,18 +167,7 @@ impl ThemeEditor {
         if self.laid_out != self.text.value {
             return None;
         }
-        let mut start = 0;
-        let mut y = px(0.);
-        for line in &self.lines {
-            if index <= start + line.len() {
-                return line
-                    .position_for_index(index - start, self.line_height)
-                    .map(|at| at + point(px(0.), y));
-            }
-            start += line.len() + 1;
-            y += line.size(self.line_height).height;
-        }
-        None
+        super::name::wrapped_position(&self.lines, self.line_height, index)
     }
 
     fn hit(&self, position: Point<Pixels>) -> usize {
@@ -212,11 +201,7 @@ impl ThemeEditor {
         }
         let key = &event.keystroke;
         let mods = key.modifiers;
-        let command = if cfg!(target_os = "macos") {
-            mods.platform
-        } else {
-            mods.control
-        };
+        let command = super::shortcuts::command_modifier(mods);
         let word = if cfg!(target_os = "macos") {
             mods.alt
         } else {

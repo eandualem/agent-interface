@@ -100,28 +100,17 @@ fn build(colors: &Map<String, Value>, light: Option<bool>, name: &str) -> (Strin
 
 /// Read one of VS Code's files, bounded, without waiting on a pipe.
 fn read(path: &Path) -> Result<String, Error> {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let fail = |error: std::io::Error| Error::new(format!("{}: {error}", path.display()));
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .map_err(fail)?;
-    if !file.metadata().map_err(fail)?.is_file() {
-        return Err(Error::new(format!("{} is not a file", path.display())));
-    }
-    let mut text = String::new();
-    file.take(MAX_BYTES + 1)
-        .read_to_string(&mut text)
-        .map_err(fail)?;
-    if text.len() as u64 > MAX_BYTES {
-        return Err(Error::new(format!(
-            "{} is larger than 1 MiB",
-            path.display()
-        )));
-    }
-    Ok(text)
+    crate::desktop::settings::read_regular_text(path, MAX_BYTES).map_err(|error| match error {
+        crate::desktop::settings::RegularFileError::Io(error) => {
+            Error::new(format!("{}: {error}", path.display()))
+        }
+        crate::desktop::settings::RegularFileError::NotRegular => {
+            Error::new(format!("{} is not a file", path.display()))
+        }
+        crate::desktop::settings::RegularFileError::TooLarge => {
+            Error::new(format!("{} is larger than 1 MiB", path.display()))
+        }
+    })
 }
 
 /// The colour theme chosen in VS Code on this machine.

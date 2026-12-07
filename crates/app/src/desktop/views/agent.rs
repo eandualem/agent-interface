@@ -217,36 +217,28 @@ fn skill_rows<'a>(
     ]
 }
 
-fn waiting(text: &'static str) -> AnyElement {
-    let (t, c) = (tokens(), colors());
+fn section_state(message: &'static str, color: gpui::Rgba) -> AnyElement {
+    let t = tokens();
     list("agent-section-state")
         .child(
             ui::text(
                 div()
                     .px(px(t.space.s10))
                     .py(px(t.space.s10))
-                    .text_color(c.muted),
+                    .text_color(color),
                 &t.text.body,
             )
-            .child(text),
+            .child(message),
         )
         .into_any_element()
 }
 
+fn waiting(text: &'static str) -> AnyElement {
+    section_state(text, colors().muted)
+}
+
 fn failed(error: &'static str) -> AnyElement {
-    let (t, c) = (tokens(), colors());
-    list("agent-section-state")
-        .child(
-            ui::text(
-                div()
-                    .px(px(t.space.s10))
-                    .py(px(t.space.s10))
-                    .text_color(c.attention_text),
-                &t.text.body,
-            )
-            .child(error),
-        )
-        .into_any_element()
+    section_state(error, colors().attention_text)
 }
 
 /// Rows open in the reader through `open`; without it they only list.
