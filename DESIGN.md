@@ -13,7 +13,7 @@ is built, where each part lives, and how to change it.
 | The bundled themes | [`crates/app/assets/themes/`](crates/app/assets/themes/) | change or add a shipped theme |
 | Theme files, the editor and VS Code import | `crates/app/src/desktop/themes.rs`, `crates/app/src/desktop/themes/vscode.rs`, `crates/app/src/desktop/theme_editor.rs` | change how themes are read |
 | The typed loader and its checks | `crates/app/src/desktop/design.rs` | add a new token |
-| Shared pieces (rows, buttons, keycaps, menus, agent symbols, conversation primitives…) | `crates/app/src/desktop/components.rs`, `crates/app/src/desktop/components/conversation.rs` | change how a component is built |
+| Shared pieces (rows, buttons, keycaps, menus, agent symbols, view/card/conversation/interaction primitives…) | `crates/app/src/desktop/components.rs`, `crates/app/src/desktop/components/{views,cards,conversation,interactions,reveal}.rs` | change how a component is built |
 | The navigation panel | `crates/app/src/desktop/sidebar.rs` | rearrange the panel |
 | Pane cards, headers, the empty pane | `crates/app/src/desktop/pane_cards.rs` | change the panes |
 | Content area, empty states, popover placement | `crates/app/src/desktop/frame.rs` | change empty states or where popovers open |
@@ -44,7 +44,7 @@ file), then use it from a component or view.
 
 ### Adding a component
 
-Write it in `components.rs` from tokens only, document it in the table below,
+Write it in `components.rs` (or the matching `components/{views,cards,conversation,interactions,reveal}.rs` submodule) from tokens only, document it in the table below,
 and use it from the views. Prefer extending an existing component to drawing
 a similar one in a view.
 
@@ -112,7 +112,7 @@ plain references to its tokens; applying the same theme again reuses it.
 
 ## Components
 
-All in `components.rs` (with conversation primitives in `components/conversation.rs`, re-exported from `components.rs`); each takes its look from the tokens.
+All re-exported from `components.rs` (core chrome in `components.rs`, with view, card, conversation, interaction and reveal primitives in `components/{views,cards,conversation,interactions,reveal}.rs`); each takes its look from the tokens.
 
 | Component | Anatomy and states |
 | --- | --- |
