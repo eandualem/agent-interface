@@ -184,6 +184,19 @@ closing the app. An unanswered create shows **Outcome not yet confirmed**.
 Reading it sends nothing. **Try the same request again** resends it using the
 original request ID.
 
+**Who agents act as on GitHub.** A profile's page in **Settings → Profiles**
+has a **GitHub** row under **Sign-in**. Agents reach GitHub through Agent
+Backbone, as one of two identities: **Bot**, the profile's GitHub App, whose
+tokens GitHub narrows to each agent's repositories, or **You**, your own
+account with the `GITHUB_TOKEN` secret. With **You**, what agents write on
+GitHub appears as yours, they read what your token reads, GitHub can't narrow
+your token to each agent, and searches and notifications don't work for them.
+**Automatic** picks the bot when the GitHub App is set up, else you when your
+token is stored. The row says which one agents act as now and whether that
+credential is missing. Only the profile's owner can change it. When a
+credential an agent needs is missing or GitHub refused it, the **Secrets** list
+shows why under that secret.
+
 **Interface size** (75% to 200%) scales the whole window, terminals included,
 on top of the display's own scale. Use it when a screen draws the app too
 small or too large, such as a 4K display under WSL. **Themes.** Settings ›
@@ -714,6 +727,12 @@ computer, and a switch for each named browser. A named browser is a Chrome profi
 own that you sign in to once; an agent given it opens those sites signed in,
 in tabs of its own, and never sees a password. Make one under **Browsers**
 with **New browser**.
+
+The agent's **GITHUB** section starts with **Acts as** once the profile has a
+GitHub credential: **Default** follows the profile's choice, while **Bot** or
+**You** set this agent apart from it. Only you, or the top orchestrator for an
+agent below it, can change it; an agent never sets its own, and agents below it
+don't inherit it.
 
 ## Pro
 

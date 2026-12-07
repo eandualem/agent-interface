@@ -6,7 +6,10 @@ use crate::desktop::{
     design::{colors, tokens},
     views::connections::hinted,
 };
-use agent_interface_roster::profiles::access::{Access, Agent, Grant, Mode, Reach, Role, Source};
+use agent_interface_roster::profiles::{
+    access::{Access, Agent, Grant, Mode, Reach, Role, Source},
+    github_identity::{self as identity, AgentGitHub},
+};
 use gpui::{AnyElement, Context, Div, SharedString, Stateful, div, prelude::*, px};
 
 /// How many main agents the list shows before "N more".
@@ -897,6 +900,13 @@ impl Pane {
         };
         let rows = model::github_rows(agent);
         let mut card = ui::group_card();
+        let acts_as = agent
+            .github
+            .map(|github| self.acts_as(&agent.name, github, cx));
+        let listed_first = acts_as.is_none();
+        card = card
+            .children(acts_as)
+            .children(agent.github.map(personal_note));
         for (at, row) in rows.iter().enumerate() {
             let model::GithubRow {
                 repo,
@@ -909,7 +919,7 @@ impl Pane {
             // and its role's follow from what the agent is.
             let changeable = grant.clone().filter(|_| *source == Source::Grant);
             card = card.child(
-                line(at == 0)
+                line(listed_first && at == 0)
                     .child(ui::icon("git-branch", t.size.icon, c.muted))
                     .child(ui::text(
                         ui::mono(repo.clone()).text_color(c.text),
@@ -936,8 +946,60 @@ impl Pane {
         section(
             "GITHUB",
             Some(note),
-            card.child(self.add_line(rows.is_empty(), true, cx)),
+            card.child(self.add_line(listed_first && rows.is_empty(), true, cx)),
         )
+    }
+
+    /// Who the agent `name` acts as on GitHub: the profile's default, or
+    /// set apart from it as the bot or as you. What Backbone refuses, such
+    /// as a change by someone other than the owner, shows above.
+    fn acts_as(&self, name: &str, github: AgentGitHub, cx: &mut Context<Self>) -> Div {
+        let c = colors();
+        let segment = |mode: Option<identity::Mode>, label: &'static str| {
+            let on = match mode {
+                None => github.source == identity::Source::Default,
+                Some(mode) => github.source == identity::Source::Override && github.mode == mode,
+            };
+            let name = name.to_owned();
+            ui::segment(
+                SharedString::from(format!("access-github-identity-{label}")),
+                label,
+                on,
+            )
+            .on_click(cx.listener(move |pane, _, _, cx| {
+                if !on {
+                    pane.send(
+                        "access-github-identity".into(),
+                        Change::GitHub(name.clone(), mode),
+                        cx,
+                    );
+                }
+            }))
+        };
+        labelled(true, "Acts as")
+            .child(
+                self.busy(
+                    "access-github-identity",
+                    ui::segments()
+                        .child(segment(None, "Default"))
+                        .child(segment(Some(identity::Mode::Bot), "Bot"))
+                        .child(segment(Some(identity::Mode::Personal), "You")),
+                ),
+            )
+            .child(
+                ui::text(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .flex()
+                        .justify_end()
+                        .text_color(c.muted),
+                    &tokens().text.meta,
+                )
+                .child(model::acts_as_label(github)),
+            )
     }
 
     /// The agent's waiting requests for a browser, each with the way to
@@ -1324,6 +1386,27 @@ fn labelled(first: bool, label: &'static str) -> Div {
             .flex_shrink_0()
             .child(label),
     )
+}
+
+/// What acting as the owner's account means for the agent: in full while
+/// it does, and as one line while You can still be chosen.
+fn personal_note(github: AgentGitHub) -> Div {
+    use crate::desktop::profile_management::github::PERSONAL;
+    let (t, c) = (tokens(), colors());
+    let text = if github.mode == identity::Mode::Personal {
+        PERSONAL.join(" ")
+    } else {
+        format!("With You: {}", PERSONAL.join(" "))
+    };
+    ui::text(
+        div()
+            .pl(px(t.space.s12 + t.size.access_label + t.space.s10))
+            .pr(px(t.space.s8))
+            .pb(px(t.space.s8))
+            .text_color(c.muted),
+        &t.text.meta,
+    )
+    .child(text)
 }
 
 /// A choice drawn as the board's dropdown: what is chosen and the up-down

@@ -25,6 +25,7 @@ fn githubs_token_comes_first_set_or_not() {
     let secret = |name: &str, set| Secret {
         name: name.into(),
         set,
+        problem: None,
     };
     let names = |shown: Vec<Secret>| -> Vec<(String, bool)> {
         shown.into_iter().map(|s| (s.name, s.set)).collect()
@@ -89,6 +90,7 @@ fn secret(name: &str, set: bool) -> Secret {
     Secret {
         name: name.into(),
         set,
+        problem: None,
     }
 }
 

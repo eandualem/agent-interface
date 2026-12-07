@@ -1,7 +1,8 @@
 //! The Sign-in section of a profile on the Rust service: a row for each CLI
 //! its agents run, saying whether a login is stored, with Sign in, which
 //! opens the CLI's own sign-in session in a pane, and, for Claude Code and
-//! Codex, Check, which asks the CLI itself. The service does each of these on
+//! Codex, Check, which asks the CLI itself. GitHub's row is its own
+//! section ([`super::github`]). The service does each of these on
 //! the profile's connection; the app runs no CLI and no tmux command for
 //! them. Nothing is kept: what the section shows lives as long as it does,
 //! and an answer that comes after it closed is dropped.
@@ -22,10 +23,6 @@ const TOOLS: [(&str, &str, bool); 3] = [
     ("codex", "Codex", true),
     ("antigravity", "Antigravity", false),
 ];
-
-/// How agents reach GitHub, which signs in nowhere here.
-const GITHUB: &str =
-    "Paste a token in the GitHub row under Secrets below; agents use it as GITHUB_TOKEN.";
 
 /// Check's label: asking a CLI may make the system ask for keychain access.
 const CHECK: &str = "Check (may ask for keychain access)";
@@ -380,17 +377,7 @@ impl Render for Section {
                     .when(can_sign_in || can_check, |el| el.child(buttons)),
             );
         }
-        card.child(
-            div()
-                .flex()
-                .flex_col()
-                .py(px(t.space.s8))
-                .px(px(t.space.s14))
-                .border_t(px(t.size.hairline))
-                .border_color(c.line)
-                .child(div().text_color(c.text).child("GitHub"))
-                .child(line(GITHUB.into())),
-        )
+        card
     }
 }
 

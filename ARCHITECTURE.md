@@ -2919,8 +2919,23 @@ service ends a check after 30 seconds and the app waits up to 35; while one runs
 service refuses another check of the same CLI with 409 `conflict`, shown as "A check is
 already running." A result and its time stay only while the section is open; nothing is
 stored. A refusal shows the service's message; a lost connection or an unreadable answer
-shows a fixed sentence. GitHub needs no sign-in there: its row points to the
-`GITHUB_TOKEN` secret. Below the rows, Open shell opens a profile shell
+shows a fixed sentence. GitHub needs no sign-in there. Its row
+(`profile_management/github.rs`, on `roster::profiles::github_identity`) reads who
+agents act as through Backbone's credential gate (`GET /api/github/identity`): the
+owner's choice (automatic, bot or personal), the mode it comes to, whether
+`GITHUB_TOKEN` is stored (never its value) and whether the GitHub App is ready. The
+owner changes it with `PUT /api/github/identity` `{"default": ...}`, whose reply is the
+whole read; anyone else sees it without the choice. While shown, the row follows
+`github.identity.changed` on its own stream worker (`kinds=github.identity.changed,resync`)
+and reads again on a profile-wide frame or a reopened stream; each change it sees or
+makes also re-reads the Secrets list, where the gate reports a mode's missing or refused
+credential as that secret's `problem` (`personal_token_missing`, `app_missing`,
+`rejected`), shown in Backbone's words under its row. One agent is set apart in Access:
+the agents list carries `github` `{mode, source}` while the profile has a GitHub
+credential, and `PUT` / `DELETE /api/agents/{name}/github-identity` set or clear it,
+answering with the new `github`; the Access pane's three-second read shows changes made
+elsewhere. Every route and body is tested against Agent Backbone's fixtures, copied byte
+for byte. Below the rows, Open shell opens a profile shell
 (`POST /api/profile/shells`) for anything else, and shows the commands that set Git's
 name and email only when the shell's launch settings put `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
 `GH_CONFIG_DIR` and `GIT_CONFIG_GLOBAL` inside the profile's folder (the tmux socket's

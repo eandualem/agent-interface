@@ -8,6 +8,7 @@ use agent_interface_roster::profiles::{
         Role, Source,
     },
     browsers::{Browser, Browsers, Session},
+    github_identity::AgentGitHub,
 };
 use chrono::{DateTime, FixedOffset};
 
@@ -203,6 +204,21 @@ pub(super) fn secrets(agent: &Agent) -> usize {
             )
         })
         .count()
+}
+
+/// What an agent's GitHub line says beside its choice: whom it acts as,
+/// and whether that is the profile's default.
+pub(super) fn acts_as_label(github: AgentGitHub) -> String {
+    use agent_interface_roster::profiles::github_identity::{Mode as GitHubMode, Source as From};
+    let whom = match github.mode {
+        GitHubMode::Bot => "the profile's GitHub App",
+        GitHubMode::Personal => "your account",
+        GitHubMode::Unknown => "a way this version doesn't know",
+    };
+    match github.source {
+        From::Default => format!("As {whom}, the profile's default."),
+        From::Override | From::Unknown => format!("As {whom}."),
+    }
 }
 
 /// The role's name as the pane writes it.
@@ -713,6 +729,16 @@ impl Model {
         self.browsers.items.retain(|b| b.id != id);
     }
 
+    /// Show who the agent `name` acts as on GitHub as Backbone returned it.
+    /// False when no listed agent has its name.
+    pub fn apply_github(&mut self, name: &str, reply: AgentGitHub) -> bool {
+        let Some(agent) = self.overview.agents.iter_mut().find(|a| a.name == name) else {
+            return false;
+        };
+        agent.github = Some(reply);
+        true
+    }
+
     /// Apply a placement's reply. False when no listed agent has its name.
     pub fn apply_placed(&mut self, reply: Placed) -> bool {
         let Some(agent) = self
@@ -1016,6 +1042,26 @@ mod tests {
             role: Role::Main,
             superior: None,
         }));
+
+        // Who an agent acts as on GitHub, as Backbone's reply has it.
+        use agent_interface_roster::profiles::github_identity::{
+            Mode as GitHubMode, Source as From,
+        };
+        let personal = AgentGitHub {
+            mode: GitHubMode::Personal,
+            source: From::Override,
+        };
+        assert!(model.apply_github("tester", personal));
+        assert_eq!(model.agent("tester").unwrap().github, Some(personal));
+        assert!(!model.apply_github("nobody", personal));
+        assert_eq!(acts_as_label(personal), "As your account.");
+        assert_eq!(
+            acts_as_label(AgentGitHub {
+                mode: GitHubMode::Bot,
+                source: From::Default,
+            }),
+            "As the profile's GitHub App, the profile's default."
+        );
 
         let mut approved = model.pending[0].clone();
         approved.state = RequestState::Approved;

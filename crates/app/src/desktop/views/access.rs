@@ -10,6 +10,7 @@ use agent_interface_roster::profiles::{
         RequestState, Requests, Role,
     },
     browsers::{self as served, Browsers, Create, Detail, Policies, Save, Session},
+    github_identity::{AgentGitHub, Mode as GitHubMode},
 };
 use futures::StreamExt as _;
 use gpui::{Context, Div, Entity, Render, Subscription, Task, Window, div, prelude::*, px};
@@ -70,6 +71,9 @@ enum Change {
     Revoke(String, Grant),
     Mode(String, Mode),
     Place(String, Role, Option<String>),
+    /// Set who an agent acts as on GitHub, or return it to the profile's
+    /// default with none.
+    GitHub(String, Option<GitHubMode>),
     /// Approve or refuse these requests, with the decider's note.
     Decide(Vec<i64>, bool, String),
     Browser(BrowserChange),
@@ -93,6 +97,8 @@ enum BrowserChange {
 enum Applied {
     Access(AgentAccess),
     Placed(Placed),
+    /// Who an agent acts as on GitHub now, by its name.
+    GitHub(String, AgentGitHub),
     /// The requests decided, and why one after them was not.
     Decided(Vec<Request>, Option<Failure>),
     /// A browser as Backbone returned it.
@@ -596,6 +602,9 @@ impl Pane {
                 Change::Place(name, role, superior) => connection
                     .place(&name, role, superior.as_deref())
                     .map(Applied::Placed),
+                Change::GitHub(name, mode) => connection
+                    .set_agent_github(&name, mode)
+                    .map(|github| Applied::GitHub(name, github)),
                 Change::Decide(ids, approve, note) => {
                     let mut decided = Vec::new();
                     for id in ids {
@@ -1024,6 +1033,10 @@ fn settle(model: &mut model::Model, result: Result<Applied, Failure>) -> Option<
         }
         Ok(Applied::Placed(reply)) => {
             model.apply_placed(reply);
+            None
+        }
+        Ok(Applied::GitHub(name, reply)) => {
+            model.apply_github(&name, reply);
             None
         }
         Ok(Applied::Browser(_) | Applied::Released(..)) => None,

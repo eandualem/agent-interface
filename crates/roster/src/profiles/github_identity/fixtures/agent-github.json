@@ -1,0 +1,6 @@
+{
+  "mode": "personal",
+  "source": "override",
+  "set": "PUT /api/agents/builder/github-identity",
+  "clear": "DELETE /api/agents/builder/github-identity"
+}

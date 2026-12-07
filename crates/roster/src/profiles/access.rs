@@ -233,6 +233,10 @@ pub struct Agent {
     /// What it reaches on GitHub.
     #[serde(deserialize_with = "reach")]
     pub reach: Reach,
+    /// Who it acts as on GitHub; none while the profile has no GitHub
+    /// credential.
+    #[serde(deserialize_with = "crate::lenient_object")]
+    pub github: Option<super::github_identity::AgentGitHub>,
 }
 
 /// The agents whose access is recorded, and the running swarms.
