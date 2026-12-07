@@ -14,14 +14,18 @@ use tungstenite::Message;
 use super::{ANSWER, Connected, IDLE, Over, first_page, found, local};
 
 /// The port and path of a browser endpoint on this machine's loopback, with
-/// a token that can lead nowhere else; none for any other address.
-fn parse(endpoint: &str) -> Option<(u16, &str)> {
+/// a token that can lead nowhere else, such as Chrome's hyphenated browser
+/// id; none for any other address.
+pub(crate) fn parse(endpoint: &str) -> Option<(u16, &str)> {
     let rest = endpoint.strip_prefix("ws://127.0.0.1:")?;
     let (port, path) = rest.split_once('/')?;
     let token = path.strip_prefix("devtools/browser/")?;
     let port = port.parse().ok()?;
-    (!token.is_empty() && token.bytes().all(|byte| byte.is_ascii_alphanumeric()))
-        .then_some((port, &rest[rest.len() - path.len() - 1..]))
+    (!token.is_empty()
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+    .then_some((port, &rest[rest.len() - path.len() - 1..]))
 }
 
 /// Connect to `endpoint` and attach to the page `hint`, else its first page.
@@ -70,7 +74,11 @@ pub(super) fn attach(endpoint: &str, hint: Option<&str>) -> Option<Connected> {
         "Target.attachToTarget",
         serde_json::json!({"targetId": target, "flatten": true}),
     )?;
-    let session = attached.get("sessionId")?.as_str()?.to_owned();
+    let session = attached
+        .get("sessionId")?
+        .as_str()
+        .filter(|session| !session.is_empty())?
+        .to_owned();
     Some(Connected {
         socket,
         over: Over::Browser { session },
@@ -78,13 +86,14 @@ pub(super) fn attach(endpoint: &str, hint: Option<&str>) -> Option<Connected> {
     })
 }
 
-/// The targets in an answer to `Target.getTargets`, as `/json/list` names
-/// their fields.
+/// The pages in an answer to `Target.getTargets`, as `/json/list` names
+/// their fields: a worker or frame is never watched, even when named.
 fn pages(result: &Value) -> Option<Vec<Value>> {
     let infos = result.get("targetInfos")?.as_array()?;
     Some(
         infos
             .iter()
+            .filter(|info| info.get("type").and_then(Value::as_str) == Some("page"))
             .map(|info| {
                 serde_json::json!({
                     "id": info.get("targetId"),
@@ -131,7 +140,12 @@ pub(super) fn route(
         Some(_) => return Routed::Other,
         None => {}
     }
-    if listing.is_some() && message.get("id").and_then(Value::as_u64) == listing {
+    let id = message.get("id").and_then(Value::as_u64);
+    if listing.is_some() && id == listing {
+        if message.get("error").is_some() {
+            // The page is no longer there to list.
+            return Routed::Detached;
+        }
         let info = &message["result"]["targetInfo"];
         let text = |key: &str| {
             info.get(key)
@@ -140,6 +154,11 @@ pub(super) fn route(
                 .map(str::to_owned)
         };
         return Routed::Listed(text("url"), text("title"));
+    }
+    if id.is_some() && message.get("error").is_some() {
+        // Chrome refuses a request in a session it no longer holds without
+        // naming the session: the page's request was refused.
+        return Routed::Page;
     }
     let params = &message["params"];
     match message.get("method").and_then(Value::as_str) {
@@ -167,6 +186,14 @@ mod tests {
             parse("ws://127.0.0.1:53188/devtools/browser/9b3e07c1"),
             Some((53188, "/devtools/browser/9b3e07c1"))
         );
+        // Chrome names its browser with a hyphenated id.
+        assert_eq!(
+            parse("ws://127.0.0.1:53121/devtools/browser/6a1f0b2c-7d3e-4f59-8a1b-2c3d4e5f6a7b"),
+            Some((
+                53121,
+                "/devtools/browser/6a1f0b2c-7d3e-4f59-8a1b-2c3d4e5f6a7b"
+            ))
+        );
         for refused in [
             "ws://10.0.0.2:53188/devtools/browser/x",
             "ws://127.0.0.1:53188/devtools/page/x",
@@ -174,6 +201,8 @@ mod tests {
             "ws://127.0.0.1:53188/devtools/browser/../json/list",
             "ws://127.0.0.1:port/devtools/browser/x",
             "wss://127.0.0.1:53188/devtools/browser/x",
+            "ws://localhost:53188/devtools/browser/x",
+            "ws://127.0.0.1:53188/devtools/browser/x?y",
         ] {
             assert_eq!(parse(refused), None, "{refused}");
         }
@@ -199,7 +228,23 @@ mod tests {
             Routed::Detached
         );
         assert_eq!(
+            route(r#"{"method":"Target.detachedFromTarget","params":{"sessionId":"S2"}}"#),
+            Routed::Other
+        );
+        assert_eq!(
             route(r#"{"method":"Target.targetDestroyed","params":{"targetId":"T1"}}"#),
+            Routed::Detached
+        );
+        // A refusal that names no session is the page's request refused, and
+        // a refused listing means the page has gone.
+        assert_eq!(
+            route(
+                r#"{"id":3,"error":{"code":-32001,"message":"Session with given id not found."}}"#
+            ),
+            Routed::Page
+        );
+        assert_eq!(
+            route(r#"{"id":7,"error":{"code":-32602,"message":"No target with given id found"}}"#),
             Routed::Detached
         );
         assert_eq!(
@@ -218,6 +263,8 @@ mod tests {
         ]}))
         .unwrap();
         assert_eq!(first_page(&listed).as_deref(), Some("P"));
+        // A worker named as the page to watch is not one.
+        assert_eq!(found(&listed, "W"), None);
         assert_eq!(
             found(&listed, "P"),
             Some((Some("https://a.example/".into()), Some("A".into())))

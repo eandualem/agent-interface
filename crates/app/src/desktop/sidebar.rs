@@ -1189,9 +1189,7 @@ impl Browser {
                         {
                             // A browser on record is shown as the service
                             // records it, and only from its own machine.
-                            Some(link) => (link.open
-                                && self.clean_browser_here(name, local_machine.as_deref()))
-                            .then(|| {
+                            Some(link) => (link.open && self.clean_browser_here(name)).then(|| {
                                 self.agent_browser(&link.session).map_or_else(
                                     || "Browser".to_owned(),
                                     |session| self.agent_browser_host(session, cx),
@@ -1562,7 +1560,7 @@ impl Browser {
                                     .and_then(|agents| agents.browser(&agent))
                                     .is_some();
                                 if clean {
-                                    browser.open_clean_browser(&agent, window, cx);
+                                    browser.open_clean_browser(&agent, None, window, cx);
                                 } else {
                                     browser.open_agent_browser(&agent, window, cx);
                                 }

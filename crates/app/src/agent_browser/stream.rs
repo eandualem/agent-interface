@@ -44,6 +44,14 @@ use tungstenite::{Message, WebSocket};
 
 mod endpoint;
 
+/// Whether `endpoint` is a browser endpoint a stream can watch: one on this
+/// machine's loopback, `ws://127.0.0.1:<port>/devtools/browser/<token>`.
+/// Whatever opens a view by it asks this, so no view is opened on an
+/// endpoint its stream refuses.
+pub fn watchable(endpoint: &str) -> bool {
+    endpoint::parse(endpoint).is_some()
+}
+
 /// JPEG quality of the frames, agent-browser's own default.
 const QUALITY: u32 = 80;
 /// How long a read waits before the client checks for an acknowledgement
@@ -1565,6 +1573,11 @@ mod tests {
                         // A frame of another attachment's page is not this one's.
                         let _ = socket.send(in_session(frame(1, &data), "S2"));
                         let _ = socket.send(in_session(frame(2, &data), "S1"));
+                        // Another attachment ending leaves this one: the
+                        // input sent afterwards still arrives.
+                        let _ = socket.send(Message::text(
+                            r#"{"method":"Target.detachedFromTarget","params":{"sessionId":"S2"}}"#,
+                        ));
                     }
                     "Target.getTargetInfo" => {
                         let _ = socket.send(answer(serde_json::json!({"targetInfo": {
@@ -1578,11 +1591,7 @@ mod tests {
                     "Input.insertText" => {
                         let _ = socket.send(answer(serde_json::json!({})));
                         let _ = inserted.send(());
-                        // Another attachment ending leaves this one; its own ending
-                        // ends the connection.
-                        let _ = socket.send(Message::text(
-                            r#"{"method":"Target.detachedFromTarget","params":{"sessionId":"S2"}}"#,
-                        ));
+                        // Its own attachment ending ends the connection.
                         let _ = socket.send(Message::text(
                             r#"{"method":"Target.detachedFromTarget","params":{"sessionId":"S1"}}"#,
                         ));
@@ -1595,7 +1604,7 @@ mod tests {
         });
 
         let stream = Stream::open_endpoint(
-            format!("ws://127.0.0.1:{port}/devtools/browser/TOKEN1"),
+            format!("ws://127.0.0.1:{port}/devtools/browser/6a1f0b2c-7d3e-4f59"),
             Some("PAGE".into()),
             || {},
         );
@@ -1631,7 +1640,7 @@ mod tests {
         }
         drop(stream);
 
-        assert_eq!(path, "/devtools/browser/TOKEN1");
+        assert_eq!(path, "/devtools/browser/6a1f0b2c-7d3e-4f59");
         let methods: Vec<&str> = messages
             .iter()
             .map(|message| message["method"].as_str().unwrap())

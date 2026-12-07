@@ -694,7 +694,7 @@ impl Pane {
         // can be reached only on its own machine.
         let endpoint = detail
             .and_then(|d| d.devtools.clone())
-            .filter(|devtools| devtools_port(devtools).is_some())
+            .filter(|devtools| watchable(devtools))
             .filter(|_| self.on_this_machine(Some(&browser.machine)));
         let now = chrono::Local::now().fixed_offset();
         let signed_in = browser.state != State::SignedOut && browser.signed_in_since.is_some();
@@ -1925,7 +1925,7 @@ pub(super) fn sites(browser: &Browser) -> String {
     }
 }
 
-pub(super) use crate::agent_browser::devtools_port;
+pub(super) use crate::agent_browser::watchable;
 
 /// An address without its scheme and trailing slash.
 fn host(address: &str) -> &str {
@@ -2466,10 +2466,8 @@ mod tests {
             ["uploader", "poster"]
         );
         assert_eq!(name_for("telegram"), "Telegram");
-        assert_eq!(
-            devtools_port(detail().devtools.as_deref().unwrap()),
-            Some(53121)
-        );
-        assert_eq!(devtools_port("ws://10.0.0.2:9222/devtools/browser/x"), None);
+        // The service's endpoint names its browser with a hyphenated id.
+        assert!(watchable(detail().devtools.as_deref().unwrap()));
+        assert!(!watchable("ws://10.0.0.2:9222/devtools/browser/x"));
     }
 }

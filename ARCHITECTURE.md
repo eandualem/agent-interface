@@ -2374,9 +2374,17 @@ endpoint is on that machine's loopback. Choosing it reads
 endpoint, page and start time, and watches it as a named browser is watched,
 below. The view's header says whether it is headless or has a window and
 since when, and its Close sends `DELETE` on the same route; a conflict means
-it was already closed. When the roster says the browser is no longer open,
-the view stops watching and says so. Agents with no link on record keep
-session-file discovery.
+it was already closed, and an answer that arrives after another browser
+took its place is ignored. When a read roster says the browser is no longer
+open, the view stops watching and says so, and its pane keeps saying so
+until it is closed or the browser is opened anew; a roster not read yet, or
+whose last read failed, closes nothing. A choice made in an empty pane's
+chooser opens the view in that pane, and the endpoint's answer opens nothing
+once the workspace, its connection or the library changed, or the agent left
+this machine, while it was read. A workspace's Browser panes close when its
+profile changes or becomes unavailable. Agents with no link on record keep
+session-file discovery, though in a workspace with a profile the chooser
+lists no browser until its roster is read.
 
 The Browser view is a pane that stays in memory: the library saves it as an
 empty pane, so earlier readers can open the library and the view is not
@@ -2393,14 +2401,19 @@ browser are watched through the browser endpoint Backbone gives the owner
 while that Chrome runs on this machine. Backbone's proxy serves only
 `ws://127.0.0.1:<port>/devtools/browser/<token>`, with no `/json/*` listing
 and no page endpoint, so `stream::endpoint` accepts only that shape (loopback,
-an alphanumeric token), lists pages with `Target.getTargets`, and attaches to
+a token of letters, digits and hyphens, as Chrome's browser id is), and the
+Access pane and the agents panel open a view only on an endpoint
+`stream::watchable` accepts. It lists pages with `Target.getTargets`, and attaches to
 the page Backbone names, else the holder session's tab, else the first page,
-with `Target.attachToTarget` in flat mode. Chrome then sends the page's
+with `Target.attachToTarget` in flat mode; only targets of type `page` are
+considered. Chrome then sends the page's
 answers and events on the same connection marked with the attachment's
 session: every message to the page carries it, messages of other sessions
 are ignored, and the page's address and title are read with
-`Target.getTargetInfo` outside any session. The attachment ending, or the
-page closing, ends the connection, and the client tries again. Backbone sizes
+`Target.getTargetInfo` outside any session. Chrome refuses a request in a
+session it no longer holds without naming the session, so such a refusal is
+taken as the page's, and a refused listing as the page gone. The attachment
+ending, or the page closing, ends the connection, and the client tries again. Backbone sizes
 and shows these browsers' windows, so their views set no viewport and have no
 Open in Chrome. The client sends six page methods only:
 `Page.startScreencast`, `Page.screencastFrameAck` and `Page.stopScreencast`

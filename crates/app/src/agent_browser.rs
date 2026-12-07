@@ -18,6 +18,8 @@ use std::{
 
 pub mod stream;
 
+pub use stream::watchable;
+
 /// One running agent-browser session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Session {
@@ -38,17 +40,6 @@ pub fn socket_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| set("XDG_RUNTIME_DIR").map(|dir| PathBuf::from(dir).join("agent-browser")))
         .or_else(|| std::env::home_dir().map(|home| home.join(".agent-browser")))
-}
-
-/// The port of a DevTools endpoint on loopback, such as
-/// `ws://127.0.0.1:53121/devtools/browser/…`; none for one elsewhere.
-pub fn devtools_port(endpoint: &str) -> Option<u16> {
-    let rest = endpoint.strip_prefix("ws://")?;
-    let host = rest.split('/').next()?;
-    let (name, port) = host.rsplit_once(':')?;
-    matches!(name, "127.0.0.1" | "localhost")
-        .then(|| port.parse().ok())
-        .flatten()
 }
 
 /// The sessions whose daemon is running, by name.

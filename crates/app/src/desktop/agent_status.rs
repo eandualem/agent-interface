@@ -502,21 +502,56 @@ impl LiveAgents {
         snapshot.details.get(name)?.browser.clone()
     }
 
-    /// Every agent's clean browser on record, by agent.
-    pub fn browsers(&self) -> Vec<(String, agent_interface_roster::AgentBrowserLink)> {
+    /// Whether the agent's clean browser is recorded open: none while no
+    /// current observation is read, so an unread or failed read never
+    /// reads as closed.
+    pub fn browser_open(&self, name: &str) -> Option<bool> {
+        let current = self.0.current.borrow();
+        let snapshot = current.snapshot.as_ref().filter(|s| s.error.is_none())?;
+        Some(
+            snapshot
+                .details
+                .get(name)
+                .and_then(|details| details.browser.as_ref())
+                .is_some_and(|browser| browser.open),
+        )
+    }
+
+    /// Every agent's clean browser on record, by agent; none while no
+    /// current observation is read.
+    pub fn browsers(&self) -> Option<Vec<(String, agent_interface_roster::AgentBrowserLink)>> {
+        let current = self.0.current.borrow();
+        let snapshot = current.snapshot.as_ref().filter(|s| s.error.is_none())?;
+        Some(
+            snapshot
+                .details
+                .iter()
+                .filter_map(|(name, details)| Some((name.clone(), details.browser.clone()?)))
+                .collect(),
+        )
+    }
+
+    /// Whether the agent runs on the connected machine as the current
+    /// observation records it, or on no machine it names; false while none
+    /// is read.
+    pub fn runs_here(&self, name: &str) -> bool {
+        let local = self
+            .0
+            .origin
+            .as_ref()
+            .map(|origin| origin.installation_id.as_str());
         let current = self.0.current.borrow();
         current
             .snapshot
             .as_ref()
             .filter(|s| s.error.is_none())
-            .map(|snapshot| {
+            .is_some_and(|snapshot| {
                 snapshot
                     .details
-                    .iter()
-                    .filter_map(|(name, details)| Some((name.clone(), details.browser.clone()?)))
-                    .collect()
+                    .get(name)
+                    .and_then(|details| details.machine.as_ref())
+                    .is_none_or(|machine| local == Some(machine.id.as_str()))
             })
-            .unwrap_or_default()
     }
 
     /// The profile this roster is read from.
@@ -1559,6 +1594,42 @@ mod tests {
                 "/../roster/src/profiles/runs/fixtures/runs.json"
             )),
         }
+    }
+
+    #[test]
+    fn a_clean_browser_reads_as_closed_only_from_a_read_roster() {
+        let here = |id: &str| {
+            LiveAgents(Rc::new(Source {
+                origin: Some(Identity {
+                    installation_id: id.into(),
+                    ..origin("p", "l")
+                }),
+                ..Source::default()
+            }))
+        };
+        let agents = here("5f2c9e0d1b7a4e38");
+        // Not read yet: neither open nor closed, and on no machine known.
+        assert_eq!(agents.browser_open("worker"), None);
+        assert_eq!(agents.browsers(), None);
+        assert!(!agents.runs_here("worker"));
+        let mut snapshot = Snapshot::default();
+        snapshot.update(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../roster/src/profiles/agent_browser/fixtures/agents-browser.json"
+        )));
+        agents.update(snapshot.clone());
+        assert_eq!(agents.browser_open("worker"), Some(true));
+        assert_eq!(agents.browser_open("reviewer"), Some(false));
+        assert_eq!(agents.browsers().map(|recorded| recorded.len()), Some(1));
+        assert!(agents.runs_here("worker"));
+        // Another machine's browser is on its own loopback.
+        let elsewhere = here("other");
+        elsewhere.update(snapshot.clone());
+        assert!(!elsewhere.runs_here("worker"));
+        // A read failed past the tolerance is not a closed browser.
+        snapshot.error = Some("unavailable");
+        agents.replace(snapshot);
+        assert_eq!(agents.browser_open("worker"), None);
     }
 
     #[test]

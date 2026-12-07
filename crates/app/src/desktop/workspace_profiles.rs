@@ -560,6 +560,8 @@ impl Browser {
         }
         for id in &changed {
             self.invalidate_profile_pane(id);
+            // A browser shown for its old owner is not its new owner's.
+            self.browser_panes.remove(id);
         }
         self.terminals
             .retain(|id, _| self.pane_owners.get(id) == owners.get(id) && owners.contains_key(id));
