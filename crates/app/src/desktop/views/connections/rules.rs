@@ -162,7 +162,19 @@ pub(super) fn share_line(share: &api::Share, peer: &str) -> Option<StateLine> {
             Muted,
         ),
         State::Receiving => line("download", "Arriving", Muted),
-        State::Kept if incoming => line("check-check", format!("You kept it{ended}"), Ok),
+        State::Kept if incoming => line(
+            "check-check",
+            match share.kept_as {
+                Some(api::KeptAs::Document { .. }) => {
+                    format!("You kept it{ended} · it is one of your Documents")
+                }
+                Some(api::KeptAs::Sheet { .. }) => {
+                    format!("You kept it{ended} · it is one of your Sheets")
+                }
+                Some(api::KeptAs::Unknown) | None => format!("You kept it{ended}"),
+            },
+            Ok,
+        ),
         State::Kept => line("check-check", format!("{peer} kept it{ended}"), Ok),
         State::Declined if incoming => line("x", format!("You declined it{ended}"), Muted),
         State::Declined => line("x", format!("{peer} declined it{ended}"), Attention),
@@ -769,5 +781,41 @@ mod tests {
         assert_eq!(size(1025), "2 KB");
         assert_eq!(size(1_048_576), "1.0 MB");
         assert_eq!(size(2 * 1_048_576), "2.0 MB");
+    }
+
+    #[test]
+    fn a_share_kept_as_the_owners_own_says_where_it_is() {
+        let page: api::SharePage = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../roster/src/profiles/peers/fixtures/peer-shares-kept-as.json"
+        )))
+        .unwrap();
+        let says = |id: &str| {
+            let share = page
+                .items
+                .iter()
+                .find(|s| s.share_id.ends_with(id))
+                .expect("a share in the fixture");
+            share_line(share, "Alice").map(|l| l.text)
+        };
+        assert!(
+            says("4d24")
+                .unwrap()
+                .ends_with(" · it is one of your Documents")
+        );
+        assert!(
+            says("4d25")
+                .unwrap()
+                .ends_with(" · it is one of your Sheets")
+        );
+        // Kept but not kept as anything yet, or as a kind not known: no more.
+        let mut plain = page.items[0].clone();
+        plain.direction = Direction::Incoming;
+        plain.state = api::ShareState::Kept;
+        plain.ended_at = None;
+        plain.kept_as = None;
+        assert_eq!(share_line(&plain, "Alice").unwrap().text, "You kept it");
+        plain.kept_as = Some(api::KeptAs::Unknown);
+        assert_eq!(share_line(&plain, "Alice").unwrap().text, "You kept it");
     }
 }

@@ -215,6 +215,7 @@ mod tests {
             supersedes_id: None,
             superseded_by: None,
             summary: None,
+            origin: None,
         });
         assert_eq!(bounds(&document).1, crate::views::DOCUMENT_WAIT);
         let response = ReportContent::Response {

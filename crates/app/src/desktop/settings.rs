@@ -11,19 +11,11 @@ use std::{
 /// Terminal text sizes the settings accept, in points.
 pub const FONT_SIZES: std::ops::RangeInclusive<u32> = 9..=24;
 static FONT_SIZE: AtomicU32 = AtomicU32::new(0);
-/// Navigation panel widths the settings accept, from the design tokens.
-fn sidebar_widths() -> std::ops::RangeInclusive<u32> {
-    sidebar_widths_in(&super::design::tokens().size)
-}
 fn sidebar_widths_in(size: &super::design::Size) -> std::ops::RangeInclusive<u32> {
     size.panel_min as u32..=size.panel_max as u32
 }
 /// The dragged panel width, or zero for the design's default width.
 static SIDEBAR_WIDTH: AtomicU32 = AtomicU32::new(0);
-/// Conversation panel widths the settings accept, from the design's minimum.
-fn conversation_widths() -> std::ops::RangeInclusive<u32> {
-    conversation_widths_in(&super::design::tokens().size)
-}
 fn conversation_widths_in(size: &super::design::Size) -> std::ops::RangeInclusive<u32> {
     size.conversation_width as u32..=super::design::CONVERSATION_WIDTH_MAX
 }
@@ -464,8 +456,9 @@ pub fn sidebar_width() -> Option<u32> {
 
 /// Use a dragged panel width now, without saving it.
 pub fn set_sidebar_width(width: u32) {
+    let widths = sidebar_widths_in(&super::design::tokens().size);
     SIDEBAR_WIDTH.store(
-        width.clamp(*sidebar_widths().start(), *sidebar_widths().end()),
+        width.clamp(*widths.start(), *widths.end()),
         Ordering::Relaxed,
     );
 }
@@ -477,8 +470,9 @@ pub fn conversation_width() -> Option<u32> {
 
 /// Use a dragged conversation width now, without saving it.
 pub fn set_conversation_width(width: u32) {
+    let widths = conversation_widths_in(&super::design::tokens().size);
     CONVERSATION_WIDTH.store(
-        width.clamp(*conversation_widths().start(), *conversation_widths().end()),
+        width.clamp(*widths.start(), *widths.end()),
         Ordering::Relaxed,
     );
 }
@@ -589,22 +583,42 @@ fn not_loaded_from(path: &Path, destination: &Path) -> bool {
         })
 }
 
-fn load_from(path: &Path) -> io::Result<Settings> {
+/// Why reading a bounded regular text file failed.
+pub(super) enum RegularFileError {
+    Io(io::Error),
+    NotRegular,
+    TooLarge,
+}
+
+/// Open `path` non-blocking (following ordinary symlinks), verify it is a
+/// regular file, and read at most `limit` UTF-8 bytes.
+pub(super) fn read_regular_text(path: &Path, limit: u64) -> Result<String, RegularFileError> {
     // Check the opened handle so a special file or a replaced symlink cannot
     // leave startup waiting for a writer. Ordinary dotfile symlinks still work.
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("settings is not a regular file"));
+        .open(path)
+        .map_err(RegularFileError::Io)?;
+    if !file.metadata().map_err(RegularFileError::Io)?.is_file() {
+        return Err(RegularFileError::NotRegular);
     }
     let mut text = String::new();
-    file.take((MAX_SETTINGS_BYTES + 1) as u64)
-        .read_to_string(&mut text)?;
-    if text.len() > MAX_SETTINGS_BYTES {
-        return Err(io::Error::other("settings exceeds 64 KiB"));
+    file.take(limit + 1)
+        .read_to_string(&mut text)
+        .map_err(RegularFileError::Io)?;
+    if text.len() as u64 > limit {
+        return Err(RegularFileError::TooLarge);
     }
+    Ok(text)
+}
+
+fn load_from(path: &Path) -> io::Result<Settings> {
+    let text = read_regular_text(path, MAX_SETTINGS_BYTES as u64).map_err(|error| match error {
+        RegularFileError::Io(error) => error,
+        RegularFileError::NotRegular => io::Error::other("settings is not a regular file"),
+        RegularFileError::TooLarge => io::Error::other("settings exceeds 64 KiB"),
+    })?;
     // A file that isn't TOML at all loads as the defaults; report it, so a
     // save keeps it rather than replacing it.
     if text.parse::<toml::Table>().is_err() {

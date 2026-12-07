@@ -1,0 +1,42 @@
+{
+  "items": [
+    {
+      "id": 57,
+      "document_id": "019a8c3d6e207d4fab523a7c9d1e2f34",
+      "author_id": "00000000000000000000000000000000",
+      "author_name": "operator",
+      "agent_name": null,
+      "title": "Release plan",
+      "created_at": "2026-11-21T12:20:00Z",
+      "content_bytes": 47,
+      "content_sha256": "99f3d396719fb01388c79178e60f8e50374d58e95f1d60a09a8e684d53c79d49",
+      "supersedes_id": null,
+      "superseded_by": null,
+      "origin": {
+        "kind": "share",
+        "connection": {
+          "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+          "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+        },
+        "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d24",
+        "peer_name": "Dana's studio"
+      }
+    },
+    {
+      "id": 42,
+      "document_id": "019a7b2c5d107c3e9a412f6b8c0d1e23",
+      "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+      "author_name": "builder",
+      "agent_name": "builder",
+      "title": "How the queue works",
+      "created_at": "2026-11-10T09:00:00.25Z",
+      "content_bytes": 76,
+      "content_sha256": "24ca47e653fdf44e42f33a27f92ce9145f726ff23d1c9f42721c5e1d51227743",
+      "supersedes_id": 41,
+      "superseded_by": null,
+      "origin": null
+    }
+  ],
+  "has_more": false,
+  "next_before_id": null
+}

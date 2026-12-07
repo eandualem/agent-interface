@@ -1,0 +1,405 @@
+//! Tab, agent, workspace, and icon menu state and action handlers.
+
+use std::rc::Rc;
+
+use gpui::{Context, Window};
+
+use super::{
+    AgentAction, AgentMenu, Browser, TabAction, TabMenu, navigation_origin, workspace_profiles,
+};
+use crate::library::Library;
+
+impl Browser {
+    pub(super) fn open_tab_menu(
+        &mut self,
+        origin: Option<&navigation_origin::Origin>,
+        id: &str,
+        at: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving || self.save_failed {
+            return;
+        }
+        if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
+            self.apply(update);
+        }
+        if !origin.is_some_and(|origin| self.select_navigation(origin, id, None)) {
+            self.save_notice = Some("The tab's workspace changed. Open its options again.".into());
+            cx.notify();
+            return;
+        }
+        let Some(layout) = &mut self.layout else {
+            return;
+        };
+        let model = layout.model_mut();
+        if !model.choose_tab(id) {
+            return;
+        }
+        self.menu_at = Some(at);
+        self.tab_menu = model.tab().cloned().map(|tab| TabMenu {
+            origin: None,
+            ticket: Rc::new(()),
+            creation: None,
+            workspace: model.selected.clone(),
+            shell: model
+                .pane()
+                .and_then(|pane| pane.attachment.as_ref())
+                .and_then(|_| model.attachment_target()),
+            tab,
+        });
+        let creation = self.creation_target();
+        let origin = self.selected_navigation_origin();
+        if let Some(menu) = &mut self.tab_menu {
+            menu.origin = origin;
+            menu.creation = creation;
+        }
+        self.editing = None;
+        self.chooser = None;
+        self.agent_menu = None;
+        self.workspace_menu = false;
+        if let Some(focus) = &self.navigation {
+            window.focus(focus, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn open_agent_menu(
+        &mut self,
+        name: &str,
+        at: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(space) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+        else {
+            return;
+        };
+        let workspace_profiles::Route::Bound(connection) = self.workspace_profiles.route(space)
+        else {
+            return;
+        };
+        let Some(target) = self.agent_target(name) else {
+            return;
+        };
+        let Some(origin) = self.selected_navigation_origin() else {
+            return;
+        };
+        let Some(agents) = self.active_agents() else {
+            return;
+        };
+        let status = agents.get(name);
+        let machine = agents
+            .machine(name)
+            .filter(|machine| machine.is_remote(connection.identity()))
+            .map(|machine| agents.machine_display_name(&machine));
+        let in_flight = self
+            .agent_actions_in_flight
+            .contains(&(connection.connection_key(), name.to_owned()));
+        let registration_id = agents.registration_id(name);
+        let connection = connection.clone();
+        self.close_menus();
+        self.menu_at = Some(at);
+        self.agent_menu = Some(AgentMenu {
+            ticket: Rc::new(()),
+            origin,
+            connection,
+            target,
+            name: name.to_owned(),
+            registration_id,
+            state: status.state,
+            stale: status.stale,
+            stale_reason: status.stale_reason.clone(),
+            machine,
+            in_flight,
+        });
+        if let Some(focus) = &self.navigation {
+            window.focus(focus, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn take_agent_menu(&mut self, ticket: &Rc<()>) -> Option<AgentMenu> {
+        if !self
+            .agent_menu
+            .as_ref()
+            .is_some_and(|menu| Rc::ptr_eq(&menu.ticket, ticket))
+        {
+            return None;
+        }
+        self.agent_menu.take()
+    }
+
+    pub(super) fn agent_action(
+        &mut self,
+        ticket: &Rc<()>,
+        action: AgentAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(menu) = self.take_agent_menu(ticket) else {
+            return;
+        };
+        if !self.selected_origin_is_current(Some(&menu.origin)) {
+            self.save_notice = Some("The workspace changed. Open the agent menu again.".into());
+            cx.notify();
+            return;
+        }
+        match action {
+            AgentAction::OpenTerminal => {
+                self.go_to_agent_target(&menu.target, window, cx);
+                return;
+            }
+            AgentAction::Start { .. } | AgentAction::Stop | AgentAction::Restart { .. } => {}
+        }
+        let key = (menu.connection.connection_key(), menu.name.clone());
+        if !self.agent_actions_in_flight.insert(key.clone()) {
+            return;
+        }
+        let origin = menu.origin;
+        let connection = menu.connection;
+        let name = menu.name;
+        let registration = menu.registration_id;
+        self.save_notice = Some(match action {
+            AgentAction::Start { resume: true } => format!("Resuming {name}…"),
+            AgentAction::Start { resume: false } => format!("Starting {name}…"),
+            AgentAction::Stop => format!("Stopping {name}…"),
+            AgentAction::Restart { .. } => format!("Restarting {name}…"),
+            AgentAction::OpenTerminal => unreachable!(),
+        });
+        let work = cx.background_executor().spawn(async move {
+            match action {
+                AgentAction::Start { resume } => {
+                    connection.start_agent(&name, resume).roster_message()
+                }
+                AgentAction::Stop => connection
+                    .stop_agent(&name, registration.as_deref())
+                    .message(),
+                AgentAction::Restart { resume } => {
+                    connection.restart_agent(&name, resume).message()
+                }
+                AgentAction::OpenTerminal => unreachable!(),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let message = work.await;
+            let _ = this.update(cx, |browser, cx| {
+                browser.agent_actions_in_flight.remove(&key);
+                if browser.selected_origin_is_current(Some(&origin)) {
+                    browser.save_notice = Some(message);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn take_tab_menu(&mut self, ticket: &Rc<()>) -> Option<TabMenu> {
+        if !self
+            .tab_menu
+            .as_ref()
+            .is_some_and(|menu| Rc::ptr_eq(&menu.ticket, ticket))
+        {
+            return None;
+        }
+        self.tab_menu.take()
+    }
+
+    pub(super) fn tab_action(
+        &mut self,
+        ticket: &Rc<()>,
+        action: TabAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(menu) = self.take_tab_menu(ticket) else {
+            return;
+        };
+        if self.saving || self.save_failed {
+            return;
+        }
+        if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
+            self.apply(update);
+        }
+        if !self.selected_origin_is_current(menu.origin.as_ref()) {
+            self.save_notice = Some("The workspace changed. Open the tab options again.".into());
+            cx.notify();
+            return;
+        }
+        let Some(layout) = &mut self.layout else {
+            return;
+        };
+        if matches!(action, TabAction::ReturnToShell)
+            && layout.model().workspace().is_some_and(|space| {
+                matches!(
+                    self.workspace_profiles.route(space),
+                    workspace_profiles::Route::Unavailable
+                )
+            })
+        {
+            self.save_notice = Some("The workspace profile is unavailable.".into());
+            cx.notify();
+            return;
+        }
+        if matches!(action, TabAction::ReturnToShell) {
+            if let Some(proposal) = menu.shell_proposal(layout) {
+                self.pending_save = Some(proposal);
+                self.save(cx);
+            } else {
+                self.save_notice =
+                    Some("The destination changed. Open its options again to retry.".into());
+            }
+            if let Some(focus) = &self.navigation {
+                window.focus(focus, cx);
+            }
+            cx.notify();
+            return;
+        }
+        if !menu.current(layout.model()) {
+            self.save_notice = Some("The tab changed. Open its options again to retry.".into());
+            cx.notify();
+            return;
+        }
+        match action {
+            TabAction::ReturnToShell => unreachable!("handled before the whole-tab move guard"),
+            TabAction::Rename => self.begin_name(true, window, cx),
+            TabAction::Pin(pinned) => self.set_tab_pinned(&menu.tab.id, pinned, cx),
+            TabAction::Detach => self.detach_focused(window, cx),
+            TabAction::Close => self.close_tab_id(Some(menu.tab.id.clone()), window, cx),
+            TabAction::OpenTerminal => {
+                if let Some(pane) = layout.model().pane().map(|pane| pane.id.clone()) {
+                    self.open_terminal(&pane, None, window, cx);
+                }
+            }
+            TabAction::Transfer(destination) => {
+                let allowed = layout
+                    .model()
+                    .workspace()
+                    .zip(
+                        layout
+                            .model()
+                            .workspaces
+                            .iter()
+                            .find(|space| space.id == destination),
+                    )
+                    .is_some_and(|(source, destination)| {
+                        self.workspace_profiles.can_transfer(source, destination)
+                    });
+                if !allowed {
+                    self.save_notice = Some(
+                        "Tabs can move only between workspaces using the same connection.".into(),
+                    );
+                } else if layout.model_mut().transfer_tab(&destination) {
+                    self.save(cx);
+                } else {
+                    self.save_notice =
+                        Some("The destination changed or already has a Connections pane.".into());
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn workspace_menu_is_current(&self, ticket: &Rc<()>) -> bool {
+        self.workspace_menu && Rc::ptr_eq(&self.workspace_menu_ticket, ticket)
+    }
+
+    pub(super) fn open_workspace_menu(
+        &mut self,
+        at: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_menus();
+        self.menu_at = Some(at);
+        self.workspace_menu = true;
+        self.workspace_menu_ticket = Rc::new(());
+        if let Some(focus) = &self.navigation {
+            window.focus(focus, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_menus(&mut self) {
+        self.reset_focus |= self.profile_picker.is_some();
+        self.profile_picker = None;
+        self.profile_picker_requested = false;
+        self.profile_change = None;
+        self.tab_menu = None;
+        self.agent_menu = None;
+        self.presence_menu = None;
+        self.workspace_menu = false;
+        self.icon_picker = false;
+    }
+
+    pub(super) fn web_content_occluded(&self) -> bool {
+        if self.profile_picker.is_some()
+            || self.onboarding.is_some()
+            || self.profile_picker_requested
+            || self.profile_content_unavailable()
+        {
+            return true;
+        }
+        self.workspace_menu
+            || self.icon_picker
+            || self.tab_menu.is_some()
+            || self.agent_menu.is_some()
+            || self
+                .presence_menu
+                .as_ref()
+                .is_some_and(|(workspace, connection)| self.presence_shown(workspace, connection))
+            || self.editing.is_some()
+            || self.chooser.is_some()
+            || self.jump.is_some()
+            || self.resize.is_some()
+            || self.sidebar_drag.is_some()
+            || self.pane_drag.as_ref().is_some_and(|drag| drag.dragging)
+            // Native web content covers every pane drawn under it.
+            || self.pane_motion.is_some()
+    }
+
+    pub(super) fn icon_event_is_current(
+        &self,
+        ticket: &Rc<()>,
+        origin: Option<&navigation_origin::Origin>,
+    ) -> bool {
+        self.icon_picker
+            && Rc::ptr_eq(&self.icon_ticket, ticket)
+            && self.selected_origin_is_current(origin)
+    }
+
+    pub(super) fn set_symbol(
+        &mut self,
+        ticket: &Rc<()>,
+        origin: Option<&navigation_origin::Origin>,
+        symbol: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.icon_event_is_current(ticket, origin) {
+            return;
+        }
+        if self.saving || self.save_failed {
+            return;
+        }
+        if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
+            self.apply(update);
+        }
+        if !self.selected_origin_is_current(origin) {
+            self.save_notice = Some("The workspace changed. Choose its icon again.".into());
+            cx.notify();
+            return;
+        }
+        self.close_menus();
+        let Some(layout) = &mut self.layout else {
+            return;
+        };
+        if layout.model_mut().set_workspace_symbol(symbol) {
+            self.save(cx);
+        }
+        cx.notify();
+    }
+}

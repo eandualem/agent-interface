@@ -6,8 +6,8 @@
 //! as [`crate::joining`] does.
 
 use super::{
-    DataWire, EVENT_LIMIT, Error, LineBuffer, REQUEST_LIMIT, ResultWire, SCHEMA_VERSION, StepWire,
-    Wire, hex, one_line, request_id_form, token, unique_keys, valid_id,
+    DataWire, DecodedLine, Error, LineBuffer, REQUEST_LIMIT, SCHEMA_VERSION, decode_line, hex,
+    one_line, request_id_form, token, valid_id,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -309,61 +309,48 @@ impl Stream {
 
 impl Decoder {
     fn line(&mut self, bytes: &[u8]) -> Result<Event, Error> {
-        if !unique_keys(bytes) {
-            return Err(Error::Invalid);
-        }
-        let wire: Wire = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
-        if wire.schema_version != SCHEMA_VERSION {
-            return Err(Error::Unsupported);
-        }
-        if wire.request_id != self.request_id
-            || wire.seq <= self.sequence
-            || wire.seq > EVENT_LIMIT
-            || self.result.is_some()
-        {
-            return Err(Error::Invalid);
-        }
-        let mut event = Event {
-            sequence: wire.seq,
-            step: None,
-            status: String::new(),
-            code: None,
-            retry: None,
-            message: None,
-            outcome: None,
-        };
-        match wire.kind.as_str() {
-            "step" => {
-                let step: StepWire = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
-                if !valid_id(&step.step) || !token(&step.status) {
-                    return Err(Error::Invalid);
-                }
-                event.step = Some(step.step);
-                event.status = step.status;
-            }
-            "result" => {
-                let result: ResultWire =
-                    serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
-                if result.action != self.action.name()
-                    || !token(&result.status)
-                    || !token(&result.code)
-                    || !token(&result.retry)
-                    || result.completed_steps.iter().any(|step| !valid_id(step))
-                    || !result.data.is_object()
-                {
-                    return Err(Error::Invalid);
-                }
-                event.outcome =
-                    Some(self.outcome(bytes, &result.status, &result.code, &result.retry)?);
-                event.status = result.status;
-                event.message = Some(one_line(&result.message)).filter(|line| !line.is_empty());
-                event.code = Some(result.code);
-                event.retry = Some(result.retry);
+        let decoded = decode_line(
+            bytes,
+            &self.request_id,
+            self.sequence,
+            self.result.is_some(),
+            self.action.name(),
+        )?;
+        let (seq, event) = match decoded {
+            DecodedLine::Step { seq, step, status } => (
+                seq,
+                Event {
+                    sequence: seq,
+                    step: Some(step),
+                    status,
+                    code: None,
+                    retry: None,
+                    message: None,
+                    outcome: None,
+                },
+            ),
+            DecodedLine::Result {
+                seq,
+                status,
+                code,
+                retry,
+                message,
+            } => {
+                let outcome = self.outcome(bytes, &status, &code, &retry)?;
+                let event = Event {
+                    sequence: seq,
+                    step: None,
+                    status,
+                    code: Some(code),
+                    retry: Some(retry),
+                    message,
+                    outcome: Some(outcome),
+                };
                 self.result = Some(event.clone());
+                (seq, event)
             }
-            _ => return Err(Error::Invalid),
-        }
-        self.sequence = wire.seq;
+        };
+        self.sequence = seq;
         Ok(event)
     }
 

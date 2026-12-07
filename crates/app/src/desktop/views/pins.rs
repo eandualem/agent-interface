@@ -29,12 +29,8 @@ struct Pins {
     responses: BTreeSet<String>,
 }
 
-static PINS: LazyLock<Mutex<Pins>> = LazyLock::new(|| {
-    let read = crate::desktop::settings::path()
-        .and_then(|path| std::fs::read(path.with_file_name("pins.json")).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-    Mutex::new(read.unwrap_or_default())
-});
+static PINS: LazyLock<Mutex<Pins>> =
+    LazyLock::new(|| Mutex::new(super::seen::load_beside_settings("pins.json")));
 
 fn lock() -> std::sync::MutexGuard<'static, Pins> {
     PINS.lock().unwrap_or_else(|poison| poison.into_inner())
@@ -275,6 +271,7 @@ mod tests {
             supersedes_id: None,
             superseded_by: None,
             summary: None,
+            origin: None,
         }
     }
 

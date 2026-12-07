@@ -103,6 +103,7 @@ built-in settings that a theme file cannot override.
 | `ground` | Window, behind and between the panes |
 | `panel` | Panel, status row, Settings navigation |
 | `surface` | Panes and Settings pages |
+| `outgoing_surface`, `outgoing_border` | Outgoing message bubble fill and border in conversations |
 | `field` | Inputs, keycaps, popovers |
 | `hover` | Row and button hover |
 | `selected` | Selected row, menu highlight |
@@ -116,6 +117,7 @@ built-in settings that a theme file cannot override.
 | `attention`, `attention_text`, `on_attention`, `attention_soft` | Needs you, destructive actions, errors |
 | `ok` | Saved light, connected |
 | `info`, `violet`, `green` | Inbound events and cache reads; cache writes; output tokens (Agent Backbone views) |
+| `code` | Inline code in a document |
 | `shadow` | Popover shadow |
 | `mark_from`, `mark_to`, `mark_edge`, `mark_glyph`, `mark_eye`, `mark_glow` | The app mark in the opening scene: its tile's gradient and hairline, the closed eye and mouth, the open eyes and the cursor eye's glow. The same in both themes, like the icon |
 | `pane_dim` | Opacity of unfocused panes' content |
@@ -147,6 +149,9 @@ on every system). Each `text` style is a `size` and a `weight`:
 | `key` | Keycaps and numbers, in `mono` |
 | `empty_title`, `body` | Empty and error states; explanatory text |
 | `figure` | The headline number in a view |
+| `group_title` | A major section of a grouped list |
+| `doc_title`, `doc_heading`, `doc_body` | A document's title, section heading and text in a reading view |
+| `quote` | The question a person asked, atop an answer |
 | `card_title`, `step_key`, `step_mark` | An agent's name and current direction on its card in Plans; a small uppercase status label; the `!` in a waiting mark |
 | `scene_title`, `scene_line` | The app's name and the line beneath it in the opening scene, then every first-run screen's title and line |
 

@@ -10,7 +10,7 @@ use crate::profiles::{
     journal,
 };
 use agent_interface_roster::profiles::{
-    Connection, Item, Profile, State,
+    Connection, Error as ProfileError, Item, Profile, State,
     operations::{Action, Status},
     runtime_catalog::Authentication,
 };
@@ -32,6 +32,47 @@ mod setup;
 mod sign_in;
 
 const PAGE_SIZE: usize = 16;
+
+/// Connect to `profile` and run `load` on a background worker, delivering the
+/// result to `apply` on the UI thread and notifying `V`.
+fn connect_and_load<V, T>(
+    profile: Profile,
+    load: impl FnOnce(&Connection) -> T + Send + 'static,
+    apply: impl FnOnce(&mut V, Result<(Connection, T), ProfileError>) + 'static,
+    cx: &mut Context<V>,
+) where
+    V: 'static,
+    T: Send + 'static,
+{
+    let work = cx.background_executor().spawn(async move {
+        let connection = profile.connect()?;
+        let data = load(&connection);
+        Ok::<_, ProfileError>((connection, data))
+    });
+    cx.spawn(async move |this, cx| {
+        let read = work.await;
+        let _ = this.update(cx, |section, cx| {
+            apply(section, read);
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+/// Why the profile couldn't be connected to: its socket serves another
+/// profile now, which starting it won't change, or it isn't running.
+fn unconnected(error: ProfileError, unreachable: &'static str) -> String {
+    match error {
+        ProfileError::BindingRequired
+        | ProfileError::BindingMismatch
+        | ProfileError::Unsupported => secrets::CHANGED.into(),
+        ProfileError::Outdated(_) | ProfileError::VersionUnknown => {
+            crate::desktop::profile_picker::message(&crate::profiles::Error::Profile(error))
+                .to_string()
+        }
+        _ => unreachable.into(),
+    }
+}
 
 /// Each CLI's sign-in, one request each. An unanswered read can't be told from
 /// a signed-out CLI, so it's reported as unavailable. Runs on an I/O worker.

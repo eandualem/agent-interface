@@ -247,9 +247,16 @@ pub struct Record {
     pub tabs: Vec<Tab>,
     /// Provider's snapshot digest.
     pub content_sha256: String,
+    /// Where it came from, when it was not made here.
+    #[serde(
+        default,
+        deserialize_with = "crate::origin::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub origin: Option<crate::origin::Origin>,
 }
 impl Record {
-    pub(super) fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         let mut ids = HashSet::new();
         self.title.chars().count() <= 240
             && !self.title.trim().is_empty()

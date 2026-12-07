@@ -574,7 +574,6 @@ fn a_key_said_twice_at_any_depth_is_refused_read_or_not() {
         r#"{"a":1,"a":1}"#,
         r#"{"data":{"more":{"x":1,"x":2}}}"#,
         r#"{"data":[{"x":[{"y":1,"y":1}]}]}"#,
-        r#"{"a":1,"a":1}"#,
     ] {
         assert!(!super::unique_keys(twice.as_bytes()), "{twice}");
     }

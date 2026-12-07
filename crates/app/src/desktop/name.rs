@@ -70,16 +70,32 @@ enum Enter {
     Newline,
 }
 
+/// Caret position for byte `index` across wrapped lines of height `line_height`.
+pub(super) fn wrapped_position(
+    lines: &[gpui::WrappedLine],
+    line_height: Pixels,
+    index: usize,
+) -> Option<Point<Pixels>> {
+    let mut start = 0;
+    let mut y = px(0.);
+    for line in lines {
+        if index <= start + line.len() {
+            return line
+                .position_for_index(index - start, line_height)
+                .map(|at| at + point(px(0.), y));
+        }
+        start += line.len() + 1;
+        y += line.size(line_height).height;
+    }
+    None
+}
+
 /// What Enter with `mods` does in `text`: a one-line field sends on plain
 /// Enter; multiline text sends on Cmd+Enter (Ctrl+Enter off macOS) and starts
 /// a line on Enter, except a chat message, which sends on Enter and starts a
 /// line on Shift+Enter.
 fn enter(text: &Text, mods: gpui::Modifiers) -> Option<Enter> {
-    let command = if cfg!(target_os = "macos") {
-        mods.platform
-    } else {
-        mods.control
-    };
+    let command = super::shortcuts::command_modifier(mods);
     let plain = !mods.platform && !mods.control && !mods.alt;
     if (text.feedback && command && !mods.alt) || (text.chat && plain && !mods.shift) {
         Some(Enter::Send)
@@ -441,11 +457,7 @@ impl NameField {
         }
         let key = &event.keystroke;
         let mods = key.modifiers;
-        let command = if cfg!(target_os = "macos") {
-            mods.platform
-        } else {
-            mods.control
-        };
+        let command = super::shortcuts::command_modifier(mods);
         let before = self.text.value.clone();
         let range = self.text.selection();
         match key.key.as_str() {
@@ -612,18 +624,7 @@ impl NameField {
         if self.feedback_text != self.text.value {
             return None;
         }
-        let mut start = 0;
-        let mut y = px(0.);
-        for line in &self.feedback_lines {
-            if index <= start + line.len() {
-                return line
-                    .position_for_index(index - start, self.line_height)
-                    .map(|at| at + point(px(0.), y));
-            }
-            start += line.len() + 1;
-            y += line.size(self.line_height).height;
-        }
-        None
+        wrapped_position(&self.feedback_lines, self.line_height, index)
     }
 
     fn paint_feedback(

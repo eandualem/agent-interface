@@ -54,25 +54,23 @@ pub(super) struct Section {
 impl Section {
     /// Connect to the profile and read its machines on an I/O worker.
     pub(super) fn new(profile: Profile, cx: &mut Context<Self>) -> Self {
-        let work = cx.background_executor().spawn(async move {
-            let connection = profile.connect()?;
-            let machines = connection.machines();
-            Ok::<_, Error>((connection, machines))
-        });
-        cx.spawn(async move |this, cx| {
-            let read = work.await;
-            let _ = this.update(cx, |section, cx| {
-                match read {
-                    Ok((connection, machines)) => {
-                        section.list = listed(machines);
-                        section.connection = Some(connection);
-                    }
-                    Err(error) => section.list = List::Unavailable(unconnected(error)),
+        super::connect_and_load(
+            profile,
+            |connection| connection.machines(),
+            |section, read| match read {
+                Ok((connection, machines)) => {
+                    section.list = listed(machines);
+                    section.connection = Some(connection);
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                Err(error) => {
+                    section.list = List::Unavailable(super::unconnected(
+                        error,
+                        "The profile can\u{2019}t be reached, so its machines can\u{2019}t be shown.",
+                    ));
+                }
+            },
+            cx,
+        );
         Self {
             connection: None,
             list: List::Loading,
@@ -256,20 +254,6 @@ fn failure(error: AddError) -> String {
             super::secrets::CHANGED.into()
         }
         AddError::Connection(_) => "The reply wasn\u{2019}t valid.".into(),
-    }
-}
-
-/// Why the profile's machines can't be shown.
-fn unconnected(error: Error) -> String {
-    match error {
-        Error::BindingRequired | Error::BindingMismatch | Error::Unsupported => {
-            super::secrets::CHANGED.into()
-        }
-        Error::Outdated(_) | Error::VersionUnknown => {
-            crate::desktop::profile_picker::message(&crate::profiles::Error::Profile(error))
-                .to_string()
-        }
-        _ => "The profile can\u{2019}t be reached, so its machines can\u{2019}t be shown.".into(),
     }
 }
 

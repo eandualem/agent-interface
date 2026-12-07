@@ -1,7 +1,8 @@
 # Use Agent Interface
 
-Start with the [installation guide](INSTALL.md), which covers source builds
-and native packages. Terminal sessions require tmux 3.4 or newer. Agents and
+Start with the [installation guide](INSTALL.md), which covers native packages
+and runtime prerequisites (see [Contributing](../CONTRIBUTING.md) to build from
+source). Terminal sessions require tmux 3.4 or newer. Agents and
 their views belong to a workspace with a profile, served by a running Agent
 Backbone; a workspace without a profile holds terminals and existing
 **Artifacts** panes.
@@ -101,11 +102,12 @@ these also work with selected text inside HTML Documents.
 
 The window follows the Quiet Instrument design ([design language](../DESIGN.md)).
 The workspace icons at the bottom scroll horizontally when they do not fit.
-The agents list shows at most nine rows at once, with working and starting agents
-first; scroll to reach the remaining agents. Each row shows the name and its
-status symbol. When messages wait for an agent's terminal, its view shows how
-many; when Agent Backbone holds them, hovering the agent's row says why. Agent Backbone
-reports a change within about a minute.
+The agents list shows at most nine rows at once, with agents needing you
+first, then working and starting agents; scroll to reach the remaining
+agents. Each row shows the name and its status symbol. When messages wait
+for an agent's terminal, its view shows how many; when Agent Backbone holds
+them, hovering the agent's row says why. Agent Backbone reports a change
+within about a minute.
 
 The navigation panel on the left shows the current workspace (click it for the
 workspace menu), its tabs, and, in a workspace with a profile, the **AGENTS**
@@ -199,8 +201,8 @@ settings file; [Write a theme](THEMES.md) describes their format and tokens.
 Some terminal programs choose their own colours when they start. If their
 colours remain from the previous theme, finish the current work and restart
 that program when convenient; changing the app theme does not restart running
-sessions. In **Settings → Shortcuts**, commands are grouped by Workspace, Tab
-and Pane, with separate Navigation, Terminal and Application groups. Click
+sessions. In **Settings → Shortcuts**, commands are grouped by Workspaces, Tabs
+and Panes, with separate Navigation, Terminal and Application groups. Click
 **Change** beside a shortcut and press the new keys. Changes apply and save
 immediately; Escape or **Cancel** stops editing. A conflict is shown beside
 the shortcut. Rows marked **Fixed** cannot be changed in this editor. If a new
@@ -644,6 +646,14 @@ this profile's connection ID with **Copy ID**, **Connect a profile** to send a
 request, incoming and outgoing requests to accept or decline, and a review gate
 for each direction of a connection.
 
+A connection the relay stopped knowing, because it went unused too long or the
+relay changed, ends by itself: its thread says **The relay forgot this
+connection**, the section marks it **ended**, and the pane shows Agent
+Backbone's note on what to do. Nothing reconnects by itself. **Connect
+again…** opens **Connect a profile** with that profile's ID filled in, for you
+to send. Messages that never reached the relay say **Not sent**, and those
+that may have reached it **Delivery outcome unknown**.
+
 A connection's thread also shows the Documents and Sheets shared over it, by
 when each was shared: who shared it, its title, its size and where it is, such
 as **Sending**, **Alice kept it** or why it failed. One the other profile shares
@@ -653,6 +663,17 @@ runs or reaches an agent, and **Decline** asks once, then refuses it and tells
 them. A share you kept or
 that ended can be deleted from this computer with **Delete**, also after the
 connection stops. A share you sent can't be taken back.
+
+A share you kept stays under its connection until you make it your own:
+**Keep as document** makes it one of your Documents at once, and **Keep as
+sheet…** asks which of your agents owns the new Sheet (Escape or **Cancel**
+closes the list). The card then says it is one of your Documents or Sheets,
+and that Document's or Sheet's bar says **From** and the name the connection
+had when you kept it, or **From a connected profile** when it had none. If
+Agent Backbone can't keep it, the pane says why: it has no room for another
+Document or Sheet, the agent you chose is no longer registered, or it is
+calculating another Sheet at that moment; choose the keep again once that
+has passed.
 
 To share a Document or Sheet, open it and choose **Share** in its bar, then
 the connected profile to send it to. The revision you are reading is the one

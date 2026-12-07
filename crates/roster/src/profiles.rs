@@ -716,13 +716,7 @@ impl Connection {
                 return Err(Error::Unavailable);
             }
         };
-        if response.body.len() > limit {
-            return Err(Error::Invalid);
-        }
-        if let Some(error) = binding_refusal(&response) {
-            return Err(error);
-        }
-        Ok(response)
+        check_response(response, limit)
     }
 
     /// Change a record on this binding with `method`, under `request_id` when
@@ -775,13 +769,7 @@ impl Connection {
             wait,
         )
         .map_err(|_| Error::Unavailable)?;
-        if response.body.len() > limit {
-            return Err(Error::Invalid);
-        }
-        if let Some(error) = binding_refusal(&response) {
-            return Err(error);
-        }
-        Ok(response)
+        check_response(response, limit)
     }
 
     fn write_within(
@@ -815,14 +803,20 @@ impl Connection {
             timeout,
         )
         .map_err(|_| Error::Unavailable)?;
-        if response.body.len() > limit {
-            return Err(Error::Invalid);
-        }
-        if let Some(error) = binding_refusal(&response) {
-            return Err(error);
-        }
-        Ok(response)
+        check_response(response, limit)
     }
+}
+
+/// Refuse a response over `limit` bytes or one the binding refused; otherwise
+/// pass it through.
+fn check_response(response: local::Response, limit: usize) -> Result<local::Response, Error> {
+    if response.body.len() > limit {
+        return Err(Error::Invalid);
+    }
+    if let Some(error) = binding_refusal(&response) {
+        return Err(error);
+    }
+    Ok(response)
 }
 
 /// What the name of a pane's shell starts with, before its pane's ID.

@@ -50,10 +50,7 @@ impl Recent {
 const FILE: &str = "recent-agents.json";
 
 static RECENT: LazyLock<Mutex<Recent>> = LazyLock::new(|| {
-    let mut read: Recent = super::settings::path()
-        .and_then(|path| std::fs::read(path.with_file_name(FILE)).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+    let mut read: Recent = super::views::seen::load_beside_settings(FILE);
     read.bound();
     Mutex::new(read)
 });

@@ -1,0 +1,208 @@
+{
+  "keep_document": {
+    "status": 201,
+    "request": {},
+    "response": {
+      "kind": "document",
+      "record": {
+        "id": 57,
+        "document_id": "019a8c3d6e207d4fab523a7c9d1e2f34",
+        "author_id": "00000000000000000000000000000000",
+        "author_name": "operator",
+        "agent_name": null,
+        "title": "Release plan",
+        "created_at": "2026-11-21T12:20:00Z",
+        "content_bytes": 47,
+        "content_sha256": "99f3d396719fb01388c79178e60f8e50374d58e95f1d60a09a8e684d53c79d49",
+        "supersedes_id": null,
+        "superseded_by": null,
+        "origin": {
+          "kind": "share",
+          "connection": {
+            "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+            "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+          },
+          "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d24",
+          "peer_name": "Dana's studio"
+        }
+      }
+    }
+  },
+  "keep_sheet": {
+    "status": 201,
+    "request": {
+      "agent": "example-agent"
+    },
+    "response": {
+      "kind": "sheet",
+      "record": {
+        "sheet_id": "019a8c3e00107c229d345e6f7a8b9c02",
+        "title": "Q3 tracker",
+        "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+        "author_name": "example-agent",
+        "created_at": "2026-11-21T12:25:00Z",
+        "current_revision_id": "019a8c3e00117a108b203c40d5e6f712",
+        "agent_name": "example-agent",
+        "revision_id": "019a8c3e00117a108b203c40d5e6f712",
+        "parent_revision_id": null,
+        "updated_at": "2026-11-21T12:25:00Z",
+        "editor_kind": "operator",
+        "editor_id": null,
+        "editor_name": "operator",
+        "calculation_engine": "ironcalc",
+        "calculation_version": "0.9.1",
+        "content_sha256": "5f0c1e1b9b7d4a3c2e8f6a9d0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c",
+        "tabs": [
+          {
+            "tab_id": "dd01fcfa08e254d49cdd3d91819966ed",
+            "name": "Opportunities",
+            "row_count": 5,
+            "column_count": 6,
+            "view": {
+              "header_row_id": "f07649606b1c53d489f4ff7f9f333993",
+              "sort": [],
+              "filters": []
+            }
+          },
+          {
+            "tab_id": "ae6e262b083c5562b8a279943bb70ec6",
+            "name": "Summary",
+            "row_count": 1,
+            "column_count": 1,
+            "view": {
+              "header_row_id": null,
+              "sort": [],
+              "filters": []
+            }
+          }
+        ],
+        "origin": {
+          "kind": "share",
+          "connection": {
+            "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+            "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+          },
+          "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d25",
+          "peer_name": null
+        }
+      }
+    }
+  },
+  "repeat": {
+    "status": 200,
+    "request": {
+      "agent": "another-agent"
+    },
+    "response": {
+      "kind": "sheet",
+      "record": {
+        "sheet_id": "019a8c3e00107c229d345e6f7a8b9c02",
+        "title": "Q3 tracker",
+        "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+        "author_name": "example-agent",
+        "created_at": "2026-11-21T12:25:00Z",
+        "current_revision_id": "019a8c3e00117a108b203c40d5e6f712",
+        "agent_name": "example-agent",
+        "revision_id": "019a8c3e00117a108b203c40d5e6f712",
+        "parent_revision_id": null,
+        "updated_at": "2026-11-21T12:25:00Z",
+        "editor_kind": "operator",
+        "editor_id": null,
+        "editor_name": "operator",
+        "calculation_engine": "ironcalc",
+        "calculation_version": "0.9.1",
+        "content_sha256": "5f0c1e1b9b7d4a3c2e8f6a9d0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c",
+        "tabs": [
+          {
+            "tab_id": "dd01fcfa08e254d49cdd3d91819966ed",
+            "name": "Opportunities",
+            "row_count": 5,
+            "column_count": 6,
+            "view": {
+              "header_row_id": "f07649606b1c53d489f4ff7f9f333993",
+              "sort": [],
+              "filters": []
+            }
+          },
+          {
+            "tab_id": "ae6e262b083c5562b8a279943bb70ec6",
+            "name": "Summary",
+            "row_count": 1,
+            "column_count": 1,
+            "view": {
+              "header_row_id": null,
+              "sort": [],
+              "filters": []
+            }
+          }
+        ],
+        "origin": {
+          "kind": "share",
+          "connection": {
+            "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+            "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+          },
+          "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d25",
+          "peer_name": null
+        }
+      }
+    }
+  },
+  "refusals": {
+    "unknown": {
+      "detail": {
+        "code": "not_found",
+        "message": "unknown peer share",
+        "reason": "unknown"
+      }
+    },
+    "pending_review": {
+      "detail": {
+        "code": "conflict",
+        "message": "this share waits for review: keep it first",
+        "reason": "pending_review"
+      }
+    },
+    "not_kept": {
+      "detail": {
+        "code": "conflict",
+        "message": "only a share the owner kept is kept as a Document or Sheet",
+        "reason": "not_kept"
+      }
+    },
+    "deleted": {
+      "detail": {
+        "code": "conflict",
+        "message": "this share was deleted",
+        "reason": "deleted"
+      }
+    },
+    "content_gone": {
+      "detail": {
+        "code": "conflict",
+        "message": "this home no longer holds the share's content",
+        "reason": "content_gone"
+      }
+    },
+    "agent_required": {
+      "detail": {
+        "code": "invalid_request",
+        "message": "a Sheet is owned by an agent: name the registered agent that owns it",
+        "reason": "agent_required"
+      }
+    },
+    "agent_not_allowed": {
+      "detail": {
+        "code": "invalid_request",
+        "message": "a Document is the owner's: name no agent for a Document's share",
+        "reason": "agent_not_allowed"
+      }
+    },
+    "author_not_found": {
+      "detail": {
+        "code": "not_found",
+        "message": "the author's registration is missing or was replaced"
+      }
+    }
+  }
+}

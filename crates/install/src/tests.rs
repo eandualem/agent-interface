@@ -1707,32 +1707,34 @@ fn an_installed_program_in_a_folder_others_can_write_is_not_run() {
 
 #[test]
 fn a_program_others_can_change_is_not_run() {
-    let fixture = Fixture::new();
-    let ran = fixture.root.path().join("ran");
-    fixture.installed("0.2.0");
-    let placed = fixture.places.program();
-    fs::write(&placed, sentinel(&ran, "0.2.0")).unwrap();
-    let mode = fs::metadata(&placed).unwrap().mode() & 0o777;
-    for writers in [0o020, 0o002] {
-        fs::set_permissions(&placed, fs::Permissions::from_mode(mode | writers)).unwrap();
-        let release = fixture.release("0.3.0", &good(&program("0.3.0")));
-        for command in [
-            check(TARGET),
-            manifest_only(&release),
-            verify_only(&release),
-            release,
-        ] {
-            let failure = fixture.run(&command).unwrap_err();
-            assert_eq!(failure.status(), status::FAILED, "{writers:o}: {failure}");
-            assert!(
-                failure
-                    .to_string()
-                    .contains(&format!("other accounts can change {}", placed.display())),
-                "{writers:o}: {failure}"
-            );
+    for target in [|p: &Places| p.program(), |p: &Places| p.marker()] {
+        let fixture = Fixture::new();
+        let ran = fixture.root.path().join("ran");
+        fixture.installed("0.2.0");
+        fs::write(fixture.places.program(), sentinel(&ran, "0.2.0")).unwrap();
+        let placed = target(&fixture.places);
+        let mode = fs::metadata(&placed).unwrap().mode() & 0o777;
+        for writers in [0o020, 0o002] {
+            fs::set_permissions(&placed, fs::Permissions::from_mode(mode | writers)).unwrap();
+            let release = fixture.release("0.3.0", &good(&program("0.3.0")));
+            for command in [
+                check(TARGET),
+                manifest_only(&release),
+                verify_only(&release),
+                release,
+            ] {
+                let failure = fixture.run(&command).unwrap_err();
+                assert_eq!(failure.status(), status::FAILED, "{writers:o}: {failure}");
+                assert!(
+                    failure
+                        .to_string()
+                        .contains(&format!("other accounts can change {}", placed.display())),
+                    "{writers:o}: {failure}"
+                );
+            }
         }
+        assert!(!ran.exists());
     }
-    assert!(!ran.exists());
 }
 
 /// Writes a marker as the installer does: this account's alone, whatever the
@@ -1740,36 +1742,6 @@ fn a_program_others_can_change_is_not_run() {
 fn own_marker(path: &Path, text: impl AsRef<[u8]>) {
     fs::write(path, text).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
-}
-
-#[test]
-fn a_marker_others_can_change_is_refused() {
-    let fixture = Fixture::new();
-    let ran = fixture.root.path().join("ran");
-    fixture.installed("0.2.0");
-    fs::write(fixture.places.program(), sentinel(&ran, "0.2.0")).unwrap();
-    let marker = fixture.places.marker();
-    let mode = fs::metadata(&marker).unwrap().mode() & 0o777;
-    for writers in [0o020, 0o002] {
-        fs::set_permissions(&marker, fs::Permissions::from_mode(mode | writers)).unwrap();
-        let release = fixture.release("0.3.0", &good(&program("0.3.0")));
-        for command in [
-            check(TARGET),
-            manifest_only(&release),
-            verify_only(&release),
-            release,
-        ] {
-            let failure = fixture.run(&command).unwrap_err();
-            assert_eq!(failure.status(), status::FAILED, "{writers:o}: {failure}");
-            assert!(
-                failure
-                    .to_string()
-                    .contains(&format!("other accounts can change {}", marker.display())),
-                "{writers:o}: {failure}"
-            );
-        }
-    }
-    assert!(!ran.exists());
 }
 
 #[test]

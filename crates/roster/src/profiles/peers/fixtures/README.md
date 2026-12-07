@@ -25,3 +25,9 @@ The [owner API contract](peer-connections.md) defines the direction, review and 
 | [peer-share-dropped.json](peer-share-dropped.json) | Kept share whose home no longer holds its content |
 | [peer-share-actions.json](peer-share-actions.json) | Sharing a Document or Sheet, keeping and declining, and each refusal |
 | [peer-share-flows.json](peer-share-flows.json) | Stream frames and share records through sent and kept, declined, refused, lapsed and disconnected |
+| [peer-shares-kept-as.json](peer-shares-kept-as.json) | Kept shares naming the Document and the Sheet each became |
+| [peer-share-keep-as.json](peer-share-keep-as.json) | Keeping a share as a Document or a Sheet, a repeat, and each refusal |
+| [document-origin.json](document-origin.json) | A Document kept from a share, with its origin |
+| [documents-origin.json](documents-origin.json) | The Documents list carrying a kept Document's origin |
+| [sheet-origin.json](sheet-origin.json) | A Sheet kept from a share, with its origin and no peer name |
+| [sheets-origin.json](sheets-origin.json) | The Sheets list carrying a kept Sheet's origin |

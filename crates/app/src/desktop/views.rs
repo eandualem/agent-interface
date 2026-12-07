@@ -759,7 +759,9 @@ impl ViewPane {
         };
         if pane.view.kind == ViewKind::Connections {
             let visible = pane.visible.clone();
-            let connections = cx.new(|cx| connections::Pane::new(connection, visible, window, cx));
+            let agents = pane.agents.clone();
+            let connections =
+                cx.new(|cx| connections::Pane::new(connection, visible, agents, window, cx));
             pane._search
                 .push(cx.subscribe(&connections, |pane, _, _: &Leave, cx| pane.leave(cx)));
             // A refusal to leave clears once its action has its answer.
@@ -2577,6 +2579,7 @@ mod tests {
             supersedes_id: None,
             superseded_by: None,
             summary: None,
+            origin: None,
         };
         let mut reports = reports::State::default();
         reports.open = Some(ReportItem {

@@ -864,6 +864,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
             ),
         ))
         .child(div().flex_1())
+        .children(super::share_menu::origin_line(metadata.origin.as_ref()))
         .children(pane.share.clone())
         .child(
             ui::chip(
@@ -1043,6 +1044,7 @@ mod tests {
                 supersedes_id: None,
                 superseded_by: None,
                 summary: None,
+                origin: None,
             },
             html: Arc::new(html.to_owned()),
         }
@@ -1170,18 +1172,11 @@ mod tests {
         state.serving = Some(serving(&one));
         assert!(!state.load(&one.metadata));
         assert!(state.finish(revision(&one.metadata), Arc::new("first".into())));
+        // A poll or a pane shown again keeps the page, both while serving and once finished.
+        assert!(!state.load(&one.metadata));
+        state.serving = None;
         assert!(!state.load(&one.metadata));
         assert_eq!(state.page().map(|page| page.as_str()), Some("first"));
-    }
-
-    #[test]
-    fn refresh_makes_the_same_revision_page_again() {
-        let mut state = State::default();
-        let one = document(1, "<p>one</p>");
-        assert!(state.load(&one.metadata));
-        assert!(state.finish(revision(&one.metadata), Arc::new("first".into())));
-        // A poll or a pane shown again keeps the page.
-        assert!(!state.load(&one.metadata));
         // Refresh clears first, so the page is made again.
         state.clear();
         assert!(state.load(&one.metadata));

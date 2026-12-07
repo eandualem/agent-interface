@@ -3,16 +3,12 @@
 //! each request that opens or closes. Every machine of the profile hears
 //! them; the service answers only the operator, outside an agent's terminal.
 
-use std::time::Duration;
-
 use serde::Deserialize;
 
-use super::{AddError, Connection, Error, added, stream::Frames, successful, valid_id};
-use crate::{RESPONSE_LIMIT, transport::local, views::encode};
+use super::{AddError, Connection, Error, added, successful, valid_id};
+use crate::{RESPONSE_LIMIT, views::encode};
 
 const ROOT: &str = "/api/profile/join-requests";
-/// The service writes a comment every 15 seconds while nothing else happens.
-const QUIET: Duration = Duration::from_secs(45);
 
 /// A machine waiting for the owner to let it join.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -117,27 +113,15 @@ impl Connection {
         cancel: &crate::StreamCancel,
         changed: &mut dyn FnMut(Option<Closed>),
     ) -> Result<(), Error> {
-        let mut frames = Frames::default();
-        local::stream_with_cancel(
-            self.socket.to_str().ok_or(Error::Invalid)?,
+        self.watch_frames(
             "/api/stream?kinds=join.request,join.request.closed,resync",
-            Some(&self.identity.profile_id),
-            None,
-            QUIET,
             cancel,
-            &mut |bytes| {
-                frames.push(bytes, &mut |kind, data| {
-                    if let Some(closed) = frame(kind, data) {
-                        changed(closed);
-                    }
-                })
+            &mut |kind, data| {
+                if let Some(closed) = frame(kind, data) {
+                    changed(closed);
+                }
             },
         )
-        .map_err(|status| match status {
-            Some(404) => Error::Unsupported,
-            Some(status) => Error::Refused(status),
-            None => Error::Unavailable,
-        })
     }
 }
 
@@ -153,6 +137,7 @@ fn frame(kind: &[u8], data: &[u8]) -> Option<Option<Closed>> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::stream::Frames;
     use super::*;
     use serde_json::Value;
 
