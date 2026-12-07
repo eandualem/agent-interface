@@ -268,7 +268,9 @@ fn read_using(api: &Api<'_>, request: &bound::Request) -> Result<Data, &'static 
         bound::Request::Skills => Ok(Data::Skills(Box::new(SkillLibrary::read(api)?))),
         bound::Request::Policies => {
             let agents = library::agents(api)?;
-            Ok(Data::Policies(Box::new(PolicyLibrary::read(api, &agents)?)))
+            let mut library = PolicyLibrary::read(api, &agents)?;
+            library.read_amendments(api);
+            Ok(Data::Policies(Box::new(library)))
         }
         bound::Request::Tags => Ok(Data::Tags(Box::new(TagLibrary::read(api)?))),
     }

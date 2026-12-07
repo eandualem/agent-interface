@@ -1408,8 +1408,15 @@ impl ViewPane {
         let kind = bound.kind();
         let artifact = bound.artifact.clone();
         if kind == agent_interface_roster::library_snapshots::Kind::Policy && artifact.is_none() {
-            open.text
-                .get_or_insert(Err(bound_snapshot::missing_snapshot(kind)));
+            // Only a policy has a snapshot: a brief or an amendment that
+            // came without its text says so in its own words.
+            let missing = match bound.policy().map(|source| source.kind) {
+                Some(views::SourceKind::Amendment) => {
+                    "Agent Backbone could not read this amendment's text."
+                }
+                _ => bound_snapshot::missing_snapshot(kind),
+            };
+            open.text.get_or_insert(Err(missing));
             cx.notify();
             return;
         }

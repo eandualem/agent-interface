@@ -209,6 +209,7 @@ mod tests {
                     {"name":"original","kind":"policy","path":"/display/policy","scope":"all","text":"old preview", "artifact_id":"forged"}
                 ]}),
             ),
+            Reply::ok("/api/amendments", json!({"items":[],"total":0})),
             Reply::ok(
                 "/api/policies",
                 json!({"items":[{"name":"original","path":"/display/policy","artifact_id":"artifact-1","scopes":["all"]}]}),
@@ -272,6 +273,14 @@ mod tests {
                     ]}),
                 ),
                 Reply::ok(
+                    "/api/amendments",
+                    json!({"items":[{"name":"first","runtime":"claude","model":null,"built_in":true}],"total":1}),
+                ),
+                Reply::ok(
+                    "/api/amendments/first",
+                    json!({"name":"first","runtime":"claude","model":null,"built_in":true,"text":"amended"}),
+                ),
+                Reply::ok(
                     "/api/policies",
                     json!({"items":[
                         {"name":"first","built_in":false,"artifact_id":"artifact-1","status":"active","latest_revision_id":"3","scopes":["all"],"scopes_built_in":false},
@@ -284,7 +293,15 @@ mod tests {
         let library = policy_catalog(&connection).unwrap();
         let names: Vec<_> = library.all().iter().map(|source| &*source.name).collect();
         // The catalog lists a policy no agent is given; no brief names it.
-        assert_eq!(names, ["base", "first", "second", "third"]);
+        // An amendment named like a policy stays apart from it.
+        assert_eq!(names, ["base", "first", "second", "first", "third"]);
+        let amendment = library.amendments[0].clone();
+        assert_eq!(amendment.kind, views::SourceKind::Amendment);
+        assert_eq!(amendment.file(), None);
+        // It opens with the text the library read, and no snapshot.
+        let open = Open::capture_policy(&connection, amendment, library.members.clone().into());
+        assert!(open.artifact.is_none());
+        assert_eq!(open.policy().unwrap().text.as_deref(), Some("amended"));
         assert_eq!(&*library.unassigned[0].name, "third");
         assert_eq!(&*library.groups[1].sources[0].name, "second");
         assert!(library.groups[0].sources[1].built_in);

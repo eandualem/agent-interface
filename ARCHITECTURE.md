@@ -894,7 +894,13 @@ tag membership use indexed lookup. The policies themselves are the provider's
 catalog, `GET /api/policies`: every policy with its scope words (`all`,
 `persistent`, `role:NAME`, `swarm`, `swarm-member`, `swarm-role:NAME`, any
 other word a tag), listed once under each scope it names in the order the
-service composes a brief's layers, and apart when it has none. The briefs
+service composes a brief's layers, and apart when it has none. The amendments
+are read after it, `GET /api/amendments` and then each one's text by its name
+(`GET /api/amendments/{name}`, asked only for a name a path holds as it is),
+within the same limits; each is a source of kind `amendment` scoped
+`runtime:NAME` or `model:NAME`, keyed by its name in braces. They are optional:
+failing to read them leaves the policies listed and the view says why, and an
+amendment whose text cannot be read is listed without it. The briefs
 supply only the base brief, told by each source's `kind`: the rest of each
 brief is let go as it is read, and a brief that cannot be read, even every
 one, leaves the catalog listed with the base brief shown once one can be; the
@@ -2696,7 +2702,7 @@ across the client's connections until it hears one.
 
 ### Bound native Policies
 
-Bound native Policies list the provider's catalog and retain each policy's catalog ID with its row. Shared bodies come from the exact immutable provider revision, and discussions retain that artifact, revision and connection. The base brief remains a provider-owned read-only preview without artifact discussion authority. Catalog binding refusals invalidate the whole library; missing IDs cannot fall back to preview text or local paths. Reader completion tickets cancel closed openings and reject results after reopening the same path.
+Bound native Policies list the provider's catalog and retain each policy's catalog ID with its row. Shared bodies come from the exact immutable provider revision, and discussions retain that artifact, revision and connection. The base brief and each amendment remain provider-owned read-only previews without artifact discussion authority. Catalog binding refusals invalidate the whole library; missing IDs cannot fall back to preview text or local paths. Reader completion tickets cancel closed openings and reject results after reopening the same path.
 
 ### Bound native Team and Tags
 

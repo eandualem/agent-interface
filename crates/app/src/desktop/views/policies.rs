@@ -1,7 +1,8 @@
 //! Policies: the policy library, team-wide. The base brief, then every
 //! policy under each scope it is given to: every agent, a role, the agents
-//! of a swarm, a tag; and the policies given to no one. Policies never name
-//! an agent. Choosing one reads it in this pane.
+//! of a swarm, a tag; the amendments for one runtime or one model; and the
+//! policies given to no one. Policies never name an agent. Choosing one
+//! reads it in this pane.
 //!
 //! The policy reader here is shared with an agent's Policies section.
 
@@ -137,8 +138,8 @@ fn index(
     let (t, c) = (tokens(), colors());
     let candidates: std::sync::Arc<[String]> = library.members.clone().into();
     let mut number = 0;
-    // A row says what else gives its policy, and whether the text is
-    // Backbone's own.
+    // A row says what else gives its policy, or an amendment's runtime or
+    // model, and whether the text is Backbone's own.
     let mut card = |sources: &[Source], within: Option<&Scope>, cx: &mut Context<ViewPane>| {
         let mut card = ui::group_card();
         for (at, source) in sources.iter().enumerate() {
@@ -151,6 +152,9 @@ fn index(
                 .flex()
                 .items_center()
                 .gap(px(t.space.s6))
+                .when(source.kind == SourceKind::Amendment, |facts| {
+                    facts.child("for").child(scope(source))
+                })
                 .when(source.built_in, |facts| {
                     facts.child(div().text_color(c.faint).child("built in"))
                 })
@@ -238,6 +242,15 @@ fn index(
     if library.groups.is_empty() {
         column = column.child(ui::group_note(said("No policy is given to anyone.", cx)));
     }
+    if let Some(unread) = library.amendments_unread {
+        column = column
+            .child(title("Amendments", AMENDMENTS, cx))
+            .child(ui::group_note(said(unread, cx)));
+    } else if !library.amendments.is_empty() {
+        column = column
+            .child(title("Amendments", AMENDMENTS, cx))
+            .child(card(&library.amendments, None, cx));
+    }
     if !library.unassigned.is_empty() {
         column = column
             .child(title(
@@ -259,6 +272,10 @@ fn index(
         )))
         .into_any_element()
 }
+
+/// What the Amendments section's note says.
+const AMENDMENTS: &str = "Not policies: each is added after the policies to the brief of every \
+     agent started in one runtime or with one model. Set with backbone templates amend.";
 
 /// The policy at `at` of `sources` as a reader page, returning to `back`.
 /// Whether it applies is one agent's fact, so only `one_agent` says it.
