@@ -16,6 +16,7 @@ import time
 import tomllib
 
 from accepted_terms import accepted_terms
+from linux_smoke import terminate_processes
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
@@ -169,13 +170,10 @@ with tempfile.TemporaryDirectory(prefix="agent-interface-desktop-") as directory
             (OUTPUT / "geometry.json").write_text(json.dumps(geometry_observations, indent=2) + "\n")
         except OSError as error:
             print(f"Could not retain window geometry: {error}", file=sys.stderr)
-        if app is not None and app.poll() is None:
-            app.terminate()
-            app.wait(timeout=15)
+        terminate_processes(app, timeout=15)
         if server_created:
             command("tmux", "-L", "desktop-smoke", "kill-server", check=False)
-        wm.terminate()
-        wm.wait(timeout=15)
+        terminate_processes(wm, timeout=15)
         wm_log.close()
         app_log.close()
 
