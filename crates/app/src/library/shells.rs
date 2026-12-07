@@ -367,6 +367,9 @@ mod tests {
             args.push("sleep 60");
             server.run(&args).unwrap();
         }
+        server
+            .wait_for_pane_path("=terminal-abcdef012345:", &cwd)
+            .unwrap();
         let select = |id, for_creation| select_socket(Some(socket.clone()), id, for_creation);
         assert_eq!(select("abcdef012345", false).unwrap(), Some(socket.clone()));
         let selected = select("abcdef012345", true).unwrap().unwrap();

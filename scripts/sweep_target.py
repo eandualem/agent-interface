@@ -192,23 +192,24 @@ def stop_group(process, first):
 def stop_nextest(process):
     """Ask nextest to stop. It runs each test in a process group of its own,
     signals those groups itself and kills them on a second request, so a
-    further interrupt is passed on to it. Only a nextest still running a
-    minute later is killed."""
+    further interrupt is passed on to it. Then whatever is left in nextest's
+    own group, such as a cargo build it started, is stopped; a nextest still
+    running a minute later is killed with it."""
     deadline = time.monotonic() + 60
-    try:
-        os.kill(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return
-    while process.poll() is None and time.monotonic() < deadline:
+    request = True
+    while True:
         try:
+            if request:
+                request = False
+                os.kill(process.pid, signal.SIGTERM)
+            if process.poll() is not None or time.monotonic() >= deadline:
+                break
             time.sleep(0.2)
         except KeyboardInterrupt:
-            try:
-                os.kill(process.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                return
-    if process.poll() is None:
-        stop_group(process, signal.SIGKILL)
+            request = True
+        except ProcessLookupError:
+            break
+    stop_group(process, signal.SIGTERM)
 
 
 def run(command, hashes, tests=False):
@@ -316,7 +317,8 @@ def main(test_args):
             freed += size(incremental)
             shutil.rmtree(incremental)
         # Zig's cache for Ghostty's core, kept outside target/ by
-        # .cargo/config.toml; only this checkout's builds use it.
+        # .cargo/config.toml. Only builds into this checkout's target/ use
+        # it, and the locks show none is running; packaging keeps its own.
         zig_cache = root / ".native" / "zig-cache"
         if size(zig_cache) > INCREMENTAL_LIMIT:
             freed += size(zig_cache)

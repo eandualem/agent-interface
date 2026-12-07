@@ -5,3 +5,10 @@
 slow-timeout = { period = "30s", terminate-after = 4 }
 # Run every test, so one failure does not hide the others.
 fail-fast = false
+
+# This test leaves a fixture directory that looks stale on purpose. Nextest
+# runs each test in a fresh process, and a process's first private tmux
+# server sweeps stale fixtures, so the test runs alone.
+[[profile.default.overrides]]
+filter = "test(=stress::run::tests::a_fixture_start_leaves_other_fixture_servers_alone)"
+threads-required = "num-test-threads"
