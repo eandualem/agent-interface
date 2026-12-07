@@ -44,9 +44,10 @@ file), then use it from a component or view.
 
 ### Adding a component
 
-Write it in `components.rs` (or the matching `components/{views,cards,conversation,interactions,reveal}.rs` submodule) from tokens only, document it in the table below,
-and use it from the views. Prefer extending an existing component to drawing
-a similar one in a view.
+Write it in `components.rs` (or the matching
+`components/{views,cards,conversation,interactions,reveal}.rs` submodule) from
+tokens only, document it in the table below, and use it from the views. Prefer
+extending an existing component to drawing a similar one in a view.
 
 ## Window layout
 

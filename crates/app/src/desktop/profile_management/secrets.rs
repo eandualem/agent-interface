@@ -69,7 +69,7 @@ pub(super) struct Section {
 impl Section {
     /// Connect to the profile and read its secrets on an I/O worker.
     pub(super) fn new(profile: Profile, cx: &mut Context<Self>) -> Self {
-        connect_and_load(
+        super::connect_and_load(
             profile,
             |connection| connection.secrets(),
             |section, read| match read {
@@ -78,7 +78,7 @@ impl Section {
                     section.connection = Some(connection);
                 }
                 Err(error) => {
-                    section.list = List::Unavailable(unconnected(error, UNREACHABLE));
+                    section.list = List::Unavailable(super::unconnected(error, UNREACHABLE));
                 }
             },
             cx,
@@ -236,45 +236,6 @@ fn listed(list: Result<Vec<Secret>, AddError>) -> List {
     match list {
         Ok(secrets) => List::Shown(secrets),
         Err(error) => List::Unavailable(unread(error)),
-    }
-}
-
-/// Why the profile couldn't be connected to: its socket serves another
-/// profile now, which starting it won't change, or it isn't running.
-/// Connect to `profile` and run `load` on a background worker, delivering the
-/// result to `apply` on the UI thread and notifying `V`.
-pub(super) fn connect_and_load<V, T>(
-    profile: Profile,
-    load: impl FnOnce(&Connection) -> T + Send + 'static,
-    apply: impl FnOnce(&mut V, Result<(Connection, T), Error>) + 'static,
-    cx: &mut Context<V>,
-) where
-    V: 'static,
-    T: Send + 'static,
-{
-    let work = cx.background_executor().spawn(async move {
-        let connection = profile.connect()?;
-        let data = load(&connection);
-        Ok::<_, Error>((connection, data))
-    });
-    cx.spawn(async move |this, cx| {
-        let read = work.await;
-        let _ = this.update(cx, |section, cx| {
-            apply(section, read);
-            cx.notify();
-        });
-    })
-    .detach();
-}
-
-pub(super) fn unconnected(error: Error, unreachable: &'static str) -> String {
-    match error {
-        Error::BindingRequired | Error::BindingMismatch | Error::Unsupported => CHANGED.into(),
-        Error::Outdated(_) | Error::VersionUnknown => {
-            crate::desktop::profile_picker::message(&crate::profiles::Error::Profile(error))
-                .to_string()
-        }
-        _ => unreachable.into(),
     }
 }
 

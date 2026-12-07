@@ -54,7 +54,7 @@ pub(super) struct Section {
 impl Section {
     /// Connect to the profile and read its machines on an I/O worker.
     pub(super) fn new(profile: Profile, cx: &mut Context<Self>) -> Self {
-        super::secrets::connect_and_load(
+        super::connect_and_load(
             profile,
             |connection| connection.machines(),
             |section, read| match read {
@@ -63,7 +63,7 @@ impl Section {
                     section.connection = Some(connection);
                 }
                 Err(error) => {
-                    section.list = List::Unavailable(super::secrets::unconnected(
+                    section.list = List::Unavailable(super::unconnected(
                         error,
                         "The profile can\u{2019}t be reached, so its machines can\u{2019}t be shown.",
                     ));
@@ -257,7 +257,6 @@ fn failure(error: AddError) -> String {
     }
 }
 
-/// Why the profile's machines can't be shown.
 /// Whether a deadline the service gave has passed.
 /// One that can't be read counts as lapsed.
 fn lapsed(at: &str) -> bool {

@@ -1170,7 +1170,9 @@ mod tests {
         state.serving = Some(serving(&one));
         assert!(!state.load(&one.metadata));
         assert!(state.finish(revision(&one.metadata), Arc::new("first".into())));
-        // A poll or a pane shown again keeps the page.
+        // A poll or a pane shown again keeps the page, both while serving and once finished.
+        assert!(!state.load(&one.metadata));
+        state.serving = None;
         assert!(!state.load(&one.metadata));
         assert_eq!(state.page().map(|page| page.as_str()), Some("first"));
         // Refresh clears first, so the page is made again.
@@ -1578,6 +1580,15 @@ mod tests {
         assert_eq!(author, "renamed-agent");
         assert_eq!(open_meta.author_name, "renamed-agent");
         assert_eq!(open_meta.agent_name, None);
+    }
+
+    #[test]
+    fn reveal_does_not_arm_validation_or_refetch_while_exact_read_is_unsatisfied() {
+        assert!(should_validate_reveal(true));
+        assert!(!should_validate_reveal(false));
+        assert!(should_dispatch_refetch(true, true));
+        assert!(!should_dispatch_refetch(true, false));
+        assert!(!should_dispatch_refetch(false, true));
     }
 }
 

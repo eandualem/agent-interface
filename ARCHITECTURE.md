@@ -565,9 +565,9 @@ that fails to read leaves Dark in use with the reason shown in Settings.
 Agent Backbone is reached only through a profile the service serves. The
 `roster::profiles` adapter reads `backbone profiles list --json` and
 `backbone profiles show --json`: one entry per profile, tagged `serving`,
-`failed` or `inactive`; an entry in a state the app does not know is not offered. A serving
-entry names the profile's API and tmux sockets. The owner-only socket is the
-credential, so no key is read or sent. The socket must be owned by the app's
+`failed` or `inactive`; an entry in a state the app does not know is not
+offered. A serving entry names the profile's API and tmux sockets. The
+owner-only socket is the credential, so no key is read or sent. The socket must be owned by the app's
 effective user with mode 0600, inside a directory owned by that user with mode
 0700, and the connected peer's UID must match before any HTTP is sent. This
 authenticates the OS account, not an individual process within that account.
