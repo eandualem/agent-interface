@@ -552,8 +552,16 @@ impl Browser {
                             .as_ref()
                             .is_some_and(|(id, _)| id == &space.id);
                     }
-                    if let Some(owner) = &owner {
-                        owners.insert(leaf.id.clone(), owner.clone());
+                    match &owner {
+                        Some(owner) => {
+                            owners.insert(leaf.id.clone(), owner.clone());
+                        }
+                        // Without its profile, a pane holds no browser: one
+                        // placed by a save that landed after the profile
+                        // went is never shown under another.
+                        None => {
+                            self.browser_panes.remove(&leaf.id);
+                        }
                     }
                 });
             }

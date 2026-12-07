@@ -4467,14 +4467,16 @@ impl Render for Browser {
                                 }
                             }
                             new_pane::NewPaneEvent::Browser(agent) => {
-                                let clean = browser
-                                    .active_agents()
-                                    .and_then(|agents| agents.browser(agent))
-                                    .is_some();
-                                if clean {
-                                    browser.open_clean_browser(agent, Some(&pane), window, cx);
-                                } else {
-                                    browser.show_agent_browser_in(&pane, agent, cx);
+                                match browser.browser_route(agent) {
+                                    Some(browser_view::BrowserRoute::Clean) => {
+                                        browser.open_clean_browser(agent, Some(&pane), window, cx)
+                                    }
+                                    Some(browser_view::BrowserRoute::Session) => {
+                                        browser.show_agent_browser_in(&pane, agent, cx)
+                                    }
+                                    // A profile's roster not read yet: no
+                                    // session file stands in for its record.
+                                    None => {}
                                 }
                             }
                             new_pane::NewPaneEvent::Swarm {

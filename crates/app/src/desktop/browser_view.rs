@@ -1629,6 +1629,16 @@ pub(super) struct Clean {
     pub started_at: Option<String>,
 }
 
+/// Where an agent's Browser opens from: see
+/// [`super::Browser::browser_route`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BrowserRoute {
+    /// The clean browser the service records.
+    Clean,
+    /// An agent-browser session found on this machine.
+    Session,
+}
+
 /// The key a Browser pane holds for `agent`'s clean browser in `profile`.
 fn clean_key(profile: &str, agent: &str) -> String {
     format!("agent-browser:{profile}/{agent}")
@@ -1889,6 +1899,13 @@ impl super::Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Nothing changes where the browser cannot be placed: the pane was
+        // taken meanwhile, or the library cannot save a new tab now.
+        match place {
+            Some(pane) if !self.place_browser(pane, &key, cx) => return,
+            None if self.saving || self.save_failed => return,
+            _ => {}
+        }
         if self.watched_browsers.insert(key.clone(), watched.clone()) != Some(watched) {
             let stale: Vec<String> = self
                 .browser_views
@@ -1904,11 +1921,34 @@ impl super::Browser {
                 }
             }
         }
-        match place {
-            Some(pane) => {
-                self.place_browser(pane, &key, cx);
+        if place.is_none() {
+            self.open_agent_browser(&key, window, cx);
+        }
+    }
+
+    /// How `agent`'s Browser opens in the active workspace: as the clean
+    /// browser its roster records for the agent; from the sessions found
+    /// here when that roster is read and records none for the agent or under
+    /// its name, or when the workspace has no profile; and not at all while
+    /// a profile's roster is unread.
+    pub(super) fn browser_route(&self, agent: &str) -> Option<BrowserRoute> {
+        let bound = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+            .is_some_and(|space| space.profile_id.is_some());
+        match self
+            .active_agents()
+            .and_then(super::agent_status::LiveAgents::browsers)
+        {
+            Some(recorded) if recorded.iter().any(|(name, _)| name == agent) => {
+                Some(BrowserRoute::Clean)
             }
-            None => self.open_agent_browser(&key, window, cx),
+            // Another agent's clean browser holds that session.
+            Some(recorded) if recorded.iter().any(|(_, link)| link.session == agent) => None,
+            Some(_) => Some(BrowserRoute::Session),
+            None if bound => None,
+            None => Some(BrowserRoute::Session),
         }
     }
 
@@ -1964,6 +2004,17 @@ impl super::Browser {
             .is_some_and(|agents| agents.runs_here(agent))
     }
 
+    /// Whether the active workspace's roster records `agent`'s clean browser
+    /// open on this machine: what opening it needs, before and after the
+    /// service is asked.
+    fn clean_browser_open_here(&self, agent: &str) -> bool {
+        self.clean_browser_here(agent)
+            && self
+                .active_agents()
+                .and_then(|agents| agents.browser_open(agent))
+                == Some(true)
+    }
+
     /// Show `agent`'s clean browser, which the active workspace's profile
     /// records open, through the DevTools endpoint the service gives the
     /// owner: in the empty pane `pane` when its chooser asked, else as an
@@ -1981,7 +2032,7 @@ impl super::Browser {
             return;
         };
         if pane.is_some_and(|pane| !self.pane_origin_is_current(pane, Some(&origin)))
-            || !self.clean_browser_here(agent)
+            || !self.clean_browser_open_here(agent)
         {
             return;
         }
@@ -2008,13 +2059,14 @@ impl super::Browser {
                 .spawn(async move { connection.agent_browser(&asked) })
                 .await;
             let _ = this.update_in(cx, |browser, window, cx| {
-                // The person moved on, or the agent did, while it was read.
+                // The person moved on, or the agent did, or its browser
+                // closed, while it was read.
                 let current = browser.library_generation == generation
                     && browser.selected_origin_is_current(Some(&origin))
                     && pane
                         .as_deref()
                         .is_none_or(|pane| browser.pane_origin_is_current(pane, Some(&origin)))
-                    && browser.clean_browser_here(&agent);
+                    && browser.clean_browser_open_here(&agent);
                 if !current {
                     return;
                 }
@@ -2248,9 +2300,15 @@ mod tests {
 
     #[test]
     fn a_clean_browser_says_since_when_it_is_open() {
+        // Ten days ago, at local noon: another day in every time zone.
+        let earlier = (chrono::Local::now() - chrono::Duration::days(10))
+            .date_naive()
+            .and_hms_opt(12, 0, 0)
+            .and_then(|noon| noon.and_local_timezone(chrono::Local).single())
+            .expect("local noon");
         assert_eq!(
-            since("2026-06-15T12:00:00Z").as_deref(),
-            Some("since 15 Jun")
+            since(&earlier.to_rfc3339()),
+            Some(format!("since {}", earlier.format("%-d %b")))
         );
         let now = chrono::Local::now();
         assert_eq!(

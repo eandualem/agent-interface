@@ -531,26 +531,29 @@ impl LiveAgents {
         )
     }
 
-    /// Whether the agent runs on the connected machine as the current
-    /// observation records it, or on no machine it names; false while none
-    /// is read.
+    /// Whether the agent, listed in the current observation, runs on the
+    /// connected machine as it records, or on no machine it names; false
+    /// while none is read and for an agent it does not list.
     pub fn runs_here(&self, name: &str) -> bool {
-        let local = self
+        let Some(local) = self
             .0
             .origin
             .as_ref()
-            .map(|origin| origin.installation_id.as_str());
+            .map(|origin| origin.installation_id.as_str())
+        else {
+            return false;
+        };
         let current = self.0.current.borrow();
         current
             .snapshot
             .as_ref()
             .filter(|s| s.error.is_none())
-            .is_some_and(|snapshot| {
-                snapshot
-                    .details
-                    .get(name)
-                    .and_then(|details| details.machine.as_ref())
-                    .is_none_or(|machine| local == Some(machine.id.as_str()))
+            .and_then(|snapshot| snapshot.details.get(name))
+            .is_some_and(|details| {
+                details
+                    .machine
+                    .as_ref()
+                    .is_none_or(|machine| machine.id == local)
             })
     }
 
@@ -1622,6 +1625,8 @@ mod tests {
         assert_eq!(agents.browser_open("reviewer"), Some(false));
         assert_eq!(agents.browsers().map(|recorded| recorded.len()), Some(1));
         assert!(agents.runs_here("worker"));
+        // An agent the roster no longer lists runs nowhere known.
+        assert!(!agents.runs_here("unknown"));
         // Another machine's browser is on its own loopback.
         let elsewhere = here("other");
         elsewhere.update(snapshot.clone());
