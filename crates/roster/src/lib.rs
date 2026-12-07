@@ -85,6 +85,23 @@ pub struct AgentDetails {
     pub queued: u64,
     /// Its own restart while it has not finished; absent otherwise.
     pub restart: Option<Restart>,
+    /// Its clean browser, in short, while it has one; absent from an older
+    /// service.
+    pub browser: Option<AgentBrowserLink>,
+}
+
+/// An agent's clean browser, in short, as its record carries it and the
+/// stream's `agent.browser.changed` pushes it.
+/// [`profiles::Connection::agent_browser`] reads the whole of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct AgentBrowserLink {
+    /// The agent-browser session it is driven in, as the service names it.
+    pub session: String,
+    /// Whether it is open.
+    pub open: bool,
+    /// Whether it shows a window.
+    #[serde(default)]
+    pub window: bool,
 }
 
 /// An agent's own restart. The list carries it only while it is under way,
@@ -413,6 +430,14 @@ impl Snapshot {
             self.presence = Some(presence.clone());
             return true;
         }
+        if let Change::Browser { agent, browser } = change {
+            // The event names no registration: the agent of that name now.
+            let Some(details) = self.details.get_mut(agent) else {
+                return false;
+            };
+            details.browser = Some(browser.clone());
+            return true;
+        }
         let (Change::State {
             agent,
             registration_id,
@@ -465,7 +490,7 @@ impl Snapshot {
                     details.queued = *queued;
                 }
             }
-            Change::Read | Change::Presence(_) => {}
+            Change::Read | Change::Presence(_) | Change::Browser { .. } => {}
         }
         true
     }
@@ -532,6 +557,9 @@ fn decode(response: &[u8]) -> Option<Decoded> {
                     .and_then(|value| serde_json::from_str(value).ok())
                     .unwrap_or(0),
                 restart: field("restart").and_then(object),
+                browser: field("browser")
+                    .and_then(object::<AgentBrowserLink>)
+                    .filter(|browser| !browser.session.is_empty()),
             },
         );
         states.insert(name, state);
@@ -1037,6 +1065,36 @@ mod tests {
         snapshot.update(nested.as_bytes());
         assert_eq!(snapshot.states["worker"], "unknown");
         assert_eq!(snapshot.error, Some(UNAVAILABLE));
+    }
+
+    #[test]
+    fn an_agents_clean_browser_is_read_from_its_record_and_follows_the_stream() {
+        use profiles::Change;
+        let mut snapshot = Snapshot::default();
+        snapshot.update(include_bytes!(
+            "profiles/agent_browser/fixtures/agents-browser.json"
+        ));
+        let link = |open| AgentBrowserLink {
+            session: "worker".into(),
+            open,
+            window: false,
+        };
+        assert_eq!(snapshot.details["worker"].browser, Some(link(true)));
+        // An agent with no browser carries none.
+        assert_eq!(snapshot.details["reviewer"].browser, None);
+        assert!(snapshot.apply(&Change::Browser {
+            agent: "worker".into(),
+            browser: link(false),
+        }));
+        assert_eq!(snapshot.details["worker"].browser, Some(link(false)));
+        // A change for an agent not listed asks for a read.
+        assert!(!snapshot.apply(&Change::Browser {
+            agent: "gone".into(),
+            browser: link(true),
+        }));
+        // A browser without a session is not read.
+        snapshot.update(br#"{"items":[{"name":"worker","browser":{"session":"","open":true}}]}"#);
+        assert_eq!(snapshot.details["worker"].browser, None);
     }
 
     #[test]

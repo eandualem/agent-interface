@@ -4457,7 +4457,15 @@ impl Render for Browser {
                                 }
                             }
                             new_pane::NewPaneEvent::Browser(agent) => {
-                                browser.show_agent_browser_in(&pane, agent, cx)
+                                let clean = browser
+                                    .active_agents()
+                                    .and_then(|agents| agents.browser(agent))
+                                    .is_some();
+                                if clean {
+                                    browser.open_clean_browser(agent, window, cx);
+                                } else {
+                                    browser.show_agent_browser_in(&pane, agent, cx);
+                                }
                             }
                             new_pane::NewPaneEvent::Swarm {
                                 initiator,
@@ -4526,11 +4534,7 @@ impl Render for Browser {
                 self.new_panes.insert(id, (chooser, events));
             }
         }
-        let browsers: Vec<(String, String)> = self
-            .agent_browsers
-            .iter()
-            .map(|session| (session.name.clone(), self.agent_browser_host(session, cx)))
-            .collect();
+        let browsers = self.chooser_browsers(cx);
         for (id, (chooser, _)) in &self.new_panes {
             // The connections of the pane's own workspace, as its panel lists them.
             let connections = self

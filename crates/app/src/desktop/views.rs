@@ -144,8 +144,8 @@ pub(super) struct WatchBrowser {
     pub id: String,
     /// Its name for people.
     pub name: String,
-    /// The endpoint's port on this machine.
-    pub port: u16,
+    /// The endpoint, on this machine's loopback.
+    pub endpoint: String,
     /// The agent-browser session its holder drives it with, if it named one.
     pub session: Option<String>,
 }

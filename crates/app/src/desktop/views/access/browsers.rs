@@ -692,9 +692,9 @@ impl Pane {
             .filter(|d| d.browser.id == browser.id);
         // Backbone serves its DevTools endpoint while its Chrome runs, which
         // can be reached only on its own machine.
-        let port = detail
-            .and_then(|d| d.devtools.as_deref())
-            .and_then(devtools_port)
+        let endpoint = detail
+            .and_then(|d| d.devtools.clone())
+            .filter(|devtools| devtools_port(devtools).is_some())
             .filter(|_| self.on_this_machine(Some(&browser.machine)));
         let now = chrono::Local::now().fixed_offset();
         let signed_in = browser.state != State::SignedOut && browser.signed_in_since.is_some();
@@ -743,11 +743,11 @@ impl Pane {
                 .on_click(cx.listener(|pane, _, window, cx| pane.resume_new(window, cx))),
             )
         })
-        .children(port.map(|port| {
+        .children(endpoint.map(|endpoint| {
             let watch = WatchBrowser {
                 id: browser.id.clone(),
                 name: browser.name.clone(),
-                port,
+                endpoint,
                 session: detail
                     .and_then(|d| d.holder.as_ref())
                     .and_then(|holder| holder.agent_browser_session.clone()),
@@ -1925,16 +1925,7 @@ pub(super) fn sites(browser: &Browser) -> String {
     }
 }
 
-/// The port of a DevTools endpoint on this machine, such as
-/// `ws://127.0.0.1:53121/devtools/browser/…`; none for one elsewhere.
-pub(super) fn devtools_port(endpoint: &str) -> Option<u16> {
-    let rest = endpoint.strip_prefix("ws://")?;
-    let host = rest.split('/').next()?;
-    let (name, port) = host.rsplit_once(':')?;
-    matches!(name, "127.0.0.1" | "localhost")
-        .then(|| port.parse().ok())
-        .flatten()
-}
+pub(super) use crate::agent_browser::devtools_port;
 
 /// An address without its scheme and trailing slash.
 fn host(address: &str) -> &str {

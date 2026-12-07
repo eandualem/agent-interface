@@ -88,6 +88,24 @@ pub(super) struct BrowserView {
     /// Where the person last pressed, near which the input method shows its
     /// window.
     caret: Option<Point<Pixels>>,
+    /// The agent's clean browser this view watches, with how to close it.
+    clean: Option<CleanView>,
+}
+
+/// How the person closes an agent's clean browser from its view.
+type Close = Rc<dyn Fn(&mut Window, &mut gpui::App)>;
+
+/// What a view of an agent's clean browser shows of it, and how the person
+/// closes it.
+struct CleanView {
+    browser: Clean,
+    close: Close,
+    /// Set while a close is asked for.
+    closing: bool,
+    /// Why the last close failed, for the person.
+    failed: Option<String>,
+    /// Set once the service records it closed.
+    ended: bool,
 }
 
 impl BrowserView {
@@ -136,19 +154,20 @@ impl BrowserView {
             typed: None,
             marked: None,
             caret: None,
+            clean: None,
         };
         view.set_session(session, cx);
         view
     }
 
     /// A view, under `key`, of the browser `name` Agent Backbone runs,
-    /// through the DevTools endpoint at `port` it gives the owner: its page
-    /// `target` when the holder's session names one, else its first page.
-    /// Backbone sizes and shows its window, so this view does neither.
+    /// through the DevTools `endpoint` it gives the owner: its page `target`
+    /// when one is named, else its first page. Backbone sizes and shows its
+    /// window, so this view does neither.
     pub fn watching(
         key: String,
         name: String,
-        port: u16,
+        endpoint: String,
         target: Option<String>,
         shapes: Shapes,
         cx: &mut Context<Self>,
@@ -156,12 +175,45 @@ impl BrowserView {
         let mut view = Self::new(key, None, shapes, cx);
         view.watched = Some(name);
         let (wake, woken) = (view.wake.clone(), view.woken.clone());
-        view.stream = Some(Stream::open_port(port, target, move || {
+        view.stream = Some(Stream::open_endpoint(endpoint, target, move || {
             if !woken.swap(true, Ordering::Relaxed) {
                 let _ = wake.unbounded_send(());
             }
         }));
         view
+    }
+
+    /// Make this view one of `browser`, an agent's clean browser, closed by
+    /// `close`.
+    pub fn set_clean(&mut self, browser: Clean, close: Close) {
+        self.clean = Some(CleanView {
+            browser,
+            close,
+            closing: false,
+            failed: None,
+            ended: false,
+        });
+    }
+
+    /// A close of its clean browser was asked for, or failed with `failed`.
+    pub fn closing(&mut self, failed: Option<String>, cx: &mut Context<Self>) {
+        if let Some(clean) = &mut self.clean {
+            clean.closing = failed.is_none();
+            clean.failed = failed;
+            cx.notify();
+        }
+    }
+
+    /// The service records its clean browser closed: the view stops
+    /// watching it and says so.
+    pub fn end(&mut self, cx: &mut Context<Self>) {
+        if let Some(clean) = &mut self.clean {
+            clean.ended = true;
+            clean.closing = false;
+            self.stream = None;
+            self.retired.extend(self.frame.take());
+            cx.notify();
+        }
     }
 
     /// Follow the session as discovery last found it.
@@ -494,6 +546,79 @@ impl BrowserView {
     }
 }
 
+/// What the header shows of an agent's clean browser: whether it has a
+/// window, since when it is open, and its Close button, or why a close
+/// failed.
+fn clean_header(
+    clean: &CleanView,
+    agent: &str,
+    cx: &mut Context<BrowserView>,
+) -> Vec<gpui::AnyElement> {
+    let (t, c) = (tokens(), colors());
+    if clean.ended {
+        return vec![ui::tag("Closed", ui::Tone::Quiet).into_any_element()];
+    }
+    let mut shown = vec![
+        ui::tag(
+            if clean.browser.window {
+                "Window"
+            } else {
+                "Headless"
+            },
+            ui::Tone::Quiet,
+        )
+        .into_any_element(),
+    ];
+    if let Some(since) = clean.browser.started_at.as_deref().and_then(since) {
+        shown.push(
+            div()
+                .flex_shrink_0()
+                .text_color(c.muted)
+                .child(since)
+                .into_any_element(),
+        );
+    }
+    if let Some(failed) = clean.failed.clone() {
+        shown.push(
+            div()
+                .flex_shrink_0()
+                .text_color(c.attention)
+                .child("Couldn't close it")
+                .id(SharedString::from(format!("browser-close-failed-{agent}")))
+                .tooltip(move |_, cx| cx.new(|_| ui::Tip::new(failed.clone())).into())
+                .into_any_element(),
+        );
+    }
+    let close = clean.close.clone();
+    shown.push(
+        ui::button(
+            SharedString::from(format!("browser-close-{agent}")),
+            if clean.closing { "Closing…" } else { "Close" },
+            ui::Button::Secondary,
+        )
+        .h(px(t.size.chip + t.space.s4))
+        .when(clean.closing, |button| button.opacity(0.5).cursor_default())
+        .when(!clean.closing, |button| {
+            button.on_click(cx.listener(move |_, _, window, cx| close(window, cx)))
+        })
+        .into_any_element(),
+    );
+    shown
+}
+
+/// When a browser opened, as `since 10:12` today and `since 6 Dec` before.
+fn since(at: &str) -> Option<String> {
+    let at = chrono::DateTime::parse_from_rfc3339(at)
+        .ok()?
+        .with_timezone(&chrono::Local);
+    let today = chrono::Local::now().date_naive();
+    Some(if at.date_naive() == today {
+        format!("since {}", at.format("%-H:%M"))
+    } else {
+        format!("since {}", at.format("%-d %b"))
+    })
+}
+
 /// Why Open in Chrome cannot be used, if it cannot: `ended` once the browser
 /// has ended, `window` once known, and `address` the page's current address.
 fn refusal(
@@ -603,7 +728,10 @@ impl Render for BrowserView {
         let header = ui::view_header("globe", "Browser")
             .child(names)
             // Backbone's own browser is shown to the person from the Access pane.
-            .when(self.watched.is_none(), |header| header.child(open));
+            .when(self.watched.is_none(), |header| header.child(open))
+            .when_some(self.clean.as_ref(), |header, clean| {
+                header.children(clean_header(clean, &self.agent, cx))
+            });
         let quiet = |text: &'static str| {
             ui::text(
                 div()
@@ -620,7 +748,9 @@ impl Render for BrowserView {
             .child(text)
         };
         let state = self.stream.as_ref().map(Stream::state);
+        let ended = self.clean.as_ref().is_some_and(|clean| clean.ended);
         let body = match (&self.session, &self.frame, state) {
+            _ if ended => quiet("The agent's browser was closed.").into_any_element(),
             (None, _, _) if self.watched.is_none() => {
                 quiet("The browser ended.").into_any_element()
             }
@@ -1472,11 +1602,33 @@ const DISCOVERY: std::time::Duration = std::time::Duration::from_secs(2);
 pub(super) struct Watched {
     /// Its name for people.
     pub name: String,
-    /// The port of the DevTools endpoint Backbone gives the owner.
-    pub port: u16,
+    /// The DevTools endpoint Backbone gives the owner.
+    pub endpoint: String,
     /// The agent-browser session its holder drives it with, whose tab the
     /// view shows.
     pub session: Option<String>,
+    /// The page to show, when the service names one.
+    pub target: Option<String>,
+    /// The agent whose clean browser it is; none for a named browser.
+    pub clean: Option<Clean>,
+}
+
+/// An agent's clean browser, as the service last read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Clean {
+    /// The profile the agent is in.
+    pub profile: String,
+    /// The agent.
+    pub agent: String,
+    /// Whether it shows a window.
+    pub window: bool,
+    /// When it opened, in RFC 3339.
+    pub started_at: Option<String>,
+}
+
+/// The key a Browser pane holds for `agent`'s clean browser in `profile`.
+fn clean_key(profile: &str, agent: &str) -> String {
+    format!("agent-browser:{profile}/{agent}")
 }
 
 /// Whether `leaf` is an empty pane, the only kind a Browser view takes.
@@ -1587,6 +1739,7 @@ impl super::Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.end_closed_clean_browsers(cx);
         if let Some(model) = self.layout.as_ref().map(|layout| layout.model()) {
             // A pane opened by a save that has not landed is not in the model yet.
             let settled = !self.saving && self.pending_save.is_none();
@@ -1631,12 +1784,28 @@ impl super::Browser {
                 let shapes = self.browser_shapes.clone();
                 let view = match self.watched_browsers.get(&agent) {
                     Some(watched) => {
-                        let target = watched
-                            .session
-                            .as_deref()
-                            .and_then(|session| self.agent_browser(session)?.target.clone());
-                        let (name, port) = (watched.name.clone(), watched.port);
-                        cx.new(|cx| BrowserView::watching(agent, name, port, target, shapes, cx))
+                        let target = watched.target.clone().or_else(|| {
+                            let session = watched.session.as_deref()?;
+                            self.agent_browser(session)?.target.clone()
+                        });
+                        let (name, endpoint) = (watched.name.clone(), watched.endpoint.clone());
+                        let clean = watched.clean.clone();
+                        let (this, key) = (cx.entity().downgrade(), agent.clone());
+                        cx.new(|cx| {
+                            let mut view =
+                                BrowserView::watching(agent, name, endpoint, target, shapes, cx);
+                            if let Some(clean) = clean {
+                                view.set_clean(
+                                    clean,
+                                    Rc::new(move |_, cx| {
+                                        let _ = this.update(cx, |browser, cx| {
+                                            browser.close_clean_browser(&key, cx);
+                                        });
+                                    }),
+                                );
+                            }
+                            view
+                        })
                     }
                     None => {
                         let session = self.agent_browser(&agent).cloned();
@@ -1672,12 +1841,25 @@ impl super::Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = format!("browser:{}", watch.id);
         let watched = Watched {
             name: watch.name.clone(),
-            port: watch.port,
+            endpoint: watch.endpoint.clone(),
             session: watch.session.clone(),
+            target: None,
+            clean: None,
         };
+        self.watch(format!("browser:{}", watch.id), watched, window, cx);
+    }
+
+    /// Show `watched` in the Browser pane that holds `key`. A view of it at
+    /// an earlier endpoint is made anew.
+    fn watch(
+        &mut self,
+        key: String,
+        watched: Watched,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.watched_browsers.insert(key.clone(), watched.clone()) != Some(watched) {
             let stale: Vec<String> = self
                 .browser_views
@@ -1694,6 +1876,220 @@ impl super::Browser {
             }
         }
         self.open_agent_browser(&key, window, cx);
+    }
+
+    /// The browsers a new pane offers, by agent, with what each shows: the
+    /// clean browsers the active profile records open on this machine, and
+    /// the sessions found here, but none in a session the profile records
+    /// as an agent's clean browser.
+    pub(super) fn chooser_browsers(&self, cx: &gpui::App) -> Vec<(String, String)> {
+        let agents = self.active_agents();
+        let local = agents.and_then(|agents| agents.local_machine_id());
+        let recorded = agents
+            .map(super::agent_status::LiveAgents::browsers)
+            .unwrap_or_default();
+        let mut shown: Vec<(String, String)> = recorded
+            .iter()
+            .filter(|(agent, link)| link.open && self.clean_browser_here(agent, local.as_deref()))
+            .map(|(agent, link)| {
+                let label = self.agent_browser(&link.session).map_or_else(
+                    || "Browser".to_owned(),
+                    |session| self.agent_browser_host(session, cx),
+                );
+                (agent.clone(), label)
+            })
+            .collect();
+        shown.extend(
+            self.agent_browsers
+                .iter()
+                .filter(|session| {
+                    !recorded
+                        .iter()
+                        .any(|(agent, link)| *agent == session.name || link.session == session.name)
+                })
+                .map(|session| (session.name.clone(), self.agent_browser_host(session, cx))),
+        );
+        shown.sort_by(|a, b| a.0.cmp(&b.0));
+        shown
+    }
+
+    /// Whether `agent`'s clean browser, which runs on its machine, runs on
+    /// this one, whose ID in the profile is `local`: the owner's DevTools
+    /// endpoint is on that machine's loopback.
+    pub(super) fn clean_browser_here(&self, agent: &str, local: Option<&str>) -> bool {
+        let target = self.agent_target(agent);
+        target.is_some_and(|target| target.remote_profile.is_none())
+            && self
+                .active_agents()
+                .and_then(|agents| agents.machine(agent))
+                .is_none_or(|machine| local == Some(machine.id.as_str()))
+    }
+
+    /// Show `agent`'s clean browser, which the active workspace's profile
+    /// records open, through the DevTools endpoint the service gives the
+    /// owner. Only one on this machine can be reached.
+    pub(super) fn open_clean_browser(
+        &mut self,
+        agent: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(space) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+        else {
+            return;
+        };
+        let super::workspace_profiles::Route::Bound(connection) =
+            self.workspace_profiles.route(space)
+        else {
+            return;
+        };
+        let connection = connection.clone();
+        let profile = connection.identity().profile_id.clone();
+        let agent = agent.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let asked = agent.clone();
+            let read = cx
+                .background_executor()
+                .spawn(async move { connection.agent_browser(&asked) })
+                .await;
+            let _ = this.update_in(cx, |browser, window, cx| {
+                let read = match read {
+                    Ok(read) if read.open => read,
+                    Ok(_) => return,
+                    Err(error) => {
+                        tracing::warn!(event = "clean_browser_read_failed", ?error);
+                        return;
+                    }
+                };
+                let Some(endpoint) = read
+                    .devtools
+                    .filter(|devtools| agent_browser::devtools_port(devtools).is_some())
+                else {
+                    return;
+                };
+                let watched = Watched {
+                    name: agent.clone(),
+                    endpoint,
+                    session: Some(read.session),
+                    target: read.target,
+                    clean: Some(Clean {
+                        profile: profile.clone(),
+                        agent: agent.clone(),
+                        window: read.window,
+                        started_at: read.started_at,
+                    }),
+                };
+                browser.watch(clean_key(&profile, &agent), watched, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Ask the service to close the clean browser that Browser panes hold
+    /// as `key`. Its views end once it is closed.
+    fn close_clean_browser(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(clean) = self
+            .watched_browsers
+            .get(key)
+            .and_then(|watched| watched.clean.clone())
+        else {
+            return;
+        };
+        let connection = self.layout.as_ref().and_then(|layout| {
+            layout.model().workspaces.iter().find_map(|space| {
+                match self.workspace_profiles.route(space) {
+                    super::workspace_profiles::Route::Bound(connection)
+                        if connection.identity().profile_id == clean.profile =>
+                    {
+                        Some(connection.clone())
+                    }
+                    _ => None,
+                }
+            })
+        });
+        let Some(connection) = connection else {
+            self.clean_views_closing(key, Some("Its profile is not connected.".into()), cx);
+            return;
+        };
+        self.clean_views_closing(key, None, cx);
+        let key = key.to_owned();
+        cx.spawn(async move |this, cx| {
+            let agent = clean.agent.clone();
+            let closed = cx
+                .background_executor()
+                .spawn(async move { connection.close_agent_browser(&agent) })
+                .await;
+            let _ = this.update(cx, |browser, cx| {
+                use agent_interface_roster::profiles::access::Failure;
+                match closed {
+                    // Closed now, or already closed.
+                    Ok(_) => browser.end_clean_browser(&key, cx),
+                    Err(Failure::Refused { code, .. }) if code == "conflict" => {
+                        browser.end_clean_browser(&key, cx);
+                    }
+                    Err(Failure::Refused { message, .. }) => {
+                        browser.clean_views_closing(&key, Some(message), cx);
+                    }
+                    Err(Failure::Connection(error)) => {
+                        tracing::warn!(event = "clean_browser_close_failed", ?error);
+                        let why = "Agent Backbone could not be reached.".to_owned();
+                        browser.clean_views_closing(&key, Some(why), cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Tell the views of `key` a close is asked for, or why it failed.
+    fn clean_views_closing(&mut self, key: &str, failed: Option<String>, cx: &mut Context<Self>) {
+        for view in self.browser_views.values() {
+            if view.read(cx).agent == key {
+                view.update(cx, |view, cx| view.closing(failed.clone(), cx));
+            }
+        }
+    }
+
+    /// Stop watching the clean browser held as `key`: its views say it was
+    /// closed, and showing it again reads it anew.
+    fn end_clean_browser(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.watched_browsers.remove(key);
+        for view in self.browser_views.values() {
+            if view.read(cx).agent == key {
+                view.update(cx, |view, cx| view.end(cx));
+            }
+        }
+    }
+
+    /// End the clean browsers whose profile's roster no longer records them
+    /// open. One whose roster is not read here is left as it is.
+    fn end_closed_clean_browsers(&mut self, cx: &mut Context<Self>) {
+        let closed: Vec<String> = self
+            .watched_browsers
+            .iter()
+            .filter_map(|(key, watched)| {
+                let clean = watched.clean.as_ref()?;
+                let mut rosters = self
+                    .workspace_rosters
+                    .values()
+                    .map(|(_, agents)| agents)
+                    .filter(|agents| agents.profile_id() == Some(clean.profile.as_str()))
+                    .peekable();
+                rosters.peek()?;
+                let open = rosters.any(|agents| {
+                    agents
+                        .browser(&clean.agent)
+                        .is_some_and(|browser| browser.open)
+                });
+                (!open).then(|| key.clone())
+            })
+            .collect();
+        for key in closed {
+            self.end_clean_browser(&key, cx);
+        }
     }
 
     /// Show `agent`'s browser: in its open Browser pane, else in a visible
@@ -1779,6 +2175,20 @@ impl super::Browser {
 mod tests {
     use super::*;
     use gpui::{point, size};
+
+    #[test]
+    fn a_clean_browser_says_since_when_it_is_open() {
+        assert_eq!(
+            since("2026-06-15T12:00:00Z").as_deref(),
+            Some("since 15 Jun")
+        );
+        let now = chrono::Local::now();
+        assert_eq!(
+            since(&now.to_rfc3339()),
+            Some(format!("since {}", now.format("%-H:%M")))
+        );
+        assert_eq!(since("yesterday"), None);
+    }
 
     #[test]
     fn the_whole_frame_fills_the_pane_from_its_top_left_corner() {

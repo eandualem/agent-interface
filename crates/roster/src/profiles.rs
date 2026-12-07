@@ -9,6 +9,7 @@ use std::{
 };
 
 pub mod access;
+pub mod agent_browser;
 pub mod browsers;
 pub mod operations;
 

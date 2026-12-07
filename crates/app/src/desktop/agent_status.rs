@@ -494,6 +494,39 @@ impl LiveAgents {
         snapshot.details.get(name)?.registration_id.clone()
     }
 
+    /// The agent's clean browser, in short, from the current profile
+    /// observation.
+    pub fn browser(&self, name: &str) -> Option<agent_interface_roster::AgentBrowserLink> {
+        let current = self.0.current.borrow();
+        let snapshot = current.snapshot.as_ref().filter(|s| s.error.is_none())?;
+        snapshot.details.get(name)?.browser.clone()
+    }
+
+    /// Every agent's clean browser on record, by agent.
+    pub fn browsers(&self) -> Vec<(String, agent_interface_roster::AgentBrowserLink)> {
+        let current = self.0.current.borrow();
+        current
+            .snapshot
+            .as_ref()
+            .filter(|s| s.error.is_none())
+            .map(|snapshot| {
+                snapshot
+                    .details
+                    .iter()
+                    .filter_map(|(name, details)| Some((name.clone(), details.browser.clone()?)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The profile this roster is read from.
+    pub fn profile_id(&self) -> Option<&str> {
+        self.0
+            .origin
+            .as_ref()
+            .map(|origin| origin.profile_id.as_str())
+    }
+
     /// The connected local machine's full ID for this profile source.
     pub fn local_machine_id(&self) -> Option<String> {
         self.0
@@ -952,6 +985,7 @@ fn drawn_details_alike(
         held_queue: a_held_queue,
         queued: a_queued,
         restart: a_restart,
+        browser: a_browser,
     } = a;
     let agent_interface_roster::AgentDetails {
         registration_id: b_registration_id,
@@ -972,6 +1006,7 @@ fn drawn_details_alike(
         held_queue: b_held_queue,
         queued: b_queued,
         restart: b_restart,
+        browser: b_browser,
     } = b;
     if !(a_registration_id == b_registration_id
         && a_machine == b_machine
@@ -988,7 +1023,8 @@ fn drawn_details_alike(
         && a_dir == b_dir
         && a_held_queue == b_held_queue
         && a_queued == b_queued
-        && a_restart == b_restart)
+        && a_restart == b_restart
+        && a_browser == b_browser)
     {
         return false;
     }
@@ -2165,6 +2201,7 @@ mod tests {
                     reason: Some("ok".into()),
                 }),
             }),
+            browser: None,
         };
 
         let base_machine = || ProfileMachine {
@@ -2205,7 +2242,7 @@ mod tests {
 
         type Mutation<T> = (&'static str, fn(&mut T));
 
-        // Single-field mutations on AgentDetails (all 18 fields).
+        // Single-field mutations on AgentDetails (all 19 fields).
         let mutations: &[Mutation<AgentDetails>] = &[
             ("registration_id", |d| {
                 d.registration_id = Some("reg-2".into())
@@ -2217,6 +2254,13 @@ mod tests {
                 })
             }),
             ("online", |d| d.online = Some(false)),
+            ("browser", |d| {
+                d.browser = Some(agent_interface_roster::AgentBrowserLink {
+                    session: "worker".into(),
+                    open: true,
+                    window: false,
+                })
+            }),
             ("runtime", |d| d.runtime = Some("codex".into())),
             ("mode", |d| {
                 d.mode = Some(agent_interface_roster::profiles::access::Mode::Unsandboxed)

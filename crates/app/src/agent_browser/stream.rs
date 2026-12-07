@@ -42,6 +42,8 @@ use gpui::RenderImage;
 use serde_json::Value;
 use tungstenite::{Message, WebSocket};
 
+mod endpoint;
+
 /// JPEG quality of the frames, agent-browser's own default.
 const QUALITY: u32 = 80;
 /// How long a read waits before the client checks for an acknowledgement
@@ -360,11 +362,26 @@ enum Outgoing {
     Ack(i64),
     Stop,
     Input(Input),
+    /// Ask the browser for the page's address and title, over a browser
+    /// endpoint.
+    Listing(String),
 }
 
 impl Outgoing {
-    fn text(&self, id: u64) -> String {
+    /// The message with request id `id`, sent in the page's own `session`
+    /// over a browser endpoint. A listing is the browser's to answer, so it
+    /// goes outside any session.
+    fn text(&self, id: u64, session: Option<&str>) -> String {
+        if let Self::Listing(target) = self {
+            return serde_json::json!({
+                "id": id,
+                "method": "Target.getTargetInfo",
+                "params": {"targetId": target},
+            })
+            .to_string();
+        }
         let (method, params) = match self {
+            Self::Listing(_) => unreachable!("answered above"),
             Self::Input(input) => input.message(),
             Self::Start => (
                 "Page.startScreencast",
@@ -376,7 +393,11 @@ impl Outgoing {
             ),
             Self::Stop => ("Page.stopScreencast", serde_json::json!({})),
         };
-        serde_json::json!({"id": id, "method": method, "params": params}).to_string()
+        let mut message = serde_json::json!({"id": id, "method": method, "params": params});
+        if let Some(session) = session {
+            message["sessionId"] = session.into();
+        }
+        message.to_string()
     }
 }
 
@@ -391,44 +412,41 @@ impl Stream {
     /// something new can be taken.
     pub fn open(daemon: u32, target: String, wake: impl Fn() + Send + 'static) -> Self {
         Self::open_on(
-            // Once that Chrome has gone, another can take its port: never
-            // watch a page of any Chrome but the one the daemon started.
-            move || super::devtools(daemon).map(|(port, id)| (port, Some(id))),
-            move |_| Some(target.clone()),
-            wake,
-        )
-    }
-
-    /// Watch the page `target` of the Chrome whose DevTools port is `port`,
-    /// or its first page when there is no target or Chrome no longer lists
-    /// it, found again before each connection.
-    pub fn open_port(port: u16, target: Option<String>, wake: impl Fn() + Send + 'static) -> Self {
-        Self::open_on(
-            move || Some((port, None)),
-            move |port| {
-                let listed = targets(port)?;
-                target
-                    .clone()
-                    .filter(|target| found(&listed, target).is_some())
-                    .or_else(|| first_page(&listed))
+            Source::Port {
+                // Once that Chrome has gone, another can take its port: never
+                // watch a page of any Chrome but the one the daemon started.
+                port: Box::new(move || super::devtools(daemon).map(|(port, id)| (port, Some(id)))),
+                target: Box::new(move |_| Some(target.clone())),
             },
             wake,
         )
     }
 
-    /// Watch the page `target` finds on the DevTools port `port` finds, both
-    /// asked again before each connection. `port` also gives the browser id
-    /// the port must lead to, when it is known.
-    fn open_on(
-        port: impl Fn() -> Option<(u16, Option<String>)> + Send + 'static,
-        target: impl Fn(u16) -> Option<String> + Send + 'static,
+    /// Watch a browser Agent Backbone runs, through the browser endpoint
+    /// `endpoint` it gives the owner, `ws://127.0.0.1:<port>/devtools/browser/<token>`:
+    /// its page `target`, else its first page when there is none or the
+    /// browser no longer lists it, found again before each connection.
+    /// Backbone's endpoint serves no `/json/*` listing and no page endpoint,
+    /// so the page is found and attached to over the browser's own
+    /// connection, and every message to it goes in that attachment's session.
+    pub fn open_endpoint(
+        endpoint: String,
+        target: Option<String>,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
+        Self::open_on(Source::Endpoint { endpoint, target }, wake)
+    }
+
+    /// Watch the page `target` of the Chrome whose DevTools port is `port`,
+    /// or its first page when there is no target or Chrome no longer lists
+    /// it, found again before each connection.
+    /// Watch the page `source` leads to, found again before each connection.
+    fn open_on(source: Source, wake: impl Fn() + Send + 'static) -> Self {
         let shared = Arc::new(Shared::default());
         let worker = shared.clone();
         let started = thread::Builder::new()
             .name("agent-browser-stream".into())
-            .spawn(move || run(&port, &target, &worker, &wake));
+            .spawn(move || run(&source, &worker, &wake));
         if started.is_err() {
             lock(&shared).state = State::Unreachable;
         }
@@ -493,25 +511,72 @@ fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, Latest> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn run(
-    port: &dyn Fn() -> Option<(u16, Option<String>)>,
-    target: &dyn Fn(u16) -> Option<String>,
-    shared: &Shared,
-    wake: &dyn Fn(),
-) {
+/// Where a stream finds the page it watches.
+enum Source {
+    /// A Chrome's own DevTools port, with the browser id it must lead to
+    /// when that is known, and the page there to watch.
+    Port {
+        port: Box<dyn Fn() -> Option<(u16, Option<String>)> + Send>,
+        target: Box<dyn Fn(u16) -> Option<String> + Send>,
+    },
+    /// The browser endpoint Agent Backbone gives the owner, and the page to
+    /// watch when it names one.
+    Endpoint {
+        endpoint: String,
+        target: Option<String>,
+    },
+}
+
+/// How a connection reaches its page.
+enum Over {
+    /// The page's own endpoint on the DevTools port.
+    Page { port: u16 },
+    /// The browser's endpoint, in the session of an attachment to the page.
+    Browser { session: String },
+}
+
+/// A connection to the page `target`.
+struct Connected {
+    socket: WebSocket<TcpStream>,
+    over: Over,
+    target: String,
+}
+
+impl Source {
+    fn connect(&self) -> Option<Connected> {
+        match self {
+            Self::Port { port, target } => {
+                // Asked again once connected: the Chrome could have gone, and
+                // another taken its port, between the first answer and the
+                // connection. Nothing is sent on a connection until then.
+                let (port, chrome) = port()?;
+                if !same(port, chrome.as_deref()) {
+                    return None;
+                }
+                let target = target(port)?;
+                let socket = connect(port, &target)?;
+                same(port, chrome.as_deref()).then_some(Connected {
+                    socket,
+                    over: Over::Page { port },
+                    target,
+                })
+            }
+            Self::Endpoint { endpoint, target } => endpoint::attach(endpoint, target.as_deref()),
+        }
+    }
+}
+
+fn run(source: &Source, shared: &Shared, wake: &dyn Fn()) {
     while !shared.stop.load(Ordering::Relaxed) {
-        // Asked again once connected: the Chrome could have gone, and
-        // another taken its port, between the first answer and the
-        // connection. Nothing is sent on a connection until then.
-        if let Some((port, chrome)) = port()
-            && same(port, chrome.as_deref())
-            && let Some(target) = target(port)
-            && let Some(mut socket) = connect(port, &target)
-            && same(port, chrome.as_deref())
+        if let Some(Connected {
+            mut socket,
+            over,
+            target,
+        }) = source.connect()
         {
             restart(shared);
             wake();
-            let ended = watch(&mut socket, port, &target, shared, wake);
+            let ended = watch(&mut socket, &over, &target, shared, wake);
             let _ = socket.close(None);
             let _ = socket.flush();
             // The page is there: connect again at once, and the view keeps
@@ -589,19 +654,26 @@ enum Ended {
 
 fn watch(
     socket: &mut WebSocket<TcpStream>,
-    port: u16,
+    over: &Over,
     target: &str,
     shared: &Shared,
     wake: &dyn Fn(),
 ) -> Ended {
+    let session = match over {
+        Over::Page { .. } => None,
+        Over::Browser { session } => Some(session.as_str()),
+    };
     let mut sent = 0;
     let mut send = |socket: &mut WebSocket<TcpStream>, message: Outgoing| {
         sent += 1;
         socket
-            .send(Message::text(message.text(sent)))
+            .send(Message::text(message.text(sent, session)))
             .is_ok()
             .then_some(sent)
     };
+    // The browser's answer awaited to the latest listing, over a browser
+    // endpoint.
+    let mut listing: Option<u64> = None;
     // A view that went while this connected asks for nothing.
     if shared.stop.load(Ordering::Relaxed) || send(socket, Outgoing::Start).is_none() {
         return Ended::Lost;
@@ -626,17 +698,18 @@ fn watch(
         }
         if listed.is_none_or(|at| at.elapsed() >= PAGE) {
             listed = Some(Instant::now());
-            // Unlisted, the view shows the address agent-browser recorded,
-            // which follows navigation; a stale listed one would not.
-            let (address, title) = page(port, target).unwrap_or_default();
-            refresh.listed(address.as_deref(), Instant::now());
-            {
-                let mut latest = lock(shared);
-                if (&latest.address, &latest.title) != (&address, &title) {
-                    (latest.address, latest.title) = (address, title);
-                    drop(latest);
-                    wake();
+            match over {
+                Over::Page { port } => {
+                    // Unlisted, the view shows the address agent-browser
+                    // recorded, which follows navigation; a stale listed one
+                    // would not.
+                    let (address, title) = page(*port, target).unwrap_or_default();
+                    show_page(address, title, &mut refresh, shared, wake);
                 }
+                Over::Browser { .. } => match send(socket, Outgoing::Listing(target.to_owned())) {
+                    Some(id) => listing = Some(id),
+                    None => return Ended::Lost,
+                },
             }
         }
         let (acks, waiting, taken, input_at) = {
@@ -686,14 +759,22 @@ fn watch(
             inputs.sent(id, kind, now);
         }
         match socket.read() {
-            Ok(Message::Text(text)) => match receive(&text, shared, &mut inputs) {
-                Received::Changed => {
-                    restarting = false;
-                    wake();
+            Ok(Message::Text(text)) => match endpoint::route(&text, session, target, listing) {
+                endpoint::Routed::Page => match receive(&text, shared, &mut inputs) {
+                    Received::Changed => {
+                        restarting = false;
+                        wake();
+                    }
+                    Received::Nothing => {}
+                    Received::Refused if restarting => return Ended::RestartRefused,
+                    Received::Refused => return Ended::Lost,
+                },
+                endpoint::Routed::Listed(address, title) => {
+                    listing = None;
+                    show_page(address, title, &mut refresh, shared, wake);
                 }
-                Received::Nothing => {}
-                Received::Refused if restarting => return Ended::RestartRefused,
-                Received::Refused => return Ended::Lost,
+                endpoint::Routed::Detached => return Ended::Lost,
+                endpoint::Routed::Other => {}
             },
             Ok(Message::Close(_)) => return Ended::Lost,
             Ok(_) => {}
@@ -709,6 +790,23 @@ fn watch(
             }
             Err(_) => return Ended::Lost,
         }
+    }
+}
+
+/// The page's address and title as just listed: shown when they changed.
+fn show_page(
+    address: Option<String>,
+    title: Option<String>,
+    refresh: &mut Refresh,
+    shared: &Shared,
+    wake: &dyn Fn(),
+) {
+    refresh.listed(address.as_deref(), Instant::now());
+    let mut latest = lock(shared);
+    if (&latest.address, &latest.title) != (&address, &title) {
+        (latest.address, latest.title) = (address, title);
+        drop(latest);
+        wake();
     }
 }
 
@@ -1368,8 +1466,10 @@ mod tests {
         // `DevToolsActivePort` file names it.
         let watch = |port: u16, id: &'static str| {
             Stream::open_on(
-                move || Some((port, Some(id.to_owned()))),
-                |_| Some("PAGE".into()),
+                Source::Port {
+                    port: Box::new(move || Some((port, Some(id.to_owned())))),
+                    target: Box::new(|_| Some("PAGE".into())),
+                },
                 || {},
             )
         };
@@ -1551,7 +1651,13 @@ mod tests {
             }
         });
 
-        let stream = Stream::open_on(move || Some((port, None)), |_| Some("PAGE".into()), || {});
+        let stream = Stream::open_on(
+            Source::Port {
+                port: Box::new(move || Some((port, None))),
+                target: Box::new(|_| Some("PAGE".into())),
+            },
+            || {},
+        );
         let deadline = Instant::now() + Duration::from_secs(15);
         let (mut taken, mut states) = (Vec::new(), Vec::new());
         while !done(&taken, stream.state()) {
@@ -1727,7 +1833,13 @@ mod tests {
             sent.send((path, messages)).unwrap();
         });
 
-        let stream = Stream::open_on(move || Some((port, None)), |_| Some("PAGE".into()), || {});
+        let stream = Stream::open_on(
+            Source::Port {
+                port: Box::new(move || Some((port, None))),
+                target: Box::new(|_| Some("PAGE".into())),
+            },
+            || {},
+        );
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut drawn = false;
         while !drawn || stream.page().0.is_none() {

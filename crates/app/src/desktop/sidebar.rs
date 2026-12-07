@@ -1185,9 +1185,22 @@ impl Browser {
                             .and_then(|agents| agents.activity(name))
                             .map(|activity| activity.reviews.clone())
                             .unwrap_or_default(),
-                        browser: browsers
-                            .get(name)
-                            .map(|session| self.agent_browser_host(session, cx)),
+                        browser: match self.active_agents().and_then(|agents| agents.browser(name))
+                        {
+                            // A browser on record is shown as the service
+                            // records it, and only from its own machine.
+                            Some(link) => (link.open
+                                && self.clean_browser_here(name, local_machine.as_deref()))
+                            .then(|| {
+                                self.agent_browser(&link.session).map_or_else(
+                                    || "Browser".to_owned(),
+                                    |session| self.agent_browser_host(session, cx),
+                                )
+                            }),
+                            None => browsers
+                                .get(name)
+                                .map(|session| self.agent_browser_host(session, cx)),
+                        },
                     },
                     |name| {
                         let machine = self.active_agents()?.machine(name);
@@ -1544,7 +1557,15 @@ impl Browser {
                             .children(symbol)
                             .children(label)
                             .on_click(cx.listener(move |browser, _, window, cx| {
-                                browser.open_agent_browser(&agent, window, cx);
+                                let clean = browser
+                                    .active_agents()
+                                    .and_then(|agents| agents.browser(&agent))
+                                    .is_some();
+                                if clean {
+                                    browser.open_clean_browser(&agent, window, cx);
+                                } else {
+                                    browser.open_agent_browser(&agent, window, cx);
+                                }
                             }))
                             .into_any_element(),
                             agent_groups::Row::Swarm {
