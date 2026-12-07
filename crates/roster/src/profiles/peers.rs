@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 
 mod shares;
 pub use shares::{
-    KeepError, Kept, KeptAs, Share, ShareContent, ShareDetail, ShareKind, SharePage, ShareReason,
-    ShareSource, ShareState, Shared, Verdict,
+    KeepError, Kept, KeptAs, NO_AGENT, NO_ROOM, Share, ShareContent, ShareDetail, ShareKind,
+    SharePage, ShareReason, ShareSource, ShareState, Shared, Verdict,
 };
 
 const ROOT: &str = "/api/peer-connections";

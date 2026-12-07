@@ -344,13 +344,17 @@ impl Snapshot {
         })
     }
 
-    /// Whether the shown shares still offer keeping `share` as the owner's
-    /// own: one from the peer, kept, a Document or Sheet, not kept so yet.
+    /// Whether the shown shares still offer keeping `share` as a Sheet,
+    /// which the agent chooser is for: the same share of the same
+    /// connection, from the peer, kept, not kept as anything yet.
     fn keeps(&self, share: &api::Share) -> bool {
         self.shares.as_ref().is_some_and(|page| {
-            page.items
-                .iter()
-                .any(|item| item.share_id == share.share_id && keepable(item))
+            page.items.iter().any(|item| {
+                item.share_id == share.share_id
+                    && item.connection == share.connection
+                    && item.kind == api::ShareKind::Sheet
+                    && keepable(item)
+            })
         })
     }
 
@@ -3196,14 +3200,24 @@ mod tests {
         assert!(!keepable(share(&made, "4d24")));
         assert!(!keepable(share(&made, "4d25")));
 
-        // The sheet chooser stays only while the shown share offers it.
-        let snapshot = showing(Some(page.clone()), 0);
-        assert!(snapshot.keeps(kept));
-        assert!(!snapshot.keeps(share(&page, "4d0d")));
-        assert!(!showing(None, 0).keeps(kept));
-        let mut gone = page.clone();
+        // The sheet chooser stays only while the shown share offers a
+        // keep as a Sheet: the same share, of the same connection.
+        let mut sheets = page.clone();
+        for item in &mut sheets.items {
+            item.kind = api::ShareKind::Sheet;
+        }
+        let kept_sheet = share(&sheets, "4d0e");
+        let snapshot = showing(Some(sheets.clone()), 0);
+        assert!(snapshot.keeps(kept_sheet));
+        assert!(!snapshot.keeps(share(&sheets, "4d0d")));
+        assert!(!showing(Some(page.clone()), 0).keeps(kept));
+        assert!(!showing(None, 0).keeps(kept_sheet));
+        let mut elsewhere = kept_sheet.clone();
+        elsewhere.connection.generation = "another".into();
+        assert!(!snapshot.keeps(&elsewhere));
+        let mut gone = sheets.clone();
         gone.items.retain(|s| s.share_id != kept.share_id);
-        assert!(!showing(Some(gone), 0).keeps(kept));
+        assert!(!showing(Some(gone), 0).keeps(kept_sheet));
     }
 
     #[test]

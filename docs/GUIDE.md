@@ -660,8 +660,10 @@ sheet…** asks which of your agents owns the new Sheet (Escape or **Cancel**
 closes the list). The card then says it is one of your Documents or Sheets,
 and that Document's or Sheet's bar says **From** and the name the connection
 had when you kept it, or **From a connected profile** when it had none. If
-Agent Backbone is calculating another Sheet at that moment, the pane says so;
-choose the keep again a moment later.
+Agent Backbone can't keep it, the pane says why: it has no room for another
+Document or Sheet, the agent you chose is no longer registered, or it is
+calculating another Sheet at that moment; choose the keep again once that
+has passed.
 
 To share a Document or Sheet, open it and choose **Share** in its bar, then
 the connected profile to send it to. The revision you are reading is the one

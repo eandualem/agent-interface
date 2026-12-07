@@ -12,6 +12,14 @@ use serde_json::{Value, json};
 /// content as JSON beside the share's record, so it has room to spare.
 const SHARE_LIMIT: usize = 4 * 1024 * 1024;
 
+/// What a keep says when Agent Backbone had no room for another Document or
+/// Sheet and gave no reason of its own.
+pub const NO_ROOM: &str =
+    "Agent Backbone has no room for another document or sheet. Make room, then keep it again.";
+
+/// What a keep as a Sheet says when the agent named is not registered here.
+pub const NO_AGENT: &str = "That agent is not registered on this profile any more.";
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 /// What a share holds.
@@ -384,9 +392,18 @@ impl Connection {
         if response.status == 503 && code(&response.body) == Some("calculation_busy") {
             return Err(KeepError::Busy);
         }
-        if (400..500).contains(&response.status) {
+        // A refusal, including 507 over the Document or Sheet limits: it
+        // stored nothing, so it is said, never retried under the same key.
+        if (400..500).contains(&response.status) || response.status == 507 {
             return Err(match added(&response) {
                 Err(AddError::Refused(reason)) => KeepError::Refused(reason),
+                Err(AddError::Connection(Error::Refused(507))) => {
+                    KeepError::Refused(NO_ROOM.into())
+                }
+                // The agent named is not registered here, said without a reason.
+                Err(AddError::Connection(Error::Refused(404))) if owner.is_some() => {
+                    KeepError::Refused(NO_AGENT.into())
+                }
                 Err(AddError::Connection(error)) => KeepError::Connection(error),
                 Ok(()) => KeepError::Connection(Error::Invalid),
             });
@@ -398,7 +415,12 @@ impl Connection {
             .origin()
             .and_then(Origin::share)
             .is_some_and(|(connection, id)| connection.generation == generation && id == share_id);
-        if !kept.valid() {
+        // A Document answers a keep that named no agent, a Sheet one that did.
+        let as_asked = matches!(
+            (&kept, owner),
+            (Kept::Document(_), None) | (Kept::Sheet(_), Some(_))
+        );
+        if !kept.valid() || !as_asked {
             return Err(Error::Invalid.into());
         }
         if !of_this {

@@ -1,8 +1,8 @@
 use super::*;
 use crate::origin::Origin;
 use crate::profiles::peers::{
-    KeepError, Kept, KeptAs, Overview, Reviews, Share, ShareContent, ShareDetail, ShareKind,
-    SharePage, ShareReason, ShareSource, ShareState, Shared, Verdict,
+    KeepError, Kept, KeptAs, NO_AGENT, NO_ROOM, Overview, Reviews, Share, ShareContent,
+    ShareDetail, ShareKind, SharePage, ShareReason, ShareSource, ShareState, Shared, Verdict,
 };
 use crate::views::DocumentMetadata;
 
@@ -436,7 +436,7 @@ fn keep_as_names_the_share_and_answers_the_record_it_made() {
         // Another share's record, and a record out of form.
         (201, document.clone()),
         (201, {
-            let mut wrong = document;
+            let mut wrong = document.clone();
             wrong["record"]["content_sha256"] = "short".into();
             wrong
         }),
@@ -445,6 +445,21 @@ fn keep_as_names_the_share_and_answers_the_record_it_made() {
             503,
             json!({"detail": {"code": "unavailable", "message": "later"}}),
         ),
+        // Over the Document or Sheet limits, with a reason and without.
+        (
+            507,
+            json!({"detail": {"code": "storage_full", "message": "No room left."}}),
+        ),
+        (507, json!({})),
+        (
+            429,
+            json!({"detail": {"code": "rate_limited", "message": "Too many."}}),
+        ),
+        // The agent named is not registered: 404 without a reason.
+        (404, json!({"detail": {"code": "not_found"}})),
+        (404, json!({"detail": {"code": "not_found"}})),
+        // A Document for a keep that named an agent.
+        (201, document.clone()),
     ];
     replies.extend(
         names
@@ -492,6 +507,37 @@ fn keep_as_names_the_share_and_answers_the_record_it_made() {
         c.keep_peer_share_as(&generation, &sheet_share, Some("a"), "k7"),
         Err(KeepError::Connection(_))
     ));
+    let refused = |said: Result<Kept, KeepError>, expected: &str| {
+        assert!(
+            matches!(&said, Err(KeepError::Refused(reason)) if reason == expected),
+            "{said:?}"
+        );
+    };
+    refused(
+        c.keep_peer_share_as(&generation, &sheet_share, Some("a"), "l1"),
+        "No room left.",
+    );
+    refused(
+        c.keep_peer_share_as(&generation, &sheet_share, Some("a"), "l2"),
+        NO_ROOM,
+    );
+    refused(
+        c.keep_peer_share_as(&generation, &document_share, None, "l3"),
+        "Too many.",
+    );
+    refused(
+        c.keep_peer_share_as(&generation, &sheet_share, Some("gone"), "l4"),
+        NO_AGENT,
+    );
+    // Without an agent, a bare 404 says nothing more than the status.
+    assert!(matches!(
+        c.keep_peer_share_as(&generation, &document_share, None, "l5"),
+        Err(KeepError::Connection(Error::Refused(404)))
+    ));
+    assert!(matches!(
+        c.keep_peer_share_as(&generation, &document_share, Some("a"), "l6"),
+        Err(KeepError::Connection(Error::Invalid))
+    ));
     for (index, name) in names.iter().enumerate() {
         let said = c.keep_peer_share_as(&generation, "s", None, &format!("r{index}"));
         let message = refusals[*name]["detail"]["message"].as_str().unwrap();
@@ -520,5 +566,5 @@ fn keep_as_names_the_share_and_answers_the_record_it_made() {
         assert!(request.contains(&format!("x-backbone-request-id: {key}\r\n")));
         assert_eq!(body(request), expected);
     }
-    assert_eq!(requests.len(), 1 + 7 + names.len());
+    assert_eq!(requests.len(), 1 + 13 + names.len());
 }

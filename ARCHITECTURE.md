@@ -2359,8 +2359,11 @@ knows, offers keeping it as the owner's own through the share's keep-as route:
 a Document at once, or a Sheet owned by an agent chosen from `LiveAgents`'s
 registered names. The keep goes through the same request key and lost-reply
 retry, and counts as done once the shown share names what it became. The
-service's busy answer (it was calculating another Sheet) is shown as a
-refusal, so the next try goes under a new key. The kept Document's metadata
+service's busy answer (it was calculating another Sheet), a 507 over the
+Document or Sheet limits and a bare 404 for an agent no longer registered are
+shown as refusals, so the next try goes under a new key; the roster also
+refuses a record of the other kind than asked. `LiveAgents` keeps the sorted
+names until the agents change, so the open chooser does not sort per frame. The kept Document's metadata
 and Sheet record carry `origin::Origin`, read leniently so an origin out of
 form reads as unknown; the reader's bar and the open Sheet's bar draw a known
 share origin as "From" and the connection's name at keep time, as plain text.

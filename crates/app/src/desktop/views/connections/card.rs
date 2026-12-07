@@ -557,8 +557,8 @@ impl Pane {
             Some(Form::Share(x, asked)) if x.share_id == share.share_id => Some(*asked),
             _ => None,
         };
-        let choosing =
-            matches!(&self.live.form, Some(Form::KeepSheet(x)) if x.share_id == share.share_id);
+        let choosing = matches!(&self.live.form, Some(Form::KeepSheet(x))
+            if x.share_id == share.share_id && x.connection == share.connection);
         // An open confirmation or chooser stays while a read is in flight;
         // the choices themselves wait for it.
         let shown = match confirming.is_some() || choosing {
@@ -572,7 +572,7 @@ impl Pane {
         if choosing {
             return card
                 .child(row)
-                .child(self.keep_chooser(share, outgoing, cx));
+                .child(self.keep_chooser(share, outgoing, window, cx));
         }
         if let Some(asked) = confirming {
             let (label, question) = match asked {
@@ -691,14 +691,28 @@ impl Pane {
 
     /// The choice of agent to own a kept Sheet: Cancel first, so Tab moves
     /// on into the agents, and Escape anywhere in it cancels.
-    fn keep_chooser(&self, share: &api::Share, outgoing: bool, cx: &mut Context<Self>) -> Div {
+    fn keep_chooser(
+        &self,
+        share: &api::Share,
+        outgoing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (t, c) = (tokens(), colors());
-        let cancel = self.cancel_button(cx).track_focus(&self.confirm_focus);
+        let cancel = self.cancel_button(cx);
+        let cancel = self.in_view(
+            cancel,
+            Some(&self.confirm_focus),
+            &self.thread_scroll,
+            window,
+            cx,
+        );
+        // Tab into the list scrolls the agent it reaches into view.
+        let list = gpui::SharedString::from(format!("keep-owners-{}", share.share_id));
+        let scroll = self.list_scroll(list.clone(), window, cx);
         let mut owners = div()
-            .id(gpui::SharedString::from(format!(
-                "keep-owners-{}",
-                share.share_id
-            )))
+            .id(list)
+            .track_scroll(&scroll)
             .flex()
             .flex_col()
             .max_h(px(t.size.keep_owners))
@@ -707,25 +721,26 @@ impl Pane {
             .pb(px(t.space.s10));
         match self.agents.names().filter(|names| !names.is_empty()) {
             Some(names) => {
-                for name in names {
+                for name in names.iter() {
                     let (kept, owner) = (share.clone(), name.clone());
-                    owners = owners.child(
-                        ring(ui::menu_item(
-                            gpui::SharedString::from(format!("keep-owner-{name}")),
-                            Some(ui::icon("bot", t.size.icon, c.text_2)),
-                            name,
-                            None,
-                        ))
-                        .focusable()
-                        .tab_stop(true)
-                        .on_click(cx.listener(move |p, _, w, cx| {
-                            p.decide(
-                                Change::KeepAs(Box::new(kept.clone()), Some(owner.clone())),
-                                w,
-                                cx,
-                            )
-                        })),
-                    );
+                    let row = ring(ui::menu_item(
+                        gpui::SharedString::from(format!("keep-owner-{name}")),
+                        Some(ui::icon("bot", t.size.icon, c.text_2)),
+                        name.clone(),
+                        None,
+                    ))
+                    // Rows keep their height and the list scrolls.
+                    .flex_shrink_0()
+                    .focusable()
+                    .tab_stop(true)
+                    .on_click(cx.listener(move |p, _, w, cx| {
+                        p.decide(
+                            Change::KeepAs(Box::new(kept.clone()), Some(owner.clone())),
+                            w,
+                            cx,
+                        )
+                    }));
+                    owners = owners.child(self.in_view(row, None, &scroll, window, cx));
                 }
             }
             None => {
