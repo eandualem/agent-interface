@@ -601,9 +601,11 @@ impl PolicyLibrary {
         // The amendments are told from every other source, never from those
         // they replace.
         let others: Vec<&Source> = self
-            .all()
-            .into_iter()
-            .filter(|source| source.kind != SourceKind::Amendment)
+            .groups
+            .iter()
+            .flat_map(|group| &group.sources)
+            .chain(&self.unassigned)
+            .chain(&self.base)
             .collect();
         let read = amendments(&api, &others);
         match api.error.get() {
