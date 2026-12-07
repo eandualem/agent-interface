@@ -11,6 +11,11 @@ impl Sheets {
         let latest = open.record.current_revision_id == open.record.revision_id;
         let revision = open.record.revision_id.to_string();
         let label = format!("rev {}", &revision[..revision.len().min(8)]);
+        let shown = super::super::share_menu::Shown::Sheet {
+            sheet_id: open.record.sheet_id.to_string(),
+            revision_id: revision.clone(),
+        };
+        self.share.update(cx, |share, _| share.show(Some(shown)));
         let mut export = ui::action("sheet-export", "download", "Export")
             .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
             .on_click(cx.listener(|s, _, _, cx| {
@@ -95,6 +100,7 @@ impl Sheets {
                     )
                     .on_click(cx.listener(|s, _, _, cx| s.copy(cx))),
                 )
+                .child(self.share.clone())
                 .child(export),
         )
     }

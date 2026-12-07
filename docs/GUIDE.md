@@ -653,6 +653,16 @@ and **Decline** asks once, then refuses it and tells them. A share you kept or
 that ended can be deleted from this computer with **Delete**, also after the
 connection stops. A share you sent can't be taken back.
 
+To share a Document or Sheet, open it and choose **Share** in its bar, then
+the connected profile to send it to. The revision you are reading is the one
+sent, at most 2 MB. The bar then says it was shared and waits for their
+review, or why it wasn't, in Agent Backbone's words: too large, its title
+can't be shared, the connection stopped, or four shares already wait to
+leave. If Agent Backbone stops answering mid-way, the bar says it isn't known
+whether the share went, with **Retry**, which sends the same request again
+and never makes a second share. **Share** shows only where the profile has
+Connections; with no profile connected its menu says so.
+
 When Connections can't be read, the pane
 says why, with **Retry** and **Preview with sample data**, which shows example
 records that change nothing. Delivering messages between profiles needs a later

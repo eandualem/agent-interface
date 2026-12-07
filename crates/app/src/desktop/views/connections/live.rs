@@ -341,14 +341,6 @@ fn prepend(newer: &mut api::History, older: &mut api::History) {
     older.events.append(&mut newer.events);
 }
 
-/// A connection's name, or "Unnamed profile" with its short fingerprint.
-fn known_as(name: Option<&str>, peer_id: &str) -> String {
-    match rules::display_name(name) {
-        "Unnamed profile" => format!("Unnamed profile {}", rules::fingerprint(peer_id)),
-        name => name.to_owned(),
-    }
-}
-
 /// What `selected` stands for in `overview` now: an accepted request is its
 /// connection, and anything no longer listed is nothing.
 fn resolve(overview: &api::Overview, selected: Option<Selection>) -> Option<Selection> {

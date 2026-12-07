@@ -2352,7 +2352,18 @@ route, and Delete through the share's own route, with the same request key and
 lost-reply retry as a message decision. A share decision counts as done once
 the connection's count reaches zero or the shown share left review; a
 deletion once the share is no longer listed. A share's title is the peer's
-text and is drawn as plain text. When reads
+text and is drawn as plain text.
+
+`views::share_menu::ShareMenu` is the Share control in the Document reader's
+and the open Sheet's bar. It lists the connected profiles from the window's
+shared `peer_inbox::Inbox` for the reader's connection, taken when first
+drawn, so it starts no read or stream of its own, and it is drawn only once
+that overview was read. A choice sends the revision shown (a Document's
+revision ID, a Sheet's ID with the revision read) under a fresh request key;
+a lost reply keeps that key and body for Retry, so the service answers a
+retry with the share it already made. A refusal is shown as the service
+words it. The outcome is shown only while the reader shows the revision it
+sent. When reads
 fail the pane retains the last snapshot and pauses changes. The separate sample
 preview uses in-memory records and decisions which expire when the person exits.
 They are held in the service's own record shapes, so the preview is drawn by

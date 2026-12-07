@@ -116,6 +116,7 @@ icons!(
     "layout-grid",
     "align-left",
     "send",
+    "share-2",
     "file-text",
     "pin",
     "refresh-cw",

@@ -199,6 +199,14 @@ pub(super) fn size(bytes: u64) -> String {
     }
 }
 
+/// A connection's name, or "Unnamed profile" with its short fingerprint.
+pub(in crate::desktop::views) fn known_as(name: Option<&str>, peer_id: &str) -> String {
+    match display_name(name) {
+        "Unnamed profile" => format!("Unnamed profile {}", fingerprint(peer_id)),
+        name => name.to_owned(),
+    }
+}
+
 fn sentence(text: &str) -> String {
     let mut chars = text.chars();
     chars

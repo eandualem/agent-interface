@@ -74,6 +74,7 @@ mod reports;
 mod response_marks;
 pub(super) mod seen;
 mod selection;
+mod share_menu;
 mod sheets;
 mod skills;
 pub(super) mod source;
@@ -283,6 +284,8 @@ pub(super) struct ViewPane {
     access: Option<Entity<access::Pane>>,
     /// Immutable origin for retained content and every operation it opens.
     connection: Option<Connection>,
+    /// Shares the open Document with a connected profile.
+    share: Option<Entity<share_menu::ShareMenu>>,
     data: Option<Data>,
     /// When `data` was read.
     read_at: Option<std::time::Instant>,
@@ -583,6 +586,9 @@ impl ViewPane {
             source: None,
             connections: None,
             access: None,
+            share: connection
+                .clone()
+                .map(|connection| cx.new(|_| share_menu::ShareMenu::new(connection))),
             connection,
             data: None,
             read_at: None,
