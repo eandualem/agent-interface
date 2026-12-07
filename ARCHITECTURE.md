@@ -128,20 +128,46 @@ edit was not saved stays shown.
 
 ## Output, drawing and input
 
-A background reader decodes tmux control messages into pane output, command
-replies and layout events. A terminal worker owns the engine handles and feeds
-output into each pane's terminal state. It publishes owned `Screen` data for the
-UI thread to draw, so drawing does not borrow a live engine or wait for I/O.
+A background reader decodes tmux control messages (scanning `%output` chunks
+directly for escapes in `control::unescape_from`) into pane output, command
+replies and layout events, coalescing consecutive output for the same pane when
+no urgent input barrier is anchored to it. A terminal worker owns the engine
+handles, drains consecutive pane output events in bounded batches before
+copying screens, and feeds output into each pane's terminal state. For
+streaming output, `Terminal` tracks a lightweight VT ground state so
+`stream::write_until_wrap` feeds printable ground-state runs ahead of the right
+margin in one call and falls back to exact wrap checking at the margin, escapes,
+or non-ASCII bytes. The worker publishes owned `Screen` data whose rows share
+immutable `Arc<RowData>` buffers: `Terminal::read_screen` uses Ghostty's
+dirty-row flags to rebuild only changed rows (recycling displaced buffers and
+always refreshing cursor, mode, and history metadata, while history reads via
+`read_rows` bypass and invalidate the viewport row cache). The reader waits on
+the queue limit only when full and the worker notifies it only while it is
+blocked, so drawing does not borrow a live engine or wait for I/O.
 If copying a screen fails, the worker reports a connection failure and stops
 publishing updates. Partially copied frames never replace the last complete
-display. Embedded attachments retry the saved socket and session on the
-two-second window-refresh loop: at once, then half as often after each failure,
-up to every 30 seconds while shown and every two minutes while hidden. Showing
-the pane, or a change in its agent, starts again from two seconds. Retries never
-create a session. A hidden terminal keeps its connection but does not query its
-session's window list until it is shown. A stopped
+display.
+
+Embedded attachments split window-list maintenance from reconnection. Local
+shown panes run a two-second window-list task that queries `session_windows`
+only when tmux reports a change (or after disconnect) and skips the second UI
+visit when no listing runs. Healthy hidden panes run no recurring two-second
+timer at all, and hidden embedded `TerminalView`s skip GPUI repaints while
+their backend stays open. Reconnection runs in a separate task armed only when
+an attachment fails or disconnects in a retryable state (at most one UI visit
+per tick): at once, then half as often after each failure, up to every 30
+seconds while shown and every two minutes while hidden. Showing the pane, or a
+change in its agent or restart state, resets the backoff. Retries never create
+a session, and ended run views or non-transient remote refusals do not arm the
+reconnect task. On reader EOF (`Shared::close`) or worker termination, the
+backend emits an unconditional wake after releasing its lock so hidden views
+drain any waiting pre-hide update slot, receive their final frame, and emit
+`Disconnected` once without waiting for a draw or timer. Showing a hidden local
+pane discards any stale pre-hide update slot and requests a fresh worker copy
+so the first revealed frame reflects current terminal state without blocking
+the UI thread. A stopped
 Backbone agent's pane can ask Backbone to start or resume it (one authenticated
-local request, never retried), after which the same loop connects. An
+local request, never retried), after which the same reconnect path attaches. An
 agent's pane, local or on another machine of the bound profile, follows the
 agent's own restart from the roster list, and reads
 the agent's inspection once when a restart it saw leaves the list, to learn
@@ -173,8 +199,9 @@ command-line modes, keep their environment.
 
 Before attaching, the app reads the selected session’s layout and then its
 window list in separate tmux queries, so output from a user's hooks cannot mix
-into the window records. It checks the server and session identity on both
-replies and verifies the new control client after attachment.
+into the window records. Bounded tmux command captures drain stdout and stderr
+via event-driven OS polling (`poll` on Unix) instead of a sleep loop, and
+verify the server, session identity, and control client after attachment.
 
 On connection or recovery, the worker captures the pane's current state and
 only the history its local scrollback retains, then continues with subsequent
@@ -224,7 +251,10 @@ named buffers from an ordinary paste; older servers are rejected rather than
 falling back to captures in the reply stream.
 
 The UI handles application shortcuts first. Other keys and paste operations
-are encoded for the destination pane's reported input modes and sent as literal
+are prioritized ahead of queued output for other panes (while respecting any
+already-queued output for the same pane or layout change), encoded on the
+worker using each `Terminal`'s reused Ghostty key encoder and event for the
+destination pane's reported input modes, and sent as literal
 bytes to that exact pane. Navigation does not redirect queued input to another
 pane. Input waits until a newly selected destination is ready. If an older tmux
 server cannot report bracketed-paste state, multiline paste is refused until the

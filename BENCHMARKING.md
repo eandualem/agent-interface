@@ -41,21 +41,31 @@ Partial scenario or fixture selections do not establish full recovery coverage.
 
 ### Headless microbenchmarks
 
-Component-level microbenchmarks for Document decoding and reveal, tagged JSON
-and Git code figures, Browser reconciliation, live-roster diffing, run
-indexing, Access grouping, and local SSE cancellation are kept as ignored
-`perf_r2_*` unit tests so they run in release mode without opening a display
-window:
+Component-level microbenchmarks for terminal screen extraction and key encoding
+(`perf_r2_load4_read_screen`, `perf_r2_load4_encode_input`), bounded tmux
+command capture and cold attach (`perf_r2_load4_capture_limited`), streaming
+wrap handling, busy-neighbour input dispatch, and hidden-pane lifecycle
+(`perf_r2_load4_write_until_wrap`, `perf_r2_load4_busy_neighbour_input`,
+`perf_r2_load4_hidden_panes`, `perf_r2_load4_hidden_lifecycle`), plus Document
+decoding and reveal, tagged JSON and Git code figures, Browser reconciliation,
+live-roster diffing, run indexing, Access grouping, and local SSE cancellation
+are kept as ignored `perf_r2_*` unit tests so they run in release mode without
+opening a display window:
 
 ```sh
+LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo test --release --locked -p agent-interface-term --lib -- perf_r2_ --ignored --nocapture --test-threads=1
+LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo test --release --locked -p agent-interface-tmux --lib -- perf_r2_ --ignored --nocapture --test-threads=1
 LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo test --release --locked -p agent-interface-roster --lib -- perf_r2_ --ignored --nocapture --test-threads=1
 LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo test --release --locked -p agent-interface-app --lib -- perf_r2_ --ignored --nocapture --test-threads=1
 ```
 
 Run with `--test-threads=1` on a quiet machine and compare paired baseline and
-candidate runs (alternating order such as AB/BA) so background load does not
-skew medians or tails. Each microbenchmark also checks output parity against
-its reference oracle before printing timings.
+candidate runs (alternating order such as AB/BA against built baseline and
+candidate test binaries) so background load does not skew medians or tails.
+Each microbenchmark also checks output parity against its reference oracle
+before printing timings. Terminal grid painting and accessibility changes are
+evaluated separately with the display-gated measurements (`gate2`, `gate3`, and
+`gate4`) below.
 
 ## Measurements with a display
 
