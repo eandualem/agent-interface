@@ -1131,8 +1131,14 @@ fn on_column(mut strip: Div, width: f32, margin: f32, lead: f32) -> Div {
 /// A major section of a grouped list: its title and, under it, one line
 /// saying what the section holds.
 pub fn group_title(title: impl Into<SharedString>, note: impl Into<SharedString>) -> Div {
-    let (t, c) = (tokens(), colors());
     let note: SharedString = note.into();
+    group_heading(title.into(), (!note.is_empty()).then_some(note))
+}
+
+/// [`group_title`] over elements, so a view can give a title and a note a
+/// person can select.
+pub fn group_heading(title: impl IntoElement, note: Option<impl IntoElement>) -> Div {
+    let (t, c) = (tokens(), colors());
     div()
         .flex()
         .flex_shrink_0()
@@ -1141,15 +1147,13 @@ pub fn group_title(title: impl Into<SharedString>, note: impl Into<SharedString>
         .px(px(t.space.s4))
         .pt(px(t.space.s20))
         .pb(px(t.space.s8))
-        .child(text(div().text_color(c.text), &t.text.group_title).child(title.into()))
-        .when(!note.is_empty(), |el| {
-            el.child(text(div().text_color(c.muted), &t.text.status).child(note))
-        })
+        .child(text(div().text_color(c.text), &t.text.group_title).child(title))
+        .children(note.map(|note| text(div().text_color(c.muted), &t.text.status).child(note)))
 }
 
 /// A subgroup's label above its card: a label, which may be a pill, and a
 /// note after it.
-pub fn group_label(label: impl IntoElement, note: impl Into<SharedString>) -> Div {
+pub fn group_label(label: impl IntoElement, note: impl IntoElement) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div()
@@ -1171,7 +1175,7 @@ pub fn group_label(label: impl IntoElement, note: impl Into<SharedString>) -> Di
             .min_w_0()
             .overflow_hidden()
             .text_ellipsis()
-            .child(note.into()),
+            .child(note),
     )
 }
 
@@ -1248,7 +1252,7 @@ pub fn group_row(
 }
 
 /// A quiet line inside a grouped list, for what a section does not list.
-pub fn group_note(note: impl Into<SharedString>) -> Div {
+pub fn group_note(note: impl IntoElement) -> Div {
     let (t, c) = (tokens(), colors());
     text(
         div()
@@ -1258,7 +1262,7 @@ pub fn group_note(note: impl Into<SharedString>) -> Div {
             .text_color(c.muted),
         &t.text.status,
     )
-    .child(note.into())
+    .child(note)
 }
 
 /// A round tile holding a position, such as a policy's place in a brief.

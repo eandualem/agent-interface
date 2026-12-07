@@ -854,11 +854,29 @@ remain separate from its current-state labels.
 Team-wide libraries (`roster::views::library`) are gathered from per-agent
 reads, the store, each agent's skill preview and its brief, for at most 32
 agents per refresh, merged by file path so no row names an agent. Skill paths and
-tag membership use indexed lookup. Policy text and metadata share immutable
+tag membership use indexed lookup. The policies themselves are the provider's
+catalog, `GET /api/policies`: every policy with its scope words (`all`,
+`persistent`, `role:NAME`, `swarm`, `swarm-member`, `swarm-role:NAME`, any
+other word a tag), listed once under each scope it names in the order the
+service composes a brief's layers, and apart when it has none. The briefs
+supply only the base brief, told by each source's `kind`: the rest of each
+brief is let go as it is read, and a brief that cannot be read, even every
+one, leaves the catalog listed with the base brief shown once one can be; the
+base and setup texts kept stay within the view's limits. A source without a
+file is keyed by its name if it is a policy, as the catalog keys it, and by
+its name in braces otherwise, so a policy named `base` never stands for the base
+brief nor one named like an amendment for that amendment. Tags holds a
+policy's name once per tag that gives it, within the same limits. A base or setup
+brief is a frame: `Source::frame` splits it at the service's `{shared_policy}`
+placeholder (policies follow a frame without one), and the reader draws the
+frame's own words with that place marked instead of the placeholder. An agent's own
+Policies section groups its sources by `kind` and by the widest scope that
+gives each, with the sizes the service reports; a source of a kind this version
+does not know is listed apart with its scope words as written. Tags reads the same scopes for
+what `all` and each tag bring. Policy metadata shares immutable
 allocations between groups. Expanded skill and policy groups are limited to 4,096
 rows and 16 MiB of display work; policy sources are bounded while decoding for
-both team and agent views, and each collected brief must fit the team's remaining
-budget. Excessive responses leave the last view stale. They poll
+both team and agent views, and a brief past that limit ends the read. Excessive responses leave the last view stale. They poll
 every 30 seconds, as do an agent view's Skills and Policies sections. An agent
 view reads only the part its shown section needs.
 The Activity timeline draws the last hour from `/api/agents/states`, the
@@ -2538,7 +2556,7 @@ across the client's connections until it hears one.
 
 ### Bound native Policies
 
-Bound native Policies retain shared catalog IDs with the displayed instruction layers. Shared bodies come from the exact immutable provider revision, and discussions retain that artifact, revision and connection. Base and swarm briefs remain provider-owned read-only previews without artifact discussion authority. Catalog binding refusals invalidate the whole library; missing IDs cannot fall back to preview text or local paths. Reader completion tickets cancel closed openings and reject results after reopening the same path.
+Bound native Policies list the provider's catalog and retain each policy's catalog ID with its row. Shared bodies come from the exact immutable provider revision, and discussions retain that artifact, revision and connection. The base brief remains a provider-owned read-only preview without artifact discussion authority. Catalog binding refusals invalidate the whole library; missing IDs cannot fall back to preview text or local paths. Reader completion tickets cancel closed openings and reject results after reopening the same path.
 
 ### Bound native Team and Tags
 

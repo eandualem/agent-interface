@@ -213,7 +213,7 @@ pub(super) enum Target {
     /// A skill, whose SKILL.md snapshot is read when opened.
     Skill(String),
     /// A policy, by its listed path. In Policies, a catalog policy's text is read
-    /// from its snapshot and a base or swarm layer shows its listed text; an
+    /// from its snapshot and the base or setup brief shows its listed text; an
     /// agent's brief shows the text Backbone listed in it.
     Policy(String),
 }

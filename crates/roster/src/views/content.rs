@@ -12,7 +12,7 @@ pub enum Request {
     Members,
     /// Tag membership and shared library associations.
     Tags,
-    /// Policy layers with catalog identities and provider-owned base/swarm text.
+    /// The policy catalog by scope, with the base brief from the agents' briefs.
     Policies,
     /// Skill catalog and provider previews.
     Skills,

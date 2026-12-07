@@ -21,6 +21,8 @@ pub enum Role {
     Coordinator,
     /// A main agent of a repository.
     Main,
+    /// Reviews a change it is given, outside any swarm.
+    Reviewer,
     /// A swarm's coordinator.
     SwarmCoordinator,
     /// A member of a swarm.
@@ -32,10 +34,11 @@ pub enum Role {
 
 impl Role {
     /// Every role an agent can be placed in, in the order a person picks one.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Orchestrator,
         Self::Coordinator,
         Self::Main,
+        Self::Reviewer,
         Self::SwarmCoordinator,
         Self::SwarmMember,
     ];

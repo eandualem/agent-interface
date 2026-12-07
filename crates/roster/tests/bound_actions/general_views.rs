@@ -1,6 +1,6 @@
 use super::*;
 use agent_interface_roster::views::{
-    Data, History, Range, UNAVAILABLE,
+    Data, History, Range, Scope, UNAVAILABLE,
     bound::{self, Request},
 };
 
@@ -38,11 +38,18 @@ fn general_view_chains_keep_original_identity() {
                 "/api/agents/worker/instructions",
                 json!({"name":"worker","sources":[]}),
             ),
+            Step::get(
+                "/api/policies",
+                json!({"items":[{"name":"sentinel-a","artifact_id":"artifact-1","scopes":["role:main"]}]}),
+            ),
             Step::get("/api/agents", agents("sentinel-a")),
             Step::get("/api/skills", json!({"items":[]})),
             Step::get(
-                "/api/config",
-                json!({"agents.shared_policy":{"value":["sentinel-a"]}}),
+                "/api/policies",
+                json!({"items":[
+                    {"name":"sentinel-a","scopes":["all"]},
+                    {"name":"sentinel-b","scopes":["persistent","role:main","swarm"]}
+                ]}),
             ),
             prefix(
                 "/api/usage?refresh=false&limit=1000&since=",
@@ -90,8 +97,20 @@ fn general_view_chains_keep_original_identity() {
         let data = read.result.unwrap();
         match (request, data) {
             (Request::Skills, Data::Skills(library)) => assert_eq!(library.previewed, 1),
-            (Request::Policies, Data::Policies(library)) => assert_eq!(library.read, 1),
-            (Request::Tags, Data::Tags(library)) => assert_eq!(library.global, ["sentinel-a"]),
+            (Request::Policies, Data::Policies(library)) => {
+                assert_eq!(library.read, 1);
+                // The policies are the catalog's, each under its scope.
+                assert_eq!(library.groups.len(), 1);
+                assert_eq!(library.groups[0].scope, Scope::Role("main".into()));
+                let listed = &library.groups[0].sources[0];
+                assert_eq!(&*listed.name, "sentinel-a");
+                assert_eq!(listed.artifact_id.as_deref(), Some("artifact-1"));
+            }
+            (Request::Tags, Data::Tags(library)) => {
+                assert_eq!(library.global, ["sentinel-a"]);
+                // A role, a swarm and `persistent` are scopes, not tags.
+                assert!(library.tag_policy.is_empty());
+            }
             (Request::Usage(_), Data::Usage(usage)) => assert_eq!(usage.totals.total, 37),
             (Request::Activity, Data::Activity(activity)) => {
                 assert_eq!(activity.members[0].repo, "sentinel-a");
