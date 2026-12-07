@@ -293,7 +293,7 @@ fn pushed_state_and_run_changes_read_the_roster_and_runs_at_once() {
             unix_http::configure_stream(&socket).unwrap();
             let request = unix_http::read_headers(&mut socket).unwrap();
             if request.starts_with(
-                "GET /api/stream?kinds=agent.state,agent.changed,agent.restart,run.changed,presence,resync ",
+                "GET /api/stream?kinds=agent.state,agent.changed,agent.restart,agent.browser.changed,run.changed,presence,resync ",
             ) {
                 write!(
                     socket,
