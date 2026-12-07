@@ -2,9 +2,12 @@
 //! input to it.
 //!
 //! The client connects to the page's DevTools endpoint on `127.0.0.1`, at the
-//! port the agent's Chrome wrote in its own `DevToolsActivePort` file, or for
-//! a browser Agent Backbone runs, the port of the endpoint Backbone gives the
-//! owner, and asks it to screencast. Chrome keeps a few frames in flight and sends more
+//! port the agent's Chrome wrote in its own `DevToolsActivePort` file, and
+//! asks it to screencast. For a browser Agent Backbone runs, it connects to
+//! the browser endpoint Backbone gives the owner instead and reaches the page
+//! through it ([`endpoint`]): `Target.getTargets` lists the pages,
+//! `Target.attachToTarget` attaches to one, and `Target.getTargetInfo` reads
+//! its address and title. Chrome keeps a few frames in flight and sends more
 //! only after the client acknowledges them. The client acknowledges frames
 //! only when the view takes one to draw, then also those a newer frame
 //! replaced, so a view that is not painting pauses Chrome after a few frames
@@ -12,15 +15,15 @@
 //! acknowledged at once. Frames come at the page's own pixel
 //! size, with its size in CSS pixels, and are decoded on the client's own
 //! thread into one slot that the newest frame replaces, so nothing queues.
-//! The client sends six methods only: `Page.startScreencast`,
+//! To the page, the client sends six methods only: `Page.startScreencast`,
 //! `Page.screencastFrameAck` and `Page.stopScreencast`, and for what the
 //! person does in the view, `Input.dispatchMouseEvent`,
 //! `Input.dispatchKeyEvent` and `Input.insertText`. No script or emulation
 //! reaches the page. Input goes on the same connection, so it never waits
 //! behind the agent's commands. At most one mouse move and one wheel turn
 //! wait for Chrome's answer: newer ones join the one waiting, also when moves
-//! and turns interleave, so a fast trackpad never builds a backlog. The
-//! page's address and title are read from Chrome's target list. After some
+//! and turns interleave, so a fast trackpad never builds a backlog. Otherwise
+//! the page's address and title are read from Chrome's target list. After some
 //! navigations Chrome sends no frame of the new page until it changes again,
 //! so when the address changes the client restarts the screencast once, which
 //! sends the page as it is. Dropping the [`Stream`] stops the screencast.

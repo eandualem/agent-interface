@@ -1629,8 +1629,36 @@ pub(super) struct Clean {
     pub started_at: Option<String>,
 }
 
-/// Where an agent's Browser opens from: see
-/// [`super::Browser::browser_route`].
+/// A workspace's clean browsers on record by agent: none while a profile's
+/// roster is unread; `bound` when the workspace has a profile.
+pub(super) struct BrowserRecords {
+    recorded: Option<HashMap<String, agent_interface_roster::AgentBrowserLink>>,
+    bound: bool,
+}
+
+impl BrowserRecords {
+    /// `agent`'s clean browser on record.
+    pub(super) fn link(&self, agent: &str) -> Option<&agent_interface_roster::AgentBrowserLink> {
+        self.recorded.as_ref()?.get(agent)
+    }
+
+    /// How `agent`'s Browser opens: as the clean browser on record for it;
+    /// from the sessions found here when the roster is read and records
+    /// none for the agent or under its name, or when the workspace has no
+    /// profile; and not at all while a profile's roster is unread.
+    pub(super) fn route(&self, agent: &str) -> Option<BrowserRoute> {
+        match &self.recorded {
+            Some(recorded) if recorded.contains_key(agent) => Some(BrowserRoute::Clean),
+            // Another agent's clean browser holds that session.
+            Some(recorded) if recorded.values().any(|link| link.session == agent) => None,
+            Some(_) => Some(BrowserRoute::Session),
+            None if self.bound => None,
+            None => Some(BrowserRoute::Session),
+        }
+    }
+}
+
+/// Where an agent's Browser opens from: see [`BrowserRecords::route`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BrowserRoute {
     /// The clean browser the service records.
@@ -1926,30 +1954,27 @@ impl super::Browser {
         }
     }
 
-    /// How `agent`'s Browser opens in the active workspace: as the clean
-    /// browser its roster records for the agent; from the sessions found
-    /// here when that roster is read and records none for the agent or under
-    /// its name, or when the workspace has no profile; and not at all while
-    /// a profile's roster is unread.
-    pub(super) fn browser_route(&self, agent: &str) -> Option<BrowserRoute> {
+    /// The active workspace's clean browsers on record, read once, to
+    /// route each agent's Browser by.
+    pub(super) fn browser_records(&self) -> BrowserRecords {
         let bound = self
             .layout
             .as_ref()
             .and_then(|layout| layout.model().workspace())
             .is_some_and(|space| space.profile_id.is_some());
-        match self
-            .active_agents()
-            .and_then(super::agent_status::LiveAgents::browsers)
-        {
-            Some(recorded) if recorded.iter().any(|(name, _)| name == agent) => {
-                Some(BrowserRoute::Clean)
-            }
-            // Another agent's clean browser holds that session.
-            Some(recorded) if recorded.iter().any(|(_, link)| link.session == agent) => None,
-            Some(_) => Some(BrowserRoute::Session),
-            None if bound => None,
-            None => Some(BrowserRoute::Session),
+        BrowserRecords {
+            recorded: self
+                .active_agents()
+                .and_then(super::agent_status::LiveAgents::browsers)
+                .map(|recorded| recorded.into_iter().collect()),
+            bound,
         }
+    }
+
+    /// How `agent`'s Browser opens in the active workspace: see
+    /// [`BrowserRecords::route`].
+    pub(super) fn browser_route(&self, agent: &str) -> Option<BrowserRoute> {
+        self.browser_records().route(agent)
     }
 
     /// The browsers a new pane offers, by agent, with what each shows. In a

@@ -494,14 +494,6 @@ impl LiveAgents {
         snapshot.details.get(name)?.registration_id.clone()
     }
 
-    /// The agent's clean browser, in short, from the current profile
-    /// observation.
-    pub fn browser(&self, name: &str) -> Option<agent_interface_roster::AgentBrowserLink> {
-        let current = self.0.current.borrow();
-        let snapshot = current.snapshot.as_ref().filter(|s| s.error.is_none())?;
-        snapshot.details.get(name)?.browser.clone()
-    }
-
     /// Whether the agent's clean browser is recorded open: none while no
     /// current observation is read, so an unread or failed read never
     /// reads as closed.

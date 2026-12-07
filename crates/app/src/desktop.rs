@@ -4466,6 +4466,9 @@ impl Render for Browser {
                                     recent_agents::went_to(profile, agent);
                                 }
                             }
+                            // Routed by the shown workspace's roster, so
+                            // only while the pane's workspace is shown.
+                            new_pane::NewPaneEvent::Browser(_) if !placed => {}
                             new_pane::NewPaneEvent::Browser(agent) => {
                                 match browser.browser_route(agent) {
                                     Some(browser_view::BrowserRoute::Clean) => {

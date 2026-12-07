@@ -1176,6 +1176,8 @@ impl Browser {
                                 .is_some_and(|target| target.remote_profile.is_none())
                         }),
                 );
+                // Read once for every agent's Browser row.
+                let records = self.browser_records();
                 let tree = agent_groups::tree(
                     entries,
                     &swarms,
@@ -1185,12 +1187,11 @@ impl Browser {
                             .and_then(|agents| agents.activity(name))
                             .map(|activity| activity.reviews.clone())
                             .unwrap_or_default(),
-                        browser: match self.browser_route(name) {
+                        browser: match records.route(name) {
                             // A browser on record is shown as the service
                             // records it, and only from its own machine.
-                            Some(super::browser_view::BrowserRoute::Clean) => self
-                                .active_agents()
-                                .and_then(|agents| agents.browser(name))
+                            Some(super::browser_view::BrowserRoute::Clean) => records
+                                .link(name)
                                 .filter(|link| link.open && self.clean_browser_here(name))
                                 .map(|link| {
                                     self.agent_browser(&link.session).map_or_else(
