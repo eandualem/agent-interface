@@ -642,7 +642,18 @@ Connections takes an empty pane in the current tab, else opens beside the
 pane you are in, and Option-click opens it in a new tab instead. It shows
 this profile's connection ID with **Copy ID**, **Connect a profile** to send a
 request, incoming and outgoing requests to accept or decline, and a review gate
-for each direction of a connection. When Connections can't be read, the pane
+for each direction of a connection.
+
+A connection's thread also shows the Documents and Sheets shared over it, by
+when each was shared: who shared it, its title, its size and where it is, such
+as **Sending**, **Alice kept it** or why it failed. One the other profile shares
+with you waits for your review, counted with the messages that wait: **Keep**
+keeps it under that connection, where nothing in it runs or reaches an agent,
+and **Decline** asks once, then refuses it and tells them. A share you kept or
+that ended can be deleted from this computer with **Delete**, also after the
+connection stops. A share you sent can't be taken back.
+
+When Connections can't be read, the pane
 says why, with **Retry** and **Preview with sample data**, which shows example
 records that change nothing. Delivering messages between profiles needs a later
 Agent Backbone release.
