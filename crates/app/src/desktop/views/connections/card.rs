@@ -7,6 +7,7 @@ use super::rules::{self, Action, Tone};
 use super::*;
 use crate::desktop::views::markdown;
 use agent_interface_roster::profiles::peers as api;
+use agent_interface_roster::views::decisions::Target;
 use api::Direction;
 use gpui::relative;
 
@@ -683,6 +684,21 @@ impl Pane {
                     }
                 };
                 bar = bar.child(keep);
+            }
+            // One made the owner's own opens beside this pane.
+            if let Some(link) = live::kept_link(share) {
+                let label = match link.target {
+                    Target::Sheet { .. } => "Open sheet",
+                    _ => "Open document",
+                };
+                let control = self.live_button(
+                    format!("open-kept-{}", share.share_id),
+                    label,
+                    ui::Button::Secondary,
+                    cx,
+                    move |_, _, cx| cx.emit(OpenKept(link.clone())),
+                );
+                bar = bar.child(self.in_view(control, None, &scroll, window, cx));
             }
             bar = bar.child(self.in_view(delete, opened, &scroll, window, cx));
         }

@@ -126,6 +126,8 @@ pub(super) struct Leave;
 pub(super) enum ViewEvent {
     /// Open this view in a new pane beside this one.
     OpenBeside(View),
+    /// Open a workspace pane beside this one, on this document or sheet.
+    OpenLinkBeside(views::decisions::Link),
     /// Open this run's view, a session on the profile's tmux server, read-only
     /// in a new pane beside this one.
     RunView(String),
@@ -764,6 +766,12 @@ impl ViewPane {
                 cx.new(|cx| connections::Pane::new(connection, visible, agents, window, cx));
             pane._search
                 .push(cx.subscribe(&connections, |pane, _, _: &Leave, cx| pane.leave(cx)));
+            pane._search.push(cx.subscribe(
+                &connections,
+                |_, _, open: &connections::OpenKept, cx| {
+                    cx.emit(ViewEvent::OpenLinkBeside(open.0.clone()))
+                },
+            ));
             // A refusal to leave clears once its action has its answer.
             pane._search.push(cx.observe(&connections, |pane, _, cx| {
                 if pane.held {

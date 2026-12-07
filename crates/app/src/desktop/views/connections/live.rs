@@ -5,6 +5,7 @@ use super::*;
 use crate::desktop::peer_inbox::{Inbox, Selection, Summary, Updated, failure};
 use crate::desktop::views::clock::Local;
 use agent_interface_roster::profiles::{AddError, Connection, Error, peers as api};
+use agent_interface_roster::views::decisions::{Link, LinkState, Target};
 use api::{Direction, EventKind, Policy};
 use std::{cell::Cell, collections::HashSet, rc::Rc, sync::Arc};
 
@@ -283,6 +284,29 @@ pub(super) fn keepable(share: &api::Share) -> bool {
         && share.state == api::ShareState::Kept
         && share.kept_as.is_none()
         && share.kind != api::ShareKind::Unknown
+}
+
+/// Where a share from the peer that the owner made their own now lives, as a
+/// link the workspace pane opens; none while it is still only kept under its
+/// connection, or kept as a kind this client does not know.
+pub(super) fn kept_link(share: &api::Share) -> Option<Link> {
+    if share.direction != Direction::Incoming || share.state != api::ShareState::Kept {
+        return None;
+    }
+    let target = match share.kept_as.as_ref()? {
+        api::KeptAs::Document { document_id } => Target::Document {
+            document_id: document_id.clone(),
+        },
+        api::KeptAs::Sheet { sheet_id } => Target::Sheet {
+            sheet_id: sheet_id.clone(),
+        },
+        api::KeptAs::Unknown => return None,
+    };
+    Some(Link {
+        target,
+        title: share.title.clone(),
+        state: LinkState::default(),
+    })
 }
 
 /// What a share holds, in a sentence.
@@ -3357,6 +3381,41 @@ mod tests {
         let mut gone = sheets.clone();
         gone.items.retain(|s| s.share_id != kept.share_id);
         assert!(!showing(Some(gone), 0).keeps(kept_sheet));
+    }
+
+    #[test]
+    fn a_share_made_the_owners_own_opens_where_it_now_lives() {
+        let made = kept_as_page();
+        let document = kept_link(share(&made, "4d24")).unwrap();
+        assert_eq!(
+            document.target,
+            Target::Document {
+                document_id: "019a8c3d6e207d4fab523a7c9d1e2f34".into()
+            }
+        );
+        assert_eq!(document.title, "Release plan");
+        let sheet = kept_link(share(&made, "4d25")).unwrap();
+        assert_eq!(
+            sheet.target,
+            Target::Sheet {
+                sheet_id: "019a8c3e00107c229d345e6f7a8b9c02".into()
+            }
+        );
+        assert_eq!(sheet.title, "Q3 tracker");
+        // Kept only under its connection, or kept as a kind this client
+        // does not know: nothing to open.
+        let page = share_page();
+        assert!(kept_link(share(&page, "4d0e")).is_none());
+        let mut unknown = share(&made, "4d24").clone();
+        unknown.kept_as = Some(api::KeptAs::Unknown);
+        assert!(kept_link(&unknown).is_none());
+        // Only a share from the peer that is still kept opens.
+        let mut outgoing = share(&made, "4d24").clone();
+        outgoing.direction = Direction::Outgoing;
+        assert!(kept_link(&outgoing).is_none());
+        let mut ended = share(&made, "4d25").clone();
+        ended.state = api::ShareState::Declined;
+        assert!(kept_link(&ended).is_none());
     }
 
     #[test]

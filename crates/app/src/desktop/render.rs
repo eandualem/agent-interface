@@ -684,6 +684,12 @@ impl Render for Browser {
                                     window,
                                     cx,
                                 ),
+                                views::ViewEvent::OpenLinkBeside(link) => browser.open_beside(
+                                    &leaf,
+                                    Beside::Opening(views::Opening::Link(link.clone())),
+                                    window,
+                                    cx,
+                                ),
                                 views::ViewEvent::RunView(session) => {
                                     // Run views are kept on the profile's own server.
                                     let Ok(Some(connection)) = browser.pane_connection(&leaf)
