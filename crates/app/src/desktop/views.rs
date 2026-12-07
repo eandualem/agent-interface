@@ -224,8 +224,9 @@ pub(super) enum Target {
     /// A skill, whose SKILL.md snapshot is read when opened.
     Skill(String),
     /// A policy, by its listed path. In Policies, a catalog policy's text is read
-    /// from its snapshot and the base or setup brief shows its listed text; an
-    /// agent's brief shows the text Backbone listed in it.
+    /// from its snapshot, an amendment's is read when it is opened, and the base
+    /// or setup brief shows its listed text; an agent's brief shows the text
+    /// Backbone listed in it.
     Policy(String),
 }
 
@@ -1293,8 +1294,9 @@ impl ViewPane {
     }
 
     /// Open `target` in the reader. A skill's SKILL.md and a catalog policy's
-    /// text are read from their snapshots off the UI thread; any other policy
-    /// shows the text Backbone listed with it.
+    /// text are read from their snapshots off the UI thread, and so is an
+    /// amendment's text in Policies; any other policy shows the text Backbone
+    /// listed with it.
     fn open(&mut self, target: Target, cx: &mut Context<Self>) {
         if let Target::Policy(path) = &target
             && let Some(Data::Policies(library)) = &self.data
@@ -1397,6 +1399,12 @@ impl ViewPane {
     }
 
     fn load_bound_snapshot(&mut self, cx: &mut Context<Self>) {
+        // Only Policies lists an amendment without its text; an agent's brief
+        // gives the text of each amendment applied to it, and of no other.
+        let connection = self
+            .connection
+            .clone()
+            .filter(|_| matches!(self.data, Some(Data::Policies(_))));
         let Some(open) = &mut self.open else {
             cx.notify();
             return;
@@ -1408,8 +1416,44 @@ impl ViewPane {
         let kind = bound.kind();
         let artifact = bound.artifact.clone();
         if kind == agent_interface_roster::library_snapshots::Kind::Policy && artifact.is_none() {
-            open.text
-                .get_or_insert(Err(bound_snapshot::missing_snapshot(kind)));
+            // Only a policy has a snapshot. An amendment is listed without
+            // its text, which is read now, off the UI thread.
+            let amendment = bound
+                .policy()
+                .filter(|source| source.kind == views::SourceKind::Amendment)
+                .map(|source| source.name.clone());
+            match (amendment, connection) {
+                (Some(name), Some(connection)) if open.text.is_none() => {
+                    let ticket = bound.ticket();
+                    let read_ticket = ticket.clone();
+                    let read = cx.background_executor().spawn(async move {
+                        views::amendment_text(&connection, &name, &|| {
+                            read_ticket.load(std::sync::atomic::Ordering::Acquire)
+                        })
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let result = read.await;
+                        let _ = this.update(cx, |pane, cx| {
+                            if let Some(open) = &mut pane.open
+                                && open
+                                    .bound
+                                    .as_ref()
+                                    .is_some_and(|bound| bound.accepts(&ticket))
+                            {
+                                open.text = Some(result.map(Into::into));
+                                if pane.visible.get() {
+                                    cx.notify();
+                                }
+                            }
+                        });
+                    })
+                    .detach();
+                }
+                _ => {
+                    open.text
+                        .get_or_insert(Err(bound_snapshot::missing_snapshot(kind)));
+                }
+            }
             cx.notify();
             return;
         }

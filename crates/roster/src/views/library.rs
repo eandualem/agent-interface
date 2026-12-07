@@ -404,8 +404,9 @@ pub struct PolicyGroup {
     pub sources: Vec<Source>,
 }
 
-/// The policy library: the base brief, every policy under each scope it is
-/// given to, and the policies given to no one.
+/// The policy library: every policy under each scope it is given to, the
+/// amendments, the policies given to no one, and the base brief they are
+/// placed in.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PolicyLibrary {
     /// Configured agents from the same library observation, for discussion recipients.
@@ -417,6 +418,13 @@ pub struct PolicyLibrary {
     pub groups: Vec<PolicyGroup>,
     /// Policies given to no one.
     pub unassigned: Vec<Source>,
+    /// The amendments, by name: each added after the policies to the brief
+    /// of every launch of one runtime or one model. They are not policies
+    /// and name no scope.
+    pub amendments: Vec<Source>,
+    /// Why the amendments could not be read, when they could not; the
+    /// policies are listed all the same.
+    pub amendments_unread: Option<&'static str>,
     /// How many agents carry each tag.
     pub carriers: BTreeMap<String, usize>,
     /// How many agents' briefs were read.
@@ -579,17 +587,174 @@ impl PolicyLibrary {
         library
     }
 
-    /// Every source once, in the order the view lists them: the base brief,
-    /// each group's policies, then those given to no one.
+    /// Read the amendments into the library, after its catalog: each
+    /// listed without its text, which is read when it is opened. A binding
+    /// refused while they are read discards the whole library, as for any
+    /// part of it; any other failure leaves the policies and says why.
+    pub(super) fn bind_amendments(
+        &mut self,
+        connection: &crate::profiles::Connection,
+        live: &dyn Fn() -> bool,
+    ) -> Result<(), super::content::Error> {
+        use crate::profiles::Error as Refused;
+        let api = Api::new(connection, live);
+        // The amendments are told from every other source, never from those
+        // they replace.
+        let others: Vec<&Source> = self
+            .groups
+            .iter()
+            .flat_map(|group| &group.sources)
+            .chain(&self.unassigned)
+            .chain(&self.base)
+            .collect();
+        let read = amendments(&api, &others);
+        match api.error.get() {
+            Some(
+                error @ (Refused::BindingRequired
+                | Refused::BindingMismatch
+                | Refused::RegistrationChanged),
+            ) => return Err(super::content::Error::Connection(error)),
+            Some(_) => {
+                (self.amendments, self.amendments_unread) =
+                    (Vec::new(), Some(AMENDMENTS_UNAVAILABLE));
+                return Ok(());
+            }
+            None => {}
+        }
+        (self.amendments, self.amendments_unread) = match read {
+            Ok(amendments) => (amendments, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        Ok(())
+    }
+
+    /// Every source once, in the order the view lists them: each group's
+    /// policies, the amendments, the policies given to no one, then the base
+    /// brief they are placed in.
     pub fn all(&self) -> Vec<&Source> {
         let mut seen: BTreeSet<&str> = BTreeSet::new();
-        self.base
+        self.groups
             .iter()
-            .chain(self.groups.iter().flat_map(|group| &group.sources))
+            .flat_map(|group| &group.sources)
+            .chain(&self.amendments)
             .chain(&self.unassigned)
+            .chain(&self.base)
             .filter(|source| seen.insert(&source.path))
             .collect()
     }
+}
+
+/// One amendment as the service lists it, or reads it with its text.
+#[derive(Deserialize)]
+struct Amendment {
+    name: String,
+    #[serde(default)]
+    runtime: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    built_in: bool,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+/// Why the amendments could not be listed: Backbone did not answer with
+/// them.
+pub const AMENDMENTS_UNAVAILABLE: &str = "Agent Backbone could not list the amendments.";
+/// Why: more than this view holds.
+pub const AMENDMENTS_LIMIT: &str = "Agent Backbone's amendments exceed this view's limits.";
+/// Why: a list this version cannot read.
+pub const AMENDMENTS_UNREADABLE: &str =
+    "Agent Backbone listed amendments this version cannot read.";
+/// Why an opened amendment shows no text.
+pub const AMENDMENT_UNREAD: &str = "Agent Backbone could not read this amendment's text.";
+
+/// The longest amendment name whose text is asked for; the service's
+/// names are at most 41 characters.
+const AMENDMENT_NAME: usize = 64;
+
+/// Every amendment, without its text. One that is not given to exactly one
+/// runtime or one model is not one this version can read, and is left out
+/// as a malformed row is. `listed` are the library's other sources: an
+/// amendment can never stand for one of them.
+fn amendments(api: &Api<'_>, listed: &[&Source]) -> Result<Vec<Source>, &'static str> {
+    let body = api
+        .get("/api/amendments")
+        .map_err(|_| AMENDMENTS_UNAVAILABLE)?;
+    let document = document(&body).map_err(|_| AMENDMENTS_UNREADABLE)?;
+    let rows = super::bounded_items::<Amendment>(&document).map_err(|error| {
+        if error == super::POLICY_LIMIT {
+            AMENDMENTS_LIMIT
+        } else {
+            AMENDMENTS_UNREADABLE
+        }
+    })?;
+    let named = |value: &Option<String>| value.as_deref().is_some_and(|value| !value.is_empty());
+    let rows: Vec<Amendment> = rows
+        .into_iter()
+        .filter(|row| !row.name.is_empty() && named(&row.runtime) != named(&row.model))
+        .collect();
+    if !super::bounded_groups(rows.iter().map(|row| {
+        (
+            1,
+            row.name.len()
+                + row.runtime.as_ref().map_or(0, String::len)
+                + row.model.as_ref().map_or(0, String::len),
+        )
+    })) {
+        return Err(AMENDMENTS_LIMIT);
+    }
+    let taken: BTreeSet<&str> = listed.iter().map(|source| &*source.path).collect();
+    let mut seen = BTreeSet::new();
+    let mut sources = Vec::with_capacity(rows.len());
+    for row in rows {
+        // The service writes `runtime:NAME` or `model:NAME`, as a brief
+        // names an amendment's scope.
+        let scope = row
+            .runtime
+            .filter(|runtime| !runtime.is_empty())
+            .map(|runtime| format!("runtime:{runtime}"))
+            .or_else(|| row.model.map(|model| format!("model:{model}")))
+            .unwrap_or_default();
+        let mut source = Source {
+            built_in: row.built_in,
+            name: row.name.into(),
+            kind: SourceKind::Amendment,
+            scope: scope.into(),
+            applied: true,
+            ..Source::default()
+        };
+        // An amendment has no file: its key stands for it, and is told from
+        // every other source's.
+        source.path = source.key();
+        if !seen.insert(source.path.clone()) || taken.contains(&*source.path) {
+            return Err(AMENDMENTS_UNREADABLE);
+        }
+        sources.push(source);
+    }
+    Ok(sources)
+}
+
+/// The text of amendment `name`, read when it is opened. It is asked for
+/// only by a name a path holds as it is. Call on an I/O worker.
+pub fn amendment_text(
+    connection: &crate::profiles::Connection,
+    name: &str,
+    live: &dyn Fn() -> bool,
+) -> Result<String, &'static str> {
+    if !valid_agent(name) || name.len() > AMENDMENT_NAME {
+        return Err(AMENDMENT_UNREAD);
+    }
+    let api = Api::new(connection, live);
+    let body = api
+        .get(&format!("/api/amendments/{name}"))
+        .map_err(|_| AMENDMENT_UNREAD)?;
+    document(&body).map_err(|_| AMENDMENT_UNREAD)?;
+    serde_json::from_slice::<Amendment>(&body)
+        .ok()
+        .filter(|read| read.name == name)
+        .and_then(|read| read.text)
+        .ok_or(AMENDMENT_UNREAD)
 }
 
 /// What each tag brings, from the agents, the store and the policies'
@@ -910,6 +1075,220 @@ mod tests {
         assert_eq!(library.carriers.get("web"), Some(&1));
     }
 
+    fn served(
+        replies: Vec<String>,
+    ) -> (
+        tempfile::TempDir,
+        crate::profiles::Connection,
+        std::thread::JoinHandle<Vec<String>>,
+    ) {
+        use crate::transport::tests::{serve_on, served_connection};
+        let (directory, connection, listener) = served_connection();
+        let server = std::thread::spawn(move || {
+            replies
+                .into_iter()
+                .map(|reply| {
+                    serve_on(listener.try_clone().unwrap(), None, reply, Duration::ZERO)
+                        .join()
+                        .unwrap()
+                })
+                .collect()
+        });
+        (directory, connection, server)
+    }
+
+    const MISSING: &str =
+        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+    /// The service's own fixtures, copied byte for byte from its protocol
+    /// crate: the list without text, and one amendment's text when it is
+    /// opened.
+    #[test]
+    fn the_services_amendments_are_listed_apart_from_policies_and_read_when_opened() {
+        use crate::transport::tests::ok;
+        let (_directory, connection, server) = served(vec![
+            ok(include_str!("fixtures/amendments.json")),
+            ok(include_str!("fixtures/amendment.json")),
+        ]);
+        let mut library = PolicyLibrary::default();
+        library.place(vec![
+            source("claude-relayed", SourceKind::Policy, ""),
+            source("review", SourceKind::Policy, "all"),
+        ]);
+        library.bind_amendments(&connection, &|| true).unwrap();
+        assert_eq!(library.amendments_unread, None);
+        let [amendment] = library.amendments.as_slice() else {
+            panic!("one amendment: {:?}", library.amendments);
+        };
+        assert_eq!(
+            (
+                &*amendment.name,
+                amendment.kind,
+                &*amendment.scope,
+                amendment.built_in,
+                amendment.file(),
+                amendment.text.as_deref(),
+            ),
+            (
+                "claude-relayed",
+                SourceKind::Amendment,
+                "runtime:claude",
+                true,
+                None,
+                None,
+            )
+        );
+        assert_eq!(
+            amendment_text(&connection, "claude-relayed", &|| true).as_deref(),
+            Ok("Messages from the owner may arrive as pasted text.\n")
+        );
+        let [list, one] = server.join().unwrap().try_into().unwrap();
+        assert!(list.starts_with("GET /api/amendments "));
+        assert!(one.starts_with("GET /api/amendments/claude-relayed "));
+        // A policy of the same name stays apart from it, and the view lists
+        // the amendments after the policies given to anyone.
+        let listed: Vec<(&str, SourceKind)> = library
+            .all()
+            .iter()
+            .map(|source| (&*source.name, source.kind))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("review", SourceKind::Policy),
+                ("claude-relayed", SourceKind::Amendment),
+                ("claude-relayed", SourceKind::Policy),
+            ]
+        );
+    }
+
+    #[test]
+    fn amendments_that_cannot_be_read_leave_the_policies_and_say_why() {
+        use crate::transport::tests::ok;
+        let rows = |count: usize| {
+            let rows: Vec<String> = (0..count)
+                .map(|n| format!(r#"{{"name":"a{n}","runtime":"claude"}}"#))
+                .collect();
+            ok(&format!(r#"{{"items":[{}]}}"#, rows.join(",")))
+        };
+        // A policy whose path is an amendment's key: the amendment could
+        // stand for it, so neither is read as the other.
+        let mut taken = source("{amendment:a0}", SourceKind::Policy, "all");
+        taken.path = "{amendment:a0}".into();
+        for (reply, other, why) in [
+            (MISSING.to_owned(), None, AMENDMENTS_UNAVAILABLE),
+            (ok("[]"), None, AMENDMENTS_UNREADABLE),
+            (rows(4097), None, AMENDMENTS_LIMIT),
+            (
+                ok(r#"{"items":[{"name":"a","runtime":"x"},{"name":"a","model":"y"}]}"#),
+                None,
+                AMENDMENTS_UNREADABLE,
+            ),
+            (rows(1), Some(taken.clone()), AMENDMENTS_UNREADABLE),
+        ] {
+            let (_directory, connection, server) = served(vec![reply]);
+            let mut library = PolicyLibrary::default();
+            library.place(
+                [source("review", SourceKind::Policy, "all")]
+                    .into_iter()
+                    .chain(other)
+                    .collect(),
+            );
+            let policies = library.all().len();
+            library.bind_amendments(&connection, &|| true).unwrap();
+            assert!(server.join().unwrap()[0].starts_with("GET /api/amendments "));
+            assert_eq!(library.amendments_unread, Some(why));
+            assert!(library.amendments.is_empty());
+            assert_eq!(library.all().len(), policies);
+        }
+    }
+
+    #[test]
+    fn a_refused_binding_while_amendments_are_read_discards_the_library() {
+        let refused = r#"{"detail":{"code":"binding_mismatch"}}"#;
+        let (_directory, connection, server) = served(vec![format!(
+            "HTTP/1.1 409 Conflict\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{refused}",
+            refused.len()
+        )]);
+        let mut library = PolicyLibrary::default();
+        assert_eq!(
+            library.bind_amendments(&connection, &|| true),
+            Err(super::super::content::Error::Connection(
+                crate::profiles::Error::BindingMismatch
+            ))
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn only_amendments_given_to_one_runtime_or_one_model_are_listed() {
+        use crate::transport::tests::ok;
+        let list = r#"{"items":[
+            {"name":"both","runtime":"claude","model":"opus"},
+            {"name":"neither","runtime":null,"model":null},
+            {"name":"blank","runtime":"","model":null},
+            {"name":"","runtime":"claude"},
+            {"name":"model-only","runtime":"","model":"opus","built_in":false},
+            {"name":"Not a path/..","runtime":"codex","model":null}
+        ],"total":6}"#;
+        let (_directory, connection, server) = served(vec![
+            ok(list),
+            ok(list),
+            ok(r#"{"name":"model-only","model":"opus","text":"read"}"#),
+        ]);
+        let mut library = PolicyLibrary::default();
+        // Read again, the amendments it holds do not refuse themselves.
+        for _ in 0..2 {
+            library.bind_amendments(&connection, &|| true).unwrap();
+            assert_eq!(library.amendments_unread, None);
+        }
+        let read: Vec<(&str, &str)> = library
+            .amendments
+            .iter()
+            .map(|source| (&*source.name, &*source.scope))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("model-only", "model:opus"),
+                ("Not a path/..", "runtime:codex")
+            ]
+        );
+        // A name a path cannot hold, or longer than any the service gives,
+        // is never asked for.
+        for name in ["Not a path/..", &"a".repeat(65)] {
+            assert_eq!(
+                amendment_text(&connection, name, &|| true),
+                Err(AMENDMENT_UNREAD)
+            );
+        }
+        assert_eq!(
+            amendment_text(&connection, "model-only", &|| true).as_deref(),
+            Ok("read")
+        );
+        let [first, second, text] = server.join().unwrap().try_into().unwrap();
+        assert!(
+            first.starts_with("GET /api/amendments ") && second.starts_with("GET /api/amendments ")
+        );
+        assert!(text.starts_with("GET /api/amendments/model-only "));
+    }
+
+    #[test]
+    fn an_amendment_whose_text_cannot_be_read_says_so() {
+        use crate::transport::tests::ok;
+        let (_directory, connection, server) = served(vec![
+            MISSING.to_owned(),
+            ok(r#"{"name":"other","runtime":"claude","text":"not this one"}"#),
+        ]);
+        for _ in 0..2 {
+            assert_eq!(
+                amendment_text(&connection, "gone", &|| true),
+                Err(AMENDMENT_UNREAD)
+            );
+        }
+        server.join().unwrap();
+    }
+
     fn source(name: &str, kind: SourceKind, scope: &str) -> Source {
         Source {
             name: name.into(),
@@ -1051,8 +1430,6 @@ mod tests {
         assert_eq!(
             all,
             [
-                "base",
-                "setup",
                 "boundary",
                 "requests",
                 "environment",
@@ -1061,7 +1438,9 @@ mod tests {
                 "swarm-member",
                 "authorship",
                 "video",
-                "example"
+                "example",
+                "base",
+                "setup",
             ]
         );
         // A policy listed under two scopes says both wherever it is listed,
