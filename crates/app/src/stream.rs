@@ -32,7 +32,7 @@ pub(crate) fn write_until_wrap(
             && !state.left_right_margin
             && !state.linefeed_mode
         {
-            let (advanced, next_waiting) = scan_ground_safe(
+            let advanced = scan_ground_safe(
                 bytes,
                 usize::from(state.cols),
                 usize::from(state.col),
@@ -44,8 +44,10 @@ pub(crate) fn write_until_wrap(
                 if fed == bytes.len() {
                     return Ok((fed, false));
                 }
+                terminal.cursor_pending_wrap()?
+            } else {
+                state.pending_wrap
             }
-            next_waiting
         } else {
             state.pending_wrap
         }
@@ -89,7 +91,7 @@ pub(crate) fn write_until_wrap(
                 && !state.left_right_margin
                 && !state.linefeed_mode
             {
-                let (advanced, next_waiting) = scan_ground_safe(
+                let advanced = scan_ground_safe(
                     &bytes[fed..],
                     usize::from(state.cols),
                     usize::from(state.col),
@@ -98,7 +100,10 @@ pub(crate) fn write_until_wrap(
                 if advanced > 0 {
                     terminal.write_ground_safe(&bytes[fed..fed + advanced]);
                     fed += advanced;
-                    waiting = next_waiting;
+                    if fed == bytes.len() {
+                        return Ok((fed, false));
+                    }
+                    waiting = terminal.cursor_pending_wrap()?;
                 }
             }
         }
@@ -108,7 +113,7 @@ pub(crate) fn write_until_wrap(
 
 /// Scans the longest prefix of `bytes` that stays in VT ground state without
 /// changing terminal modes or crossing a pending-wrap capture boundary.
-fn scan_ground_safe(bytes: &[u8], cols: usize, mut col: usize, mut waiting: bool) -> (usize, bool) {
+fn scan_ground_safe(bytes: &[u8], cols: usize, mut col: usize, mut waiting: bool) -> usize {
     let mut i = 0;
     let len = bytes.len();
     while i < len {
@@ -174,7 +179,7 @@ fn scan_ground_safe(bytes: &[u8], cols: usize, mut col: usize, mut waiting: bool
             break;
         }
     }
-    (i, waiting)
+    i
 }
 
 /// Whether `output`, arriving with the cursor waiting to wrap, leaves tmux

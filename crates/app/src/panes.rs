@@ -189,7 +189,8 @@ struct InputRequest {
 
 struct UrgentInput {
     /// Minimum `queue_head_seq` required before this input may encode, ensuring
-    /// it never overtakes already-queued output for the same pane or a layout.
+    /// it never overtakes already-queued output for the same pane or a layout
+    /// or geometry change.
     barrier_seq: u64,
     request: InputRequest,
 }
@@ -205,7 +206,9 @@ impl State {
                 Event::Output(pane, _) if *pane == request.pane => {
                     Some(self.queue_head_seq + index as u64 + 1)
                 }
-                Event::Layout(_) => Some(self.queue_head_seq + index as u64 + 1),
+                Event::Layout(_) | Event::Geometry(_) => {
+                    Some(self.queue_head_seq + index as u64 + 1)
+                }
                 _ => None,
             })
             .unwrap_or(0);
@@ -542,7 +545,7 @@ impl WindowState {
                 .resize(rect.cols, rect.rows)
                 .map_err(|e| e.to_string())?;
             if let Some(held) = held {
-                terminal.terminal.write(&held);
+                terminal.terminal.write_tracked(&held);
                 self.drawn_since_layout |= !held.is_empty();
             }
             terminal.size = (rect.cols, rect.rows);
@@ -1285,10 +1288,12 @@ fn read(
         for event in batch.drain(..) {
             if let Event::Output(pane, bytes) = event {
                 // Coalesce consecutive output for the same pane directly into
-                // the tail event unless an urgent input is anchored to it.
+                // the tail event unless an urgent input is anchored to it or
+                // the coalesced event would exceed the worker drain budget.
                 if state.urgent_inputs.is_empty()
                     && let Some(Event::Output(last, tail)) = state.queue.back_mut()
                     && *last == pane
+                    && tail.len() + bytes.len() <= OUTPUT_DRAIN_BUDGET
                 {
                     tail.extend_from_slice(&bytes);
                     continue;
@@ -1613,6 +1618,7 @@ fn work(
             if wake_reader {
                 shared.changed.notify_all();
             }
+            let had_recovery = recovering.is_some();
             let mut batch_error = None;
             for (pane, bytes) in drain_buf.drain(..) {
                 if let Err(error) = apply(
@@ -1629,8 +1635,25 @@ fn work(
             }
             state = shared.lock();
             if let Some(error) = batch_error {
-                state.failure = Some(error);
-                break;
+                let (next_state, fatal) = handle_apply_error(
+                    shared,
+                    state,
+                    error,
+                    had_recovery,
+                    &mut capture_unavailable,
+                    &mut recovering,
+                );
+                state = next_state;
+                if fatal {
+                    break;
+                }
+            }
+            if had_recovery && recovering.is_none() {
+                prune_terminals(&mut window, None);
+                #[cfg(test)]
+                {
+                    state.prunes += 1;
+                }
             }
         } else if (!changed.is_empty() || window.geometry_changed)
             && state.update.is_none()
@@ -1703,31 +1726,16 @@ fn work(
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    if had_recovery && state.transport_failure.is_none() {
-                        let until = Instant::now() + EXIT_WAIT;
-                        while !state.closed && Instant::now() < until {
-                            state = shared
-                                .changed
-                                .wait_timeout(
-                                    state,
-                                    until.saturating_duration_since(Instant::now()),
-                                )
-                                .unwrap_or_else(|e| e.into_inner())
-                                .0;
-                        }
-                        if state.closed {
-                            state.transport_failure.get_or_insert_with(|| {
-                                "control client exited during pane recovery".into()
-                            });
-                        }
-                    }
-                    if state.transport_failure.is_some() {
-                        // Recovery can no longer issue commands, but other
-                        // panes may still have valid final output queued.
-                        capture_unavailable = true;
-                        recovering = None;
-                    } else {
-                        state.failure = Some(error);
+                    let (next_state, fatal) = handle_apply_error(
+                        shared,
+                        state,
+                        error,
+                        had_recovery,
+                        &mut capture_unavailable,
+                        &mut recovering,
+                    );
+                    state = next_state;
+                    if fatal {
                         break;
                     }
                 }
@@ -1791,6 +1799,43 @@ fn work(
     drop(state);
     shared.changed.notify_all();
     wake();
+}
+
+/// Handle an error returned by `apply(...)` during either single-event or
+/// batched output draining. Returns `(state, fatal)`.
+fn handle_apply_error<'a>(
+    shared: &'a Shared,
+    mut state: MutexGuard<'a, State>,
+    error: String,
+    had_recovery: bool,
+    capture_unavailable: &mut bool,
+    recovering: &mut Option<(Recovery, Instant, u64, Leftover)>,
+) -> (MutexGuard<'a, State>, bool) {
+    if had_recovery && state.transport_failure.is_none() {
+        let until = Instant::now() + EXIT_WAIT;
+        while !state.closed && Instant::now() < until {
+            state = shared
+                .changed
+                .wait_timeout(state, until.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        if state.closed {
+            state
+                .transport_failure
+                .get_or_insert_with(|| "control client exited during pane recovery".into());
+        }
+    }
+    if state.transport_failure.is_some() {
+        // Recovery can no longer issue commands, but other
+        // panes may still have valid final output queued.
+        *capture_unavailable = true;
+        *recovering = None;
+        (state, false)
+    } else {
+        state.failure = Some(error);
+        (state, true)
+    }
 }
 
 /// Build the ordered published layout from visible rectangles and retained
@@ -4810,6 +4855,156 @@ mod tests {
             matches!(&state.queue[0], Event::Output(PaneId(1), bytes) if bytes == b"firstsecond")
         );
         assert_eq!(state.queued, b"firstsecond".len());
+        drop(state);
+
+        // Coalescing must cap each queued Event::Output at OUTPUT_DRAIN_BUDGET
+        // so single-pane floods remain bounded per worker drain batch.
+        struct FloodReads {
+            remaining: usize,
+            line: Vec<u8>,
+        }
+        impl Read for FloodReads {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.remaining == 0 {
+                    return Ok(0);
+                }
+                self.remaining -= 1;
+                let n = self.line.len().min(buf.len());
+                buf[..n].copy_from_slice(&self.line[..n]);
+                Ok(n)
+            }
+        }
+        let payload_len = 60 * 1024;
+        let mut line = Vec::with_capacity(payload_len + 16);
+        line.extend_from_slice(b"%output %1 ");
+        line.resize(line.len() + payload_len, b'x');
+        line.push(b'\n');
+        let flood_reads = 12; // 720 KiB > OUTPUT_DRAIN_BUDGET (512 KiB)
+        let shared = Shared {
+            state: Mutex::new(State::default()),
+            changed: Condvar::new(),
+            wake: Mutex::new(None),
+        };
+        read(
+            &shared,
+            FloodReads {
+                remaining: flood_reads,
+                line,
+            },
+            Decoder::new(),
+            0,
+            None,
+            vec![PaneId(1)],
+        );
+        let state = shared.lock();
+        assert!(
+            state.queue.len() >= 2,
+            "flood exceeding OUTPUT_DRAIN_BUDGET must split into multiple queued events"
+        );
+        let mut total_bytes = 0usize;
+        for event in &state.queue {
+            let Event::Output(pane, bytes) = event else {
+                panic!("expected only Output events");
+            };
+            assert_eq!(*pane, PaneId(1));
+            assert!(
+                bytes.len() <= OUTPUT_DRAIN_BUDGET,
+                "coalesced Output event ({}) exceeded OUTPUT_DRAIN_BUDGET ({OUTPUT_DRAIN_BUDGET})",
+                bytes.len()
+            );
+            total_bytes += bytes.len();
+        }
+        assert_eq!(total_bytes, flood_reads * payload_len);
+    }
+
+    #[test]
+    fn urgent_input_does_not_overtake_queued_geometry_change() {
+        use agent_interface_term::input::KeyPress;
+
+        let pane = PaneId(1);
+        let layout = layout::Change {
+            window: 0,
+            panes: vec![PaneLayout {
+                id: pane,
+                left: 0,
+                top: 0,
+                cols: 80,
+                rows: 24,
+            }],
+        };
+        let mut initial_state = State::default();
+        // Geometry subscription reporting a changed extended-keys format (csi-u)
+        // triggers needs_capture when applied.
+        let geom = Event::Geometry(b"%1/0/0/80/24;/csi-u".to_vec());
+        initial_state.queued += geom.size();
+        initial_state.queue.push_back(geom);
+        let (reply_tx, reply_rx) = mpsc::channel();
+        initial_state.push_urgent_input(InputRequest {
+            pane,
+            input: Input::Key(KeyPress {
+                key: "enter".into(),
+                shift: true,
+                ..Default::default()
+            }),
+            reply: reply_tx,
+            _reservation: None,
+        });
+        assert_eq!(
+            initial_state.urgent_inputs[0].barrier_seq, 1,
+            "Event::Geometry must act as a barrier for urgent input"
+        );
+
+        let shared = Arc::new(Shared {
+            state: Mutex::new(initial_state),
+            changed: Condvar::new(),
+            wake: Mutex::new(None),
+        });
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let control = Arc::new(Control {
+            commands: cmd_tx,
+            pending: Mutex::new(VecDeque::new()),
+        });
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let worker_shared = Arc::clone(&shared);
+        let worker_control = Arc::clone(&control);
+        let worker_layout = layout.clone();
+        let handle = thread::spawn(move || {
+            work(
+                &worker_shared,
+                &worker_control,
+                &worker_layout,
+                vec![blank_snapshot(pane, 0, 80, 24)],
+                100,
+                None,
+                &|| {},
+                ready_tx,
+            );
+        });
+        ready_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+
+        // The worker must apply Event::Geometry first, mark the pane stale, and
+        // issue a recovery capture BEFORE encoding the queued urgent key.
+        let cmd = cmd_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker should issue recovery after Event::Geometry");
+        assert!(matches!(
+            cmd,
+            WriteRequest::Command {
+                owner: ReplyOwner::Recovery,
+                ..
+            }
+        ));
+        assert!(
+            matches!(reply_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "urgent key must not encode before Event::Geometry recovery completes"
+        );
+
+        shared.lock().cancelled = true;
+        shared.changed.notify_all();
+        handle.join().unwrap();
     }
 
     #[test]

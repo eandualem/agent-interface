@@ -130,20 +130,22 @@ edit was not saved stays shown.
 
 A background reader decodes tmux control messages (scanning `%output` chunks
 directly for escapes in `control::unescape_from`) into pane output, command
-replies and layout events, coalescing consecutive output for the same pane when
-no urgent input barrier is anchored to it. A terminal worker owns the engine
+replies and layout events, coalescing consecutive output for the same pane
+within the drain budget when no urgent input barrier is anchored to it. A
+terminal worker owns the engine
 handles, drains consecutive pane output events in bounded batches before
 copying screens, and feeds output into each pane's terminal state. For
 streaming output, `Terminal` tracks a lightweight VT ground state so
 `stream::write_until_wrap` feeds printable ground-state runs ahead of the right
 margin in one call and falls back to exact wrap checking at the margin, escapes,
-or non-ASCII bytes. The worker publishes owned `Screen` data whose rows share
-immutable `Arc<RowData>` buffers: `Terminal::read_screen` uses Ghostty's
+or non-ASCII bytes. The worker publishes owned `Screen` data for the UI thread to draw, so drawing
+does not borrow a live engine or wait for I/O. Published screens share
+immutable `Arc<RowData>` row buffers: `Terminal::read_screen` uses Ghostty's
 dirty-row flags to rebuild only changed rows (recycling displaced buffers and
 always refreshing cursor, mode, and history metadata, while history reads via
 `read_rows` bypass and invalidate the viewport row cache). The reader waits on
-the queue limit only when full and the worker notifies it only while it is
-blocked, so drawing does not borrow a live engine or wait for I/O.
+the queue limit only when full, and the worker wakes it only while it is
+blocked.
 If copying a screen fails, the worker reports a connection failure and stops
 publishing updates. Partially copied frames never replace the last complete
 display.
@@ -162,10 +164,10 @@ a session, and ended run views or non-transient remote refusals do not arm the
 reconnect task. On reader EOF (`Shared::close`) or worker termination, the
 backend emits an unconditional wake after releasing its lock so hidden views
 drain any waiting pre-hide update slot, receive their final frame, and emit
-`Disconnected` once without waiting for a draw or timer. Showing a hidden local
-pane discards any stale pre-hide update slot and requests a fresh worker copy
-so the first revealed frame reflects current terminal state without blocking
-the UI thread. A stopped
+`Disconnected` once without waiting for a draw or timer. Showing a hidden local pane discards any stale pre-hide update slot and
+requests a fresh worker copy without blocking the UI thread: ready panes
+refresh immediately on reveal, while a pane awaiting a deferred idle-resize
+capture updates once its capture finishes. A stopped
 Backbone agent's pane can ask Backbone to start or resume it (one authenticated
 local request, never retried), after which the same reconnect path attaches. An
 agent's pane, local or on another machine of the bound profile, follows the
@@ -199,9 +201,10 @@ command-line modes, keep their environment.
 
 Before attaching, the app reads the selected session’s layout and then its
 window list in separate tmux queries, so output from a user's hooks cannot mix
-into the window records. Bounded tmux command captures drain stdout and stderr
-via event-driven OS polling (`poll` on Unix) instead of a sleep loop, and
-verify the server, session identity, and control client after attachment.
+into the window records. It checks the server and session identity on both
+replies and verifies the new control client after attachment. Bounded tmux
+command captures drain stdout and stderr via event-driven OS polling (`poll` on
+Unix) instead of a sleep loop.
 
 On connection or recovery, the worker captures the pane's current state and
 only the history its local scrollback retains, then continues with subsequent
@@ -252,7 +255,8 @@ falling back to captures in the reply stream.
 
 The UI handles application shortcuts first. Other keys and paste operations
 are prioritized ahead of queued output for other panes (while respecting any
-already-queued output for the same pane or layout change), encoded on the
+already-queued output for the same pane or any layout or geometry change),
+encoded on the
 worker using each `Terminal`'s reused Ghostty key encoder and event for the
 destination pane's reported input modes, and sent as literal
 bytes to that exact pane. Navigation does not redirect queued input to another
