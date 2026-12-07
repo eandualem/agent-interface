@@ -619,6 +619,18 @@ can't be reached.
 A Browser view is not kept when the app restarts: its pane reopens empty,
 and the row opens it again.
 
+### An agent's clean browser
+
+Agent Backbone can open a clean browser for an agent, with nothing of yours
+in it. While Backbone records it open and the agent runs on this computer,
+the agent's **Browser** row and an empty pane's chooser show that browser
+instead of any agent-browser session. Its view's header says whether it is
+**Headless** or has a **Window**, and since when it has been open. You can
+watch and use the page as above, but the view doesn't resize it and has no
+**Open in Chrome**. **Close** asks Backbone to close the browser; if it can't, the
+header says **Couldn't close it**, and pointing at that gives the reason. When the browser closes, from the view or elsewhere, the view says
+**The agent's browser was closed.** and the row goes.
+
 ## Connections
 
 **Connections** shows a profile's links with other Agent Backbone profiles. Open

@@ -1176,6 +1176,8 @@ impl Browser {
                                 .is_some_and(|target| target.remote_profile.is_none())
                         }),
                 );
+                // Read once for every agent's Browser row.
+                let records = self.browser_records();
                 let tree = agent_groups::tree(
                     entries,
                     &swarms,
@@ -1185,9 +1187,23 @@ impl Browser {
                             .and_then(|agents| agents.activity(name))
                             .map(|activity| activity.reviews.clone())
                             .unwrap_or_default(),
-                        browser: browsers
-                            .get(name)
-                            .map(|session| self.agent_browser_host(session, cx)),
+                        browser: match records.route(name) {
+                            // A browser on record is shown as the service
+                            // records it, and only from its own machine.
+                            Some(super::browser_view::BrowserRoute::Clean) => records
+                                .link(name)
+                                .filter(|link| link.open && self.clean_browser_here(name))
+                                .map(|link| {
+                                    self.agent_browser(&link.session).map_or_else(
+                                        || "Browser".to_owned(),
+                                        |session| self.agent_browser_host(session, cx),
+                                    )
+                                }),
+                            Some(super::browser_view::BrowserRoute::Session) => browsers
+                                .get(name)
+                                .map(|session| self.agent_browser_host(session, cx)),
+                            None => None,
+                        },
                     },
                     |name| {
                         let machine = self.active_agents()?.machine(name);
@@ -1534,19 +1550,39 @@ impl Browser {
                                     None => row.into_any_element(),
                                 }
                             }
-                            agent_groups::Row::Browser { agent, swarm, .. } => ui::row(
-                                SharedString::from(format!(
-                                    "browser-{}/{agent}",
-                                    swarm.as_deref().unwrap_or_default()
-                                )),
-                                false,
-                            )
-                            .children(symbol)
-                            .children(label)
-                            .on_click(cx.listener(move |browser, _, window, cx| {
-                                browser.open_agent_browser(&agent, window, cx);
-                            }))
-                            .into_any_element(),
+                            agent_groups::Row::Browser { agent, swarm, .. } => {
+                                let row = ui::row(
+                                    SharedString::from(format!(
+                                        "browser-{}/{agent}",
+                                        swarm.as_deref().unwrap_or_default()
+                                    )),
+                                    false,
+                                )
+                                .children(symbol)
+                                .children(label);
+                                match self.selected_navigation_origin() {
+                                    Some(origin) => row
+                                        .on_click(cx.listener(move |browser, _, window, cx| {
+                                            // The workspace may have changed since.
+                                            if !browser.selected_origin_is_current(Some(&origin)) {
+                                                return;
+                                            }
+                                            match browser.browser_route(&agent) {
+                                                Some(super::browser_view::BrowserRoute::Clean) => {
+                                                    browser.open_clean_browser(
+                                                        &agent, None, window, cx,
+                                                    )
+                                                }
+                                                Some(
+                                                    super::browser_view::BrowserRoute::Session,
+                                                ) => browser.open_agent_browser(&agent, window, cx),
+                                                None => {}
+                                            }
+                                        }))
+                                        .into_any_element(),
+                                    None => row.into_any_element(),
+                                }
+                            }
                             agent_groups::Row::Swarm {
                                 initiator,
                                 name,

@@ -247,3 +247,49 @@ fn a_request_for_a_browser_names_it() {
         }
     );
 }
+
+#[test]
+fn an_agents_clean_browser_is_read_and_closed_on_its_own_route() {
+    let open: Value = serde_json::from_str(include_str!(
+        "../agent_browser/fixtures/agent-browser-open.json"
+    ))
+    .unwrap();
+    let closed: Value = serde_json::from_str(include_str!(
+        "../agent_browser/fixtures/agent-browser-closed.json"
+    ))
+    .unwrap();
+    let not_open: Value = serde_json::from_str(include_str!(
+        "../agent_browser/fixtures/error-agent-browser-closed.json"
+    ))
+    .unwrap();
+    let (dir, listener, socket) = crate::transport::tests::local_listener();
+    let (profile, identity) = profile_at(dir.path(), &socket);
+    let server = serve(
+        listener,
+        vec![(200, identity), (200, open), (200, closed), (409, not_open)],
+    );
+    let c = profile.connect().unwrap();
+    let read = c.agent_browser("web.reader").unwrap();
+    assert!(read.open && read.devtools.is_some());
+    let after = c.close_agent_browser("web.reader").unwrap();
+    assert!(!after.open && after.devtools.is_none());
+    assert_eq!(
+        c.close_agent_browser("web.reader"),
+        Err(Failure::Refused {
+            code: "conflict".into(),
+            message: "web.reader's browser is not open".into(),
+        })
+    );
+    // An agent that cannot be named is never asked for.
+    assert_eq!(c.agent_browser("../x"), Err(Error::Invalid));
+    let requests = server.join().unwrap();
+    let routes = [
+        "get /api/agents/web.reader/browser ",
+        "delete /api/agents/web.reader/browser ",
+        "delete /api/agents/web.reader/browser ",
+    ];
+    for (request, route) in requests[1..].iter().zip(routes) {
+        assert!(request.starts_with(route), "{request}");
+    }
+    assert_eq!(requests.len(), 1 + routes.len());
+}

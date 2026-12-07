@@ -1472,6 +1472,9 @@ impl Browser {
         self.bind_after_save = None;
         self.views.clear();
         self.new_panes.clear();
+        // Their views go at the next draw, which frees their frames.
+        self.browser_panes.clear();
+        self.watched_browsers.clear();
         // Another library's panes may share these IDs.
         self.openings.clear();
         self.section_saving = None;
@@ -4296,7 +4299,14 @@ impl Render for Browser {
                 .then(|| model.tab().map(|tab| tab.focus.clone()))
                 .flatten()
         });
-        self.sync_browser_views(&drawn, focused.as_deref(), window, cx);
+        // A workspace whose profile is unavailable shows no pane: its
+        // browsers stop being watched.
+        let shown_browsers = if self.profile_content_unavailable() {
+            &[][..]
+        } else {
+            &drawn[..]
+        };
+        self.sync_browser_views(shown_browsers, focused.as_deref(), window, cx);
         let expanded = focused.as_deref();
         for (id, terminal) in &self.terminals {
             if !drawn_terminal_ids.contains(id.as_str())
@@ -4456,8 +4466,21 @@ impl Render for Browser {
                                     recent_agents::went_to(profile, agent);
                                 }
                             }
+                            // Routed by the shown workspace's roster, so
+                            // only while the pane's workspace is shown.
+                            new_pane::NewPaneEvent::Browser(_) if !placed => {}
                             new_pane::NewPaneEvent::Browser(agent) => {
-                                browser.show_agent_browser_in(&pane, agent, cx)
+                                match browser.browser_route(agent) {
+                                    Some(browser_view::BrowserRoute::Clean) => {
+                                        browser.open_clean_browser(agent, Some(&pane), window, cx)
+                                    }
+                                    Some(browser_view::BrowserRoute::Session) => {
+                                        browser.show_agent_browser_in(&pane, agent, cx)
+                                    }
+                                    // A profile's roster not read yet: no
+                                    // session file stands in for its record.
+                                    None => {}
+                                }
                             }
                             new_pane::NewPaneEvent::Swarm {
                                 initiator,
@@ -4526,11 +4549,12 @@ impl Render for Browser {
                 self.new_panes.insert(id, (chooser, events));
             }
         }
-        let browsers: Vec<(String, String)> = self
-            .agent_browsers
-            .iter()
-            .map(|session| (session.name.clone(), self.agent_browser_host(session, cx)))
-            .collect();
+        // Only an open chooser lists them.
+        let browsers = if self.new_panes.is_empty() {
+            Vec::new()
+        } else {
+            self.chooser_browsers(cx)
+        };
         for (id, (chooser, _)) in &self.new_panes {
             // The connections of the pane's own workspace, as its panel lists them.
             let connections = self

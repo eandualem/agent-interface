@@ -18,6 +18,8 @@ use std::{
 
 pub mod stream;
 
+pub use stream::watchable;
+
 /// One running agent-browser session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Session {
