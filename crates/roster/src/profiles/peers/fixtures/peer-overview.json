@@ -35,5 +35,10 @@
     }
   ],
   "pending_reviews": 2,
-  "orchestrator": "main"
+  "pending_share_reviews": 1,
+  "orchestrator": "main",
+  "relay": {
+    "state": "ok",
+    "note": null
+  }
 }

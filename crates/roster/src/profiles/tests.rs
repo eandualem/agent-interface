@@ -1552,6 +1552,7 @@ fn the_profiles_machines_and_another_machines_tools_are_read() {
     );
 }
 mod browsers;
+mod peer_shares;
 mod peers;
 
 #[test]

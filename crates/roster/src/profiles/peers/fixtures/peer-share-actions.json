@@ -1,0 +1,183 @@
+{
+  "share_document": {
+    "request": {
+      "document": {
+        "revision_id": 42
+      }
+    },
+    "response": {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d22",
+      "direction": "outgoing",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "queued",
+      "source": {
+        "document_revision_id": 42
+      },
+      "submitted_at": "2026-11-20T14:00:00Z",
+      "expires_at": "2026-11-27T13:00:00Z"
+    }
+  },
+  "share_sheet": {
+    "request": {
+      "sheet": {
+        "sheet_id": "0190c3a2c1107a3b8c9d0e1f2a3b4e01"
+      }
+    },
+    "response": {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d23",
+      "direction": "outgoing",
+      "kind": "sheet",
+      "title": "Q3 tracker",
+      "size_bytes": 131072,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "queued",
+      "source": {
+        "sheet_id": "0190c3a2c1107a3b8c9d0e1f2a3b4e01",
+        "sheet_revision_id": "0190c3a2c1107a3b8c9d0e1f2a3b4e02"
+      },
+      "submitted_at": "2026-11-20T13:00:00Z",
+      "expires_at": "2026-11-27T12:00:00Z"
+    }
+  },
+  "keep_incoming": {
+    "request": {
+      "decision": "pass"
+    },
+    "response": {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d24",
+      "direction": "incoming",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "kept",
+      "submitted_at": "2026-11-20T12:00:00Z",
+      "expires_at": "2026-11-27T11:00:00Z",
+      "ended_at": "2026-11-21T12:10:00Z"
+    }
+  },
+  "decline_incoming": {
+    "request": {
+      "decision": "decline"
+    },
+    "response": {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d24",
+      "direction": "incoming",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "declined",
+      "submitted_at": "2026-11-20T12:00:00Z",
+      "expires_at": "2026-11-27T11:00:00Z",
+      "ended_at": "2026-11-21T12:10:00Z"
+    }
+  },
+  "refusals": {
+    "agent": {
+      "detail": {
+        "code": "outside_authority",
+        "message": "peer_share.submit is outside the authority of an orchestrator: only the owner may",
+        "action": "peer_share.submit"
+      }
+    },
+    "too_large": {
+      "detail": {
+        "code": "invalid_request",
+        "message": "a share holds at most 2 MiB; this one is 2.4 MiB",
+        "reason": "too_large",
+        "size_bytes": 2516582,
+        "limit_bytes": 2097152
+      }
+    },
+    "source_missing": {
+      "detail": {
+        "code": "not_found",
+        "message": "no such revision",
+        "reason": "source_missing"
+      }
+    },
+    "title_not_plain": {
+      "detail": {
+        "code": "invalid_request",
+        "message": "the revision's title holds control characters or is too long to share",
+        "reason": "title_not_plain"
+      }
+    },
+    "not_connected": {
+      "detail": {
+        "code": "conflict",
+        "message": "the connection is not connected",
+        "reason": "not_connected"
+      }
+    },
+    "queue_full": {
+      "detail": {
+        "code": "conflict",
+        "message": "4 shares of this connection already wait to leave",
+        "reason": "queue_full"
+      }
+    },
+    "review_unknown": {
+      "detail": {
+        "code": "not_found",
+        "message": "unknown peer share",
+        "reason": "unknown"
+      }
+    },
+    "already_decided": {
+      "detail": {
+        "code": "conflict",
+        "message": "this share was decided already",
+        "reason": "already_decided"
+      }
+    },
+    "ended": {
+      "detail": {
+        "code": "conflict",
+        "message": "this share no longer waits: it lapsed, was revoked or its connection stopped",
+        "reason": "ended"
+      }
+    },
+    "not_deletable": {
+      "detail": {
+        "code": "conflict",
+        "message": "only an incoming share that was kept or ended is deleted",
+        "reason": "not_deletable"
+      }
+    },
+    "already_deleted": {
+      "detail": {
+        "code": "conflict",
+        "message": "this share was deleted already",
+        "reason": "already_deleted"
+      }
+    },
+    "no_content": {
+      "detail": {
+        "code": "not_found",
+        "message": "this home holds no content of this share",
+        "reason": "no_content"
+      }
+    }
+  }
+}
