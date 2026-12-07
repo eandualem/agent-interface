@@ -2363,7 +2363,9 @@ revision ID, a Sheet's ID with the revision read) under a fresh request key;
 a lost reply keeps that key and body for Retry, so the service answers a
 retry with the share it already made. A refusal is shown as the service
 words it. The outcome is shown only while the reader shows the revision it
-sent. When reads
+sent. One share is in flight at a time. The Document's page is a native view
+drawn above GPUI, so `ViewPane` hides it while the menu's list is open, on
+top of what the window asks (`occlude_web`). When reads
 fail the pane retains the last snapshot and pauses changes. The separate sample
 preview uses in-memory records and decisions which expire when the person exits.
 They are held in the service's own record shapes, so the preview is drawn by
