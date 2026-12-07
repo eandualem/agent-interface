@@ -5,8 +5,9 @@ A stand-in profile serves agents on three machines: this one, another online
 and another offline. One agent has two running reviews, a browser and two
 swarms. The check captures the panel's tree folded and open, then clicks a
 connection row and captures Connections opened beside the focused pane. Last,
-in a tab whose pane is empty, it opens that agent in the new pane with the
-right arrow, moves to a swarm member and attaches it with Enter.
+in a tab whose pane is empty, it searches the new pane for a connection, then
+opens that agent with the right arrow, moves to a swarm member and attaches
+it with Enter.
 
 Run under xvfb-run + dbus-run-session as a normal user. Uses no live provider,
 real home, credentials or tmux server. The captures land in
@@ -291,31 +292,40 @@ with tempfile.TemporaryDirectory(prefix="agents-smoke-", dir="/tmp") as director
             assert find("Tags") or find("TAGS"), "the Tags pane was replaced"
             capture("connections-beside")
 
-            # The new pane, right of the panel.
+            # The new pane, right of the panel: one prompt over one list.
             click("Chooser")
 
             def in_pane(text):
                 return next((word for word in found(text) if int(word["left"]) > panel_right), None)
 
-            # Its agents are read once the profile's team is: until then its
-            # sessions are listed as plain sessions.
-            wait_for(lambda: find("BACKBONE"), "the new pane's agents")
+            # Its first screen: a terminal, the workspace views, then the
+            # agents, read once the profile's team is.
+            wait_for(lambda: in_pane("WORKSPACE"), "the new pane's first screen")
             wait_for(lambda: in_pane("lead"), "lead's row in the new pane")
-            wait_for(lambda: find("expand"), "the new pane's hint bar")
-            assert find("collapse"), "the hint bar lacks collapse"
-            wait_for(lambda: in_pane("CONNECTIONS"), "the new pane's connections section")
-            # Its members are not top-level rows any more: nothing in the pane
-            # holds "coordinator" while lead is folded, whole or split.
+            wait_for(lambda: in_pane("inside"), "the new pane's hint bar")
+            # Connections answer a search and are no rows of the first screen.
+            assert not in_pane("CONNECTIONS"), "the first screen lists the connections"
+            # Its members are not top-level rows: nothing in the pane holds
+            # "coordinator" while lead is folded, whole or split.
             assert not any("coordinator" in word["text"] for word in read()
                            if int(word["left"]) > panel_right), "a swarm member is a top-level row"
-            # Keys go to the filter field; it is empty, so the arrows fold.
-            field = wait_for(lambda: in_pane("Filter"), "the new pane's filter")
+            # Keys go to the prompt. Text searches everything at once: a
+            # connection answers by its name, under a heading of its kind,
+            # and the first screen's groups give way.
+            field = wait_for(lambda: in_pane("Type"), "the new pane's prompt")
             press(int(field["left"]) + int(field["width"]) // 2, int(field["top"]) + int(field["height"]) // 2)
-            # lead works, so it is the first row; Up stops there, from any of
-            # the pane's rows: four agents, the fixture's connections and
-            # All connections.
-            for _ in range(12):
-                command("xdotool", "key", "Up")
+            command("xdotool", "type", "--delay", "60", "peer")
+            wait_for(lambda: in_pane("CONNECTIONS"), "a connection answering the prompt")
+            assert not in_pane("WORKSPACE"), "the first screen stayed under a search"
+            capture("new-pane-search")
+            # Escape empties the prompt, with the first row chosen again:
+            # the terminal. The five workspace views follow it, then lead,
+            # which works and so is the first agent. The prompt is empty, so
+            # the right arrow unfolds it.
+            command("xdotool", "key", "Escape")
+            wait_for(lambda: in_pane("WORKSPACE"), "the first screen after Escape")
+            for _ in range(6):
+                command("xdotool", "key", "Down")
                 time.sleep(0.2)
             command("xdotool", "key", "Right")
             wait_for(lambda: in_pane("coordinator"), "a swarm member under lead by its short name")
@@ -345,6 +355,7 @@ with tempfile.TemporaryDirectory(prefix="agents-smoke-", dir="/tmp") as director
                 "one list across machines", "offline remote agent hidden", "folded hides children",
                 "chevron opens reviews, browser host and short member names", "chevron folds again",
                 "connection row opens Connections beside the focused pane",
+                "new pane: text searches every kind at once",
                 "new pane: right arrow opens an agent to its swarm members",
                 "new pane: Enter on a member attaches it"]), indent=2))
         finally:

@@ -16,6 +16,13 @@ pub(super) struct Origin {
     directory: Option<PathBuf>,
 }
 
+impl Origin {
+    /// The ID of the workspace's profile, when it has one.
+    pub fn profile(&self) -> Option<&str> {
+        self.profile.as_deref()
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct AgentTarget {
     pub origin: Origin,

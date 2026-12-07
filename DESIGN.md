@@ -138,10 +138,11 @@ All in `components.rs` (with conversation primitives in `components/conversation
 | `badge` | Small mono label, such as an agent's CLI |
 | `machine_tag` | Another machine an agent runs on: `server` icon and name on `field` with a `line_strong` border; `attention_text` and `name · offline` when that machine is offline or gone, with its last-seen time as the tooltip |
 | `glance_counts` | What an agent's row counts of everything under it, open or folded: running reviews (a still ring and dot), agents in its swarms (`users`), browsers (`globe`, no number for one). The sidebar appends the agent's own running (`agent-play`) and queued (`clock`) counts. These give way first as the panel narrows. `accent_text` while it runs, `attention_text` when it needs the person, `muted` otherwise; zero items are not drawn |
-| `view_choice` | A row of the new-pane views list: icon tile, label, description, scope |
+| `prompt_frame` | The new-pane chooser's prompt: `prompt` high on `field`, the `accent` border with the focus halo, `radius.pane`. It holds an accent mono `›`, the group being searched as a `tag`, the mono field whose hint ends in an ellipsis when it does not fit, and a keycap with what Enter does, only while a row is chosen |
+| `choice_tile`, `choice_label`, `choice_description`, `choice_peek_slot` | A chooser row's parts: a `choice_tile` square with a mono glyph on `selected` (the accent tint on the chosen row, the attention tint when it waits on the person); the label in `row_selected`, one line and at most three fifths of the row, with the letters that answer the prompt in `accent_text` (where the search ranks them: the label's start, a word's start, or anywhere; none when only its group or author answers); the description in `meta`, which takes the room left and gives way first; and the room at the row's end, `icon_button` wide, for the chevron that looks inside a group or folds an agent, kept empty on other rows so their keys line up |
 | `fact` | A label and value, one line of an agent's card |
 | `tool_card` | An agent tool to pick, for a profile's first agent and for Add agent alike: a radio mark (a turning arc while it installs), the name in `row_selected` and its state in `meta` (for an agent, whether it starts signed in or asks to sign in), `attention` when it needs the person; selected, the accent tint and ring. Callers add the click and any Install or Update |
-| `choice_button`, `filter_frame`, `choice_frame`, `choice_key`, `hint_bar` | The chooser's two buttons, filter, selectable row with its ring, number key and centred key row |
+| `filter_frame`, `choice_frame`, `choice_key`, `hint_bar` | A list's filter; the chooser's selectable row with its ring and its number key; and the centred row of keys under the chooser, where the key that acts on the chosen row is in the accent, and the closing note gives way first in a narrow pane |
 | `view_header`, `back_button`, `pill`, `info_card` | A view's 28 px header; the reading view's way back; a tag; a summary panel |
 | `agent_mark`, `agent_tile`, `machine_chip`, `note_footer` | An agent's upper-case initial on a round tint from its name (`access_mark`, `access_mark_large`); the same initial on a square tile of the `selected` ground, the agent's mark in the workspace views (`chip` in Plans, `decision_mark` on a decision's card); the machine a grant is on, a server icon and its name in a mono badge; a view's bottom row with a note on the left and a mono note, such as the matching command, on the right |
 | `tag` with `Tone` | How something is delivered: `Plain` for `all` and plain facts, `Tag` in the accent tint for a tag, `Quiet` outline for a direct assignment; a state: `Attention` for one that needs the person, such as a signed-out browser or a group with members waiting, `Done` for one that is settled, such as a signed-in browser |
@@ -159,13 +160,29 @@ All in `components.rs` (with conversation primitives in `components/conversation
 ## Backbone views
 
 A pane can show a view instead of a terminal.
-An empty pane shows the new-pane chooser (`desktop/new_pane.rs`): Open
-terminal, a filter and the tmux sessions. In a workspace with a verified
-profile connection it also shows **Workspace** and **Configure & monitor**,
-the profile's agents as one tree and its connections before the other
-sessions, the five workspace views and the configuration and monitoring
-views in two labelled groups. Tab and Shift-Tab move between the lists; a
-chosen section opens once and is not saved with the pane. Each view lives in
+An empty pane shows the new-pane chooser (`desktop/new_pane.rs`): one prompt
+over one list, with no modes and no buttons, on a centred column at most
+`prompt_column` wide. Without text the list is Open terminal and the tmux
+sessions; in a workspace with a verified profile connection it is Open
+terminal, the five workspace views, the agents that need the person or work
+(in the tree's order) and three of the others (first any the tree lifts for
+a member that needs the person or works or a running review, then those the
+person went to last, then the tree's order) as one tree, and one row for the
+configuration and monitoring views. Text searches every kind at once, each under its heading:
+views, documents, sheets, agents, the profile's connections and the other
+sessions, the kind with the best answer first and five rows of a kind, its
+heading noting "5 of N". Once read, the Documents and Sheets rows count
+what they hold ("12 documents", "500+ documents" when the read stopped
+short) in `muted` where other rows note their group; Waiting on You and
+Responses show no count, since the chooser does not read their feeds. A
+document or sheet row is its shelf's tile, its
+title, "by" its author as the description, and its age as meta. Tab on a row
+that holds a group (Documents, Sheets, Configure & monitor, Agent) searches
+inside it, and the prompt names the group in a chip; inside Documents or
+Sheets the list is the newest 50 under a heading that counts them ("N ·
+newest first", or "N of M" for a search), and its last row opens the whole
+view. Escape empties the prompt, then leaves the group. A chosen section, or
+the document or sheet it opens on, opens once and is not saved with the pane. Each view lives in
 `desktop/views/` and follows its design board with its own header
 (`view_header`), controls, list and footer; a view pane has no generic pane
 header. The workspace views share one bar (`view_bar` high): a grid button

@@ -154,7 +154,7 @@ fn save() {
 /// Write `name` beside the settings atomically on a background thread. Each
 /// write takes the newest state from `json` under `write`, so a slower
 /// earlier write never replaces a later one.
-pub(super) fn save_beside_settings(
+pub(in crate::desktop) fn save_beside_settings(
     name: &'static str,
     write: &'static Mutex<()>,
     json: fn() -> serde_json::Result<Vec<u8>>,

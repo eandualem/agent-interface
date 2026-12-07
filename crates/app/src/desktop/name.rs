@@ -585,10 +585,20 @@ impl NameField {
                 ));
             }
             if range.is_empty() && self.focus.is_focused(window) {
+                // In a caller's frame the field is taller than its text: the
+                // caret is the text line's height, centred as the line is.
+                let tall = if self.bare {
+                    window.line_height().min(bounds.size.height)
+                } else {
+                    bounds.size.height
+                };
                 window.paint_quad(fill(
                     Bounds::new(
-                        point(origin.x + caret, bounds.top()),
-                        size(caret_width, bounds.size.height),
+                        point(
+                            origin.x + caret,
+                            bounds.top() + (bounds.size.height - tall) / 2.0,
+                        ),
+                        size(caret_width, tall),
                     ),
                     super::design::colors().accent,
                 ));

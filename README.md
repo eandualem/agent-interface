@@ -40,7 +40,7 @@ with that team.
   already use.
 - **The team beside the work.** Open Team, Activity, Usage, Skills, Policies and
   Tags views in a pane, next to the agents they describe.
-- **Your workspace.** **Workspace** gathers what waits on you, answers to
+- **Your workspace.** The workspace views gather what waits on you, answers to
   your questions, plans, Documents and Sheets. Reply to the author from the
   record you are reading.
 - **Workspaces that come back.** Tabs and split panes are saved in workspaces.
@@ -90,9 +90,9 @@ downloads, Windows 11 / WSL setup, updates and removal.
 2. Split the pane with **⌘D**, or **⌘⇧D** to split below (Ctrl+Shift+D and
    Ctrl+Shift+E on Linux).
 3. In a workspace with an Agent Backbone profile (see
-   [Connect Agent Backbone](docs/INSTALL.md#connect-agent-backbone)), choose a
-   view such as **Workspace**, or **Team** under **Configure & monitor**,
-   in an empty pane.
+   [Connect Agent Backbone](docs/INSTALL.md#connect-agent-backbone)), type a
+   view's name, such as **Plans** or **Team**, in an empty pane, or pick it
+   from the list there.
 4. In a workspace with a profile, once an agent's session is in a tab, click the
    agent in the sidebar to go there.
 

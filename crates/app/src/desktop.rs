@@ -47,6 +47,7 @@ mod profile_join;
 mod profile_management;
 mod profile_picker;
 mod profile_shells;
+mod recent_agents;
 mod settings;
 pub(crate) use settings::path as settings_path;
 mod settings_pro;
@@ -824,6 +825,40 @@ impl<'a> LeafIndex<'a> {
     }
 }
 
+/// What a pane opening the workspace pane shows once its view appears, with
+/// the workspace and profile connection it was chosen in: it opens there
+/// only, never in a pane of another library, workspace or profile that
+/// happens to share the pane's ID.
+struct Owed {
+    workspace: String,
+    owner: workspace_profiles::Owner,
+    opening: views::Opening,
+}
+
+impl Owed {
+    /// Whether it still opens in a pane of `workspace`, owned by `owner`,
+    /// that shows the workspace pane when `reports`.
+    fn fits(
+        &self,
+        workspace: &str,
+        owner: Option<&workspace_profiles::Owner>,
+        reports: bool,
+    ) -> bool {
+        reports && self.workspace == workspace && owner == Some(&self.owner)
+    }
+}
+
+/// Keep only the openings still owed: the pane's whose save is deciding
+/// it, and those whose pane still `fits` them. A pane closed, made
+/// something else, moved or rebound drops its opening.
+fn keep_owed(
+    openings: &mut HashMap<String, Owed>,
+    saving: Option<&str>,
+    fits: impl Fn(&str, &Owed) -> bool,
+) {
+    openings.retain(|pane, owed| saving == Some(pane.as_str()) || fits(pane, owed));
+}
+
 /// Cached revision keys and pane-to-workspace lookup for `Browser::render()`,
 /// keeping steady and tab-switch frames free of full-library walks and
 /// `LeafIndex` rebuilds.
@@ -1057,9 +1092,10 @@ struct Browser {
     browser_chosen: Option<String>,
     /// The viewport last set for each agent's page, shared by the views.
     browser_shapes: browser_view::Shapes,
-    /// The section each pane opening Reports & updates shows once its view
-    /// appears, and the pane whose save is still deciding its choice.
-    opening_sections: HashMap<String, views::Section>,
+    /// What each pane opening Reports & updates shows once its view appears
+    /// (a section, or a document or sheet in its own), and the pane whose
+    /// save is still deciding its choice.
+    openings: HashMap<String, Owed>,
     section_saving: Option<String>,
     /// Revision-gated reconciliation cache for `Browser::render()`.
     reconcile: ReconcileCache,
@@ -1436,6 +1472,9 @@ impl Browser {
         self.bind_after_save = None;
         self.views.clear();
         self.new_panes.clear();
+        // Another library's panes may share these IDs.
+        self.openings.clear();
+        self.section_saving = None;
         self.watched_swarms.clear();
         self.editing = None;
         self.chooser = None;
@@ -1475,8 +1514,9 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let current = target.remote_profile.is_none() || self.remote_target_is_current(target);
-        if current && self.select_agent_target(target) {
+        let went = if current && self.select_agent_target(target) {
             self.save_notice = None;
+            true
         } else if current
             && target.remote_profile.is_some()
             && !self.saving
@@ -1485,18 +1525,25 @@ impl Browser {
             && let Some(layout) = &self.layout
         {
             let (base, mut proposed) = layout.save_snapshot();
-            if proposed.add_tab(Some(target.name.clone()), "/".into(), true)
+            let opened = proposed.add_tab(Some(target.name.clone()), "/".into(), true)
                 && proposed.attach(Some(Attachment {
                     session: target.name.clone(),
                     remote_profile: target.remote_profile.clone(),
                     source_socket: None,
-                }))
-            {
+                }));
+            if opened {
                 self.creation_from = Some(Selection::capture(layout.model()));
                 self.save_edit((base, proposed), window, cx);
             }
+            opened
         } else {
             self.save_notice = Some("The original agent destination is unavailable.".into());
+            false
+        };
+        // An empty pane lists the quiet agents gone to last: only those
+        // actually gone to.
+        if went && let Some(profile) = target.origin.profile() {
+            recent_agents::went_to(profile, &target.name);
         }
         self.close_menus();
         if let Some(focus) = &self.navigation {
@@ -2180,7 +2227,7 @@ impl Browser {
                             // A profile's binding that did not land left no shells.
                             browser.binding_report = None;
                             if let Some(pane) = browser.section_saving.take() {
-                                browser.opening_sections.remove(&pane);
+                                browser.openings.remove(&pane);
                             }
                             browser.save_notice = Some("The library changed. Your edit was not saved; repeat it on the latest layout to retry.".into());
                         }
@@ -2266,7 +2313,7 @@ impl Browser {
         let bind = self.bind_after_save.take();
         self.pending_save = None;
         if let Some(pane) = self.section_saving.take() {
-            self.opening_sections.remove(&pane);
+            self.openings.remove(&pane);
         }
         self.pending_creation = None;
         self.creation_from = None;
@@ -2841,6 +2888,44 @@ impl Browser {
         true
     }
 
+    /// Show the workspace pane in the empty pane `pane`, opening on
+    /// `opening` once its view appears.
+    fn open_workspace_on(
+        &mut self,
+        pane: &str,
+        opening: views::Opening,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace_for_pane(pane))
+            .map(|space| space.id.clone())
+        else {
+            return;
+        };
+        let Some(owner) = self.pane_owner(pane) else {
+            return;
+        };
+        if self.open_view(
+            pane,
+            View::of(agent_interface_core::ViewKind::Reports),
+            window,
+            cx,
+        ) {
+            self.openings.insert(
+                pane.to_owned(),
+                Owed {
+                    workspace,
+                    owner,
+                    opening,
+                },
+            );
+            self.section_saving = Some(pane.to_owned());
+        }
+    }
+
     /// Split `pane` and show `content` in the new pane to its right, saved
     /// like any split before it appears.
     fn open_beside(
@@ -2913,16 +2998,16 @@ impl Browser {
         remote: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.saving || self.save_failed {
-            return;
+            return false;
         }
         let owner = self.pane_owner(pane);
         if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
             self.apply(update);
         }
         if owner.is_none() || owner != self.pane_owner(pane) {
-            return;
+            return false;
         }
         let source = match (remote.as_deref(), self.pane_connection(pane)) {
             (Some(profile), Ok(Some(connection)))
@@ -2943,14 +3028,14 @@ impl Browser {
                 let Some(socket) = socket else {
                     self.save_notice = Some("The workspace session source is unavailable.".into());
                     cx.notify();
-                    return;
+                    return false;
                 };
                 Some(socket)
             }
-            _ => return,
+            _ => return false,
         };
         let Some(layout) = &mut self.layout else {
-            return;
+            return false;
         };
         if !layout
             .model()
@@ -2958,32 +3043,35 @@ impl Browser {
             .is_some_and(|tab| !layout.model().focus_mode() || tab.focus == pane)
             || !layout.model_mut().choose_pane(pane)
         {
-            return;
+            return false;
         }
         let Some(destination) = AttachmentEdit::capture(layout.model()) else {
-            return;
+            return false;
         };
         // Another window may have filled the pane since the chooser drew it.
         if !destination.empty {
             self.save_notice = Some("The pane changed. Choose again.".into());
             cx.notify();
-            return;
+            return false;
         }
         let attachment = Attachment {
             remote_profile: remote,
             session: name.into(),
             source_socket: source,
         };
-        if let Some(proposal) = destination.propose(layout, attachment) {
+        let taken = if let Some(proposal) = destination.propose(layout, attachment) {
             self.pending_save = Some(proposal);
             self.save(cx);
+            true
         } else {
             self.save_notice = Some("The pane changed. Choose the session again.".into());
-        }
+            false
+        };
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
         }
         cx.notify();
+        taken
     }
 
     /// Open a session setup points at, such as the agent first-run setup added, in
@@ -3637,6 +3725,22 @@ impl Render for Browser {
                         || (pane.view.kind != agent_interface_core::ViewKind::Access
                             && index.has_view(id, &pane.view))
                 });
+                let profiles = &self.workspace_profiles;
+                keep_owed(
+                    &mut self.openings,
+                    self.section_saving.as_deref(),
+                    |pane, owed| {
+                        index.by_id.get(pane).is_some_and(|(space, leaf)| {
+                            owed.fits(
+                                &space.id,
+                                profiles.route(space).owner().as_ref(),
+                                leaf.view.as_ref().is_some_and(|view| {
+                                    view.kind == agent_interface_core::ViewKind::Reports
+                                }),
+                            )
+                        })
+                    },
+                );
                 self.reconcile.leaf_workspace.clear();
                 self.reconcile.leaf_workspace.reserve(index.by_id.len());
                 for (&leaf_id, &(space, _)) in &index.by_id {
@@ -3761,6 +3865,12 @@ impl Render for Browser {
             .and_then(|space| self.workspace_agents(space))
             .cloned();
         let active_origin = self.selected_navigation_origin();
+        // Where an opening owed to a drawn pane must have been chosen.
+        let active_place = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+            .map(|space| (space.id.clone(), self.workspace_owner(space)));
         let active_profile_info = self.layout.as_ref().and_then(|layout| {
             let space = layout.model().workspace()?;
             Some((
@@ -3998,10 +4108,12 @@ impl Render for Browser {
                 if self.window_hidden {
                     pane.read(cx).set_visible(false, false, cx);
                 }
-                if let Some(section) = self.opening_sections.remove(&id)
-                    && reports
+                if let Some(owed) = self.openings.remove(&id)
+                    && active_place
+                        .as_ref()
+                        .is_some_and(|(space, owner)| owed.fits(space, owner.as_ref(), reports))
                 {
-                    pane.update(cx, |pane, cx| pane.open_section(section, window, cx));
+                    pane.update(cx, |pane, cx| pane.open_on(owed.opening, window, cx));
                 }
                 self.views
                     .insert(id.clone(), (pane, navigation_origin::ViewEvents::default()));
@@ -4296,6 +4408,13 @@ impl Render for Browser {
                         }
                         let chooser = chooser.read(cx);
                         let pane = chooser.pane().to_owned();
+                        // An agent chosen here counts as gone to only once
+                        // its attach is taken.
+                        let went = match event {
+                            new_pane::NewPaneEvent::Remote(name, _)
+                            | new_pane::NewPaneEvent::Attach(name) => chooser.went_to(name),
+                            _ => None,
+                        };
                         let expected = chooser
                             .connection()
                             .map_or(workspace_profiles::Owner::Standalone, |c| {
@@ -4319,10 +4438,23 @@ impl Render for Browser {
                                 browser.open_terminal_in_empty(&pane, window, cx)
                             }
                             new_pane::NewPaneEvent::Remote(name, remote) => {
-                                browser.attach_into(&pane, name, Some(remote.clone()), window, cx)
+                                if browser.attach_into(
+                                    &pane,
+                                    name,
+                                    Some(remote.clone()),
+                                    window,
+                                    cx,
+                                ) && let Some((profile, agent)) = went.as_ref()
+                                {
+                                    recent_agents::went_to(profile, agent);
+                                }
                             }
                             new_pane::NewPaneEvent::Attach(name) => {
-                                browser.attach_into(&pane, name, None, window, cx)
+                                if browser.attach_into(&pane, name, None, window, cx)
+                                    && let Some((profile, agent)) = went.as_ref()
+                                {
+                                    recent_agents::went_to(profile, agent);
+                                }
                             }
                             new_pane::NewPaneEvent::Browser(agent) => {
                                 browser.show_agent_browser_in(&pane, agent, cx)
@@ -4373,17 +4505,19 @@ impl Render for Browser {
                             new_pane::NewPaneEvent::OpenView(view) => {
                                 browser.open_view(&pane, view.clone(), window, cx);
                             }
-                            new_pane::NewPaneEvent::OpenSection(section) => {
-                                if browser.open_view(
+                            new_pane::NewPaneEvent::OpenSection(section) => browser
+                                .open_workspace_on(
                                     &pane,
-                                    View::of(agent_interface_core::ViewKind::Reports),
+                                    views::Opening::Section(*section),
                                     window,
                                     cx,
-                                ) {
-                                    browser.opening_sections.insert(pane.clone(), *section);
-                                    browser.section_saving = Some(pane.clone());
-                                }
-                            }
+                                ),
+                            new_pane::NewPaneEvent::OpenLink(link) => browser.open_workspace_on(
+                                &pane,
+                                views::Opening::Link(link.clone()),
+                                window,
+                                cx,
+                            ),
                             new_pane::NewPaneEvent::Settings => {
                                 window.dispatch_action(Box::new(OpenSettings), cx);
                             }
@@ -4727,7 +4861,7 @@ impl Render for Browser {
                             .filter(|leaf| leaf.empty && leaf.attachment.is_none())
                             .map(|leaf| leaf.id.clone())
                         && let Some((chooser, _)) = browser.new_panes.get(&pane)
-                        && chooser.update(cx, |chooser, cx| chooser.key(key, true, cx))
+                        && chooser.update(cx, |chooser, cx| chooser.key(key, cx))
                     {
                         cx.stop_propagation();
                         return;
@@ -4938,6 +5072,48 @@ fn navigate_key(model: &mut agent_interface_core::Layout, key: &gpui::Keystroke)
 mod tests {
     use super::*;
     use agent_interface_store::{Document, Error, Store};
+
+    #[test]
+    fn an_opening_opens_only_where_it_was_chosen_and_is_dropped_once_owed_nowhere() {
+        use workspace_profiles::Owner;
+        let (_first_dir, first) = crate::roster::content::tests::provider_joined("a");
+        let (_second_dir, second) = crate::roster::content::tests::provider_joined("b");
+        let owed = |workspace: &str, owner: Owner| Owed {
+            workspace: workspace.into(),
+            owner,
+            opening: views::Opening::Section(views::Section::Plans),
+        };
+        let bound = owed("space", Owner::Bound(first.connection_key()));
+        assert!(bound.fits("space", Some(&Owner::Bound(first.connection_key())), true));
+        // Another workspace, another profile, a profile gone, or a pane
+        // that no longer shows the workspace pane: never there.
+        assert!(!bound.fits("other", Some(&Owner::Bound(first.connection_key())), true));
+        assert!(!bound.fits("space", Some(&Owner::Bound(second.connection_key())), true));
+        assert!(!bound.fits("space", Some(&Owner::Standalone), true));
+        assert!(!bound.fits("space", None, true));
+        assert!(!bound.fits("space", Some(&Owner::Bound(first.connection_key())), false));
+        assert!(owed("space", Owner::Standalone).fits("space", Some(&Owner::Standalone), true));
+        // The pane whose save is out keeps its opening; of the others, only
+        // those whose pane still fits them.
+        let mut openings = HashMap::from([
+            ("saving".to_owned(), owed("space", Owner::Standalone)),
+            ("shown".to_owned(), owed("space", Owner::Standalone)),
+            ("closed".to_owned(), owed("space", Owner::Standalone)),
+            ("moved".to_owned(), owed("space", Owner::Standalone)),
+        ]);
+        let panes = [("shown", "space"), ("moved", "other")];
+        keep_owed(&mut openings, Some("saving"), |pane, owed| {
+            panes
+                .iter()
+                .any(|(id, space)| *id == pane && owed.fits(space, Some(&Owner::Standalone), true))
+        });
+        let mut kept: Vec<&str> = openings.keys().map(String::as_str).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, ["saving", "shown"]);
+        // With no save out, the pane that was saving keeps it only if it fits.
+        keep_owed(&mut openings, None, |pane, _| pane == "shown");
+        assert_eq!(openings.keys().collect::<Vec<_>>(), ["shown"]);
+    }
 
     #[test]
     fn a_runs_label_becomes_a_name_the_library_keeps() {

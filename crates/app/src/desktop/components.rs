@@ -34,12 +34,17 @@ pub fn text<E: Styled>(element: E, style: &TextStyle) -> E {
 
 /// Single-line monospaced text, ellipsized when it does not fit.
 pub fn mono(text: impl Into<SharedString>) -> Div {
+    mono_with(text.into())
+}
+
+/// [`mono`] for text already styled, such as with its matched letters marked.
+pub fn mono_with(text: impl IntoElement) -> Div {
     div()
         .font_family(tokens().font.mono.clone())
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .child(text.into())
+        .child(text)
 }
 
 /// An icon in one colour.
@@ -1770,60 +1775,96 @@ pub fn note_footer(note: impl Into<SharedString>, aside: impl Into<SharedString>
     .child(text(div().font_family(t.font.mono.clone()), &t.text.key).child(aside.into()))
 }
 
-/// A row of the new-pane views list: a glyph tile, a label and description,
-/// what it covers and its number key. Selected rows take the accent tile and
-/// ring.
-pub fn view_choice(
-    id: impl Into<SharedString>,
-    glyph: &'static str,
-    label: impl Into<SharedString>,
-    description: impl Into<SharedString>,
-    scope: impl Into<SharedString>,
-    key: impl Into<SharedString>,
-    selected: bool,
-) -> Stateful<Div> {
+/// The glyph tile at the start of a chooser row: the accent tint when its
+/// row is selected, the attention tint when it waits on the person.
+pub fn choice_tile(glyph: &'static str, selected: bool, attention: bool) -> Div {
     let (t, c) = (tokens(), colors());
-    choice_frame(id, selected)
-        .h(px(t.size.view_choice))
-        .gap(px(t.space.s12))
-        .child(
-            text(
-                div()
-                    .flex_shrink_0()
-                    .size(px(t.size.view_tile))
-                    .rounded(px(t.radius.row))
-                    .bg(if selected { c.accent_soft } else { c.selected })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .font_family(t.font.mono.clone())
-                    .text_color(if selected { c.accent_text } else { c.text_2 }),
-                &t.text.row,
-            )
-            .child(glyph),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(t.space.s2))
-                .child(text(div().text_color(c.text), &t.text.row_selected).child(label.into()))
-                .child(
-                    text(
-                        div()
-                            .text_color(c.muted)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis(),
-                        &t.text.meta,
-                    )
-                    .child(description.into()),
-                ),
-        )
-        .child(text(div().flex_shrink_0().text_color(c.muted), &t.text.meta).child(scope.into()))
-        .child(choice_key(key))
+    let (ground, ink) = if attention {
+        (c.attention_soft, c.attention_text)
+    } else if selected {
+        (c.accent_soft, c.accent_text)
+    } else {
+        (c.selected, c.text_2)
+    };
+    text(
+        div()
+            .flex_shrink_0()
+            .size(px(t.size.choice_tile))
+            .rounded(px(t.radius.icon_button))
+            .bg(ground)
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_family(t.font.mono.clone())
+            .text_color(ink),
+        &t.text.key,
+    )
+    .child(glyph)
+}
+
+/// A chooser row's label: one line, at most three fifths of the row.
+pub fn choice_label(label: impl IntoElement) -> Div {
+    let (t, c) = (tokens(), colors());
+    text(
+        div()
+            .flex_shrink_0()
+            .max_w(gpui::relative(0.6))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_color(c.text),
+        &t.text.row_selected,
+    )
+    .child(label)
+}
+
+/// A chooser row's description: it takes the room left and gives way first.
+pub fn choice_description(description: impl Into<SharedString>) -> Div {
+    let (t, c) = (tokens(), colors());
+    text(
+        div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_color(c.muted),
+        &t.text.meta,
+    )
+    .child(description.into())
+}
+
+/// The room at a chooser row's end for the button that looks inside a
+/// group; rows without one keep it empty, so their keys line up.
+pub fn choice_peek_slot() -> Div {
+    div().flex_shrink_0().w(px(tokens().size.icon_button))
+}
+
+/// The new-pane prompt's frame: a field with the accent border and halo.
+pub fn prompt_frame() -> Div {
+    let (t, c) = (tokens(), colors());
+    text(
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(t.space.s10))
+            .h(px(t.size.prompt))
+            .px(px(t.space.s12))
+            .rounded(px(t.radius.pane))
+            .bg(c.field)
+            .border(px(t.size.hairline))
+            .border_color(c.accent)
+            .shadow(vec![BoxShadow {
+                color: c.focus_halo.into(),
+                offset: gpui::point(px(0.0), px(0.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(t.size.focus_halo),
+                inset: false,
+            }])
+            .text_color(c.text),
+        &t.text.row,
+    )
 }
 
 /// The frame of a chooser row: transparent, or filled with the accent ring
@@ -1856,57 +1897,7 @@ pub fn choice_key(key: impl Into<SharedString>) -> Div {
         .justify_end()
 }
 
-/// One of the two buttons atop the new-pane chooser: an icon, a label and its
-/// key. `on` shows it in the accent while its list is open.
-pub fn choice_button(
-    id: impl Into<SharedString>,
-    name: &str,
-    label: impl Into<SharedString>,
-    key: impl Into<SharedString>,
-    on: bool,
-) -> Stateful<Div> {
-    let (t, c) = (tokens(), colors());
-    let color = if on { c.accent_text } else { c.text };
-    text(
-        div()
-            .id(id.into())
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(t.space.s10))
-            .h(px(t.size.choice_button))
-            .px(px(t.space.s14))
-            .rounded(px(t.radius.slot))
-            .border(px(t.size.hairline))
-            .cursor_pointer()
-            .text_color(color),
-        &t.text.workspace,
-    )
-    .font_weight(t.text.row_selected.weight())
-    .when(on, |el| el.bg(c.accent_soft).border_color(c.focus))
-    .when(!on, |el| {
-        el.bg(c.field)
-            .border_color(c.line_strong)
-            .hover(|el| el.bg(colors().hover))
-    })
-    .child(icon(
-        name,
-        t.size.icon + 1.0,
-        if on { c.accent_text } else { c.muted },
-    ))
-    .child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .child(label.into()),
-    )
-    .child(key_hint(key).text_color(if on { c.accent_text } else { c.muted }))
-}
-
-/// The chooser's filter field frame.
+/// A list's filter field frame.
 pub fn filter_frame() -> Div {
     let (t, c) = (tokens(), colors());
     text(
@@ -1927,8 +1918,12 @@ pub fn filter_frame() -> Div {
     .child(icon("search", t.size.icon, c.muted))
 }
 
-/// A centred row of keys and what they do, then a closing note.
-pub fn hint_bar(hints: &[(&'static str, SharedString)], note: impl Into<SharedString>) -> Div {
+/// A centred row of keys and what they do, then a closing note. A hint
+/// marked `true` is in the accent: what its key does on the selected row.
+pub fn hint_bar(
+    hints: &[(&'static str, SharedString, bool)],
+    note: impl Into<SharedString>,
+) -> Div {
     let (t, c) = (tokens(), colors());
     let mut bar = text(
         div()
@@ -1937,6 +1932,7 @@ pub fn hint_bar(hints: &[(&'static str, SharedString)], note: impl Into<SharedSt
             .items_center()
             .justify_center()
             .gap(px(t.space.s16))
+            .px(px(t.space.s10))
             .h(px(t.size.hint_bar))
             .border_t(px(t.size.hairline))
             .border_color(c.line)
@@ -1945,17 +1941,26 @@ pub fn hint_bar(hints: &[(&'static str, SharedString)], note: impl Into<SharedSt
             .whitespace_nowrap(),
         &t.text.meta,
     );
-    for (key, action) in hints {
+    for (key, action, accent) in hints {
         bar = bar.child(
             div()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
                 .gap(px(t.space.s4))
-                .child(key_hint(*key).text_color(c.text_2))
+                .when(*accent, |hint| hint.text_color(c.accent_text))
+                .child(key_hint(*key).text_color(if *accent { c.accent_text } else { c.text_2 }))
                 .child(action.clone()),
         );
     }
-    bar.child(note.into())
+    // The note gives way first, so a narrow pane keeps the keys.
+    bar.child(
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .child(note.into()),
+    )
 }
 
 /// A label and its value, one line of an agent's facts.
