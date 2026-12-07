@@ -20,27 +20,6 @@ pub const MAX_BYTES: u64 = 1024 * 1024;
 /// How many parents a theme file may include in a chain.
 const MAX_INCLUDES: usize = 8;
 
-/// The theme `text` describes, named from the file when it has no name, as
-/// a full theme file of the app's own.
-#[cfg(test)]
-fn import(text: &str, fallback_name: &str) -> Result<(String, String), Error> {
-    let value = jsonc::parse(text)?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| Error::new("A VS Code theme is a JSON object, { … }"))?;
-    let colors = match object.get("colors") {
-        Some(Value::Object(colors)) => colors,
-        _ => {
-            return Err(Error::new(
-                "This file has no \"colors\" map, so it is not a VS Code colour theme",
-            ));
-        }
-    };
-    let light = object.get("type").and_then(Value::as_str).map(is_light);
-    let name = object.get("name").and_then(Value::as_str);
-    Ok(build(colors, light, name.unwrap_or(fallback_name)))
-}
-
 /// The theme in the file at `path`, with the parents it includes. `light`
 /// says which kind it is when the file does not.
 pub fn import_file(
@@ -496,6 +475,8 @@ mod tests {
 
     #[test]
     fn a_vs_code_theme_maps_onto_the_app_and_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.json");
         let text = r##"{
             // VS Code writes comments and trailing commas.
             "name": "Sample Night",
@@ -513,7 +494,8 @@ mod tests {
             },
             "tokenColors": [],
         }"##;
-        let (name, json) = import(text, "file").unwrap();
+        std::fs::write(&path, text).unwrap();
+        let (name, json) = import_file(&path, None, None).unwrap();
         assert_eq!(name, "Sample Night");
         let design = super::super::resolve_text("sample", &json).unwrap();
         assert!(!design.light);
@@ -534,13 +516,25 @@ mod tests {
 
     #[test]
     fn light_themes_and_files_that_are_not_themes() {
-        let (name, json) = import(r#"{"type": "light", "colors": {}}"#, "From file").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let import_from = |file: &str, text: &str| {
+            let path = dir.path().join(file);
+            std::fs::write(&path, text).unwrap();
+            import_file(&path, None, None)
+        };
+        let (name, json) =
+            import_from("From-file.json", r#"{"type": "light", "colors": {}}"#).unwrap();
         assert_eq!(name, "From file");
         let design = super::super::resolve_text("x", &json).unwrap();
         assert_eq!(design.colors, design::builtin(true).colors);
-        assert!(import(r#"{"name": "x"}"#, "x").is_err());
-        assert!(import("[1]", "x").is_err());
-        assert!(import("{", "x").unwrap_err().line.is_some());
+        assert!(import_from("no-colors.json", r#"{"name": "x"}"#).is_err());
+        assert!(import_from("array.json", "[1]").is_err());
+        assert!(
+            import_from("broken.json", "{")
+                .unwrap_err()
+                .message
+                .contains("Line 1")
+        );
         assert_eq!(colour("#abc"), design::hex("#aabbcc"));
         assert_eq!(colour("#abcd"), design::hex("#aabbccdd"));
         assert!(colour("abc").is_none());

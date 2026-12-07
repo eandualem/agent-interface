@@ -173,12 +173,6 @@ fn git_alone() -> Command {
     command
 }
 
-/// Whether the checkout at `top` has `commit`, and it is a commit rather
-/// than, say, a tag.
-pub fn has_commit(top: &Path, commit: &str, until: &Until) -> bool {
-    run(top, &["cat-file", "-t", commit], 64, until).as_deref() == Some(&b"commit\n"[..])
-}
-
 /// Batch-check whether the checkout at `top` has each object in `commits` as a
 /// commit (not missing, tag, tree, or blob) in one `git cat-file --batch-check`
 /// invocation bounded by `until` and `TIMEOUT`.
@@ -193,9 +187,6 @@ pub fn has_commits(top: &Path, commits: &[&str], until: &Until) -> Option<Vec<bo
         return None;
     }
     if until.passed() || !runs_git() {
-        return None;
-    }
-    if until.passed() {
         return None;
     }
     let mut cmd = command(top, &["cat-file", "--batch-check=%(objecttype)"]);
@@ -755,12 +746,9 @@ pub(super) mod tests {
         );
         assert_eq!(file(dir.path(), &second, "old.txt", &later()), None);
         assert_eq!(file(dir.path(), &second, "bin.dat", &later()), None);
-        assert!(has_commit(dir.path(), &first, &later()));
-        assert!(!has_commit(dir.path(), &"0".repeat(40), &later()));
         // A tag is not a commit, and a replacement never stands in for one.
         git(dir.path(), &["tag", "-a", "v1", "-m", "tag"]);
         let tag_sha = git(dir.path(), &["rev-parse", "v1"]);
-        assert!(!has_commit(dir.path(), &tag_sha, &later()));
         let missing = "0".repeat(40);
         assert_eq!(
             has_commits(dir.path(), &[&first, &missing, &tag_sha, &second], &later()),

@@ -2832,15 +2832,8 @@ mod tests {
             ("alt-backspace", "deleteWordBackward"),
             ("cmd-backspace", "deleteToBeginningOfLine"),
             ("alt-delete", "deleteWordForward"),
-            ("ctrl-a", "moveToBeginningOfParagraph"),
-            ("ctrl-e", "moveToEndOfParagraph"),
-            ("ctrl-k", "deleteToEndOfParagraph"),
         ] {
             assert_eq!(commands(text), [command], "{text}");
-            assert!(
-                down(text, None, false).unwrap().commands.is_empty(),
-                "{text}"
-            );
         }
         // Plain keys and other combinations: Chrome's own.
         for text in [
@@ -2849,12 +2842,36 @@ mod tests {
             "ctrl-left",
             "cmd-alt-left",
             "backspace",
-            "ctrl-shift-a",
-            "ctrl-alt-e",
-            "ctrl-cmd-k",
-            "ctrl-b",
         ] {
             assert!(commands(text).is_empty(), "{text}");
+        }
+        // Off macOS, none.
+        assert!(down("alt-left", None, false).unwrap().commands.is_empty());
+    }
+
+    #[test]
+    fn macos_ctrl_a_e_and_k_carry_the_systems_commands() {
+        for (text, command) in [
+            ("ctrl-a", "moveToBeginningOfParagraph"),
+            ("ctrl-e", "moveToEndOfParagraph"),
+            ("ctrl-k", "deleteToEndOfParagraph"),
+        ] {
+            assert_eq!(
+                down(text, None, true).unwrap().commands,
+                [command],
+                "{text}"
+            );
+            assert!(
+                down(text, None, false).unwrap().commands.is_empty(),
+                "{text}"
+            );
+        }
+        // Another modifier with them, or another Ctrl key: none.
+        for text in ["ctrl-shift-a", "ctrl-alt-e", "ctrl-cmd-k", "ctrl-b"] {
+            assert!(
+                down(text, None, true).unwrap().commands.is_empty(),
+                "{text}"
+            );
         }
     }
 

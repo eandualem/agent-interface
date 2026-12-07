@@ -207,15 +207,6 @@ pub fn newest_document_head(
     finish(&api, result)
 }
 
-/// The ID of document `document_id`'s newest revision, read from its
-/// metadata-only history; `None` when Backbone has no such document.
-pub fn newest_document_revision(
-    connection: &Connection,
-    document_id: &str,
-) -> Result<Option<u64>, Error> {
-    newest_document_head(connection, document_id).map(|head| head.map(|head| head.id))
-}
-
 /// `known` brought up to its document's newest revision from the
 /// metadata-only history; `None` when Backbone has no such document. Its
 /// title, size and digest stay as last read.

@@ -5700,7 +5700,7 @@ mod tests {
         model.add_tab(Some("Other".into()), "/tmp".into(), true);
         assert!(!menu.current(&model));
         model.choose_tab(&tab.id);
-        model.move_tab(1);
+        model.workspaces[0].tabs.swap(0, 1);
         assert!(menu.current(&model));
         assert_eq!(model.workspace().unwrap().tabs[1], tab);
         model.add_workspace("Destination".into());
