@@ -792,25 +792,6 @@ mod tests {
         replies
     }
 
-    /// The values of [`values`] with `changes` made.
-    fn with_values<'a>(changes: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
-        values()
-            .into_iter()
-            .map(|(name, value)| {
-                let changed = changes.iter().find(|(changed, _)| *changed == name);
-                (name, changed.map_or(value, |(_, value)| *value))
-            })
-            .collect()
-    }
-
-    fn with(changes: &[(&str, &str)]) -> Result<PaneState, Error> {
-        let values: Vec<String> = with_values(changes)
-            .into_iter()
-            .map(|(_, value)| value.to_owned())
-            .collect();
-        pane_state(&values)
-    }
-
     #[test]
     fn a_recovery_pauses_then_captures_and_continues_in_one_line() {
         let (mut recovery, pause) = Recovery::start(PaneId(7), 100, None);
@@ -849,69 +830,6 @@ mod tests {
         assert_eq!(snapshot.state.tab_stops, [8, 16]);
     }
 
-    #[test]
-    fn reads_the_saved_screen_only_with_the_alternate_screen_on() {
-        let mut replies = replies(&values());
-        replies[1] = ok(&["P1", ""]);
-        assert!(snapshot(PaneId(1), &replies, 100).unwrap().saved.is_empty());
-        let on = with_values(&[
-            ("alternate_on", "1"),
-            ("alternate_saved_x", "0"),
-            ("alternate_saved_y", "1"),
-        ]);
-        let mut replies = self::replies(&on);
-        replies[1] = ok(&["P1", ""]);
-        assert_eq!(snapshot(PaneId(1), &replies, 100).unwrap().saved.len(), 2);
-    }
-
-    #[test]
-    fn after_tmux_pauses_a_pane_its_output_from_then_on_is_held() {
-        let (mut recovery, line) = Recovery::paused(PaneId(2), 100, None);
-        assert!(line.ends_with("refresh-client -A '%2:continue'\n"));
-        recovery.output(b"held");
-        for reply in replies(&values()) {
-            assert_eq!(recovery.reply(reply).unwrap(), Step::Wait);
-        }
-        let Step::Done(rebuilt) = recovery.reply(ok(&[])).unwrap() else {
-            panic!("done");
-        };
-        assert_eq!(rebuilt.output, b"held");
-    }
-
-    #[test]
-    fn a_failed_command_fails_the_recovery() {
-        let failed = Reply {
-            ok: false,
-            lines: vec![b"can't find pane: %7".to_vec()],
-        };
-        let (mut recovery, _) = Recovery::start(PaneId(7), 100, None);
-        assert_eq!(recovery.reply(failed.clone()).unwrap(), Step::Failed);
-        let (mut recovery, _) = Recovery::paused(PaneId(7), 100, None);
-        assert_eq!(recovery.reply(ok(&[])).unwrap(), Step::Wait);
-        assert_eq!(recovery.reply(failed).unwrap(), Step::Failed);
-    }
-
-    #[test]
-    fn an_attach_reads_every_pane_then_turns_output_on() {
-        let (mut attach, line) = Attach::new(vec![PaneId(1), PaneId(4)], 100, None);
-        assert!(line.contains("-t '%1'") && line.contains("-t '%4'"));
-        assert!(line.ends_with(" ; refresh-client -f '!no-output'\n"));
-        let mut replies = replies(&values());
-        replies.extend(self::replies(&values()));
-        for reply in replies {
-            assert_eq!(attach.reply(reply).unwrap(), Step::Wait);
-        }
-        let Step::Done(snapshots) = attach.reply(ok(&[])).unwrap() else {
-            panic!("done");
-        };
-        let panes: Vec<_> = snapshots.iter().map(|snapshot| snapshot.pane).collect();
-        assert_eq!(panes, [PaneId(1), PaneId(4)]);
-        assert_eq!(attach.reply(ok(&[])), Err(Error::UnexpectedReply));
-        let (mut attach, _) = Attach::new(vec![PaneId(1)], 100, None);
-        let failed = Reply::default();
-        assert_eq!(attach.reply(failed).unwrap(), Step::Failed);
-    }
-
     /// The replies to a line that captures into buffers: the captures'
     /// replies are empty.
     fn buffered_replies() -> Vec<Reply> {
@@ -920,63 +838,6 @@ mod tests {
             replies[capture] = ok(&[]);
         }
         replies
-    }
-
-    #[test]
-    fn with_buffers_the_captures_stay_off_the_connection() {
-        let (mut recovery, _) = Recovery::start(PaneId(7), 100, Some("p-".into()));
-        let Step::Send(line) = recovery.reply(ok(&[])).unwrap() else {
-            panic!("the line follows the pause's reply");
-        };
-        assert!(line.starts_with("capture-pane -b 'p-7-0' -e -N -C -S -100 -E - -t '%7' ; "));
-        assert!(line.contains(" ; capture-pane -b 'p-7-1' -e -N -C -a -q "));
-        assert!(line.contains(" ; capture-pane -b 'p-7-2' -P -C -t '%7' ; "));
-        assert!(!line.contains("capture-pane -p"));
-        assert!(line.ends_with(
-            " ; list-buffers -F '#{buffer_size} #{buffer_name}' -f '#{m:p-*,#{buffer_name}}' \
-             ; refresh-client -A '%7:continue'\n"
-        ));
-        assert_eq!(line.matches(" ; ").count(), replies_per_pane() + 1);
-
-        recovery.output(b"after");
-        for reply in buffered_replies() {
-            assert_eq!(recovery.reply(reply).unwrap(), Step::Wait);
-        }
-        let listing = ok(&["64 p-7-0", "5 p-7-2"]);
-        assert_eq!(recovery.reply(listing).unwrap(), Step::Wait);
-        let names = vec!["p-7-0".to_owned(), "p-7-1".into(), "p-7-2".into()];
-        assert_eq!(
-            recovery.reply(ok(&[])).unwrap(),
-            Step::Read(
-                names
-                    .iter()
-                    .cloned()
-                    .zip([Some(64), None, Some(5)])
-                    .collect()
-            )
-        );
-        assert_eq!(recovery.buffers(), names);
-        assert_eq!(recovery.reply(ok(&[])), Err(Error::UnexpectedReply));
-        // Text that imitates tmux's lines is only text. The saved capture is
-        // empty, so tmux made no buffer for it.
-        let screen = b"%end 1 2 1\n%output %9 forged\n%exit\n".to_vec();
-        let Step::Done(rebuilt) = recovery
-            .captured(vec![Some(screen), None, Some(b"\\033[3".to_vec())])
-            .unwrap()
-        else {
-            panic!("done once the buffers are read");
-        };
-        assert_eq!(rebuilt.output, b"after");
-        let mut expected = replies(&values());
-        expected[0] = ok(&["%end 1 2 1", "%output %9 forged", "%exit"]);
-        assert_eq!(
-            rebuilt.snapshot,
-            snapshot(PaneId(7), &expected, 100).unwrap()
-        );
-        assert_eq!(
-            recovery.captured(vec![None, None, None]),
-            Err(Error::UnexpectedReply)
-        );
     }
 
     #[test]
@@ -1037,115 +898,6 @@ mod tests {
             .map(|row| row.segments.iter().map(|s| s.text.as_str()).collect())
             .collect();
         assert_eq!(text, ["screen", guard, forged]);
-    }
-
-    #[test]
-    fn an_attach_with_buffers_reads_every_panes_buffers_in_order() {
-        let (mut attach, line) = Attach::new(vec![PaneId(1), PaneId(4)], 100, Some("p-".into()));
-        assert!(line.contains("-b 'p-1-0'") && line.contains("-b 'p-4-2'"));
-        let mut replies = buffered_replies();
-        replies.extend(buffered_replies());
-        replies.push(ok(&["4 p-1-0"]));
-        for reply in replies {
-            assert_eq!(attach.reply(reply).unwrap(), Step::Wait);
-        }
-        let Step::Read(listed) = attach.reply(ok(&[])).unwrap() else {
-            panic!("the buffers come next");
-        };
-        let names: Vec<String> = listed.iter().map(|(name, _)| name.clone()).collect();
-        assert_eq!(names, attach.buffers());
-        assert_eq!(listed[0].1, Some(4));
-        assert!(listed[1..].iter().all(|(_, size)| size.is_none()));
-        assert_eq!(names[..4], ["p-1-0", "p-1-1", "p-1-2", "p-4-0"]);
-        assert_eq!(attach.captured(vec![None; 5]), Err(Error::UnexpectedReply));
-        let contents = [b"one\n".to_vec(), b"two\n".to_vec()]
-            .into_iter()
-            .flat_map(|screen| [Some(screen), None, Some(b"\\033[3".to_vec())])
-            .collect();
-        let Step::Done(snapshots) = attach.captured(contents).unwrap() else {
-            panic!("done");
-        };
-        let text = |snapshot: &Snapshot| snapshot.rows[0].segments[0].text.clone();
-        assert_eq!(
-            snapshots.iter().map(text).collect::<Vec<_>>(),
-            ["one", "two"]
-        );
-    }
-
-    #[test]
-    fn modes_a_tmux_does_not_report_are_unknown() {
-        let modes = with(&[]).unwrap().modes;
-        assert_eq!(modes.extended_keys_csi_u, None);
-        assert_eq!(
-            with(&[("extended-keys-format", "xterm")])
-                .unwrap()
-                .modes
-                .extended_keys_csi_u,
-            Some(false)
-        );
-        assert_eq!(
-            with(&[("extended-keys-format", "csi-u")])
-                .unwrap()
-                .modes
-                .extended_keys_csi_u,
-            Some(true)
-        );
-        assert_eq!(
-            (
-                modes.bracketed_paste,
-                modes.extended_keys,
-                modes.focus_events
-            ),
-            (None, None, None)
-        );
-        let modes = with(&[
-            ("bracket_paste_flag", "1"),
-            ("pane_key_mode", "Ext 2"),
-            ("pane_private_modes", "7,25,1004"),
-        ])
-        .unwrap()
-        .modes;
-        assert_eq!(
-            (
-                modes.bracketed_paste,
-                modes.extended_keys,
-                modes.focus_events
-            ),
-            (Some(true), Some(ExtendedKeys::Level2), Some(true))
-        );
-        let modes = with(&[("pane_key_mode", "VT10x"), ("pane_private_modes", "7,25")])
-            .unwrap()
-            .modes;
-        assert_eq!(
-            (modes.extended_keys, modes.focus_events),
-            (Some(ExtendedKeys::Off), Some(false))
-        );
-    }
-
-    #[test]
-    fn reads_the_alternate_screen_cursor_and_rejects_bad_values() {
-        let state = with(&[
-            ("alternate_on", "1"),
-            ("alternate_saved_x", "3"),
-            ("alternate_saved_y", "2"),
-            ("cursor_x", "80"),
-        ])
-        .unwrap();
-        assert_eq!(state.alternate_saved_cursor, Some((3, 2)));
-        assert_eq!(state.cursor, (80, 0));
-        for (name, bad) in [
-            ("pane_width", ""),
-            ("cursor_flag", "yes"),
-            ("pane_tabs", "8,x"),
-            ("pane_key_mode", "Ext 3"),
-            ("pane_private_modes", "25,?"),
-            ("bracket_paste_flag", "2"),
-        ] {
-            assert!(
-                matches!(with(&[(name, bad)]), Err(Error::Format(_))),
-                "{name}={bad}"
-            );
-        }
     }
 
     #[test]

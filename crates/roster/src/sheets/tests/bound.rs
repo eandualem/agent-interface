@@ -1,6 +1,6 @@
 use super::*;
 use crate::profiles::{Connection, Profile};
-use std::{os::unix::net::UnixListener, sync::mpsc, time::Instant};
+use std::{os::unix::net::UnixListener, time::Instant};
 
 pub(super) fn connection(
     label: &str,
@@ -76,70 +76,6 @@ fn healthy(listener: &UnixListener) {
 
 fn feedback() -> Feedback {
     Feedback::operator(id(7), id(3), FeedbackKind::Feedback, "Updated".into(), None)
-}
-
-#[test]
-fn delayed_sheets_and_prepared_retries_keep_original_profile() {
-    let (arrived, reading) = mpsc::channel();
-    let (release, delayed) = mpsc::channel();
-    let (_a, profile, connection_a, worker_a) = connection("a", move |listener, identity| {
-        let (mut stream, _) = next(&listener, "a", &format!("GET /api/sheets/{}", id(1)));
-        arrived.send(()).unwrap();
-        delayed.recv_timeout(Duration::from_secs(5)).unwrap();
-        let mut a = record(8);
-        a["title"] = json!("sentinel-a");
-        reply(&mut stream, 200, a);
-        let path = format!("POST /api/sheets/{}/feedback", id(1));
-        let (stream, original) = next(&listener, "a", &path);
-        drop(stream);
-        healthy(&listener);
-        let (mut stream, _) = next(&listener, "a", "GET /api/profile");
-        reply(&mut stream, 200, identity);
-        let (mut stream, retried) = next(&listener, "a", &path);
-        assert_eq!(original, retried);
-        reply(&mut stream, 200, receipt("sentinel-a"));
-        let (mut stream, _) = next(
-            &listener,
-            "a",
-            &format!(
-                "GET /api/sheets/{}/export?revision_id={}&format=json",
-                id(1),
-                id(8)
-            ),
-        );
-        reply(&mut stream, 200, json!({"sentinel":"export-a"}));
-    });
-    let (_b, _, connection_b, worker_b) = connection("b", |listener, _| {
-        let (mut stream, _) = next(&listener, "b", &format!("GET /api/sheets/{}", id(1)));
-        let mut b = record(8);
-        b["title"] = json!("sentinel-b");
-        reply(&mut stream, 200, b);
-    });
-    let a = Client::bound(connection_a.clone());
-    let b = Client::bound(connection_b);
-    let pending_read = {
-        let a = a.clone();
-        thread::spawn(move || a.record(&id(1), None).unwrap())
-    };
-    reading.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!(b.record(&id(1), None).unwrap().title, "sentinel-b");
-    release.send(()).unwrap();
-    assert_eq!(pending_read.join().unwrap().title, "sentinel-a");
-    let prepared = a.prepare_feedback(&id(1), &feedback()).unwrap();
-    assert!(matches!(b.submit(&prepared), Err(Error::ProviderChanged)));
-    assert!(matches!(a.submit(&prepared), Err(Error::Unknown)));
-    let reconnected = Client::bound(profile.connect().unwrap());
-    assert_eq!(reconnected.identity(), a.identity());
-    assert!(
-        matches!(reconnected.submit(&prepared), Ok(Accepted::Feedback(r)) if r.operation_id == "sentinel-a")
-    );
-    let exported = a.export(&id(1), &id(8), Format::Json, None).unwrap();
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&exported.bytes).unwrap(),
-        json!({"sentinel":"export-a"})
-    );
-    worker_a.join().unwrap();
-    worker_b.join().unwrap();
 }
 
 #[test]

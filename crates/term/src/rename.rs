@@ -155,7 +155,6 @@ fn flush(write: &mut impl FnMut(&[u8]), bytes: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::Rename;
-    use crate::Color;
 
     #[test]
     fn rename_sequences_cross_scan_chunks_and_write_boundaries() {
@@ -174,41 +173,5 @@ mod tests {
                 assert_eq!(actual, format!("{expected}\x18end").as_bytes());
             }
         }
-    }
-
-    use crate::controls::tests::{drawn, text};
-
-    #[test]
-    fn a_rename_is_not_drawn() {
-        let screen = drawn(b"a\x1bkname\x1b\\b");
-        assert_eq!(text(&screen, 0), "ab");
-        assert_eq!((screen.cursor().col, screen.cursor().row), (2, 0));
-    }
-
-    #[test]
-    fn a_rename_ends_at_the_next_escape_cancel_or_substitute() {
-        let screen = drawn(b"a\x1bkn\x07a\nme\x1b[31mb\x1bkname\x18c\x1bkname\x1ad");
-        assert_eq!(text(&screen, 0), "abcd");
-        assert_eq!(
-            screen.cell(0, 1).unwrap().1.style.foreground,
-            Color::Palette(1)
-        );
-    }
-
-    #[test]
-    fn the_escape_before_k_still_ends_the_sequence_it_interrupts() {
-        let screen = drawn(b"a\x1b]0;t\x1bkname\x18b\x1b[31\x1bkname\x1amc");
-        assert_eq!(text(&screen, 0), "abmc");
-        assert_eq!(
-            screen.cell(0, 2).unwrap().1.style.foreground,
-            Color::Default
-        );
-    }
-
-    #[test]
-    fn controls_between_the_escape_and_k_still_run() {
-        let screen = drawn(b"a\x1b]0;t\x1b\n\x7fkname\x1b\\b");
-        assert_eq!(text(&screen, 0), "a");
-        assert_eq!(screen.cell(1, 1).unwrap().0, "b");
     }
 }

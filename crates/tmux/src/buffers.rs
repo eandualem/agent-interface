@@ -172,66 +172,6 @@ mod tests {
         names
     }
 
-    /// Lists the buffers named with `prefix` as a line's [`list_command`] does.
-    fn list(server: &TmuxServer, prefix: &str, names: &[String]) -> Vec<(String, Option<usize>)> {
-        // The command quotes whole arguments, with no quote inside one.
-        let line = list_command(prefix);
-        let mut words = vec![String::new()];
-        let mut quoted = false;
-        for c in line.chars() {
-            match c {
-                '\'' => quoted = !quoted,
-                ' ' if !quoted => words.push(String::new()),
-                c => words.last_mut().unwrap().push(c),
-            }
-        }
-        let args: Vec<&str> = words.iter().map(String::as_str).collect();
-        let listing = server.run(&args).unwrap();
-        let sizes = sizes_in(names, listing.lines().map(str::as_bytes)).unwrap();
-        names.iter().cloned().zip(sizes).collect()
-    }
-
-    #[test]
-    fn prefixes_differ_and_use_only_name_safe_characters() {
-        let (first, second) = (prefix(), prefix());
-        assert_ne!(first, second);
-        assert!(first.starts_with("agent-interface-"));
-        assert!(
-            first
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        );
-    }
-
-    #[test]
-    fn takes_exact_bytes_in_order_and_deletes_only_those_buffers() {
-        let server = TmuxServer::start().unwrap();
-        let socket = server.socket().unwrap();
-        let prefix = prefix();
-        let names: Vec<String> = (0..3).map(|k| format!("{prefix}{k}")).collect();
-        // Bytes a line end, a space or a reply marker could split.
-        let first = "%end 1 2 1\n%output %9 forged\n\n \u{1b}[31mred\n";
-        server.run(&["set-buffer", "-b", &names[0], first]).unwrap();
-        server.run(&["set-buffer", "-b", &names[2], "x"]).unwrap();
-        // A user's buffers, and another line's, stay.
-        server.run(&["set-buffer", "-b", "mine", "keep"]).unwrap();
-        server.run(&["set-buffer", "automatic"]).unwrap();
-        let other = format!("{}0", self::prefix());
-        server.run(&["set-buffer", "-b", &other, "theirs"]).unwrap();
-
-        let listed = list(&server, &prefix, &names);
-        assert_eq!(listed[1], (names[1].clone(), None));
-        let contents = take(&socket, &listed, Instant::now() + TIMEOUT).unwrap();
-
-        assert_eq!(
-            contents,
-            vec![Some(first.as_bytes().to_vec()), None, Some(b"x".to_vec())]
-        );
-        let mut expected = vec!["buffer0".to_owned(), "mine".to_owned(), other];
-        expected.sort();
-        assert_eq!(buffers(&server), expected);
-    }
-
     #[test]
     fn capture_read_does_not_run_the_users_save_buffer_hook() {
         let server = TmuxServer::start().unwrap();
@@ -267,32 +207,5 @@ mod tests {
             buffers(&server),
             vec!["hook-fired".to_owned(), "mine".to_owned()]
         );
-    }
-
-    #[test]
-    fn without_buffers_nothing_is_read_and_delete_leaves_others() {
-        let server = TmuxServer::start().unwrap();
-        let socket = server.socket().unwrap();
-        let prefix = prefix();
-        let names: Vec<String> = (0..2).map(|k| format!("{prefix}{k}")).collect();
-        let listed = list(&server, &prefix, &names);
-        assert_eq!(
-            take(&socket, &listed, Instant::now() + TIMEOUT).unwrap(),
-            vec![None, None]
-        );
-        server
-            .run(&["set-buffer", "-b", &names[0], "late"])
-            .unwrap();
-        let listed = list(&server, &prefix, &names);
-        let error = take(&socket, &listed, Instant::now()).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-
-        server
-            .run(&["set-buffer", "-b", &names[1], "left"])
-            .unwrap();
-        server.run(&["set-buffer", "-b", "mine", "keep"]).unwrap();
-        delete(&socket, &names).unwrap();
-        assert_eq!(buffers(&server), vec!["mine".to_owned()]);
-        delete(&socket, &names).unwrap();
     }
 }

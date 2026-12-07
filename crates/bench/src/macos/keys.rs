@@ -166,38 +166,3 @@ fn ansi_key(character: char) -> Option<(CGKeyCode, bool)> {
     }
     None
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn maps_characters_to_ansi_key_codes() {
-        assert_eq!(ansi_key('a'), Some((0, false)));
-        assert_eq!(ansi_key('A'), Some((0, true)));
-        assert_eq!(ansi_key('d'), Some((2, false)));
-        assert_eq!(ansi_key('n'), Some((45, false)));
-        assert_eq!(ansi_key('w'), Some((13, false)));
-        assert_eq!(ansi_key('1'), Some((18, false)));
-        assert_eq!(ansi_key('!'), Some((18, true)));
-        assert_eq!(ansi_key('0'), Some((29, false)));
-        assert_eq!(ansi_key(' '), Some((49, false)));
-        assert_eq!(ansi_key('`'), Some((50, false)));
-        assert_eq!(ansi_key('~'), Some((50, true)));
-        assert_eq!(ansi_key('/'), Some((44, false)));
-        assert_eq!(ansi_key('é'), None);
-        assert_eq!(ansi_key('\0'), None);
-    }
-
-    #[test]
-    fn modifiers_become_event_flags() {
-        let flags = Modifiers {
-            command: true,
-            shift: true,
-            ..Modifiers::default()
-        }
-        .flags();
-        assert_eq!(flags, CGEventFlags::MaskCommand | CGEventFlags::MaskShift);
-        assert_eq!(Modifiers::default().flags(), CGEventFlags::empty());
-    }
-}

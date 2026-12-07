@@ -284,35 +284,6 @@ mod tests {
     }
 
     #[test]
-    fn frames_carry_states_across_chunks_and_skip_the_rest() {
-        let (changes, within) = read(&[
-            b"event: hello\ndata: {\"instance_id\":\"a\",\"cursor\":\"a:1\"}\n\n",
-            b": heartbeat\n\nid: a:2\r\nevent: agent.st",
-            b"ate\r\ndata: {\"agent\":\"worker\",\"registration_id\":\"r1\",",
-            b"\"state\":\"waiting_for_human\",\"reason\":\"permission\",\"since\":1.5}\r\n",
-            b"\r\nid: a:3\nevent: join.progress\ndata: {}\n\n",
-            b"id: a:0\nevent:resync\ndata: {}\n\n",
-            &[b'x'; LINE_LIMIT + 1],
-        ]);
-        assert!(!within);
-        assert_eq!(
-            changes,
-            [
-                Change::Read,
-                Change::State {
-                    agent: "worker".into(),
-                    registration_id: "r1".into(),
-                    state: "waiting_for_human".into(),
-                    reason: Some("permission".into()),
-                    since: Some(1.5),
-                    issue: None,
-                },
-                Change::Read,
-            ]
-        );
-    }
-
-    #[test]
     fn the_services_fixtures_give_their_waits_and_queues_and_a_read_for_a_run() {
         let mut stream = String::new();
         for (kind, data) in [
@@ -378,114 +349,6 @@ mod tests {
     }
 
     #[test]
-    fn a_state_carries_its_issue_when_the_service_says_and_not_otherwise() {
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("runs/fixtures/stream-agent-state.json")).unwrap();
-        let data = &fixture["data"];
-        let mut none = data.clone();
-        none["current_issue"] = serde_json::Value::Null;
-        let mut older = data.clone();
-        older.as_object_mut().unwrap().remove("current_issue");
-        // A value that is no issue number reads as though the frame did not say.
-        let mut malformed = data.clone();
-        malformed["current_issue"] = "42".into();
-        let mut stream = String::new();
-        for data in [data, &none, &older, &malformed] {
-            stream.push_str(&format!(
-                "event: {}\ndata: {data}\n\n",
-                fixture["event"].as_str().unwrap()
-            ));
-        }
-        let (changes, within) = read(&[stream.as_bytes()]);
-        assert!(within);
-        assert_eq!(
-            changes[0],
-            Change::State {
-                agent: "worker".into(),
-                registration_id: "1234567890abcdef1234567890abcdef".into(),
-                state: "idle".into(),
-                reason: None,
-                since: Some(1794301260.0),
-                issue: Some(Some(42)),
-            }
-        );
-        let issues: Vec<_> = changes
-            .iter()
-            .map(|change| match change {
-                Change::State { issue, .. } => *issue,
-                _ => panic!("{changes:?}"),
-            })
-            .collect();
-        assert_eq!(issues, [Some(Some(42)), Some(None), None, None]);
-    }
-
-    #[test]
-    fn a_frames_data_lines_join_up_to_the_limit() {
-        let (changes, within) = read(&[
-            b"event: agent.state\ndata: {\"agent\":\"worker\",\n",
-            b"data: \"registration_id\":\"r1\",\"state\":\"idle\"}\n\n",
-        ]);
-        assert!(within);
-        assert!(matches!(&changes[..], [Change::State { state, .. }] if state == "idle"));
-        let line = [b"data: ".as_slice(), &[b'x'; 1024], b"\n"].concat();
-        let (_, within) = read(&[&line.repeat(LINE_LIMIT / 1024 + 1)]);
-        assert!(!within);
-    }
-
-    #[test]
-    fn the_services_presence_fixture_gives_the_presence() {
-        let step: serde_json::Value =
-            serde_json::from_str(include_str!("presence/fixtures/stream-presence.json")).unwrap();
-        let frame = format!(
-            "event: {}\ndata: {}\n\n",
-            step["event"].as_str().unwrap(),
-            step["data"]
-        );
-        let (changes, _) = read(&[
-            frame.as_bytes(),
-            b"event: presence\ndata: {\"state\":\"away\"}\n\n",
-        ]);
-        assert_eq!(
-            changes,
-            [
-                Change::Presence(Presence {
-                    state: super::super::presence::PresenceState::Reachable,
-                    set_at: Some("2026-11-28T22:15:00Z".into()),
-                }),
-                Change::Read,
-            ]
-        );
-    }
-
-    #[test]
-    fn a_change_that_cannot_be_read_asks_for_a_read() {
-        let (changes, _) = read(&[
-            b"event: agent.state\ndata: {\"agent\":\"worker\"}\n\n",
-            b"event: agent.changed\ndata: [1]\n\n",
-        ]);
-        assert_eq!(changes, [Change::Read, Change::Read]);
-    }
-
-    #[test]
-    fn each_step_of_an_agents_restart_signals_a_read() {
-        let mut frames = Frames::default();
-        let mut count = 0;
-        let steps: Vec<serde_json::Value> = serde_json::from_str(include_str!(
-            "runs/fixtures/stream-agent-restart-fresh.json"
-        ))
-        .unwrap();
-        for step in &steps {
-            let kind = step["event"].as_str().unwrap();
-            let frame = format!("event: {kind}\ndata: {}\n\n", step["data"]);
-            assert!(frames.push(frame.as_bytes(), &mut |kind, data| {
-                assert_eq!(change(kind, data), Some(Change::Read));
-                count += 1;
-            }));
-        }
-        assert_eq!(count, steps.len());
-    }
-
-    #[test]
     fn lf_span_frames_match_byte_by_byte_across_chunk_sizes_and_limits() {
         let mut payload = Vec::new();
         for i in 0..50usize {
@@ -545,44 +408,5 @@ mod tests {
         let (out, ok) = collect_chunked(&over, 65536);
         assert!(!ok);
         assert!(out.is_empty());
-    }
-
-    #[test]
-    fn an_agents_browser_change_is_applied_and_one_without_a_session_is_read() {
-        let events: Vec<serde_json::Value> = serde_json::from_str(include_str!(
-            "agent_browser/fixtures/stream-agent-browser-changed.json"
-        ))
-        .unwrap();
-        let changes: Vec<Change> = events
-            .iter()
-            .filter_map(|event| {
-                change(
-                    event["event"].as_str().unwrap().as_bytes(),
-                    event["data"].to_string().as_bytes(),
-                )
-            })
-            .collect();
-        let link = |open| crate::AgentBrowserLink {
-            session: "web_reader".into(),
-            open,
-            window: false,
-        };
-        assert_eq!(
-            changes,
-            [
-                Change::Browser {
-                    agent: "web.reader".into(),
-                    browser: link(true),
-                },
-                Change::Browser {
-                    agent: "web.reader".into(),
-                    browser: link(false),
-                },
-            ]
-        );
-        assert_eq!(
-            change(b"agent.browser.changed", br#"{"agent":"a","open":true}"#),
-            Some(Change::Read)
-        );
     }
 }

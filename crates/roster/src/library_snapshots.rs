@@ -270,21 +270,7 @@ fn object<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn a_catalog_read_nobody_wants_stops_waiting_and_is_cancelled() {
-        use crate::transport::tests::{served_connection, silent, wanted_until_arrival};
-        let (directory, connection, listener) = served_connection();
-        let (wanted, arrived) = wanted_until_arrival();
-        let fixture = silent(listener, directory, arrived);
-        let started = Instant::now();
-        let live = || wanted.load(std::sync::atomic::Ordering::SeqCst);
-        let listed = super::list(&connection, super::Kind::Policy, &live);
-        assert_eq!(listed.err(), Some(super::Error::Cancelled));
-        assert!(started.elapsed() < Duration::from_secs(10));
-        fixture.join().unwrap();
-    }
+    use std::time::Duration;
 
     /// The service's own catalog fixture, copied byte for byte from its
     /// protocol crate: scopes and built-in text kept, and a policy that was

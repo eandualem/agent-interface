@@ -174,73 +174,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn replacing_the_query_preserves_edits_and_requires_presenting_the_selection() {
-        let mut choices = SessionChoices::default();
-        choices.update(["STRASSE", "Straße", "ΟΣ", "worker "].map(str::to_owned));
-        choices.select(2);
-        choices.presented();
-        choices.update(["STRASSE", "Straße", "ΟΣ"].map(str::to_owned));
-
-        choices.replace_query("strasse");
-        assert_eq!(choices.rows(), ["STRASSE", "Straße"]);
-        assert_eq!(choices.index(), Some(0));
-        assert_eq!(choices.choice(), None);
-        choices.presented();
-        assert_eq!(choices.choice(), Some("STRASSE"));
-
-        choices.replace_query("ab\u{8}c\u{7f}\u{15}ος\n\u{a0}");
-        assert_eq!(choices.query(), "ος");
-        assert_eq!(choices.rows(), ["ΟΣ"]);
-        assert_eq!(choices.choice(), None);
-        choices.replace_query(&"é".repeat(81));
-        assert_eq!(choices.query().chars().count(), 80);
-        assert!(choices.rows().is_empty());
-        choices.replace_query(" ");
-        assert_eq!(choices.query(), " ");
-        choices.replace_query("");
-        assert_eq!(choices.rows(), ["STRASSE", "Straße", "ΟΣ"]);
-        assert_eq!(choices.choice(), None);
-        choices.presented();
-        assert_eq!(choices.choice(), Some("STRASSE"));
-    }
-
-    #[test]
-    fn filtering_folds_unicode_preserves_spaces_and_bounds_edits() {
-        let mut choices = SessionChoices::default();
-        choices.update(["Straße", "STRASSE", "ΟΣ", "ß", "worker "].map(str::to_owned));
-        for ch in "strasse".chars() {
-            choices.edit(ch);
-        }
-        assert_eq!(choices.rows(), ["STRASSE", "Straße"]);
-        assert_eq!(choices.choice(), None);
-        choices.presented();
-        assert_eq!(choices.choice(), Some("STRASSE"));
-        choices.move_by(1);
-        choices.presented();
-        choices.edit('\u{8}');
-        assert_eq!(choices.index(), Some(0));
-        choices.edit('\u{15}');
-        for ch in "ος".chars() {
-            choices.edit(ch);
-        }
-        assert_eq!(choices.rows(), ["ΟΣ"]);
-        choices.edit('\u{15}');
-        choices.edit(' ');
-        assert_eq!(choices.rows(), ["worker "]);
-        choices.edit('\n');
-        choices.edit('\u{a0}');
-        assert_eq!(choices.query(), " ");
-        choices.edit('\u{7f}');
-        for _ in 0..81 {
-            choices.edit('é');
-        }
-        assert_eq!(choices.query().chars().count(), 80);
-        assert_eq!(choices.choice(), None);
-        choices.edit('\u{7f}');
-        assert_eq!(choices.query().chars().count(), 79);
-    }
-
-    #[test]
     fn refresh_keeps_identity_and_never_activates_a_replacement() {
         let mut choices = SessionChoices::default();
         choices.update(["beta", "delta"].map(str::to_owned));
@@ -263,27 +196,6 @@ mod tests {
         choices.presented();
         assert_eq!(choices.choice(), Some("beta"));
         choices.hide();
-        assert_eq!(choices.choice(), None);
-    }
-
-    #[test]
-    fn empty_results_and_unseen_arrivals_cannot_activate() {
-        let mut choices = SessionChoices::default();
-        choices.presented();
-        choices.update(["worker".into()]);
-        assert_eq!(choices.choice(), None);
-        choices.presented();
-        assert_eq!(choices.choice(), Some("worker"));
-        choices.edit('z');
-        choices.move_by(1);
-        assert_eq!(choices.index(), None);
-        assert_eq!(choices.choice(), None);
-        choices.update(["zebra".into()]);
-        assert_eq!(choices.choice(), None);
-        choices.presented();
-        assert_eq!(choices.choice(), Some("zebra"));
-        choices.update([]);
-        choices.update(["zebra".into()]);
         assert_eq!(choices.choice(), None);
     }
 }

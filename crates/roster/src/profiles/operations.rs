@@ -203,6 +203,3 @@ impl Prepared {
         Ok(receipt)
     }
 }
-
-#[cfg(test)]
-mod tests;

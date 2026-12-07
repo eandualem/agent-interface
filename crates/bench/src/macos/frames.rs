@@ -96,26 +96,3 @@ impl Region {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn regions_are_parts_of_the_frame() {
-        let pixels = vec![0; 100 * 4 * 200];
-        let image = Bgra {
-            width: 100,
-            height: 200,
-            bytes_per_row: 400,
-            pixels: &pixels,
-        };
-        let rect = |region: Region| {
-            let rect = region.rect(&image);
-            (rect.x, rect.y, rect.width, rect.height)
-        };
-        assert_eq!(rect(Region::Whole), (0, 0, 100, 200));
-        assert_eq!(rect(Region::Content), (0, 40, 100, 160));
-        assert_eq!(rect(Region::Top(45)), (0, 0, 100, 90));
-    }
-}

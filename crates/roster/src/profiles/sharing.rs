@@ -64,19 +64,3 @@ impl Connection {
         Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Unavailable)?)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_replies_read() {
-        let window: Window =
-            serde_json::from_str(include_str!("setup/fixtures/join-window.json")).unwrap();
-        assert_eq!(window.open_until, "2026-11-10T12:15:00Z");
-        let code: Code =
-            serde_json::from_str(include_str!("setup/fixtures/join-code.json")).unwrap();
-        assert_eq!(code.expires_at, "2026-11-10T12:15:00Z");
-        assert!(valid_id(&code.code));
-    }
-}

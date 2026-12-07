@@ -83,13 +83,6 @@ impl Reference {
         })
     }
 
-    /// Write fixture input through the ordinary client's terminal, not send-keys.
-    #[cfg(test)]
-    pub fn send(&self, bytes: &[u8]) -> io::Result<()> {
-        use std::io::Write;
-        (&self.master).write_all(bytes)
-    }
-
     /// Returns how many bytes the client has written so far.
     pub fn len(&self) -> usize {
         self.lock().len()
