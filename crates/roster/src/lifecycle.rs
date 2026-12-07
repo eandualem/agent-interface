@@ -122,6 +122,8 @@ pub(crate) fn start_response(
     }
 }
 
+/// The outcome of a stop or restart reply: `done` on 2xx, the service's reason
+/// or `fallback(status)` on an explicit refusal, otherwise `Unknown`.
 fn action_response(
     reply: Result<(u16, Vec<u8>), ()>,
     done: impl FnOnce() -> String,

@@ -807,6 +807,8 @@ impl Connection {
     }
 }
 
+/// Refuse a response over `limit` bytes or one the binding refused; otherwise
+/// pass it through.
 fn check_response(response: local::Response, limit: usize) -> Result<local::Response, Error> {
     if response.body.len() > limit {
         return Err(Error::Invalid);
