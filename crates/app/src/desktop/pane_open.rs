@@ -258,9 +258,27 @@ impl Browser {
         ) else {
             return;
         };
+        let mut owed = None;
         let shown = match content {
             Beside::View(view) => proposed.show_view(&tab, &added, view),
             Beside::Session(attachment) => proposed.attach(Some(attachment)),
+            Beside::Opening(opening) => {
+                let (Some(workspace), Some(owner)) =
+                    (proposed.workspace().map(|space| space.id.clone()), owner)
+                else {
+                    return;
+                };
+                owed = Some(Owed {
+                    workspace,
+                    owner,
+                    opening,
+                });
+                proposed.show_view(
+                    &tab,
+                    &added,
+                    View::of(agent_interface_core::ViewKind::Reports),
+                )
+            }
         };
         if !shown {
             return;
@@ -268,6 +286,11 @@ impl Browser {
         // The new pane is not in the displayed tree yet; select it once saved.
         self.creation_from = Some(Selection::capture(layout.model()));
         self.pending_save = Some((base, proposed));
+        // Owed until the split's save decides it, as an empty pane's opening.
+        if let Some(owed) = owed {
+            self.openings.insert(added.clone(), owed);
+            self.section_saving = Some(added);
+        }
         if let Some(focus) = &self.navigation {
             window.focus(focus, cx);
         }

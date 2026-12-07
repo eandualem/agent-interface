@@ -2417,6 +2417,12 @@ names until the agents change, so the open chooser does not sort per frame. The 
 and Sheet record carry `origin::Origin`, read leniently so an origin out of
 form reads as unknown; the reader's bar and the open Sheet's bar draw a known
 share origin as "From" and the connection's name at keep time, as plain text.
+Once a share names what it became, its card offers opening it: the Connections
+pane emits the Document or Sheet as a `decisions::Link`, its view pane passes
+it on as `ViewEvent::OpenLinkBeside`, and the browser splits the pane with
+`Beside::Opening`, which shows the workspace pane in the new pane and records
+the link as that pane's owed opening, kept while the split's save is
+deciding it, exactly as a new-pane chooser's opening is.
 
 `views::share_menu::ShareMenu` is the Share control in the Document reader's
 and the open Sheet's bar. It lists the connected profiles from the window's

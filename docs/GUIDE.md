@@ -668,7 +668,8 @@ A share you kept stays under its connection until you make it your own:
 **Keep as document** makes it one of your Documents at once, and **Keep as
 sheet…** asks which of your agents owns the new Sheet (Escape or **Cancel**
 closes the list). The card then says it is one of your Documents or Sheets,
-and that Document's or Sheet's bar says **From** and the name the connection
+and **Open document** or **Open sheet** opens it in a Workspace pane beside
+Connections. That Document's or Sheet's bar says **From** and the name the connection
 had when you kept it, or **From a connected profile** when it had none. If
 Agent Backbone can't keep it, the pane says why: it has no room for another
 Document or Sheet, the agent you chose is no longer registered, or it is

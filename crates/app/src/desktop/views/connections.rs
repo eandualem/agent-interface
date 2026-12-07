@@ -529,6 +529,12 @@ pub(in crate::desktop) fn hinted(
 
 impl gpui::EventEmitter<super::Leave> for Pane {}
 
+/// Open a share the owner made their own, a Document or a Sheet, in a
+/// workspace pane beside this one.
+pub(super) struct OpenKept(pub agent_interface_roster::views::decisions::Link);
+
+impl gpui::EventEmitter<OpenKept> for Pane {}
+
 impl Pane {
     /// Nothing open over the list, such as a menu or sample data: Escape
     /// leaves the view.

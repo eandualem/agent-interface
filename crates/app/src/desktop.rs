@@ -112,6 +112,8 @@ actions!(
 enum Beside {
     View(View),
     Session(Attachment),
+    /// The workspace pane, opening on this once its view appears.
+    Opening(views::Opening),
 }
 
 struct EditingName {
