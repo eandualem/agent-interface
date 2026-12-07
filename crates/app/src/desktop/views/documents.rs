@@ -817,6 +817,10 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
     let selected_meta = selected(pane).expect("selected document reader");
     let metadata = pane.documents.loaded.as_ref().unwrap_or(selected_meta);
     let id = metadata.id;
+    if let Some(share) = &pane.share {
+        let shown = super::share_menu::Shown::Document { revision_id: id };
+        share.update(cx, |share, cx| share.show(Some(shown), cx));
+    }
     let next = next_revision(metadata, pane.documents.newest);
     let author_id = metadata.author_id.clone();
     let toolbar = ui::view_toolbar()
@@ -860,6 +864,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
             ),
         ))
         .child(div().flex_1())
+        .children(pane.share.clone())
         .child(
             ui::chip(
                 "document-author",

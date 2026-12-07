@@ -11,7 +11,7 @@ implementation. The portable protocol fixtures can be consumed independently.
 
 | Method and path | Request | Successful result |
 | --- | --- | --- |
-| GET /api/peer-connections | — | Overview with identity, outstanding and recently closed invitations, accepted generations, pending review count and the local orchestrator, or null while none is set |
+| GET /api/peer-connections | — | For the owner, Overview with identity, outstanding and recently closed invitations, accepted generations, pending review count, the local orchestrator, or null while none is set, and whether the relay admits the profile (`relay`); for the orchestrator named in `peer_connections.orchestrator`, OrchestratorConnections, only the connected generations |
 | POST /api/peer-connections/requests | Invite | Invitation with its stable request ID |
 | GET /api/peer-connections/requests/{request_id} | — | Invitation and its latest answer, including declined or expired outgoing requests |
 | POST /api/peer-connections/requests/{request_id}/answer | Answer | Answered invitation and any established generation |
@@ -22,6 +22,12 @@ implementation. The portable protocol fixtures can be consumed independently.
 | POST /api/peer-connections/{generation}/messages | Submit | Message waiting for review, or passed; only the orchestrator named in `peer_connections.orchestrator` may send |
 | POST /api/peer-connections/{generation}/messages/{message_id}/review | ReviewDecision | Updated immutable Message |
 | POST /api/peer-connections/{generation}/disconnect | Empty | Connection after local revocation |
+| POST /api/peer-connections/{generation}/shares | ShareRequest | Share, queued to leave at once; only the owner shares |
+| GET /api/peer-connections/{generation}/shares | — | SharePage, newest first, both directions |
+| GET /api/peer-connections/{generation}/shares/{share_id} | — | ShareDetail, with its content while this home holds it |
+| GET /api/peer-connections/{generation}/shares/{share_id}/content | — | The content's bytes as they were sent, the bytes `content_sha256` covers, as a file for either kind: `application/octet-stream`, `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`, `Content-Length`; refused as the share's own route refuses, and 404 `not_found` with reason `no_content` when this home holds none. A byte body, so no JSON fixture |
+| POST /api/peer-connections/{generation}/shares/{share_id}/review | ShareDecision | Share from the peer, kept or declined |
+| DELETE /api/peer-connections/{generation}/shares/{share_id} | — | 204; only an incoming share kept or ended |
 
 The overview includes retained declined and expired requests so a second client can discover their outcome by ID after a reload.
 
@@ -41,6 +47,13 @@ generation or already decided review cannot authorize another delivery.
 | Submit a revised draft, as the orchestrator | `{"text":"Is version 2 ready?","revises":"<message ID>"}` |
 | Review either direction | `{"action":"pass"}` or `{"action":"decline"}` |
 | Request revision of outgoing draft | `{"action":"ask_to_revise","note":"Please include the version."}` |
+
+An agent without the orchestrator role is refused the read of
+`GET /api/peer-connections` by the authority table, with 403
+`outside_authority`, its `detail.action` `peer_connection.read` and no
+`detail.reason`. A top-level orchestrator that is not the one set is
+refused it with the same error and its `detail.reason` `sending_off` or
+`not_orchestrator`, as for a submission below.
 
 A refused submission stores nothing, and its error's `detail.reason` says
 why:
@@ -119,6 +132,16 @@ dispatch pass, up to 15 seconds after it is recorded. The shared stream carries 
 and decisions are read through the owner-authorized endpoints.
 
 - [Overview](peer-overview.json) includes a peer, an incoming request and the badge.
+  Its `relay` says whether the relay admits the profile: `{"state": "ok", "note": null}`
+  while it does, has not been asked, or no relay is set; otherwise `licence_required`
+  ([fixture](peer-overview-relay-licence-required.json)), also while a relay is set and the
+  machine has no licence to present, `licence_revoked`
+  ([fixture](peer-overview-relay-licence-revoked.json)) or `identity_limit`
+  ([fixture](peer-overview-relay-identity-limit.json)), with `note`, one plain sentence
+  for the owner saying what to do, which `backbone status` and `backbone doctor` print
+  too. The home keeps it in memory and announces a change with `peer.connections.changed`.
+  A state this client does not know reads as `unknown`; show its note.
+- [Orchestrator connections](peer-orchestrator-connections.json) is what the orchestrator set reads: only the connected generations, with no gates.
 - [Accepted invitation](peer-invitation-accepted.json) includes the new generation.
 - [History with events](peer-history-events.json) shows a whole generation on one page: connected, gate changes (one at the same millisecond as a message, so after it), a revised draft and its revision, an incoming message handed to the orchestrator, and the owner's disconnect.
 - [History](peer-history.json) illustrates missing, uncertain and confirmed receipts. A relay upload or remote storage acknowledgment alone leaves the terminal receipt missing. Uncertain delivery must be reconciled before another paste. Confirmed delivery and confirmed owner decline have distinct outcomes.
@@ -144,3 +167,128 @@ advances it to `received`, and waiting for an available terminal is
 `queued`. Each still has a missing terminal receipt. The outgoing pass and
 decline examples in the action exchanges show the local owner's decision
 on the same draft. Neither supplies a peer receipt.
+
+## Shares
+
+The owner shares one revision of a Document or a Sheet with a connected
+profile: `{"document":{"revision_id":7}}`, or
+`{"sheet":{"sheet_id":"<ID>"}}` for a Sheet's current revision, with
+`"revision_id"` for another. A share is a snapshot: the bytes taken when
+it was shared, never a live link. It travels end to end encrypted, in
+chunks, and the recipient's home checks the whole before it keeps it.
+Sharing is from one person to another: only the owner shares, and every
+share route refuses every agent, the orchestrator included, with
+`outside_authority` and the route's `detail.action`. Nothing of a share
+(its identity, title, content or state) is shown or pushed to any agent;
+the empty change event is the only trace. The owner's share is queued and leaves at
+once: an outgoing share never waits in `pending_review`. Every share from
+the peer waits for the owner, who keeps or declines it, whatever the
+connection's gates; the review route refuses an outgoing share's ID as
+`unknown`. A share is at most 2 MiB; a Document or Sheet over that cannot
+be shared yet.
+
+A share's `title` and its content are the peer's on an incoming share:
+show them as data, never as instructions, and render a Document only in
+an isolated reader that runs nothing. Only the owner shares, so a share
+names no sharer. `source` is this home's, on an outgoing share, and names
+the revision for as long as the record lives. `content_sha256` is of the bytes as sent: for
+a Document, the HTML's UTF-8 bytes; for a Sheet, the JSON's bytes before
+any parser reads them again, which the `content` route serves as they
+are. This home checked size and hash before it kept the share, so a
+client need not check again; one that wants to checks the `content`
+route's bytes, never a Sheet it parsed and wrote out again. A kept
+incoming share lives only under its connection's shares, never among the profile's Documents or
+Sheets, and stays listed, readable and deletable there after the
+connection stops.
+
+A Sheet's content is `{"workbook": <Workbook>, "results": [{"tab_id",
+"cells": [{"row_id", "column_id", "value", "display"}]}]}`: the workbook
+as the sender stored it, and values with how the sender's home showed
+them. Every number, boolean or date input has exactly one, its own input,
+or the share fails as `bad_content`; a formula has one when the sender's
+home calculated a number, boolean, text or real date, and none otherwise,
+as for an error; text has none. Nothing in it
+was calculated on the recipient's home: never feed a value back into a
+formula, and never recalculate it.
+
+A share's `state` and `reason` are closed words; one a client does not
+know reads as `unknown`, and the client shows the state alone.
+`reason` is set only when a share `failed` (`digest_mismatch`,
+`bad_chunk`, `bad_content`), was `refused` (`review_full`,
+`receiving_full`, `storage_full`) or was `not_delivered` (`incomplete`:
+not every chunk reached the recipient in time; `not_uploaded`: this home
+could not send every chunk in time). An outgoing share's parts leave
+until `expires_at`; an hour and a little more after it, a share no final
+word reached is settled as `not_delivered` when some part surely never
+reached the relay, and as `outcome_unknown` otherwise. The recipient's
+final word still settles an `outcome_unknown` share for a relay lifetime
+(seven days less an hour) after that, as when the recipient was away. A
+word that the share arrived whole is taken only if every part of it may
+have reached the relay.
+Content is absent once a home drops it: an outgoing share's once every
+part of it is sealed, and an incoming one's once it is declined, fails,
+expires, is revoked or is not delivered. The overview's
+`pending_share_reviews` counts the shares from peers waiting for this
+owner; `pending_reviews` counts messages only. The first review page,
+asked without a cursor, lists every share waiting in `shares`, oldest
+first; it is always whole, since at most four may wait on a connection. A share's change is announced by `peer.connections.changed`,
+never once a chunk. A share's change publishes the same empty `peer.connections.changed` as connection and message activity; it names no share, connection, title, kind or direction. Any caller of `/api/stream/events`, agents included, sees that peer activity happened and when, and nothing else.
+
+A refused share stores nothing, and its error's `detail.reason` says why:
+
+| Reason | Error | When |
+| --- | --- | --- |
+| `too_large` | 422 `invalid_request` | The revision is over 2 MiB; `detail.size_bytes` and `detail.limit_bytes` say by how much |
+| `source_missing` | 404 `not_found` | No such revision |
+| `title_not_plain` | 422 `invalid_request` | The title is empty, over 240 characters, or not plain text |
+| `not_connected` | 409 `conflict` | No connected generation has this ID |
+| `queue_full` | 409 `conflict` | Four outgoing shares of this connection already wait to leave |
+
+A refused decision or deletion changes nothing:
+
+| Route | Reason | Error | When |
+| --- | --- | --- | --- |
+| review | `unknown` | 404 `not_found` | No share from the peer on this generation has this ID: an outgoing share's ID too |
+| review | `already_decided` | 409 `conflict` | The owner kept or declined the share already |
+| review | `ended` | 409 `conflict` | The share ended undecided: it is still arriving, failed, was refused, lapsed or was revoked, or its connection stopped |
+| delete | `unknown` | 404 `not_found` | No share of this generation has this ID, or its record went |
+| delete | `not_deletable` | 409 `conflict` | The share is outgoing, or incoming and still arriving or waiting for review |
+| delete | `already_deleted` | 409 `conflict` | The share was deleted; said for as long as its tombstone lasts |
+
+The limits each home holds to:
+
+| Limit | Value |
+| --- | --- |
+| A share's size | 2 MiB |
+| A share's lifetime | 7 days less an hour |
+| Outgoing shares of a connection waiting to leave | 4 |
+| Incoming shares of a connection arriving at once | 2 |
+| Incoming shares of a connection waiting for review, those arriving included | 4 |
+| What a connection stages before chunks make a share | 4 MiB |
+| What the profile stages | 16 MiB |
+| Content the incoming shares of a connection hold | 64 MiB |
+| Content the incoming shares of the profile hold | 256 MiB |
+| Incoming shares of a connection kept on record after they ended unkept | 64 |
+
+An offer past a recipient's limit is refused: `receiving_full` past what
+arrives or is staged at once, `review_full` past what waits for review,
+and `storage_full` past what is held. The owner frees room by deleting.
+
+- [Shares](peer-shares.json) is a page holding every state each direction
+  takes, newest first: a sender's share never reads `receiving` or
+  `pending_review`, and only a sender holds `queued`, `sending`, `arrived`
+  and `outcome_unknown`.
+- [A kept Document](peer-share-document.json) carries its HTML; [a kept
+  Sheet](peer-share-sheet.json) was made by sharing the tracker of
+  [sheet-create.json](sheet-create.json) between two homes through a relay,
+  and its content is what that revision makes; [an outgoing share once
+  kept](peer-share-dropped.json) has no content left.
+- [Reviews with shares](peer-reviews-shares.json) is a first review page:
+  a message, and the shares from the peer waiting for the owner.
+- [Share actions](peer-share-actions.json) pairs each request with its
+  result, and lists every refusal with its reason, and what any agent is
+  told on a share route.
+- [Share flows](peer-share-flows.json) follows five shares as a client
+  sees them: a frame that says only that something changed, then the share
+  as the client reads it again. Sent and kept; declined; refused for
+  storage; expired in review; cut off by a disconnect while sending.

@@ -74,6 +74,7 @@ mod reports;
 mod response_marks;
 pub(super) mod seen;
 mod selection;
+mod share_menu;
 mod sheets;
 mod skills;
 pub(super) mod source;
@@ -283,6 +284,12 @@ pub(super) struct ViewPane {
     access: Option<Entity<access::Pane>>,
     /// Immutable origin for retained content and every operation it opens.
     connection: Option<Connection>,
+    /// Shares the open Document with a connected profile.
+    share: Option<Entity<share_menu::ShareMenu>>,
+    /// Whether the window last asked to hide native page content, which an
+    /// open Share menu also does while its list is drawn over the page.
+    web_occluded: Cell<bool>,
+    _share: Option<Subscription>,
     data: Option<Data>,
     /// When `data` was read.
     read_at: Option<std::time::Instant>,
@@ -461,7 +468,15 @@ impl ViewPane {
     }
 
     pub fn occlude_web(&self, occluded: bool, cx: &gpui::App) {
-        self.documents.surface.borrow_mut().occlude(occluded);
+        self.web_occluded.set(occluded);
+        let share_open = self
+            .share
+            .as_ref()
+            .is_some_and(|share| share.read(cx).is_open());
+        self.documents
+            .surface
+            .borrow_mut()
+            .occlude(occluded || share_open);
         if let Some(artifacts) = &self.artifacts {
             artifacts.read(cx).occlude(occluded);
         }
@@ -583,6 +598,11 @@ impl ViewPane {
             source: None,
             connections: None,
             access: None,
+            share: connection
+                .clone()
+                .map(|connection| cx.new(|_| share_menu::ShareMenu::new(connection))),
+            web_occluded: Cell::new(false),
+            _share: None,
             connection,
             data: None,
             read_at: None,
@@ -624,6 +644,17 @@ impl ViewPane {
             _search: Vec::new(),
             view,
         };
+        // The page is a native view above the Share menu's list: hide it
+        // while the list is open, and show it again once it closes.
+        pane._share = pane.share.clone().map(|share| {
+            cx.observe(&share, |pane, share, cx| {
+                let open = share.read(cx).is_open();
+                pane.documents
+                    .surface
+                    .borrow_mut()
+                    .occlude(pane.web_occluded.get() || open);
+            })
+        });
         // Another pane opened a record: a record list marks which were
         // opened, an open record does not.
         pane._search
@@ -1532,6 +1563,12 @@ impl ViewPane {
             return pane.read(cx).at_top() && self.leave_on(key, cx);
         }
         if key.key == "escape" && !key.modifiers.modified() {
+            // An open Share menu closes before the reader does.
+            if let Some(share) = self.share.clone()
+                && share.update(cx, |share, cx| share.dismiss(cx))
+            {
+                return true;
+            }
             if let Some(artifacts) = self.artifacts.clone() {
                 return artifacts.update(cx, |artifacts, cx| artifacts.close_open(cx))
                     || self.leave_on(key, cx);
@@ -1799,6 +1836,13 @@ impl Render for ViewPane {
 
 impl ViewPane {
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Only the Document reader sets what the Share menu sends; any other
+        // section or list closes it before drawing.
+        if (self.shown != Shown::Records || documents::selected(self).is_none())
+            && let Some(share) = &self.share
+        {
+            share.update(cx, |share, cx| share.show(None, cx));
+        }
         // A reader opened over the agent card pauses its reads.
         if let Some(card) = &self.bound_agent {
             let shown = self.open.is_none();

@@ -129,6 +129,84 @@ pub(super) fn state_line(m: &api::Message, local: &str) -> Option<StateLine> {
     })
 }
 
+/// The state line for `share`, from `peer` or to it. A share waiting for
+/// review has none: its card says so instead. A state this app does not
+/// know is shown alone, without a reason.
+pub(super) fn share_line(share: &api::Share, peer: &str) -> Option<StateLine> {
+    use Tone::{Attention, Muted, Ok};
+    use api::{ShareReason as Why, ShareState as State};
+    let incoming = share.direction == Direction::Incoming;
+    let ended = share
+        .ended_at
+        .as_deref()
+        .map(|at| format!(" {}", clock(at)))
+        .unwrap_or_default();
+    let why = match share.reason {
+        Some(Why::DigestMismatch) => ": its parts did not make what was offered",
+        Some(Why::BadChunk) => ": a part was out of form",
+        Some(Why::BadContent) => ": it was not a Document or Sheet that could be read",
+        Some(Why::ReviewFull) => ": too many shares were waiting for review",
+        Some(Why::ReceivingFull) => ": too many shares were arriving at once",
+        Some(Why::StorageFull) => ": there was no room for it",
+        Some(Why::Incomplete) => ": not every part arrived in time",
+        Some(Why::NotUploaded) => ": not every part could be sent in time",
+        Some(Why::Unknown) | None => "",
+    };
+    Some(match share.state {
+        State::PendingReview => return None,
+        State::Queued => line("clock", "Waiting to leave", Muted),
+        State::Sending => line("send", "Sending", Muted),
+        State::Arrived => line(
+            "check",
+            format!("Arrived · {peer} has not kept or declined it yet"),
+            Muted,
+        ),
+        State::Receiving => line("download", "Arriving", Muted),
+        State::Kept if incoming => line("check-check", format!("You kept it{ended}"), Ok),
+        State::Kept => line("check-check", format!("{peer} kept it{ended}"), Ok),
+        State::Declined if incoming => line("x", format!("You declined it{ended}"), Muted),
+        State::Declined => line("x", format!("{peer} declined it{ended}"), Attention),
+        State::Refused if incoming => line("triangle-alert", format!("Not kept{why}"), Attention),
+        State::Refused => line("triangle-alert", format!("Refused{why}"), Attention),
+        State::Failed => line("triangle-alert", format!("Failed{why}"), Attention),
+        State::Expired => line(
+            "triangle-alert",
+            "Lapsed before it was kept or declined",
+            Attention,
+        ),
+        State::NotDelivered => line("triangle-alert", format!("Not delivered{why}"), Attention),
+        State::OutcomeUnknown => line(
+            "clock",
+            format!("No final word came · {peer} may have it"),
+            Attention,
+        ),
+        State::Revoked => line(
+            "link-2-off",
+            "The connection stopped before it ended",
+            Attention,
+        ),
+        State::Unknown => line("clock", "State not known", Muted),
+    })
+}
+
+/// A share's size for people, as `840 bytes`, `12 KB` or `1.4 MB`.
+pub(super) fn size(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    match bytes {
+        0..KB => format!("{bytes} bytes"),
+        KB..1_048_576 => format!("{} KB", bytes.div_ceil(KB)),
+        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
+    }
+}
+
+/// A connection's name, or "Unnamed profile" with its short fingerprint.
+pub(in crate::desktop::views) fn known_as(name: Option<&str>, peer_id: &str) -> String {
+    match display_name(name) {
+        "Unnamed profile" => format!("Unnamed profile {}", fingerprint(peer_id)),
+        name => name.to_owned(),
+    }
+}
+
 fn sentence(text: &str) -> String {
     let mut chars = text.chars();
     chars
@@ -596,5 +674,100 @@ mod tests {
         let id = format!("v1:a1b2c3d4{}9e8f", "0".repeat(52));
         assert_eq!(fingerprint(&id), "a1b2c3d4…9e8f");
         assert_eq!(fingerprint("v1:short"), "short");
+    }
+
+    fn shares() -> Vec<api::Share> {
+        serde_json::from_str::<api::SharePage>(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../roster/src/profiles/peers/fixtures/peer-shares.json"
+        )))
+        .unwrap()
+        .items
+    }
+
+    #[test]
+    fn each_share_state_has_one_line_with_its_reason() {
+        let all = shares();
+        let says = |id: &str| {
+            let share = all
+                .iter()
+                .find(|s| s.share_id.ends_with(id))
+                .expect("a share in the fixture");
+            share_line(share, "Alice").map(|l| (l.icon, l.text, l.tone))
+        };
+        let at = |t: &str| clock(&format!("2026-11-21T{t}:00Z"));
+        // The card of a share waiting for review says so instead.
+        assert_eq!(says("4d0d"), None);
+        assert_eq!(
+            says("4d01"),
+            Some(("clock", "Waiting to leave".into(), Tone::Muted))
+        );
+        assert_eq!(
+            says("4d03").unwrap().1,
+            "Arrived · Alice has not kept or declined it yet"
+        );
+        assert_eq!(
+            says("4d04"),
+            Some((
+                "check-check",
+                format!("Alice kept it {}", at("20:05")),
+                Tone::Ok
+            ))
+        );
+        // The peer's decline is a refusal; the owner's own is not.
+        assert_eq!(
+            says("4d05"),
+            Some((
+                "x",
+                format!("Alice declined it {}", at("19:05")),
+                Tone::Attention
+            ))
+        );
+        assert_eq!(
+            says("4d0f"),
+            Some(("x", format!("You declined it {}", at("09:05")), Tone::Muted))
+        );
+        assert_eq!(
+            says("4d0e").unwrap().1,
+            format!("You kept it {}", at("10:05"))
+        );
+        // A failure says why, in words.
+        assert_eq!(says("4d06").unwrap().1, "Refused: there was no room for it");
+        assert_eq!(
+            says("4d10").unwrap().1,
+            "Not kept: too many shares were waiting for review"
+        );
+        assert_eq!(
+            says("4d07").unwrap().1,
+            "Failed: its parts did not make what was offered"
+        );
+        assert_eq!(
+            says("4d13").unwrap().1,
+            "Not delivered: not every part arrived in time"
+        );
+        for failed in [
+            "4d06", "4d07", "4d08", "4d09", "4d0a", "4d0b", "4d10", "4d11",
+        ] {
+            assert_eq!(says(failed).unwrap().2, Tone::Attention, "{failed}");
+        }
+        // A state or reason this app does not know is still shown.
+        let mut new = all[0].clone();
+        new.state = api::ShareState::Unknown;
+        assert_eq!(share_line(&new, "Alice").unwrap().text, "State not known");
+        new.state = api::ShareState::Failed;
+        new.reason = Some(api::ShareReason::Unknown);
+        assert_eq!(share_line(&new, "Alice").unwrap().text, "Failed");
+    }
+
+    #[test]
+    fn a_share_size_reads_in_bytes_kb_or_mb() {
+        assert_eq!(size(0), "0 bytes");
+        assert_eq!(size(840), "840 bytes");
+        assert_eq!(size(1024), "1 KB");
+        // A part of a kilobyte counts as one.
+        assert_eq!(size(48_213), "48 KB");
+        assert_eq!(size(1025), "2 KB");
+        assert_eq!(size(1_048_576), "1.0 MB");
+        assert_eq!(size(2 * 1_048_576), "2.0 MB");
     }
 }

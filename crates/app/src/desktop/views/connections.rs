@@ -23,6 +23,7 @@ mod rules;
 pub(in crate::desktop) use live::peer_mark;
 pub(in crate::desktop) use peers::{Badge, Entry, badge, badge_color, entries, name_color};
 pub(in crate::desktop) use rules::display_name;
+pub(super) use rules::known_as;
 
 pub(super) struct Pane {
     live: live::Live,
@@ -296,7 +297,9 @@ impl Pane {
     fn cancel_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let opener = match self.live.form.take() {
             Some(live::Form::Disconnect(_)) => Some(self.more_focus.clone()),
-            Some(live::Form::Decline(_)) => Some(self.decline_focus.clone()),
+            Some(live::Form::Decline(_) | live::Form::Share(..)) => {
+                Some(self.decline_focus.clone())
+            }
             Some(live::Form::Revise(_)) => Some(self.revise_focus.clone()),
             _ => None,
         };

@@ -133,6 +133,8 @@ pub(super) struct Sheets {
     /// The message whose request is pending, and its conversation.
     message: Option<(Entity<Conversation>, usize)>,
     export_open: bool,
+    /// Shares the open workbook's revision with a connected profile.
+    share: Entity<super::share_menu::ShareMenu>,
     pending: Option<Prepared>,
     pending_uncertain: bool,
     feedback_receipt: Option<FeedbackReceipt>,
@@ -247,6 +249,7 @@ impl Sheets {
                 }
             }
         });
+        let share = cx.new(|_| super::share_menu::ShareMenu::new(source.0.clone()));
         let mut state = Self {
             focus: cx.focus_handle(),
             rows_scroll: UniformListScrollHandle::new(),
@@ -266,6 +269,7 @@ impl Sheets {
             conversations: std::collections::HashMap::new(),
             message: None,
             export_open: false,
+            share,
             pending: None,
             pending_uncertain: false,
             feedback_receipt: None,
@@ -308,6 +312,10 @@ impl Sheets {
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.shown = shown;
         if !shown {
+            // A Share menu left open does not reopen on return.
+            self.share.update(cx, |share, cx| {
+                share.dismiss(cx);
+            });
             // A link waiting on the shelf's first read opens nothing later.
             self.linked = None;
             self.asking = None;
@@ -402,6 +410,9 @@ impl Sheets {
         }
         if !self.is_open() {
             return false;
+        }
+        if self.share.update(cx, |share, cx| share.dismiss(cx)) {
+            return true;
         }
         if self.export_open {
             self.export_open = false;

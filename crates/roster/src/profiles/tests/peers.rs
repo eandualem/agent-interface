@@ -254,7 +254,7 @@ fn parse<T: serde::de::DeserializeOwned>(text: &str) -> T {
 #[test]
 fn service_fixtures_parse_into_the_client_shapes() {
     use super::super::peers::{
-        Answer, History, Invitation, Message, Overview, Page, Peer, Receipt, Review,
+        Answer, History, Invitation, Message, Overview, Peer, Receipt, Reviews,
     };
     let overview: Overview = parse(fixture!("peer-overview"));
     assert_eq!(overview.pending_reviews, 2);
@@ -306,7 +306,7 @@ fn service_fixtures_parse_into_the_client_shapes() {
         refused.revocation_failure.unwrap().code,
         "generation_mismatch"
     );
-    let reviews: Page<Review> = parse(fixture!("peer-reviews"));
+    let reviews: Reviews = parse(fixture!("peer-reviews"));
     assert_eq!(reviews.items.len(), 2);
     let revoked: Message = parse(fixture!("peer-revoked-message"));
     assert_eq!(revoked.state, "revoked");
@@ -369,9 +369,9 @@ fn history_events_revisions_and_local_agents_parse_and_unknown_kinds_are_kept_ap
 
 #[test]
 fn client_requests_match_the_service_action_exchanges() {
-    use super::super::peers::{Answer, Invitation, Message, Page, Peer, Review};
+    use super::super::peers::{Answer, Invitation, Message, Peer, Reviews};
     let actions: Value = parse(fixture!("peer-actions"));
-    let reviews: Page<Review> = parse(fixture!("peer-reviews"));
+    let reviews: Reviews = parse(fixture!("peer-reviews"));
     let outgoing = reviews.items[0].message.clone();
     let incoming = reviews.items[1].message.clone();
     let exchanges = [

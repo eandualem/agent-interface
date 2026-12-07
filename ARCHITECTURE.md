@@ -2338,7 +2338,34 @@ with a revision note. After a local disconnect the thread reads "Stopped
 here, remote confirmation pending" until the peer acknowledges the revocation.
 If the relay refuses the revocation for good, the thread says so with the
 relay's code, because the peer may then never learn of the disconnect.
-History pagination uses the service cursor. When reads
+History pagination uses the service cursor.
+
+Shares of a Document or Sheet are read with the selected connection's history:
+the newest page of `profiles::peers::shares` (a service without the route
+answers 404, and the thread shows none). The thread merges them among messages
+and events by when each was shared. While older messages are not loaded, a
+share from before the oldest one shown is held back with them, except one
+waiting for review. The waiting count adds the overview's waiting shares to
+its waiting messages, and the per-connection count reads the shares the review
+queue's first page carries. Keep and Decline go through the share review
+route, and Delete through the share's own route, with the same request key and
+lost-reply retry as a message decision. A share decision counts as done once
+the connection's count reaches zero or the shown share left review; a
+deletion once the share is no longer listed. A share's title is the peer's
+text and is drawn as plain text.
+
+`views::share_menu::ShareMenu` is the Share control in the Document reader's
+and the open Sheet's bar. It lists the connected profiles from the window's
+shared `peer_inbox::Inbox` for the reader's connection, taken when first
+drawn, so it starts no read or stream of its own, and it is drawn only once
+that overview was read. A choice sends the revision shown (a Document's
+revision ID, a Sheet's ID with the revision read) under a fresh request key;
+a lost reply keeps that key and body for Retry, so the service answers a
+retry with the share it already made. A refusal is shown as the service
+words it. The outcome is shown only while the reader shows the revision it
+sent. One share is in flight at a time. The Document's page is a native view
+drawn above GPUI, so `ViewPane` hides it while the menu's list is open, on
+top of what the window asks (`occlude_web`). When reads
 fail the pane retains the last snapshot and pauses changes. The separate sample
 preview uses in-memory records and decisions which expire when the person exits.
 They are held in the service's own record shapes, so the preview is drawn by

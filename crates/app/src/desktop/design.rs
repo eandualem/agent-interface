@@ -265,7 +265,7 @@ group!(
         list_width: f32 = number, list_compact: f32 = number, list_card: f32 = number, list_cover: f32 = number, list_row: f32 = number,
         list_head: f32 = number, list_search: f32 = number, list_who: f32 = number,
         list_rows: f32 = number, list_when: f32 = number, list_actions: f32 = number,
-        list_note: f32 = number, list_dialog: f32 = number,
+        list_note: f32 = number, list_dialog: f32 = number, share_note: f32 = number,
         conversation_avatar: f32 = number,
         conversation_chip: f32 = number,
         conversation_width: f32 = number, conversation_header: f32 = number,

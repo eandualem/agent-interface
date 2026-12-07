@@ -340,6 +340,7 @@ list_when = 104.0           # the last-changed column
 list_actions = 56.0         # pin and archive, or Restore, at a row's end
 list_note = 420.0           # the most the archived note with Undo takes
 list_dialog = 360.0         # the question before a sheet is archived
+share_note = 360.0          # the most a share's word takes in a reader's bar, and its menu note
 reader_width = 680.0        # the widest a record reader's column grows
 conversation_avatar = 24.0  # the agent's mark atop an open conversation
 conversation_chip = 26.0    # a reference in the message box; a published revision in a thread

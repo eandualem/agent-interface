@@ -1,0 +1,360 @@
+{
+  "items": [
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d01",
+      "direction": "outgoing",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "queued",
+      "source": {
+        "document_revision_id": 42
+      },
+      "submitted_at": "2026-11-21T23:00:00Z",
+      "expires_at": "2026-11-28T22:00:00Z"
+    },
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d02",
+      "direction": "outgoing",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "sending",
+      "source": {
+        "document_revision_id": 42
+      },
+      "submitted_at": "2026-11-21T22:00:00Z",
+      "expires_at": "2026-11-28T21:00:00Z"
+    },
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d03",
+      "direction": "outgoing",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "arrived",
+      "source": {
+        "document_revision_id": 42
+      },
+      "submitted_at": "2026-11-21T21:00:00Z",
+      "expires_at": "2026-11-28T20:00:00Z"
+    },
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d04",
+      "direction": "outgoing",
+      "kind": "sheet",
+      "title": "Q3 tracker",
+      "size_bytes": 131072,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "kept",
+      "source": {
+        "sheet_id": "0190c3a2c1107a3b8c9d0e1f2a3b4e01",
+        "sheet_revision_id": "0190c3a2c1107a3b8c9d0e1f2a3b4e02"
+      },
+      "submitted_at": "2026-11-21T20:00:00Z",
+      "expires_at": "2026-11-28T19:00:00Z",
+      "ended_at": "2026-11-21T20:05:00Z"
+    },
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d05",
+      "direction": "outgoing",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "declined",
+      "source": {
+        "document_revision_id": 42
+      },
+      "submitted_at": "2026-11-21T19:00:00Z",
+      "expires_at": "2026-11-28T18:00:00Z",
+      "ended_at": "2026-11-21T19:05:00Z"
+    },
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d06",
+      "direction": "outgoing",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "refused",
+      "reason": "storage_full",
+      "source": {
+        "document_revision_id": 42
+      },
+      "submitted_at": "2026-11-21T18:00:00Z",
+      "expires_at": "2026-11-28T17:00:00Z",
+      "ended_at": "2026-11-21T18:05:00Z"
+    },
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d07",
+      "direction": "outgoing",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "failed",
+      "reason": "digest_mismatch",
+      "source": {
+        "document_revision_id": 42
+      },
+      "submitted_at": "2026-11-21T17:00:00Z",
+      "expires_at": "2026-11-28T16:00:00Z",
+      "ended_at": "2026-11-21T17:05:00Z"
+    },
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d08",
+      "direction": "outgoing",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "expired",
+      "source": {
+        "document_revision_id": 42
+      },
+      "submitted_at": "2026-11-21T16:00:00Z",
+      "expires_at": "2026-11-28T15:00:00Z",
+      "ended_at": "2026-11-28T15:00:00Z"
+    },
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d09",
+      "direction": "outgoing",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "not_delivered",
+      "reason": "not_uploaded",
+      "source": {
+        "document_revision_id": 42
+      },
+      "submitted_at": "2026-11-21T15:00:00Z",
+      "expires_at": "2026-11-28T14:00:00Z",
+      "ended_at": "2026-11-21T15:05:00Z"
+    },
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d0a",
+      "direction": "outgoing",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "outcome_unknown",
+      "source": {
+        "document_revision_id": 42
+      },
+      "submitted_at": "2026-11-21T14:00:00Z",
+      "expires_at": "2026-11-28T13:00:00Z"
+    },
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d0b",
+      "direction": "outgoing",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "revoked",
+      "source": {
+        "document_revision_id": 42
+      },
+      "submitted_at": "2026-11-21T13:00:00Z",
+      "expires_at": "2026-11-28T12:00:00Z",
+      "ended_at": "2026-11-21T13:05:00Z"
+    },
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d0c",
+      "direction": "incoming",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "receiving",
+      "submitted_at": "2026-11-21T12:00:00Z",
+      "expires_at": "2026-11-28T11:00:00Z"
+    },
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d0d",
+      "direction": "incoming",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "pending_review",
+      "submitted_at": "2026-11-21T11:00:00Z",
+      "expires_at": "2026-11-28T10:00:00Z",
+      "review_arrival": "2026-11-21T11:00:00Z"
+    },
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d0e",
+      "direction": "incoming",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "kept",
+      "submitted_at": "2026-11-21T10:00:00Z",
+      "expires_at": "2026-11-28T09:00:00Z",
+      "ended_at": "2026-11-21T10:05:00Z"
+    },
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d0f",
+      "direction": "incoming",
+      "kind": "sheet",
+      "title": "Q3 tracker",
+      "size_bytes": 131072,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "declined",
+      "submitted_at": "2026-11-21T09:00:00Z",
+      "expires_at": "2026-11-28T08:00:00Z",
+      "ended_at": "2026-11-21T09:05:00Z"
+    },
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d10",
+      "direction": "incoming",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "refused",
+      "reason": "review_full",
+      "submitted_at": "2026-11-21T08:00:00Z",
+      "expires_at": "2026-11-28T07:00:00Z",
+      "ended_at": "2026-11-21T08:05:00Z"
+    },
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d11",
+      "direction": "incoming",
+      "kind": "sheet",
+      "title": "Q3 tracker",
+      "size_bytes": 131072,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "failed",
+      "reason": "bad_content",
+      "submitted_at": "2026-11-21T07:00:00Z",
+      "expires_at": "2026-11-28T06:00:00Z",
+      "ended_at": "2026-11-21T07:05:00Z"
+    },
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d12",
+      "direction": "incoming",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "expired",
+      "submitted_at": "2026-11-21T06:00:00Z",
+      "expires_at": "2026-11-28T05:00:00Z",
+      "ended_at": "2026-11-28T05:00:00Z"
+    },
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d13",
+      "direction": "incoming",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "not_delivered",
+      "reason": "incomplete",
+      "submitted_at": "2026-11-21T05:00:00Z",
+      "expires_at": "2026-11-28T04:00:00Z",
+      "ended_at": "2026-11-21T05:05:00Z"
+    },
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d14",
+      "direction": "incoming",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "revoked",
+      "submitted_at": "2026-11-21T04:00:00Z",
+      "expires_at": "2026-11-28T03:00:00Z",
+      "ended_at": "2026-11-21T04:05:00Z"
+    }
+  ],
+  "older": "s1.0190c3a2c1107a3b8c9d0e1f2a3b4c5d.1795233600000.0190c3a2c1107a3b8c9d0e1f2a3b4d14"
+}

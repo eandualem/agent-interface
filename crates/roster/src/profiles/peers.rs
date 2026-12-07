@@ -4,6 +4,12 @@ use crate::{RESPONSE_LIMIT, views::encode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
+mod shares;
+pub use shares::{
+    Share, ShareContent, ShareDetail, ShareKind, SharePage, ShareReason, ShareSource, ShareState,
+    Shared, Verdict,
+};
+
 const ROOT: &str = "/api/peer-connections";
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -17,6 +23,10 @@ pub struct Overview {
     pub connections: Vec<Peer>,
     /// Total number of messages waiting for local review.
     pub pending_reviews: usize,
+    /// Shares from peers waiting for the owner to keep or decline them;
+    /// absent before services shared revisions.
+    #[serde(default)]
+    pub pending_share_reviews: usize,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -234,6 +244,20 @@ pub enum Receipt {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+/// One page of what waits for the owner: messages oldest first, and on the
+/// first page every share from a peer waiting to be kept or declined.
+pub struct Reviews {
+    /// Messages ordered oldest first within this page.
+    pub items: Vec<Review>,
+    /// Opaque cursor to the preceding page.
+    pub older: Option<String>,
+    /// Shares waiting, oldest first; only on the first page, and absent
+    /// before services shared revisions.
+    #[serde(default)]
+    pub shares: Vec<Share>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 /// An item held for owner review, ordered by local arrival.
 pub struct Review {
     /// The complete message awaiting review.
@@ -268,7 +292,15 @@ fn page_path(path: String, before: Option<&str>) -> String {
 
 impl Connection {
     fn read_peer<T: DeserializeOwned>(&self, path: String) -> Result<T, Error> {
-        let response = self.response(&path, None, RESPONSE_LIMIT)?;
+        self.read_peer_within(path, RESPONSE_LIMIT)
+    }
+
+    fn read_peer_within<T: DeserializeOwned>(
+        &self,
+        path: String,
+        limit: usize,
+    ) -> Result<T, Error> {
+        let response = self.response(&path, None, limit)?;
         successful(&response)?;
         serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)
     }
@@ -303,6 +335,18 @@ impl Connection {
         }
         let body = serde_json::to_vec(body).map_err(|_| Error::Invalid)?;
         self.write(method, path, Some(body), Some(key))
+    }
+
+    fn send_peer_without_body(
+        &self,
+        method: &'static str,
+        path: &str,
+        key: &str,
+    ) -> Result<crate::transport::local::Response, Error> {
+        if !valid_id(key) || key.len() > 1024 {
+            return Err(Error::Invalid);
+        }
+        self.write(method, path, None, Some(key))
     }
 
     /// A connection request keeps the service's reason only for a conflict, an
@@ -345,7 +389,7 @@ impl Connection {
     }
 
     /// Read the local owner’s pending reviews in queue order.
-    pub fn peer_reviews(&self, before: Option<&str>) -> Result<Page<Review>, Error> {
+    pub fn peer_reviews(&self, before: Option<&str>) -> Result<Reviews, Error> {
         self.read_peer(page_path(format!("{ROOT}/reviews"), before))
     }
 
