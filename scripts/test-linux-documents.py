@@ -25,6 +25,7 @@ from linux_smoke import (
     run_command,
     send_json,
     start_unix_server,
+    terminate_processes,
     wait_for as wait_until,
     write_library,
 )
@@ -396,12 +397,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                     command('import', '-window', window, str(OUTPUT / 'current.png'))
                 except subprocess.SubprocessError:
                     pass
-            if app and app.poll() is None:
-                app.terminate()
-                app.wait(timeout=15)
-            if wm and wm.poll() is None:
-                wm.terminate()
-                wm.wait(timeout=15)
+            terminate_processes(app, wm, timeout=15)
             server.shutdown()
             server.server_close()
             trap.shutdown()
