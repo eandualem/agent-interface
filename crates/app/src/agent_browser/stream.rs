@@ -1331,11 +1331,6 @@ mod tests {
         );
     }
 
-    /// Watch a fake Chrome whose target list shows the page moving from `/a`
-    /// to `/b`, with a frame of the old page just after the move, until
-    /// `done` holds for the frames taken and the state. Returns each
-    /// connection's methods, the frames taken and every state seen.
-    // tungstenite's handshake returns its HTTP response as the error.
     #[test]
     fn only_a_page_id_reaches_the_address() {
         assert!(page_id("429D38A9FA3BEDB8E4D6258FAD43F481"));

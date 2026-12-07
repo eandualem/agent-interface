@@ -1365,6 +1365,34 @@ pub(super) fn appearance() -> Appearance {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires an installed Linux font and graphical session; run in graphical CI"]
+    fn linux_terminal_font_has_uniform_ascii_cells() {
+        let app = gpui_platform::application();
+        let text = app.text_system();
+        let appearance = appearance();
+        assert!(
+            text.all_font_names()
+                .contains(&appearance.font_family.to_string())
+        );
+        let font = gpui::font(appearance.font_family.clone());
+        let id = text.resolve_font(&font);
+        let cell = crate::view::cell_size(&text, &appearance);
+        for ch in ' '..='~' {
+            let advance = text
+                .advance(id, gpui::px(appearance.font_size), ch)
+                .unwrap();
+            assert!(
+                (f32::from(advance.width - cell.width)).abs() < 0.01,
+                "{ch:?}: {advance:?}, cell {cell:?}"
+            );
+        }
+        println!(
+            "Linux terminal font {}: ASCII cell {:?}",
+            appearance.font_family, cell
+        );
+    }
     use agent_interface_core::Attachment;
     use agent_interface_term::Screen;
     use agent_interface_test_support::TmuxServer;
