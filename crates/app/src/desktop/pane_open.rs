@@ -1,4 +1,6 @@
-//! Opening terminals, views, attachments, resize drags, and setup-agent layout placement.
+//! Opening terminals, views, and attachments; resize drags; the inline name
+//! editor; library picking; agent-restart following; and setup-agent layout
+//! placement.
 
 use agent_interface_core::{Attachment, Direction, Layout, Leaf, View};
 use agent_interface_store::Document;

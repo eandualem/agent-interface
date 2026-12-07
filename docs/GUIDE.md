@@ -102,11 +102,12 @@ these also work with selected text inside HTML Documents.
 
 The window follows the Quiet Instrument design ([design language](../DESIGN.md)).
 The workspace icons at the bottom scroll horizontally when they do not fit.
-The agents list shows at most nine rows at once, with agents needing you first,
-then working and starting agents; scroll to reach the remaining agents. Each row shows the name and its
-status symbol. When messages wait for an agent's terminal, its view shows how
-many; when Agent Backbone holds them, hovering the agent's row says why. Agent Backbone
-reports a change within about a minute.
+The agents list shows at most nine rows at once, with agents needing you
+first, then working and starting agents; scroll to reach the remaining
+agents. Each row shows the name and its status symbol. When messages wait
+for an agent's terminal, its view shows how many; when Agent Backbone holds
+them, hovering the agent's row says why. Agent Backbone reports a change
+within about a minute.
 
 The navigation panel on the left shows the current workspace (click it for the
 workspace menu), its tabs, and, in a workspace with a profile, the **AGENTS**

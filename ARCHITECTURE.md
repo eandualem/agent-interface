@@ -567,10 +567,11 @@ Agent Backbone is reached only through a profile the service serves. The
 `backbone profiles show --json`: one entry per profile, tagged `serving`,
 `failed` or `inactive`; an entry in a state the app does not know is not
 offered. A serving entry names the profile's API and tmux sockets. The
-owner-only socket is the credential, so no key is read or sent. The socket must be owned by the app's
-effective user with mode 0600, inside a directory owned by that user with mode
-0700, and the connected peer's UID must match before any HTTP is sent. This
-authenticates the OS account, not an individual process within that account.
+owner-only socket is the credential, so no key is read or sent. The socket
+must be owned by the app's effective user with mode 0600, inside a directory
+owned by that user with mode 0700, and the connected peer's UID must match
+before any HTTP is sent. This authenticates the OS account, not an individual
+process within that account.
 There is no TCP fallback. Every request for a profile carries
 `X-Backbone-Profile-ID`, and a request that changes a record may carry
 `X-Backbone-Request-ID`, so a repeat after a lost reply gets the first
@@ -2236,12 +2237,12 @@ record readers, beside the grid, with its native text field, draft preservation,
 focus restoration, delivery states and thread. A record's conversation sends
 through `roster::conversations` (falling back to `roster::feedback` when
 Backbone keeps no conversation for the record) and restores focus to its web
-surface on close. Sheets
-creates the conversation in owner-delivered mode: it supplies the workbook's
-author and the selected cells as the anchor, receives each send and retry as an
-event, handles the provider's feedback transaction and reports the outcome back.
-Feedback carries the immutable observed revision and stable
-selected cell identities. Navigation cannot move a draft to another revision.
+surface on close. Sheets creates the conversation in owner-delivered mode:
+it supplies the workbook's author and the selected cells as the anchor,
+receives each send and retry as an event, handles the provider's feedback
+transaction and reports the outcome back. Feedback carries the immutable
+observed revision and stable selected cell identities. Navigation cannot
+move a draft to another revision.
 
 A prepared feedback request retains exact bytes and its retry key after an uncertain
 response. The composer freezes while that request is unresolved and offers a retry of
