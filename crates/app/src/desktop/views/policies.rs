@@ -92,8 +92,10 @@ pub(super) fn body(
         // The briefs open from this list and are not policies: the place
         // counts the policies and amendments alone, and the briefs come
         // last.
-        let briefs = library.base.len();
-        let policies = all.len().saturating_sub(briefs);
+        let policies = all
+            .iter()
+            .filter(|source| !matches!(source.kind, SourceKind::Base | SourceKind::Setup))
+            .count();
         let at = all.iter().position(|source| source.path.as_ref() == path);
         let listed = open
             .bound

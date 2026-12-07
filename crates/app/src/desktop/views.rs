@@ -224,8 +224,9 @@ pub(super) enum Target {
     /// A skill, whose SKILL.md snapshot is read when opened.
     Skill(String),
     /// A policy, by its listed path. In Policies, a catalog policy's text is read
-    /// from its snapshot and the base or setup brief shows its listed text; an
-    /// agent's brief shows the text Backbone listed in it.
+    /// from its snapshot, an amendment's is read when it is opened, and the base
+    /// or setup brief shows its listed text; an agent's brief shows the text
+    /// Backbone listed in it.
     Policy(String),
 }
 
@@ -1293,8 +1294,9 @@ impl ViewPane {
     }
 
     /// Open `target` in the reader. A skill's SKILL.md and a catalog policy's
-    /// text are read from their snapshots off the UI thread; any other policy
-    /// shows the text Backbone listed with it.
+    /// text are read from their snapshots off the UI thread, and so is an
+    /// amendment's text in Policies; any other policy shows the text Backbone
+    /// listed with it.
     fn open(&mut self, target: Target, cx: &mut Context<Self>) {
         if let Target::Policy(path) = &target
             && let Some(Data::Policies(library)) = &self.data
@@ -1397,7 +1399,12 @@ impl ViewPane {
     }
 
     fn load_bound_snapshot(&mut self, cx: &mut Context<Self>) {
-        let connection = self.connection.clone();
+        // Only Policies lists an amendment without its text; an agent's brief
+        // gives the text of each amendment applied to it, and of no other.
+        let connection = self
+            .connection
+            .clone()
+            .filter(|_| matches!(self.data, Some(Data::Policies(_))));
         let Some(open) = &mut self.open else {
             cx.notify();
             return;
@@ -1441,9 +1448,6 @@ impl ViewPane {
                         });
                     })
                     .detach();
-                }
-                (Some(_), None) => {
-                    open.text.get_or_insert(Err(views::AMENDMENT_UNREAD));
                 }
                 _ => {
                     open.text

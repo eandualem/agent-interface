@@ -404,8 +404,9 @@ pub struct PolicyGroup {
     pub sources: Vec<Source>,
 }
 
-/// The policy library: the base brief, every policy under each scope it is
-/// given to, and the policies given to no one.
+/// The policy library: every policy under each scope it is given to, the
+/// amendments, the policies given to no one, and the base brief they are
+/// placed in.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PolicyLibrary {
     /// Configured agents from the same library observation, for discussion recipients.
@@ -597,7 +598,14 @@ impl PolicyLibrary {
     ) -> Result<(), super::content::Error> {
         use crate::profiles::Error as Refused;
         let api = Api::new(connection, live);
-        let read = amendments(&api, &self.all());
+        // The amendments are told from every other source, never from those
+        // they replace.
+        let others: Vec<&Source> = self
+            .all()
+            .into_iter()
+            .filter(|source| source.kind != SourceKind::Amendment)
+            .collect();
+        let read = amendments(&api, &others);
         match api.error.get() {
             Some(
                 error @ (Refused::BindingRequired
@@ -1221,10 +1229,17 @@ mod tests {
             {"name":"model-only","runtime":"","model":"opus","built_in":false},
             {"name":"Not a path/..","runtime":"codex","model":null}
         ],"total":6}"#;
-        let (_directory, connection, server) = served(vec![ok(list)]);
+        let (_directory, connection, server) = served(vec![
+            ok(list),
+            ok(list),
+            ok(r#"{"name":"model-only","model":"opus","text":"read"}"#),
+        ]);
         let mut library = PolicyLibrary::default();
-        library.bind_amendments(&connection, &|| true).unwrap();
-        server.join().unwrap();
+        // Read again, the amendments it holds do not refuse themselves.
+        for _ in 0..2 {
+            library.bind_amendments(&connection, &|| true).unwrap();
+            assert_eq!(library.amendments_unread, None);
+        }
         let read: Vec<(&str, &str)> = library
             .amendments
             .iter()
@@ -1245,6 +1260,15 @@ mod tests {
                 Err(AMENDMENT_UNREAD)
             );
         }
+        assert_eq!(
+            amendment_text(&connection, "model-only", &|| true).as_deref(),
+            Ok("read")
+        );
+        let [first, second, text] = server.join().unwrap().try_into().unwrap();
+        assert!(
+            first.starts_with("GET /api/amendments ") && second.starts_with("GET /api/amendments ")
+        );
+        assert!(text.starts_with("GET /api/amendments/model-only "));
     }
 
     #[test]
