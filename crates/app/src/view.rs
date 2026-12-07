@@ -164,6 +164,55 @@ fn apply_screen_update(grid: &mut Grid, update: Update) -> Vec<Screen> {
         })
         .collect()
 }
+/// Outcome of handling one backend wake in an embedded `TerminalView`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WakeOutcome {
+    /// Whether GPUI should be notified to repaint.
+    notify: bool,
+    /// Whether `Disconnected` should be emitted right now.
+    emit_disconnected: bool,
+    /// Whether the backend has finished and the wake loop may exit.
+    finished: bool,
+}
+
+/// Process one backend wake for an embedded terminal view without needing a
+/// draw or a polling timer:
+/// - While healthy and hidden, skip GPUI repaints completely.
+/// - Once the backend has closed/ended, drain any waiting pre-hide slot (so
+///   local workers publish their final dirty frame and remote backends hand
+///   over their last frame) before signalling `Disconnected` exactly once.
+fn handle_embedded_wake(
+    panes: &dyn Backend,
+    grid: &mut Grid,
+    hidden: bool,
+    closed_reported: &mut bool,
+) -> WakeOutcome {
+    if panes.closed() {
+        if let Some(update) = panes.take_update() {
+            let replaced = apply_screen_update(grid, update);
+            panes.recycle(replaced);
+        }
+        let finished = panes.is_finished();
+        let emit_disconnected = if finished && !*closed_reported {
+            *closed_reported = true;
+            true
+        } else {
+            false
+        };
+        WakeOutcome {
+            notify: finished || !hidden,
+            emit_disconnected,
+            finished,
+        }
+    } else {
+        WakeOutcome {
+            notify: !hidden,
+            emit_disconnected: false,
+            finished: false,
+        }
+    }
+}
+
 impl gpui::EventEmitter<Disconnected> for TerminalView {}
 
 pub(crate) struct Focus;
@@ -271,23 +320,42 @@ impl TerminalView {
         })
         .detach();
         // An update is taken when the next frame is drawn, so the worker
-        // copies at most one update per frame.
+        // copies at most one update per frame. While hidden and healthy, skip
+        // GPUI repaints; on EOF/end, drain any waiting slot so the worker
+        // publishes its final frame and signals disconnection without timers.
         cx.spawn(async move |this, cx| {
             while woken.next().await.is_some() {
-                let closed = this.update(cx, |view, cx| {
-                    let closed = view.panes().is_finished();
-                    if closed {
-                        view.report_failure();
-                        if !view.embedded {
+                let finished = this.update(cx, |view, cx| {
+                    if view.embedded {
+                        let panes =
+                            Arc::clone(view.panes.as_ref().expect("terminal entity is alive"));
+                        let outcome = handle_embedded_wake(
+                            panes.as_ref(),
+                            &mut view.grid.borrow_mut(),
+                            view.hidden.get(),
+                            &mut view.closed_reported,
+                        );
+                        if outcome.finished {
+                            view.report_failure();
+                        }
+                        if outcome.emit_disconnected {
+                            cx.emit(Disconnected(panes.failure()));
+                        }
+                        if outcome.notify {
+                            cx.notify();
+                        }
+                        outcome.finished
+                    } else {
+                        let finished = view.panes().is_finished();
+                        if finished {
+                            view.report_failure();
                             cx.quit();
                         }
                         cx.notify();
-                    } else {
-                        cx.notify();
+                        finished
                     }
-                    closed
                 });
-                if closed.unwrap_or(true) {
+                if finished.unwrap_or(true) {
                     break;
                 }
             }
@@ -398,9 +466,13 @@ impl TerminalView {
         }
     }
 
-    pub(crate) fn show(&self) {
+    pub(crate) fn show(&mut self, cx: &mut Context<Self>) {
         self.hidden.set(false);
         self.panes().set_visible(true);
+        if self.panes().closed() {
+            self.refresh_connection(cx);
+        }
+        cx.notify();
     }
 
     /// A retained hidden view must not constrain a displayed client's size.
@@ -2316,5 +2388,256 @@ mod tests {
         assert!(!is_undecorated_blank(" \u{301}", plain));
         assert!(!is_undecorated_blank("a", plain));
         assert!(!is_undecorated_blank("  ", plain));
+    }
+
+    fn test_grid(layout: Vec<PaneLayout>) -> Grid {
+        Grid {
+            layout,
+            screens: HashMap::new(),
+            original_font_size: 13.0,
+            appearance: test_appearance(),
+            cell: size(px(8.0), px(16.0)),
+            original_cell: size(px(8.0), px(16.0)),
+            bounds: None,
+            batch_ascii: true,
+            font: terminal_font(&SharedString::from("Menlo")),
+            selection: None,
+            requested: None,
+            contributes_size: false,
+            hold_size: false,
+        }
+    }
+
+    fn screen_all_text(screen: &Screen) -> String {
+        let mut out = String::new();
+        for row in 0..screen.rows() {
+            for col in 0..screen.cols() {
+                if let Some((text, _)) = screen.cell(row, col) {
+                    out.push_str(text);
+                }
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn hidden_eof_drains_pre_hide_slot_delivers_final_marker_and_emits_disconnected_once() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let server = agent_interface_test_support::TmuxServer::start().unwrap();
+        let session = agent_interface_test_support::TmuxServer::SESSION;
+        server
+            .run(&["respawn-pane", "-k", "-t", session, "exec cat"])
+            .unwrap();
+        let socket = server.socket().unwrap();
+        let conn = agent_interface_tmux::connection::connect(&socket, session).unwrap();
+        let pane = conn.layout.panes[0].id;
+        let initial_layout = conn.layout.panes.clone();
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let panes = Panes::start(conn.client, &socket, &conn.layout, 100, move || {
+            let _ = wake_tx.send(());
+        })
+        .unwrap();
+
+        // Drain the initial frame so the pane starts clean.
+        let mut grid = test_grid(initial_layout);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while grid.screens.is_empty() {
+            wake_rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            if let Some(upd) = panes.take_update() {
+                let replaced = apply_screen_update(&mut grid, upd);
+                panes.recycle(replaced);
+            }
+        }
+
+        // Fill Slot A and leave it untaken, then hide.
+        panes.send_input(pane, b"SLOT_A_BEFORE_HIDE\r\n").unwrap();
+        wake_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        panes.set_visible(false);
+
+        // Healthy hidden wake skips GPUI repaint and does not disconnect.
+        let mut closed_reported = false;
+        let healthy = handle_embedded_wake(&panes, &mut grid, true, &mut closed_reported);
+        assert_eq!(
+            healthy,
+            WakeOutcome {
+                notify: false,
+                emit_disconnected: false,
+                finished: false,
+            }
+        );
+
+        // Stream output B + final marker while hidden (Slot A stays full).
+        panes
+            .send_input(pane, b"OUTPUT_B\r\nEOF_FINAL_MARKER\r\n")
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !server
+            .run(&["capture-pane", "-p", "-t", session])
+            .unwrap()
+            .contains("EOF_FINAL_MARKER")
+        {
+            assert!(Instant::now() < deadline, "tmux did not echo marker");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        // Drain any stale wake tokens so the EOF wake is proven to come from close/worker.
+        while wake_rx.try_recv().is_ok() {}
+
+        // Kill the server with ZERO draws and ZERO timer ticks.
+        server.run(&["kill-server"]).unwrap();
+        let mut disconnected_count = 0usize;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            wake_rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("hidden EOF did not wake consumer without draws or timers");
+            let outcome = handle_embedded_wake(&panes, &mut grid, true, &mut closed_reported);
+            if outcome.emit_disconnected {
+                disconnected_count += 1;
+            }
+            if outcome.finished {
+                assert!(outcome.notify);
+                break;
+            }
+        }
+        assert_eq!(disconnected_count, 1, "Disconnected must fire exactly once");
+        // Calling again after finished must never double-emit Disconnected.
+        let extra = handle_embedded_wake(&panes, &mut grid, true, &mut closed_reported);
+        assert!(!extra.emit_disconnected);
+        let text = screen_all_text(grid.screens.get(&pane).expect("final screen in grid"));
+        assert!(
+            text.contains("EOF_FINAL_MARKER"),
+            "final hidden frame lost EOF_FINAL_MARKER:\n{text}"
+        );
+    }
+
+    #[test]
+    fn hidden_empty_exit_emits_disconnected_once_without_draws_or_timers() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let server = agent_interface_test_support::TmuxServer::start().unwrap();
+        let session = agent_interface_test_support::TmuxServer::SESSION;
+        server
+            .run(&["respawn-pane", "-k", "-t", session, "exec cat"])
+            .unwrap();
+        let socket = server.socket().unwrap();
+        let conn = agent_interface_tmux::connection::connect(&socket, session).unwrap();
+        let initial_layout = conn.layout.panes.clone();
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let panes = Panes::start(conn.client, &socket, &conn.layout, 100, move || {
+            let _ = wake_tx.send(());
+        })
+        .unwrap();
+
+        let mut grid = test_grid(initial_layout);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while grid.screens.is_empty() {
+            wake_rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            if let Some(upd) = panes.take_update() {
+                let replaced = apply_screen_update(&mut grid, upd);
+                panes.recycle(replaced);
+            }
+        }
+        while wake_rx.try_recv().is_ok() {}
+        panes.set_visible(false);
+
+        // Close immediately with no pending output and no waiting update slot.
+        server.run(&["kill-server"]).unwrap();
+        let mut closed_reported = false;
+        let mut disconnected_count = 0usize;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            wake_rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("hidden empty exit did not wake consumer");
+            let outcome = handle_embedded_wake(&panes, &mut grid, true, &mut closed_reported);
+            if outcome.emit_disconnected {
+                disconnected_count += 1;
+            }
+            if outcome.finished {
+                break;
+            }
+        }
+        assert_eq!(disconnected_count, 1);
+    }
+
+    #[test]
+    fn hidden_remote_style_backend_delivers_last_frame_before_disconnected() {
+        struct RemoteStyleBackend {
+            latest: std::sync::Mutex<Option<Update>>,
+            ended: bool,
+        }
+        impl Backend for RemoteStyleBackend {
+            fn take_update(&self) -> Option<Update> {
+                self.latest.lock().unwrap().take()
+            }
+            fn recycle(&self, _: Vec<Screen>) {}
+            fn send_reserved_input(
+                &self,
+                _: PaneId,
+                _: Input,
+                _: Option<Arc<InputReservation>>,
+            ) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn read_rows(&self, _: PaneId, _: std::ops::Range<usize>) -> std::io::Result<Screen> {
+                Ok(Screen::default())
+            }
+            fn set_size(&self, _: u16, _: u16) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn set_colors(&self, _: Rgba, _: Rgba) {}
+            fn ignore_size(&self) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn failure(&self) -> Option<String> {
+                Some(remote::PROCESS_EXITED.into())
+            }
+            fn is_finished(&self) -> bool {
+                // Matches Remote::is_finished: ended is true even while latest waits.
+                self.ended
+            }
+            fn take_windows_changed(&self) -> bool {
+                false
+            }
+            fn shutdown(&self) {}
+        }
+
+        let mut term = agent_interface_term::Terminal::new(80, 24, 0).unwrap();
+        term.write(b"REMOTE_FINAL_FRAME\r\n");
+        let mut screen = Screen::default();
+        term.read_screen(&mut screen).unwrap();
+        let layout = vec![remote::layout((80, 24))];
+        let backend = RemoteStyleBackend {
+            latest: std::sync::Mutex::new(Some(Update {
+                layout: layout.clone(),
+                screens: vec![(remote::PANE, screen)],
+            })),
+            ended: true,
+        };
+        let mut grid = test_grid(layout);
+        let mut closed_reported = false;
+        let outcome = handle_embedded_wake(&backend, &mut grid, true, &mut closed_reported);
+        assert_eq!(
+            outcome,
+            WakeOutcome {
+                notify: true,
+                emit_disconnected: true,
+                finished: true,
+            }
+        );
+        let text = screen_all_text(grid.screens.get(&remote::PANE).expect("remote final frame"));
+        assert!(text.contains("REMOTE_FINAL_FRAME"), "{text}");
+        // Second wake never re-emits Disconnected.
+        let second = handle_embedded_wake(&backend, &mut grid, true, &mut closed_reported);
+        assert!(!second.emit_disconnected);
     }
 }

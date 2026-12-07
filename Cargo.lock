@@ -279,6 +279,7 @@ dependencies = [
  "agent-interface-test-support",
  "libc",
  "memchr",
+ "rustix",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",

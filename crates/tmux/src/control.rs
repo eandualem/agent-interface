@@ -236,16 +236,30 @@ fn decode_octal(bytes: &[u8], start: usize) -> Result<u8, Error> {
 /// from the first backslash already located at `first`.
 fn unescape_from(escaped: &[u8], first: usize, out: &mut Vec<u8>) -> Result<(), Error> {
     out.clear();
-    out.extend_from_slice(&escaped[..first]);
-    out.push(decode_octal(escaped, first + 1)?);
-    let mut rest = &escaped[first + 4..];
-    while let Some(backslash) = memchr::memchr(b'\\', rest) {
-        out.extend_from_slice(&rest[..backslash]);
-        out.push(decode_octal(rest, backslash + 1)?);
-        rest = &rest[backslash + 4..];
+    out.reserve(escaped.len());
+    if first > 0 {
+        out.extend_from_slice(&escaped[..first]);
     }
-    out.extend_from_slice(rest);
-    Ok(())
+    let mut rest = &escaped[first..];
+    loop {
+        // Decode adjacent `\ooo` escapes (such as `\015\012`) directly without
+        // invoking `memchr` or copying zero-length slices between them.
+        loop {
+            out.push(decode_octal(rest, 1)?);
+            rest = &rest[4..];
+            if rest.first() != Some(&b'\\') {
+                break;
+            }
+        }
+        let Some(backslash) = memchr::memchr(b'\\', rest) else {
+            if !rest.is_empty() {
+                out.extend_from_slice(rest);
+            }
+            return Ok(());
+        };
+        out.extend_from_slice(&rest[..backslash]);
+        rest = &rest[backslash..];
+    }
 }
 
 #[cfg(test)]
