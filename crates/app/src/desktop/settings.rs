@@ -11,19 +11,11 @@ use std::{
 /// Terminal text sizes the settings accept, in points.
 pub const FONT_SIZES: std::ops::RangeInclusive<u32> = 9..=24;
 static FONT_SIZE: AtomicU32 = AtomicU32::new(0);
-/// Navigation panel widths the settings accept, from the design tokens.
-fn sidebar_widths() -> std::ops::RangeInclusive<u32> {
-    sidebar_widths_in(&super::design::tokens().size)
-}
 fn sidebar_widths_in(size: &super::design::Size) -> std::ops::RangeInclusive<u32> {
     size.panel_min as u32..=size.panel_max as u32
 }
 /// The dragged panel width, or zero for the design's default width.
 static SIDEBAR_WIDTH: AtomicU32 = AtomicU32::new(0);
-/// Conversation panel widths the settings accept, from the design's minimum.
-fn conversation_widths() -> std::ops::RangeInclusive<u32> {
-    conversation_widths_in(&super::design::tokens().size)
-}
 fn conversation_widths_in(size: &super::design::Size) -> std::ops::RangeInclusive<u32> {
     size.conversation_width as u32..=super::design::CONVERSATION_WIDTH_MAX
 }
@@ -464,8 +456,9 @@ pub fn sidebar_width() -> Option<u32> {
 
 /// Use a dragged panel width now, without saving it.
 pub fn set_sidebar_width(width: u32) {
+    let widths = sidebar_widths_in(&super::design::tokens().size);
     SIDEBAR_WIDTH.store(
-        width.clamp(*sidebar_widths().start(), *sidebar_widths().end()),
+        width.clamp(*widths.start(), *widths.end()),
         Ordering::Relaxed,
     );
 }
@@ -477,8 +470,9 @@ pub fn conversation_width() -> Option<u32> {
 
 /// Use a dragged conversation width now, without saving it.
 pub fn set_conversation_width(width: u32) {
+    let widths = conversation_widths_in(&super::design::tokens().size);
     CONVERSATION_WIDTH.store(
-        width.clamp(*conversation_widths().start(), *conversation_widths().end()),
+        width.clamp(*widths.start(), *widths.end()),
         Ordering::Relaxed,
     );
 }

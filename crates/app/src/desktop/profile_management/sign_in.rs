@@ -128,8 +128,10 @@ fn open_shell(profile: &Profile) -> Result<(String, Check), SharedString> {
         }
         _ => "The profile could not be reached. Try again.".into(),
     })?;
+    // A new shell's ID: 12 lowercase hexadecimal digits, as the Rust service requires.
+    let shell_id = &uuid::Uuid::new_v4().simple().to_string()[..12];
     let session = connection
-        .ensure_shell(&shell_id(), None)
+        .ensure_shell(shell_id, None)
         .map_err(|_| "The profile's shell could not be started. Try again.")?;
     let socket = connection.tmux_socket();
     let check = match socket.parent() {
@@ -137,11 +139,6 @@ fn open_shell(profile: &Profile) -> Result<(String, Check), SharedString> {
         None => Check::Unchecked,
     };
     Ok((session, check))
-}
-
-/// A new shell's ID: 12 lowercase hexadecimal digits, as the Rust service requires.
-fn shell_id() -> String {
-    uuid::Uuid::new_v4().simple().to_string()[..12].to_owned()
 }
 
 /// Whether every variable in [`OWN`], as `read` gives it, is inside `folder`.

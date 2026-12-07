@@ -2652,11 +2652,6 @@ fn tile_slot(symbol: impl IntoElement) -> Div {
         .child(symbol)
 }
 
-/// The room at a row's end, holding its chevron when it folds.
-fn fold_slot() -> Div {
-    ui::choice_peek_slot().flex().justify_center()
-}
-
 /// A one-line row of a view: its glyph tile, label, a description that
 /// gives way first, a note and its key.
 fn view_row(
@@ -2748,8 +2743,10 @@ impl NewPane {
                 // A filter shows what matches and never folds: there the
                 // chevron only shows the state.
                 let filtered = !self.query.is_empty();
-                let slot =
-                    fold_slot().when(*children && filtered, |slot| slot.child(chevron_mark(open)));
+                let slot = ui::choice_peek_slot()
+                    .flex()
+                    .justify_center()
+                    .when(*children && filtered, |slot| slot.child(chevron_mark(open)));
                 let slot = slot.when(*children && !filtered, |slot| {
                     slot.child(
                         chevron(format!("new-pane-fold-{}-{name}", self.pane), open).on_click(
