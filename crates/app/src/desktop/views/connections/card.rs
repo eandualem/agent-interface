@@ -740,7 +740,15 @@ impl Pane {
                             cx,
                         )
                     }));
-                    owners = owners.child(self.in_view(row, None, &scroll, window, cx));
+                    // The list scrolls inside the thread, so both move to
+                    // show the row Tab reaches.
+                    owners = owners.child(self.in_nested_view(
+                        row,
+                        &scroll,
+                        &self.thread_scroll,
+                        window,
+                        cx,
+                    ));
                 }
             }
             None => {
