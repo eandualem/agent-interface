@@ -14,7 +14,7 @@ is built, where each part lives, and how to change it.
 | Theme files, the editor and VS Code import | `crates/app/src/desktop/themes.rs`, `crates/app/src/desktop/themes/vscode.rs`, `crates/app/src/desktop/theme_editor.rs` | change how themes are read |
 | The typed loader and its checks | `crates/app/src/desktop/design.rs` | add a new token |
 | Shared pieces (rows, buttons, keycaps, menus, agent symbols, view/card/conversation/interaction primitives…) | `crates/app/src/desktop/components.rs`, `crates/app/src/desktop/components/{views,cards,conversation,interactions,reveal}.rs` | change how a component is built |
-| The navigation panel | `crates/app/src/desktop/sidebar.rs` | rearrange the panel |
+| The navigation panel | `crates/app/src/desktop/sidebar.rs`, `crates/app/src/desktop/sidebar/{agents,sections}.rs` | rearrange the panel |
 | Pane cards, headers, the empty pane | `crates/app/src/desktop/pane_cards.rs` | change the panes |
 | Content area, empty states, popover placement | `crates/app/src/desktop/frame.rs` | change empty states or where popovers open |
 | The status row | `crates/app/src/desktop/status.rs` | change the bottom row |
