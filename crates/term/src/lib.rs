@@ -47,6 +47,141 @@ pub struct CellDetails {
     pub link: Option<String>,
 }
 
+/// Terminal geometry and modes checked once before running the ground-state
+/// streaming fast path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamState {
+    /// Grid width in columns.
+    pub cols: u16,
+    /// Current cursor column, zero-based.
+    pub col: u16,
+    /// Whether the cursor is waiting to wrap at the right margin.
+    pub pending_wrap: bool,
+    /// Whether DEC autowrap mode (DECAWM, mode 7) is enabled.
+    pub autowrap: bool,
+    /// Whether ANSI insert mode (IRM, mode 4) is enabled.
+    pub insert: bool,
+    /// Whether DEC left/right margin mode (DECLRMM, mode 69) is enabled.
+    pub left_right_margin: bool,
+    /// Whether ANSI linefeed/new-line mode (LNM, mode 20) is enabled.
+    pub linefeed_mode: bool,
+}
+
+/// Minimal 5-state VT parser ground tracker used to know when incoming bytes
+/// start in ground state (not mid-UTF-8, mid-ESC, mid-CSI, or mid-string).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum VtGround {
+    #[default]
+    Ground,
+    /// Waiting for `rem` UTF-8 continuation bytes (`1..=3`).
+    Utf8(u8),
+    /// Inside an ESC sequence (including ESC intermediates `0x20..=0x2f`).
+    Esc,
+    /// Inside a CSI sequence (`ESC [`) until a final byte `0x40..=0x7e`.
+    Csi,
+    /// Inside a string payload (`OSC`, `DCS`, `APC`, `PM`, `SOS`, `ESC k`).
+    String { esc_seen: bool, osc: bool },
+    /// Untracked write occurred; conservatively disallow the ground fast path.
+    Unknown,
+}
+
+impl VtGround {
+    fn advance(&mut self, bytes: &[u8]) {
+        if *self == Self::Unknown {
+            return;
+        }
+        for &byte in bytes {
+            *self = match *self {
+                Self::Unknown => Self::Unknown,
+                Self::Ground => match byte {
+                    0x1b => Self::Esc,
+                    0xc0..=0xdf => Self::Utf8(1),
+                    0xe0..=0xef => Self::Utf8(2),
+                    0xf0..=0xf7 => Self::Utf8(3),
+                    _ => Self::Ground,
+                },
+                Self::Utf8(rem) => match byte {
+                    0x80..=0xbf => {
+                        if rem <= 1 {
+                            Self::Ground
+                        } else {
+                            Self::Utf8(rem - 1)
+                        }
+                    }
+                    // Ground DEL is ignored before UTF-8 decoding in the engine.
+                    0x7f => Self::Utf8(rem),
+                    0x1b => Self::Esc,
+                    0xc0..=0xdf => Self::Utf8(1),
+                    0xe0..=0xef => Self::Utf8(2),
+                    0xf0..=0xf7 => Self::Utf8(3),
+                    _ => Self::Ground,
+                },
+                Self::Esc => match byte {
+                    0x1b => Self::Esc,
+                    0x18 | 0x1a => Self::Ground,
+                    0x00..=0x17 | 0x19 | 0x1c..=0x1f | 0x20..=0x2f | 0x7f..=0xff => Self::Esc,
+                    b'[' => Self::Csi,
+                    b']' => Self::String {
+                        esc_seen: false,
+                        osc: true,
+                    },
+                    b'P' | b'_' | b'^' | b'X' | b'k' => Self::String {
+                        esc_seen: false,
+                        osc: false,
+                    },
+                    0x30..=0x7e => Self::Ground,
+                },
+                Self::Csi => match byte {
+                    0x1b => Self::Esc,
+                    0x18 | 0x1a => Self::Ground,
+                    0x40..=0x7e => Self::Ground,
+                    _ => Self::Csi,
+                },
+                Self::String { esc_seen, osc } => {
+                    if esc_seen {
+                        match byte {
+                            b'\\' => Self::Ground,
+                            b'[' => Self::Csi,
+                            b']' => Self::String {
+                                esc_seen: false,
+                                osc: true,
+                            },
+                            b'P' | b'_' | b'^' | b'X' | b'k' => Self::String {
+                                esc_seen: false,
+                                osc: false,
+                            },
+                            0x20..=0x2f => Self::Esc,
+                            0x1b => Self::String {
+                                esc_seen: true,
+                                osc,
+                            },
+                            0x18 | 0x1a => Self::Ground,
+                            0x00..=0x17 | 0x19 | 0x1c..=0x1f | 0x7f..=0xff => Self::String {
+                                esc_seen: true,
+                                osc,
+                            },
+                            _ => Self::Ground,
+                        }
+                    } else {
+                        match byte {
+                            0x1b => Self::String {
+                                esc_seen: true,
+                                osc,
+                            },
+                            0x07 if osc => Self::Ground,
+                            0x18 | 0x1a => Self::Ground,
+                            _ => Self::String {
+                                esc_seen: false,
+                                osc,
+                            },
+                        }
+                    }
+                }
+            };
+        }
+    }
+}
+
 /// The terminal state of one pane.
 pub struct Terminal {
     engine: Engine<'static, 'static>,
@@ -62,6 +197,7 @@ pub struct Terminal {
     last_mouse_motion: Vec<u8>,
     mouse_button: Option<input::Button>,
     rename: rename::Rename,
+    vt_ground: VtGround,
     /// The last cell of the newest history row when the screen was last
     /// read, or of the active area's first row while there is no history,
     /// and its row then, counted from the oldest retained row. How far it
@@ -139,6 +275,7 @@ impl Terminal {
             last_mouse_motion: Vec::new(),
             mouse_button: None,
             rename: rename::Rename::default(),
+            vt_ground: VtGround::Ground,
             anchor,
             anchor_row: 0,
             anchor_col: cols.saturating_sub(1),
@@ -175,7 +312,46 @@ impl Terminal {
 
     /// Feed an unmodified terminal byte stream directly to Ghostty.
     pub fn write_stream(&mut self, bytes: &[u8]) {
+        self.vt_ground = VtGround::Unknown;
         self.engine.vt_write(bytes);
+    }
+
+    /// Whether the parser and rename filter are both idle in VT ground state.
+    pub fn in_ground(&self) -> bool {
+        self.vt_ground == VtGround::Ground && self.rename.is_pass()
+    }
+
+    /// Queries the grid width, cursor column, pending-wrap flag, and modes
+    /// needed to run the ground-state streaming fast path.
+    pub fn stream_state(&self) -> Result<StreamState, Error> {
+        Ok(StreamState {
+            cols: self.engine.cols().map_err(Error)?,
+            col: self.engine.cursor_x().map_err(Error)?,
+            pending_wrap: self.engine.is_cursor_pending_wrap().map_err(Error)?,
+            autowrap: self.engine.mode(Mode::WRAPAROUND).map_err(Error)?,
+            insert: self.engine.mode(Mode::INSERT).map_err(Error)?,
+            left_right_margin: self.engine.mode(Mode::LEFT_RIGHT_MARGIN).map_err(Error)?,
+            linefeed_mode: self.engine.mode(Mode::LINEFEED).map_err(Error)?,
+        })
+    }
+
+    /// Feeds a verified ground-safe slice directly to the terminal engine.
+    ///
+    /// Callers must guarantee [`Terminal::in_ground`] is true and `bytes`
+    /// contains only printable ASCII (`0x20..=0x7e`), `CR` (`0x0d`), `LF`
+    /// (`0x0a`), and complete SGR sequences (`ESC [ <0-9;:>* m`), so neither
+    /// the rename filter, control filter, nor bracketed-paste mode can trigger
+    /// and the parser remains in ground state.
+    pub fn write_ground_safe(&mut self, bytes: &[u8]) {
+        debug_assert!(self.in_ground());
+        self.engine.vt_write(bytes);
+    }
+
+    /// Feeds pane output like [`Terminal::write`] while updating the VT ground
+    /// tracker so subsequent ground-safe slices can resume the fast path.
+    pub fn write_tracked(&mut self, bytes: &[u8]) {
+        self.vt_ground.advance(bytes);
+        self.write_filtered(bytes);
     }
 
     /// Feeds pane output to the terminal, in the order the pane produced it.
@@ -184,6 +360,11 @@ impl Terminal {
     /// drops it, also when it arrives split across writes, and so are the
     /// control bytes tmux ignores.
     pub fn write(&mut self, bytes: &[u8]) {
+        self.vt_ground = VtGround::Unknown;
+        self.write_filtered(bytes);
+    }
+
+    fn write_filtered(&mut self, bytes: &[u8]) {
         let engine = &mut self.engine;
         let rename = &mut self.rename;
         rename.filter(bytes, |part| {

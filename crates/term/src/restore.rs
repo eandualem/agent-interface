@@ -216,6 +216,9 @@ impl Terminal {
         }
         out.put(&restore.pending);
         out.flush();
+        if !restore.pending.is_empty() {
+            terminal.vt_ground.advance(&restore.pending);
+        }
         terminal.bracketed_paste_known = modes.bracketed_paste.is_some()
             || terminal.engine.mode(Mode::BRACKETED_PASTE).map_err(Error)?;
         Ok(terminal)
