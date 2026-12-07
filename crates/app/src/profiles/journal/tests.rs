@@ -100,6 +100,15 @@ fn independent_handles_cannot_overwrite_a_concurrent_winner() {
     assert_eq!(stored.revision(), 2);
     assert!(stored.payload() == b"left" || stored.payload() == b"right");
 }
+
+#[test]
+fn child_cannot_take_an_existing_journal_lock() {
+    let Some(path) = std::env::var_os("JOURNAL_LOCK_FIXTURE") else {
+        return;
+    };
+    let journal = Journal::open(Path::new(&path)).unwrap();
+    assert!(matches!(journal.save(ID, None, b"child"), Err(Error::Busy)));
+}
 #[test]
 fn journal_lock_excludes_another_process() {
     use std::{
