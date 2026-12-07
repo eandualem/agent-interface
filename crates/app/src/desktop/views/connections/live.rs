@@ -660,7 +660,8 @@ impl Pane {
     /// Open the connect popover with `peer_id` filled in, for a connection
     /// that ended and can only be requested again.
     fn connect_again(&mut self, peer_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_connect(window, cx);
+        // As the pane's other Connect controls: a preview stays a preview.
+        self.show_form(Form::Connect, window, cx);
         self.input
             .update(cx, |field, cx| field.set_value(peer_id, cx));
     }
@@ -2654,6 +2655,8 @@ fn link_status(peer: &api::Peer) -> String {
         ("revocation_pending", Some(_)) => "Stopped here, relay refused the disconnect".into(),
         ("revocation_pending", None) => "Stopped here, remote confirmation pending".into(),
         ("disconnected", _) if relay_forgot(peer) => "Ended, the relay forgot it".into(),
+        // A reason this app does not know: its words match the section's.
+        ("disconnected", _) if peer.disconnect_reason.is_some() => "Ended".into(),
         (s, _) => s.replace('_', " "),
     }
 }
@@ -2894,7 +2897,7 @@ mod tests {
         });
         assert!(!relay_forgot(&later));
         assert!(link_failed(&later));
-        assert_eq!(link_status(&later), "disconnected");
+        assert_eq!(link_status(&later), "Ended");
         assert_eq!(
             revocation_note(&later).as_deref(),
             Some("The relay moved; pair again.")

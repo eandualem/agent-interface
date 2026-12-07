@@ -2344,7 +2344,9 @@ an attention tag, and the thread shows its `relay_forgot` event. For
 `relay_forgot` the pane offers **Connect again…**, which opens the connect
 form with the peer's ID filled in; a code the app does not know shows its note
 with no action. A reason out of form reads as none, so it never makes the
-connection unreadable.
+connection unreadable. The section marks the row **ended**, but the
+CONNECTIONS heading does not count it: the connection stays listed after the
+owners pair again, and the service tells the owner once.
 History pagination uses the service cursor.
 
 Shares of a Document or Sheet are read with the selected connection's history:
