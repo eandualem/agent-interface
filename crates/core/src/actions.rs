@@ -448,27 +448,6 @@ impl Layout {
         true
     }
 
-    /// Move the selected tab within its workspace, stopping at either end.
-    pub fn move_tab(&mut self, offset: isize) -> bool {
-        let Some(space) = self.workspace_mut() else {
-            return false;
-        };
-        if space.tabs.is_empty() {
-            return false;
-        }
-        let index = space
-            .tabs
-            .iter()
-            .position(|tab| tab.id == space.selected)
-            .unwrap_or(0);
-        let target = index
-            .saturating_add_signed(offset)
-            .min(space.tabs.len() - 1);
-        let tab = space.tabs.remove(index);
-        space.tabs.insert(target, tab);
-        true
-    }
-
     /// Move a workspace to just before or after another, by id. The
     /// selection stays where it is. Missing ids, a workspace dropped on itself
     /// and a move that leaves the order as it was do nothing.
@@ -1361,10 +1340,6 @@ mod tests {
         let first_tab = model.tab().unwrap().id.clone();
         assert!(model.add_tab(Some("Second tab".into()), "/tmp".into(), true));
         let moved = model.tab().unwrap().clone();
-        assert!(model.move_tab(-1));
-        assert_eq!(model.workspace().unwrap().tabs[0], moved);
-        assert!(model.move_tab(isize::MAX));
-        assert_eq!(model.workspace().unwrap().tabs[1], moved);
         assert!(model.next_tab(1));
         assert_eq!(model.tab().unwrap().id, first_tab);
         assert!(model.next_tab(-1));

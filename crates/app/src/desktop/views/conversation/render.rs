@@ -1,0 +1,1061 @@
+//! Rendering, resize handle, thread, composer, and overlay drawing for a conversation.
+
+use std::{collections::HashMap, rc::Rc, time::Duration};
+
+use agent_interface_roster::conversations::{self as stored, Author, Body, Kind};
+use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
+
+use super::super::{clock::Local, markdown, selection};
+use super::{
+    Conversation, Delivery, Redelivery, Via, at_latest, epoch, folded, images,
+    should_defer_mark_read, stored_spinner_id,
+};
+use crate::desktop::{
+    components as ui,
+    design::{colors, tokens},
+    settings,
+};
+
+impl Conversation {
+    /// The open panel's left edge, which drags to resize it, and a canvas
+    /// that records where the panel is and follows the drag. The width is
+    /// shared by every conversation and saved when the drag ends.
+    pub(super) fn resize_handle(&self, cx: &mut Context<Self>) -> [AnyElement; 2] {
+        let t = tokens();
+        let bounds = Rc::clone(&self.bounds);
+        let entity = cx.entity().downgrade();
+        let handle = div()
+            .id("conversation-resize")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(-t.space.s2))
+            .w(px(t.space.s4))
+            .cursor(gpui::CursorStyle::ResizeLeftRight)
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|conversation, _: &gpui::MouseDownEvent, _, cx| {
+                    conversation.resizing = conversation.bounds.get().map(|bounds| bounds.right());
+                    cx.stop_propagation();
+                }),
+            );
+        let tracker = gpui::canvas(
+            move |area, _, _| bounds.set(Some(area)),
+            move |_, (), window, _| {
+                let moved = entity.clone();
+                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Capture {
+                        return;
+                    }
+                    let _ = moved.update(cx, |conversation, cx| {
+                        let Some(right) = conversation.resizing else {
+                            return;
+                        };
+                        if !event.dragging() {
+                            conversation.finish_resize();
+                            return;
+                        }
+                        let widest = window.viewport_size().width * 0.75;
+                        let width = (right - event.position.x).min(widest);
+                        settings::set_conversation_width(f32::from(width).round().max(0.0) as u32);
+                        cx.stop_propagation();
+                        window.refresh();
+                    });
+                });
+                let released = entity.clone();
+                window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
+                    if phase == gpui::DispatchPhase::Capture
+                        && event.button == gpui::MouseButton::Left
+                    {
+                        let _ = released.update(cx, |conversation, _| {
+                            if conversation.resizing.is_some() {
+                                conversation.finish_resize();
+                            }
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        [handle.into_any_element(), tracker.into_any_element()]
+    }
+
+    /// Keep the dragged width for later sessions.
+    pub(super) fn finish_resize(&mut self) {
+        self.resizing = None;
+        settings::save_in_background(settings::Settings::current(), |result| {
+            if let Err(error) = result {
+                tracing::warn!(%error, "Conversation width not saved");
+            }
+        });
+    }
+
+    /// The responsible agent's live status while it is registered and either
+    /// working or waiting for the person.
+    pub(super) fn status(&self) -> Option<Rc<crate::desktop::agent_status::Status>> {
+        let registered = if self.needs_recipient() {
+            self.recipient.is_some()
+        } else if let Some(page) = self
+            .stored
+            .as_ref()
+            .and_then(|stored| stored.page.as_ref())
+            .filter(|page| !page.responsible.name.is_empty())
+        {
+            page.responsible.status == "active"
+        } else {
+            self.record.as_ref().is_none_or(|(item, _)| item.registered)
+        };
+        Some(self.agents.get(&self.agent()))
+            .filter(|status| registered && (status.state.working() || status.state.needs_you()))
+    }
+
+    /// Whether nobody has been chosen to ask yet.
+    pub(super) fn unchosen(&self) -> bool {
+        self.needs_recipient() && self.recipient.is_none()
+    }
+
+    /// The closed conversation: a pill that opens it.
+    pub(super) fn pill(&self, cx: &mut Context<Self>) -> AnyElement {
+        let agent = self.agent();
+        let unread = self
+            .stored
+            .as_ref()
+            .and_then(|stored| stored.page.as_ref())
+            .map_or(0, |page| page.unread);
+        let state = self
+            .status()
+            .map_or(ui::AgentState::Unknown, |status| status.state);
+        let said = if unread > 0 {
+            format!(", {unread} new")
+        } else if state.needs_you() {
+            ", needs you".to_owned()
+        } else if state.working() {
+            ", working".to_owned()
+        } else {
+            String::new()
+        };
+        let button = div()
+            .id("conversation-open")
+            .role(gpui::accesskit::Role::Button)
+            .aria_label(if self.unchosen() {
+                "Open the conversation".to_owned()
+            } else {
+                format!("Open the conversation with {agent}{said}")
+            })
+            .on_click(cx.listener(|conversation, _, window, cx| conversation.toggle(window, cx)));
+        if self.unchosen() {
+            ui::conversation_pill(button, "", "Ask", unread, state)
+        } else {
+            ui::conversation_pill(button, &agent, agent.clone(), unread, state)
+        }
+        .into_any_element()
+    }
+
+    /// The closed conversation's pill, which its reader places at the end of
+    /// its toolbar or header: floating over the reader would cover the
+    /// reader's own controls, or a document's system view.
+    pub fn collapsed(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        (!self.open).then(|| self.pill(cx))
+    }
+
+    /// With nobody responsible, the agents the person can ask, one chosen.
+    pub(super) fn chooser(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+        if !self.needs_recipient() {
+            return None;
+        }
+        let t = tokens();
+        // Bounded so a large team never pushes the field out of the card.
+        let mut row = div()
+            .id("conversation-chooser")
+            .role(gpui::accesskit::Role::RadioGroup)
+            .aria_label("Who to ask")
+            .max_h(px(t.size.chooser_height))
+            .overflow_y_scroll()
+            .flex()
+            .flex_wrap()
+            .gap(px(t.space.s6));
+        for name in self.askable() {
+            let chosen = self.recipient.as_deref() == Some(name.as_str());
+            let label = self
+                .interaction_roles
+                .get(&name)
+                .map_or(name.clone(), |(_, role)| format!("{name} · {role}"));
+            row = row.child(
+                ui::composer_choice(
+                    SharedString::from(format!("conversation-ask-{name}")),
+                    SharedString::from(label.clone()),
+                    chosen,
+                )
+                .role(gpui::accesskit::Role::RadioButton)
+                .aria_selected(chosen)
+                .aria_label(label)
+                .focusable()
+                .focus_visible(|el| {
+                    el.border(px(t.size.focus_ring))
+                        .border_color(colors().focus)
+                })
+                .on_click(cx.listener(move |conversation, _, _, cx| {
+                    conversation.recipient = Some(name.clone());
+                    cx.notify();
+                })),
+            );
+        }
+        Some(row)
+    }
+
+    /// The agent the header names: the conversation's responsible agent once
+    /// Backbone answers, else the record's author.
+    pub(super) fn agent(&self) -> String {
+        if self.needs_recipient() {
+            return self
+                .recipient
+                .clone()
+                .unwrap_or_else(|| "Choose who to ask".to_owned());
+        }
+        self.stored
+            .as_ref()
+            .and_then(|stored| stored.page.as_ref())
+            .map(|page| page.responsible.name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| self.agent.clone())
+    }
+
+    /// Under a message: when it was written and a button that copies it,
+    /// shown while the pointer is over the message unless `shown`.
+    pub(super) fn actions(
+        &self,
+        group: &SharedString,
+        time: String,
+        text: &str,
+        own: bool,
+        shown: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let done = self.copied.as_ref() == Some(group);
+        // Out of sight until the pointer is over the message, or until Copy
+        // has keyboard focus, which shows the button with its ring.
+        let hidden = !(shown || done);
+        let (pressed, activated) = (
+            (text.to_owned(), group.clone()),
+            (text.to_owned(), group.clone()),
+        );
+        let copy = ui::message_action(
+            SharedString::from(format!("{group}-copy")),
+            if done { "check" } else { "copy" },
+        )
+        .role(gpui::accesskit::Role::Button)
+        .aria_label(if done { "Copied" } else { "Copy" })
+        .focusable()
+        .when(hidden, |el| {
+            el.opacity(0.0)
+                .group_hover(group.clone(), |style| style.opacity(1.0))
+        })
+        .focus_visible(|el| {
+            el.opacity(1.0)
+                .border(px(tokens().size.focus_ring))
+                .border_color(colors().focus)
+        })
+        // On the press: the thread takes focus on a press and draws again,
+        // which must not lose the click.
+        .on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(move |conversation, _, _, cx| {
+                cx.stop_propagation();
+                conversation.copy(&pressed.0, pressed.1.clone(), cx);
+            }),
+        )
+        // From the keyboard or an assistive technology.
+        .on_click(cx.listener(move |conversation, _, _, cx| {
+            conversation.copy(&activated.0, activated.1.clone(), cx);
+        }));
+        let time = div().child(time).when(hidden, |el| {
+            el.opacity(0.0)
+                .group_hover(group.clone(), |style| style.opacity(1.0))
+        });
+        let meta = ui::message_meta();
+        if own {
+            meta.child(time).child(copy)
+        } else {
+            meta.child(copy).child(time)
+        }
+    }
+
+    /// Copy a message's text and show a check on its button for a moment.
+    pub(super) fn copy(&mut self, text: &str, key: SharedString, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
+        self.copied = Some(key.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1500))
+                .await;
+            let _ = this.update(cx, |conversation, cx| {
+                if conversation.copied.as_ref() == Some(&key) {
+                    conversation.copied = None;
+                    conversation.redraw(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The person's message in its bubble. A long one shows its start, with
+    /// a link that shows the rest and one that folds it again. Only the text
+    /// shown is drawn, so selection never reaches what is folded away.
+    pub(super) fn own_body(
+        &self,
+        group: &SharedString,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        let Some(start) = folded(text) else {
+            return self.body(text, true, cx);
+        };
+        let open = self.expanded.contains(group);
+        let key = group.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s4))
+            .min_w_0()
+            .child(self.body(if open { text } else { &start }, true, cx))
+            .child(
+                ui::link(
+                    div()
+                        .id(SharedString::from(format!("{group}-expand")))
+                        .role(gpui::accesskit::Role::Button)
+                        .focusable()
+                        .focus_visible(|el| el.underline().text_color(colors().text))
+                        .child(if open { "Show less" } else { "Show more" })
+                        .on_click(cx.listener(move |conversation, _, _, cx| {
+                            if !conversation.expanded.remove(&key) {
+                                conversation.expanded.insert(key.clone());
+                            }
+                            cx.notify();
+                        })),
+                )
+                .text_color(c.muted),
+            )
+    }
+
+    /// Whether the thread has anything to show.
+    pub(super) fn has_thread(&self) -> bool {
+        self.stored
+            .as_ref()
+            .filter(|stored| stored.live())
+            .is_some_and(|stored| {
+                stored.earlier_cursor.is_some()
+                    || !stored.earlier.is_empty()
+                    || stored
+                        .page
+                        .as_ref()
+                        .is_some_and(|page| !page.entries.is_empty())
+            })
+            || self
+                .messages
+                .iter()
+                .any(|message| !matches!(message.delivery, Delivery::Moved | Delivery::Stored))
+    }
+
+    /// Backbone's entries in order, with the "new" divider and day dividers.
+    pub(super) fn entries(
+        &self,
+        now: Option<Local>,
+        day: &mut Option<Local>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let (t, c) = (tokens(), colors());
+        let Some(stored) = self.stored.as_ref().filter(|stored| stored.live()) else {
+            return Vec::new();
+        };
+        let entries: Vec<&stored::Entry> = stored
+            .earlier
+            .iter()
+            .chain(stored.page.iter().flat_map(|page| &page.entries))
+            .collect();
+        let unseen = |entry: &stored::Entry| {
+            stored.divider.is_some_and(|divider| entry.id > divider)
+                && !matches!(entry.author, Author::Owner)
+        };
+        let new = entries.iter().filter(|entry| unseen(entry)).count();
+        let mut first_new = entries.iter().position(|entry| unseen(entry));
+        let reply = |entry: &stored::Entry| {
+            !matches!(entry.author, Author::Owner) && matches!(entry.body, Body::Message { .. })
+        };
+        // The latest reply keeps its time and actions in view.
+        let latest = entries.iter().rposition(|entry| reply(entry));
+        let agent = self.agent();
+        let mut out = Vec::new();
+        if stored.earlier_cursor.is_some() {
+            out.push(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .justify_center()
+                    .py(px(t.space.s4))
+                    .child(
+                        ui::text(
+                            div()
+                                .id("conversation-earlier")
+                                .flex()
+                                .items_center()
+                                .h(px(t.size.conversation_chip))
+                                .px(px(t.space.s12))
+                                .rounded_full()
+                                .border(px(t.size.hairline))
+                                .border_color(c.line_strong)
+                                .text_color(c.text_2)
+                                .cursor_pointer()
+                                .hover(|el| el.bg(colors().selected)),
+                            &t.text.meta,
+                        )
+                        .child("Earlier messages")
+                        .on_click(
+                            cx.listener(|conversation, _, _, cx| conversation.load_earlier(cx)),
+                        ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let mut seen_agent_reply = false;
+        let mut seen_stored_ids: HashMap<u64, usize> = HashMap::new();
+        for (at, entry) in entries.iter().enumerate() {
+            let local = epoch(&entry.created_at).and_then(Local::at);
+            if let (Some(local), Some(now)) = (local, now)
+                && day.is_none_or(|day| !day.same_day(&local))
+            {
+                out.push(ui::thread_divider(local.day_name(&now), false).into_any_element());
+                *day = Some(local);
+            }
+            if first_new == Some(at) {
+                first_new = None;
+                out.push(ui::thread_divider(format!("{new} new"), true).into_any_element());
+            }
+            let time = local.map(|local| local.time()).unwrap_or_default();
+            let label = entry
+                .anchor
+                .as_ref()
+                .and_then(|anchor| anchor.label.clone());
+            out.push(match &entry.body {
+                Body::Message {
+                    text,
+                    delivery,
+                    attachments,
+                    ..
+                } => {
+                    let id = entry.id;
+                    let occurrence = {
+                        let count = seen_stored_ids.entry(id).or_insert(0);
+                        let current = *count;
+                        *count += 1;
+                        current
+                    };
+                    let group = SharedString::from(format!("conversation-entry-{id}"));
+                    if matches!(entry.author, Author::Owner) {
+                        let failed = *delivery == Some(stored::Delivery::Failed);
+                        let redelivery = stored.redelivery.get(&id);
+                        let meta = if failed
+                            && matches!(
+                                redelivery,
+                                Some(Redelivery::Asking | Redelivery::Queued(_))
+                            ) {
+                            ui::message_meta()
+                                .child(ui::sending_spinner(stored_spinner_id(id, occurrence)))
+                                .child("Sending…")
+                        } else if failed {
+                            ui::message_meta()
+                                .text_color(c.attention_text)
+                                .child(match redelivery {
+                                    Some(Redelivery::Unconfirmed {
+                                        refusal: Some(why), ..
+                                    }) => format!("Retry not confirmed: {why}"),
+                                    Some(Redelivery::Unconfirmed { .. }) => {
+                                        "Agent Backbone did not confirm the retry.".to_owned()
+                                    }
+                                    Some(Redelivery::Note(why)) => format!("Not sent: {why}"),
+                                    _ => "Not sent".to_owned(),
+                                })
+                                .child(
+                                    ui::link(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "conversation-redeliver-{id}"
+                                            )))
+                                            .underline()
+                                            .child("Retry")
+                                            .on_click(cx.listener(
+                                                move |conversation, _, _, cx| {
+                                                    conversation.redeliver(id, cx)
+                                                },
+                                            )),
+                                    )
+                                    .text_color(c.attention_text),
+                                )
+                        } else {
+                            self.actions(&group, time, text, true, false, cx)
+                        };
+                        let pictures = self.thumbnails(
+                            &group,
+                            attachments.iter().map(|attachment| {
+                                (
+                                    self.shown_images.get(&attachment.attachment_id),
+                                    images::Original::Stored(attachment.attachment_id.clone()),
+                                )
+                            }),
+                            false,
+                            cx,
+                        );
+                        let body = self.own_body(&group, text, cx);
+                        let body = div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(t.space.s6))
+                            .min_w_0()
+                            .children(pictures)
+                            .child(body);
+                        ui::message_sent(
+                            group,
+                            label.map(ui::message_reference),
+                            body,
+                            failed,
+                            meta,
+                        )
+                        .into_any_element()
+                    } else {
+                        let who = match &entry.author {
+                            Author::Agent { name, .. } => name.as_str(),
+                            _ => "Agent Backbone",
+                        };
+                        let meta = self
+                            .actions(&group, time, text, false, latest == Some(at), cx)
+                            .children(label.map(ui::anchor));
+                        ui::message_reply(
+                            group,
+                            (who != agent).then_some(who),
+                            self.body(text, false, cx),
+                            meta,
+                        )
+                        .into_any_element()
+                    }
+                }
+                Body::Revision { revision } => {
+                    let changed: Vec<&str> = revision
+                        .changed
+                        .iter()
+                        .map(|cell| cell.label.as_str())
+                        .collect();
+                    let mut subject = revision.label.clone();
+                    if !changed.is_empty() {
+                        subject.push_str(&format!(" · {}", changed.join(", ")));
+                    }
+                    ui::thread_pill(ui::thread_event(
+                        ui::icon("history", t.size.icon - 2.0, c.muted),
+                        "Published",
+                        subject,
+                        time,
+                    ))
+                    .into_any_element()
+                }
+            });
+            if stored.kind == Kind::Interaction
+                && !seen_agent_reply
+                && matches!(&entry.author, Author::Agent { .. })
+                && matches!(&entry.body, Body::Message { .. })
+            {
+                seen_agent_reply = true;
+                out.push(ui::interaction_after_note().into_any_element());
+            }
+        }
+        out
+    }
+
+    /// A message's text as Markdown, selectable like a reader's: the person's
+    /// in a bubble, an agent's as plain text with more air between lines.
+    pub(super) fn body(&self, text: &str, own: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let (t, c) = (tokens(), colors());
+        let look = markdown::Look {
+            style: &t.text.doc_body,
+            color: c.text,
+            line_height: if own { 1.5 } else { 1.62 },
+            gap: t.space.s8,
+            compact: true,
+            quiet_head: false,
+        };
+        markdown::render_in(&markdown::authored(text), &look, self, cx).min_w_0()
+    }
+
+    pub(super) fn thread(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (t, c) = (tokens(), colors());
+        let kind = self.about.trim_start_matches("about this ");
+        let now = Local::now();
+        let mut day: Option<Local> = None;
+        if !self.has_thread() {
+            let agent = self.agent();
+            let note = if let Some(error) = self.read_error.filter(|error| {
+                !self.stored_live() || matches!(error, stored::Error::Connection(_))
+            }) {
+                error.message().to_owned()
+            } else if self.unchosen() {
+                "Choose an agent below to enable Send. Your draft stays here while you choose."
+                    .to_owned()
+            } else if self.stored_live() {
+                if self
+                    .stored
+                    .as_ref()
+                    .is_some_and(|stored| stored.kind == Kind::Interaction)
+                {
+                    format!(
+                        "Your questions and {agent}’s replies stay beside the original message. The original does not change."
+                    )
+                } else {
+                    format!(
+                        "Your messages, {agent}'s replies and the changes it publishes stay together beside this {kind}."
+                    )
+                }
+            } else {
+                format!("Messages you send here go to {agent} with a reference to this {kind}.")
+            };
+            return div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(t.space.s6))
+                .px(px(t.space.s28))
+                .child(
+                    ui::text(div().text_color(c.text), &t.text.empty_title).child(
+                        if self.unchosen() {
+                            "Choose who to ask"
+                        } else {
+                            "No messages yet"
+                        },
+                    ),
+                )
+                .child(
+                    ui::text(
+                        div()
+                            .max_w(px(t.size.empty_width))
+                            .text_center()
+                            .line_height(gpui::relative(1.55))
+                            .text_color(c.muted),
+                        &t.text.body,
+                    )
+                    .child(note),
+                )
+                .into_any_element();
+        }
+        let entries = self.entries(now, &mut day, cx);
+        // The handle still describes the previous frame here. Preserve an
+        // older reading position, or follow the bottom through the new layout.
+        if self.scroll.bounds().size.height <= px(0.)
+            || at_latest(
+                self.scroll.bounds().size.height,
+                self.scroll.offset().y,
+                self.scroll.max_offset().y,
+            )
+        {
+            self.scroll.scroll_to_bottom();
+        }
+        let mut thread = div()
+            .id("conversation-thread")
+            .track_focus(&self.thread_focus)
+            // A press in the thread takes focus from the composer, so the
+            // copy and select-all keys act on the thread's text.
+            .capture_any_mouse_down(cx.listener(|conversation, _, window, cx| {
+                window.focus(&conversation.thread_focus, cx);
+            }))
+            .on_key_down(
+                cx.listener(|conversation, event: &gpui::KeyDownEvent, _, cx| {
+                    if conversation
+                        .selection
+                        .borrow_mut()
+                        .key(&event.keystroke, cx)
+                    {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|conversation, _: &crate::desktop::Copy, _, cx| {
+                    conversation.selection.borrow().copy(cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|conversation, _: &crate::desktop::SelectAll, _, cx| {
+                    conversation.selection.borrow_mut().select_all();
+                    cx.notify();
+                }),
+            )
+            .track_scroll(&self.scroll)
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s4))
+            .px(px(t.space.s18))
+            .pt(px(t.space.s16))
+            .pb(px(t.space.s8))
+            // A short thread rests on the message box, as a chat does.
+            .child(div().flex_1())
+            .children(entries);
+        // A retry waits, like Send, while an earlier message's images go up.
+        let retryable = !self.sending_images(cx);
+        for (index, message) in self.messages.iter().enumerate() {
+            if matches!(message.delivery, Delivery::Moved | Delivery::Stored) {
+                continue;
+            }
+            let local = Local::at(message.at);
+            if let (Some(local), Some(now)) = (local, now)
+                && day.is_none_or(|day| !day.same_day(&local))
+            {
+                thread = thread.child(ui::thread_divider(local.day_name(&now), false));
+                day = Some(local);
+            }
+            let time = local.map(|local| local.time()).unwrap_or_default();
+            let group = SharedString::from(format!("conversation-local-{index}"));
+            let action = |id: &str, label: &'static str| {
+                ui::link(
+                    div()
+                        .id(SharedString::from(format!("conversation-{id}-{index}")))
+                        .underline()
+                        .child(label),
+                )
+            };
+            let meta = match &message.delivery {
+                Delivery::Moved | Delivery::Stored => continue,
+                Delivery::Sending => ui::message_meta()
+                    .child(ui::sending_spinner(SharedString::from(format!(
+                        "sending-local-{}",
+                        message.request_id
+                    ))))
+                    .child("Sending…"),
+                Delivery::Sent => self.actions(&group, time, &message.text, true, false, cx),
+                Delivery::NotSent(reason) => ui::message_meta()
+                    .text_color(c.attention_text)
+                    .child(SharedString::from(format!("Not sent: {reason}")))
+                    .when(message.via != Some(Via::Owner) && retryable, |meta| {
+                        meta.child(
+                            action("retry", "Retry")
+                                .text_color(c.attention_text)
+                                .on_click(cx.listener(move |conversation, _, _, cx| {
+                                    conversation.retry(index, cx)
+                                })),
+                        )
+                    })
+                    .child(
+                        action("edit", "Edit")
+                            .text_color(c.attention_text)
+                            .on_click(cx.listener(move |conversation, _, window, cx| {
+                                conversation.edit(index, window, cx)
+                            })),
+                    ),
+                Delivery::Unconfirmed(reason) if message.via != Some(Via::Feedback) => {
+                    ui::message_meta()
+                        .child(SharedString::from(format!("Not confirmed: {reason}")))
+                        .when(retryable, |meta| {
+                            meta.child(action("retry", "Retry the same request").on_click(
+                                cx.listener(move |conversation, _, _, cx| {
+                                    conversation.retry(index, cx)
+                                }),
+                            ))
+                        })
+                }
+                Delivery::Unconfirmed(reason) => {
+                    ui::message_meta().child(SharedString::from(format!(
+                        "Not confirmed: {reason} Ask {} before sending it again.",
+                        self.agent
+                    )))
+                }
+            };
+            let shown: Vec<(images::Shown, images::Original)> = message
+                .images
+                .iter()
+                .map(|picked| {
+                    (
+                        images::Shown::Ready(picked.thumbnail.clone()),
+                        images::Original::Bytes(picked.bytes.clone()),
+                    )
+                })
+                .collect();
+            let pictures = self.thumbnails(
+                &group,
+                shown
+                    .iter()
+                    .map(|(shown, original)| (Some(shown), original.clone())),
+                false,
+                cx,
+            );
+            let body = self.own_body(&group, &message.text, cx);
+            let body = div()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s6))
+                .min_w_0()
+                .children(pictures)
+                .child(body);
+            thread = thread.child(ui::message_sent(
+                group,
+                message.anchor.clone().map(ui::message_reference),
+                body,
+                matches!(message.delivery, Delivery::NotSent(_)),
+                meta,
+            ));
+        }
+        let scroll = self.scroll.clone();
+        let entity = cx.entity().downgrade();
+        let last = self.stored.as_ref().and_then(|stored| {
+            let painted_last = stored.last()?;
+            let due = should_defer_mark_read(
+                self.open,
+                self.shown(),
+                self.painted,
+                painted_last,
+                Some(painted_last),
+                stored.page.as_ref().and_then(|page| page.read_through),
+                stored.marking,
+                stored.mark_at,
+                std::time::Instant::now(),
+            );
+            due.then_some(painted_last)
+        });
+        div()
+            .relative()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(thread)
+            .child(selection::events(cx))
+            .child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, (), _, cx| {
+                        // Paint runs after layout has applied scrolling. The
+                        // captured ID belongs to this frame, not a future poll.
+                        if let Some(last) = last
+                            && at_latest(
+                                scroll.bounds().size.height,
+                                scroll.offset().y,
+                                scroll.max_offset().y,
+                            )
+                        {
+                            let entity = entity.clone();
+                            cx.defer(move |cx| {
+                                let _ = entity.update(cx, |conversation, cx| {
+                                    conversation.mark_read(last, cx);
+                                });
+                            });
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for Conversation {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Drawn after the view holding it, so it keeps its own day labels.
+        super::super::Clock::begin();
+        let drawn = self.panel(None, window, cx).into_any_element();
+        self.clock.end(self.visible.clone(), cx);
+        drawn
+    }
+}
+
+impl Conversation {
+    /// Draw the shared thread and composer with the reader's selected context.
+    pub fn panel(
+        &mut self,
+        context: Option<AnyElement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if std::mem::take(&mut self.toggle_requested) {
+            self.toggle(window, cx);
+        }
+        for image in self.retired.drain(..) {
+            let _ = window.drop_image(image);
+        }
+        let t = tokens();
+        if !self.open {
+            return match context {
+                // The context keeps its card; the pill sits beside it.
+                Some(context) => ui::conversation_panel()
+                    .child(
+                        ui::conversation_card()
+                            .flex_row()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .flex()
+                                    .flex_col()
+                                    .child(context),
+                            )
+                            .child(div().flex_shrink_0().p(px(t.space.s8)).child(self.pill(cx))),
+                    )
+                    .into_any_element(),
+                // Its reader places the pill: see `collapsed`.
+                None => div().into_any_element(),
+            };
+        }
+        let can_send = self.can_send(cx);
+        self.presented_draft = (self.draft(cx).is_empty(), can_send);
+        self.forget_images(window);
+        let attachable = self.attachable();
+        self.field
+            .update(cx, |field, _| field.take_images(attachable));
+        self.read_images(cx);
+        let agent = self.agent();
+        let status = self.status().map(|status| {
+            div().child(ui::agent_symbol(status.state)).child(
+                ui::agent_status_text(&status)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis(),
+            )
+        });
+        let chooser = self.chooser(cx);
+        let reference = self.anchor.clone().map(ui::composer_reference);
+        let draft_images: Vec<(images::Shown, images::Original)> = self
+            .draft_images
+            .iter()
+            .map(|picked| {
+                (
+                    images::Shown::Ready(picked.thumbnail.clone()),
+                    images::Original::Bytes(picked.bytes.clone()),
+                )
+            })
+            .collect();
+        let pictures = self.thumbnails(
+            "conversation-draft",
+            draft_images
+                .iter()
+                .map(|(shown, original)| (Some(shown), original.clone())),
+            true,
+            cx,
+        );
+        let above = (chooser.is_some() || reference.is_some() || pictures.is_some()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s6))
+                .children(chooser)
+                .children(reference.map(|reference| div().flex().child(reference)))
+                .children(pictures)
+        });
+        let placeholder = if self.unchosen() {
+            "Choose who to ask…".to_owned()
+        } else if self.has_thread() {
+            format!("Reply to {agent}…")
+        } else {
+            format!("Message {agent}…")
+        };
+        let alert =
+            self.read_error
+                .filter(|error| matches!(error, stored::Error::Connection(_)) && self.has_thread())
+                .map(|error| {
+                    ui::thread_alert(
+                        error.message(),
+                        div().id("conversation-reread").child("Try again").on_click(
+                            cx.listener(|conversation, _, _, cx| conversation.refresh(cx)),
+                        ),
+                    )
+                });
+        let focused = self.field.read(cx).focus.is_focused(window);
+        let card = ui::conversation_card()
+            .child(ui::conversation_header(
+                if self.unchosen() { "" } else { &agent },
+                agent.clone(),
+                status,
+                ui::icon_button("conversation-close", "minus")
+                    .role(gpui::accesskit::Role::Button)
+                    .aria_label("Minimize conversation")
+                    .on_click(
+                        cx.listener(|conversation, _, window, cx| conversation.close(window, cx)),
+                    ),
+            ))
+            .children(context)
+            .child(loop {
+                // As in a reader: a block that changed after earlier ones
+                // were drawn clears the selection, so draw them again.
+                self.selection.borrow_mut().begin();
+                let thread = self.thread(cx);
+                if !self.selection.borrow_mut().finish() {
+                    break thread;
+                }
+            })
+            .children(alert)
+            .child(ui::composer(
+                above,
+                div()
+                    .relative()
+                    .text_size(t.text.doc_body.size())
+                    .child(self.field.clone())
+                    // The board's placeholder, until something is typed.
+                    .when(self.draft(cx).is_empty(), |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .text_color(colors().muted)
+                                .child(placeholder),
+                        )
+                    }),
+                if self.blocked {
+                    Some("Waiting to send".into())
+                } else if let Some(busy) = self.images_busy(cx) {
+                    Some(busy.into())
+                } else {
+                    self.image_note.clone().map(SharedString::from)
+                },
+                div()
+                    .id("conversation-actions")
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s4))
+                    .when(attachable, |actions| {
+                        actions.child(
+                            ui::icon_button("conversation-attach", "image-plus")
+                                .role(gpui::accesskit::Role::Button)
+                                .aria_label("Attach images")
+                                .on_click(cx.listener(|conversation, _, _, cx| {
+                                    conversation.choose_images(cx)
+                                })),
+                        )
+                    })
+                    .child(
+                        ui::send_button("conversation-send", can_send)
+                            .role(gpui::accesskit::Role::Button)
+                            .aria_label("Send")
+                            .on_click(cx.listener(|conversation, _, _, cx| conversation.send(cx))),
+                    ),
+                focused,
+                self.blocked,
+            ));
+        let viewer = self.viewer(window, cx);
+        ui::conversation_panel()
+            .child(card)
+            .children(viewer)
+            // Last, so the edge is above the thread where they overlap.
+            .children(self.resize_handle(cx))
+            .into_any_element()
+    }
+}

@@ -423,10 +423,14 @@ impl Interactions {
         } else {
             self.window
         };
-        let frozen = self
-            .snapshot
-            .as_ref()
-            .map(|snapshot| (self.window, message_ids(snapshot)));
+        let frozen = self.snapshot.as_ref().map(|snapshot| {
+            (
+                self.window,
+                snapshot_message_ids(snapshot)
+                    .map(str::to_owned)
+                    .collect::<HashSet<_>>(),
+            )
+        });
         let source = self.source.clone();
         let worker = cx.background_executor().spawn(async move {
             let read = |period: TimeWindow| {
@@ -1015,10 +1019,6 @@ fn snapshot_message_ids(snapshot: &Snapshot) -> Box<dyn Iterator<Item = &str> + 
                 .flat_map(|agent| agent.ticks.iter().map(|tick| tick.interaction_id.as_str())),
         )
     }
-}
-
-fn message_ids(snapshot: &Snapshot) -> HashSet<String> {
-    snapshot_message_ids(snapshot).map(str::to_owned).collect()
 }
 
 #[cfg(test)]

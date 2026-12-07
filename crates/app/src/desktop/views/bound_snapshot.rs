@@ -424,20 +424,34 @@ mod tests {
     #[test]
     fn closing_policy_reader_cancels_its_read_and_rejects_reopened_completion() {
         let (_dir, connection) = provider_joined("a");
+        let assert_reopen = |kind: Kind, open: &dyn Fn() -> Open| {
+            let first = open();
+            let old = first.ticket();
+            assert!(first.accepts(&old));
+            drop(first);
+            let next = open();
+            assert!(!old.load(Ordering::Acquire));
+            assert!(!next.accepts(&old));
+            assert!(next.accepts(&next.ticket()));
+            assert!(read(kind, next.artifact.clone(), &old).is_err());
+        };
         let source = Source {
             artifact_id: Some("artifact-1".into()),
             path: "/same/path".into(),
             ..Default::default()
         };
-        let first = Open::capture_policy(&connection, source.clone(), Arc::from([]));
-        let old = first.ticket();
-        assert!(first.accepts(&old));
-        drop(first);
-        let next = Open::capture_policy(&connection, source, Arc::from([]));
-        assert!(!old.load(Ordering::Acquire));
-        assert!(!next.accepts(&old));
-        assert!(next.accepts(&next.ticket()));
-        assert!(read(Kind::Policy, next.artifact.clone(), &old).is_err());
+        assert_reopen(Kind::Policy, &|| {
+            Open::capture_policy(&connection, source.clone(), Arc::from([]))
+        });
+        let record = Skill {
+            name: "skill".into(),
+            path: "/same/path".into(),
+            artifact_id: Some("artifact-1".into()),
+            ..Default::default()
+        };
+        assert_reopen(Kind::Skill, &|| {
+            Open::capture_skill(&connection, Some(&record), &[])
+        });
     }
 
     #[test]
@@ -487,26 +501,6 @@ mod tests {
         assert_eq!(snapshot.artifact.identity(), a.identity());
         server_a.join().unwrap();
         server_b.join().unwrap();
-    }
-
-    #[test]
-    fn closing_and_reopening_the_same_path_rejects_the_previous_completion() {
-        let (_dir, connection) = provider_joined("a");
-        let record = Skill {
-            name: "skill".into(),
-            path: "/same/path".into(),
-            artifact_id: Some("artifact-1".into()),
-            ..Default::default()
-        };
-        let first = Open::capture_skill(&connection, Some(&record), &[]);
-        let old = first.ticket();
-        assert!(first.accepts(&old));
-        drop(first);
-        let next = Open::capture_skill(&connection, Some(&record), &[]);
-        assert!(!old.load(Ordering::Acquire));
-        assert!(!next.accepts(&old));
-        assert!(next.accepts(&next.ticket()));
-        assert!(read(Kind::Skill, next.artifact.clone(), &old).is_err());
     }
 
     #[test]

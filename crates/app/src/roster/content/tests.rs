@@ -603,12 +603,12 @@ fn a_documents_newest_revision_is_read_without_its_html() {
         ],
     );
     assert_eq!(
-        content::newest_document_revision(&connection, &document_id),
+        content::newest_document_head(&connection, &document_id).map(|h| h.map(|h| h.id)),
         Ok(Some(9))
     );
     // A document Backbone no longer has.
     assert_eq!(
-        content::newest_document_revision(&connection, &document_id),
+        content::newest_document_head(&connection, &document_id).map(|h| h.map(|h| h.id)),
         Ok(None)
     );
     server.join().unwrap();
@@ -630,19 +630,19 @@ fn document_history_surfaces_binding_refusal_and_forbidden() {
         ],
     );
     assert_eq!(
-        content::newest_document_revision(&connection, &document_id),
+        content::newest_document_head(&connection, &document_id).map(|h| h.map(|h| h.id)),
         Err(content::Error::Content(
             agent_interface_roster::views::UNAVAILABLE
         ))
     );
     assert_eq!(
-        content::newest_document_revision(&connection, &document_id),
+        content::newest_document_head(&connection, &document_id).map(|h| h.map(|h| h.id)),
         Err(content::Error::Connection(
             agent_interface_roster::profiles::Error::BindingMismatch
         ))
     );
     assert_eq!(
-        content::newest_document_revision(&connection, &document_id),
+        content::newest_document_head(&connection, &document_id).map(|h| h.map(|h| h.id)),
         Err(content::Error::Connection(
             agent_interface_roster::profiles::Error::BindingRequired
         ))

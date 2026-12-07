@@ -64,12 +64,8 @@ impl Archive {
     }
 }
 
-static ARCHIVE: LazyLock<Mutex<Archive>> = LazyLock::new(|| {
-    let read = crate::desktop::settings::path()
-        .and_then(|path| std::fs::read(path.with_file_name("archive.json")).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-    Mutex::new(read.unwrap_or_default())
-});
+static ARCHIVE: LazyLock<Mutex<Archive>> =
+    LazyLock::new(|| Mutex::new(super::seen::load_beside_settings("archive.json")));
 
 fn lock() -> std::sync::MutexGuard<'static, Archive> {
     ARCHIVE.lock().unwrap_or_else(|poison| poison.into_inner())

@@ -384,7 +384,14 @@ impl Plans {
     pub fn new(source: Source, visible: Rc<Cell<bool>>, cx: &mut Context<Self>) -> Self {
         let poll = cx.spawn(async move |this, cx| {
             loop {
-                if this.update(cx, |plans, cx| plans.poll(cx)).is_err() {
+                if this
+                    .update(cx, |plans, cx| {
+                        if plans.shown && plans.visible.get() {
+                            plans.refresh(cx);
+                        }
+                    })
+                    .is_err()
+                {
                     return;
                 }
                 cx.background_executor().timer(REFRESH).await;
@@ -789,12 +796,6 @@ impl Plans {
         };
         self.focus(out, cx);
         true
-    }
-
-    fn poll(&mut self, cx: &mut Context<Self>) {
-        if self.shown && self.visible.get() {
-            self.refresh(cx);
-        }
     }
 
     fn receive(&mut self, number: u64, read: Result<Read, Error>, cx: &mut Context<Self>) {

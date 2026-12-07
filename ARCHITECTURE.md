@@ -564,13 +564,14 @@ that fails to read leaves Dark in use with the reason shown in Settings.
 
 Agent Backbone is reached only through a profile the service serves. The
 `roster::profiles` adapter reads `backbone profiles list --json` and
-`backbone profiles show --json`: one entry per profile, tagged `serving` or
-`failed`; an entry in a state the app does not know is not offered. A serving
-entry names the profile's API and tmux sockets. The owner-only socket is the
-credential, so no key is read or sent. The socket must be owned by the app's
-effective user with mode 0600, inside a directory owned by that user with mode
-0700, and the connected peer's UID must match before any HTTP is sent. This
-authenticates the OS account, not an individual process within that account.
+`backbone profiles show --json`: one entry per profile, tagged `serving`,
+`failed` or `inactive`; an entry in a state the app does not know is not
+offered. A serving entry names the profile's API and tmux sockets. The
+owner-only socket is the credential, so no key is read or sent. The socket
+must be owned by the app's effective user with mode 0600, inside a directory
+owned by that user with mode 0700, and the connected peer's UID must match
+before any HTTP is sent. This authenticates the OS account, not an individual
+process within that account.
 There is no TCP fallback. Every request for a profile carries
 `X-Backbone-Profile-ID`, and a request that changes a record may carry
 `X-Backbone-Request-ID`, so a repeat after a lost reply gets the first
@@ -663,7 +664,8 @@ read each ask the roster worker for a read at once. A read that was out when a c
 arrived applies that change again to what it read, so an older read never puts
 an older state back on screen. A service that does not know a kind ignores it.
 No cursor is kept, so a stream opened again starts with a read. `agent.place`
-is not followed, because the app shows no role or superior. A stream that
+is not followed on the roster stream because the sidebar roster does not show
+role or superior (Access reads them from the agents endpoint). A stream that
 breaks, or stays silent for 45 seconds against the
 service's 15-second heartbeat, is opened again two seconds later; a 404
 stops the worker. Without the stream, the roster is polled as before. While
@@ -1084,12 +1086,13 @@ applying an update. Document revision navigation retains the same pane origin.
 
 Bound seen-state and discussion keys include the profile and machine IDs,
 so one profile's records are never marked seen by another's. The explicit
-constructor currently supports
-Responses, Documents, Usage, Activity and Skills and requires matching live-status
-ownership. Usage range changes and Activity refreshes share the bound content
-worker, including generation checks, hidden-pane cancellation and the original
-connection. General Agent, Policy and terminal navigation remain
-unavailable through this constructor.
+constructor supports Reports (Waiting on You, Responses, Plans, Documents,
+Sheets and Interactions), Usage, Activity, Skills, Policies, Team, Tags,
+Connections, Access and registration-pinned Agent views, requiring matching
+live-status ownership. Usage range changes and Activity refreshes share the
+bound content worker, including generation checks, hidden-pane cancellation and
+the original connection. Only name-only Agent cards and name-only terminal
+navigation remain unavailable through this constructor.
 
 Native bound Skills retain the rendered catalog row, stable artifact ID and
 verified connection when opened. Preview reads select an immutable provider
@@ -2232,12 +2235,14 @@ web renderer or third-party dependency is introduced.
 Sheets shows the same `desktop::views::conversation::Conversation` entity as the
 record readers, beside the grid, with its native text field, draft preservation,
 focus restoration, delivery states and thread. A record's conversation sends
-through `roster::feedback` and restores focus to its web surface on close. Sheets
-creates the conversation in owner-delivered mode: it supplies the workbook's
-author and the selected cells as the anchor, receives each send and retry as an
-event, handles the provider's feedback transaction and reports the outcome back.
-Feedback carries the immutable observed revision and stable
-selected cell identities. Navigation cannot move a draft to another revision.
+through `roster::conversations` (falling back to `roster::feedback` when
+Backbone keeps no conversation for the record) and restores focus to its web
+surface on close. Sheets creates the conversation in owner-delivered mode:
+it supplies the workbook's author and the selected cells as the anchor,
+receives each send and retry as an event, handles the provider's feedback
+transaction and reports the outcome back. Feedback carries the immutable
+observed revision and stable selected cell identities. Navigation cannot
+move a draft to another revision.
 
 A prepared feedback request retains exact bytes and its retry key after an uncertain
 response. The composer freezes while that request is unresolved and offers a retry of

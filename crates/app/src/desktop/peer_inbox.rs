@@ -1,14 +1,13 @@
 //! One owner-bound overview and invalidation stream per verified profile connection.
 use agent_interface_roster::profiles::{Connection, ConnectionKey, Error, peers as api};
 use futures::{StreamExt, channel::mpsc};
-use gpui::{App, AppContext, Context, Entity, Global, Task, WeakEntity};
+use gpui::{App, Context, Entity, Global, Task, WeakEntity};
 use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
 };
 
 const UNSUPPORTED: &str = "This Agent Backbone version doesn\u{2019}t offer Connections.";
@@ -214,22 +213,13 @@ impl Inbox {
     }
 
     pub fn shared(connection: &Connection, cx: &mut App) -> Entity<Self> {
-        let key = connection.connection_key();
-        if let Some(existing) = cx
-            .try_global::<Sources>()
-            .and_then(|s| s.0.get(&key))
-            .and_then(|e| e.upgrade())
-        {
-            return existing;
-        }
-        let inbox = cx.new(|cx| Self::new(connection.clone(), cx));
-        if !cx.has_global::<Sources>() {
-            cx.set_global(Sources::default());
-        }
-        let sources = cx.global_mut::<Sources>();
-        sources.0.retain(|_, e| e.upgrade().is_some());
-        sources.0.insert(key, inbox.downgrade());
-        inbox
+        super::connections::shared_entity::<Sources, Self>(
+            connection.connection_key(),
+            |s| &s.0,
+            |s| &mut s.0,
+            |cx| Self::new(connection.clone(), cx),
+            cx,
+        )
     }
 
     fn new(service: Connection, cx: &mut Context<Self>) -> Self {
@@ -269,15 +259,13 @@ impl Inbox {
                         wait = RETRY;
                     }
                     let _ = tx.try_send(());
-                    let quarters = wait;
-                    if refused {
-                        wait = (wait * 2).min(RETRY_REFUSED_MAX);
-                    }
-                    for _ in 0..quarters {
-                        if !running.is_live() {
-                            return;
-                        }
-                        std::thread::sleep(Duration::from_millis(250));
+                    if !super::connections::sleep_backoff(
+                        &running,
+                        &mut wait,
+                        refused,
+                        RETRY_REFUSED_MAX,
+                    ) {
+                        return;
                     }
                 }
             });

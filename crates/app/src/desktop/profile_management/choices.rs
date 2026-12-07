@@ -160,7 +160,8 @@ impl Form {
         let typed = cx.subscribe(&place, |form: &mut Self, _, event: &NameEvent, cx| {
             if let NameEvent::Changed(_) = event {
                 form.changed = true;
-                form.name_from_place(cx);
+                let typed = form.place.read(cx).value().to_owned();
+                form.name_from(place_name(&typed), named_from(&typed), cx);
                 cx.notify()
             }
         });
@@ -832,24 +833,14 @@ impl Form {
                     {
                         form.project = paths.into_iter().next().filter(|p| p.is_absolute());
                         form.changed = true;
-                        form.name_from_folder(cx);
+                        let name = form.project.as_deref().and_then(folder_name);
+                        form.name_from(name, FROM_FOLDER, cx);
                         cx.notify();
                     }
                 });
             }
         })
         .detach();
-    }
-    /// Name the agent after its folder, unless the person typed a name.
-    fn name_from_folder(&mut self, cx: &mut Context<Self>) {
-        let name = self.project.as_deref().and_then(folder_name);
-        self.name_from(name, FROM_FOLDER, cx);
-    }
-    /// Name the agent after the repository or folder typed for another
-    /// machine, unless the person typed a name.
-    fn name_from_place(&mut self, cx: &mut Context<Self>) {
-        let typed = self.place.read(cx).value().to_owned();
-        self.name_from(place_name(&typed), named_from(&typed), cx);
     }
     fn name_from(&mut self, name: Option<String>, from: &'static str, cx: &mut Context<Self>) {
         let current = self.name.read(cx).value().to_owned();

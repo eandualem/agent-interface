@@ -79,12 +79,8 @@ impl Pictures {
     }
 }
 
-static PICTURES: LazyLock<Mutex<Pictures>> = LazyLock::new(|| {
-    let read = crate::desktop::settings::path()
-        .and_then(|path| std::fs::read(path.with_file_name("pictures.json")).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-    Mutex::new(read.unwrap_or_default())
-});
+static PICTURES: LazyLock<Mutex<Pictures>> =
+    LazyLock::new(|| Mutex::new(super::seen::load_beside_settings("pictures.json")));
 
 fn lock() -> std::sync::MutexGuard<'static, Pictures> {
     PICTURES.lock().unwrap_or_else(|poison| poison.into_inner())

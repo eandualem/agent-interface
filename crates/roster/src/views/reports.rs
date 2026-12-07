@@ -492,9 +492,4 @@ mod tests {
             assert_eq!(query.path(None), expected);
         }
     }
-
-    #[test]
-    fn a_new_pane_opens_on_waiting_on_you() {
-        assert_eq!(ReportQuery::default(), ReportQuery::Waiting);
-    }
 }

@@ -120,35 +120,28 @@ fn a_section_reads_on_the_card_connection_and_missing_parts_keep_the_card() {
 #[test]
 fn removal_leaves_a_newer_agent_with_the_same_name_alone() {
     let inspect_path = format!("/api/agents/worker/inspect?expected_registration_id={REG}");
-    let (_a, a, server) = provider(
-        "a",
-        vec![Reply {
-            status: 409,
-            ..Reply::ok(
-                &inspect_path,
-                json!({"detail":{"code":"registration_changed"}}),
-            )
-        }],
-    );
-    assert_eq!(remove_checked(&a, "worker", REG), Err(REPLACED));
-    server.join().unwrap();
-}
-
-#[test]
-fn removing_an_agent_that_is_already_gone_succeeds() {
-    let inspect_path = format!("/api/agents/worker/inspect?expected_registration_id={REG}");
-    let (_a, a, server) = provider(
-        "a",
-        vec![Reply {
-            status: 404,
-            ..Reply::ok(
-                &inspect_path,
-                json!({"detail":{"code":"not_found","message":"No agent worker."}}),
-            )
-        }],
-    );
-    assert_eq!(remove_checked(&a, "worker", REG), Ok(()));
-    server.join().unwrap();
+    for (status, body, expected) in [
+        (
+            409,
+            json!({"detail":{"code":"registration_changed"}}),
+            Err(REPLACED),
+        ),
+        (
+            404,
+            json!({"detail":{"code":"not_found","message":"No agent worker."}}),
+            Ok(()),
+        ),
+    ] {
+        let (_a, a, server) = provider(
+            "a",
+            vec![Reply {
+                status,
+                ..Reply::ok(&inspect_path, body)
+            }],
+        );
+        assert_eq!(remove_checked(&a, "worker", REG), expected, "{status}");
+        server.join().unwrap();
+    }
 }
 
 // The Rust service's preview names store skills without a folder or an

@@ -10,7 +10,7 @@ pub mod jsonc;
 pub mod vscode;
 
 use std::{
-    io::{self, Read, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -193,22 +193,13 @@ fn name_of(text: &str) -> Option<String> {
 
 /// Read a theme file, bounded, refusing anything but a regular file.
 fn read(path: &Path) -> io::Result<String> {
-    use std::os::unix::fs::OpenOptionsExt;
-    // Check the opened handle, as the settings reader does, so a pipe named
-    // like a theme cannot leave Settings waiting for a writer.
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("not a regular file"));
-    }
-    let mut text = String::new();
-    file.take(MAX_THEME_BYTES + 1).read_to_string(&mut text)?;
-    if text.len() as u64 > MAX_THEME_BYTES {
-        return Err(io::Error::other("the theme is larger than 256 KiB"));
-    }
-    Ok(text)
+    super::settings::read_regular_text(path, MAX_THEME_BYTES).map_err(|error| match error {
+        super::settings::RegularFileError::Io(error) => error,
+        super::settings::RegularFileError::NotRegular => io::Error::other("not a regular file"),
+        super::settings::RegularFileError::TooLarge => {
+            io::Error::other("the theme is larger than 256 KiB")
+        }
+    })
 }
 
 /// The JSON of theme `id`, or `None` for Dark and Light, which have none.

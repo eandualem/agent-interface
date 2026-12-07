@@ -151,6 +151,17 @@ fn save() {
     });
 }
 
+/// Read JSON file `name` stored beside the settings, returning `T::default()`
+/// when missing or unreadable.
+pub(in crate::desktop) fn load_beside_settings<T: serde::de::DeserializeOwned + Default>(
+    name: &str,
+) -> T {
+    crate::desktop::settings::path()
+        .and_then(|path| std::fs::read(path.with_file_name(name)).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
 /// Write `name` beside the settings atomically on a background thread. Each
 /// write takes the newest state from `json` under `write`, so a slower
 /// earlier write never replaces a later one.

@@ -29,6 +29,7 @@ const GITHUB_TOKENS: &str = "https://github.com/settings/tokens";
 /// answered, but no longer as the profile this page opened.
 pub(super) const CHANGED: &str =
     "This profile's service changed. Go back and open the profile again.";
+const UNREACHABLE: &str = "The profile can't be reached, so its secrets can't be shown.";
 
 /// How wide a new secret's name field is.
 const NAME_WIDTH: f32 = 200.;
@@ -68,25 +69,20 @@ pub(super) struct Section {
 impl Section {
     /// Connect to the profile and read its secrets on an I/O worker.
     pub(super) fn new(profile: Profile, cx: &mut Context<Self>) -> Self {
-        let work = cx.background_executor().spawn(async move {
-            let connection = profile.connect()?;
-            let list = connection.secrets();
-            Ok::<_, Error>((connection, list))
-        });
-        cx.spawn(async move |this, cx| {
-            let read = work.await;
-            let _ = this.update(cx, |section, cx| {
-                match read {
-                    Ok((connection, list)) => {
-                        section.list = listed(list);
-                        section.connection = Some(connection);
-                    }
-                    Err(error) => section.list = List::Unavailable(unconnected(error)),
+        super::connect_and_load(
+            profile,
+            |connection| connection.secrets(),
+            |section, read| match read {
+                Ok((connection, list)) => {
+                    section.list = listed(list);
+                    section.connection = Some(connection);
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                Err(error) => {
+                    section.list = List::Unavailable(super::unconnected(error, UNREACHABLE));
+                }
+            },
+            cx,
+        );
         Self {
             connection: None,
             list: List::Loading,
@@ -240,19 +236,6 @@ fn listed(list: Result<Vec<Secret>, AddError>) -> List {
     match list {
         Ok(secrets) => List::Shown(secrets),
         Err(error) => List::Unavailable(unread(error)),
-    }
-}
-
-/// Why the profile couldn't be connected to: its socket serves another
-/// profile now, which starting it won't change, or it isn't running.
-fn unconnected(error: Error) -> String {
-    match error {
-        Error::BindingRequired | Error::BindingMismatch | Error::Unsupported => CHANGED.into(),
-        Error::Outdated(_) | Error::VersionUnknown => {
-            crate::desktop::profile_picker::message(&crate::profiles::Error::Profile(error))
-                .to_string()
-        }
-        _ => "The profile can't be reached, so its secrets can't be shown.".into(),
     }
 }
 

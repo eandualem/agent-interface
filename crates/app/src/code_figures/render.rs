@@ -44,7 +44,11 @@ pub fn diff(files: &[File], caption: Option<&str>, limit: usize) -> Option<Strin
             let _ = write!(out, r#"<div class="ai-git-head">{count}</div>"#);
         }
         for file in files {
-            details(&mut out, "ai-git-file", &header(file));
+            let _ = write!(
+                out,
+                r#"<details open class="ai-git-file"><summary>{}</summary>"#,
+                header(file)
+            );
             table(&mut out, &file.rows, limit)?;
             out.push_str("</details>");
         }
@@ -145,13 +149,6 @@ fn view(out: &mut String, class: &str, caption: Option<&str>) {
         }
         None => out.push('>'),
     }
-}
-
-fn details(out: &mut String, class: &str, summary: &str) {
-    let _ = write!(
-        out,
-        r#"<details open class="{class}"><summary>{summary}</summary>"#
-    );
 }
 
 /// A file's rows: hunk headers, then lines with their old and new numbers

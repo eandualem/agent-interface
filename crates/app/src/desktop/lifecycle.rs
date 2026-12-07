@@ -1,0 +1,1280 @@
+//! Pane, tab, and workspace lifecycle mutations, saves, and library reader handling.
+
+use std::{collections::HashMap, path::PathBuf};
+
+use agent_interface_core::{Attachment, Layout, Leaf, NameEdit, RenameOutcome, View};
+use agent_interface_store::Document;
+use futures::{StreamExt, channel::mpsc};
+use gpui::{Context, Window, prelude::*};
+
+use super::{
+    Browser, Create, EditingName, NameEvent, NameField, ReconcileCache, Selection, Target,
+    agent_status, creation_origin, edit_key, layout_edit, leave_view_proposal, navigation_origin,
+    open_browser_with_status, profile_shells, recent_agents, settings, sidebar, tab_name,
+    watch_swarm, workspace, workspace_profiles,
+};
+use crate::library::{Library, Update, WindowLayout};
+
+impl Browser {
+    pub(super) fn reader_edit(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let handled = self
+            .navigation
+            .as_ref()
+            .is_some_and(|focus| focus.is_focused(window))
+            && self
+                .keyboard_pane()
+                .and_then(|pane| self.views.get(&pane.id))
+                .is_some_and(|(view, _)| {
+                    view.update(cx, |view, cx| {
+                        view.key(&edit_key(key).keystroke, window, cx)
+                    })
+                });
+        if !handled {
+            cx.propagate();
+        }
+    }
+
+    pub(super) fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || self.save_failed || self.close_pending {
+            return;
+        }
+        let Some(origin) = self.selected_navigation_origin() else {
+            return;
+        };
+        let Some(model) = self.layout.as_ref().map(WindowLayout::model) else {
+            return;
+        };
+        let Some((tab, pane)) = model.tab().zip(model.pane()) else {
+            return;
+        };
+        // A pinned tab's last pane stays, as the tab does.
+        if tab.pinned && tab.tree.leaf_count() == 1 {
+            return;
+        }
+        let (tab, pane) = (tab.id.clone(), pane.clone());
+        let shells = self.own_shells([&pane]);
+        self.close_checked(shells, window, cx, move |browser, window, cx| {
+            if browser.saving || browser.save_failed {
+                return false;
+            }
+            if let Some(update) = browser.library.as_ref().and_then(Library::take_update) {
+                browser.apply(update);
+            }
+            let Some(proposal) = browser.close_pane_for(&origin, &tab, &pane) else {
+                cx.notify();
+                return false;
+            };
+            browser.save_edit(proposal, window, cx);
+            true
+        });
+    }
+
+    /// The shells the selected workspace's profile may have opened for
+    /// `leaves`, one named for each, with its connection; none in a workspace
+    /// without a reachable profile.
+    pub(super) fn own_shells<'a>(
+        &self,
+        leaves: impl IntoIterator<Item = &'a Leaf>,
+    ) -> Option<(agent_interface_roster::profiles::Connection, Vec<String>)> {
+        let space = self.layout.as_ref()?.model().workspace()?;
+        let workspace_profiles::Route::Bound(connection) = self.workspace_profiles.route(space)
+        else {
+            return None;
+        };
+        let ids: Vec<String> = leaves.into_iter().map(|leaf| leaf.id.clone()).collect();
+        (!ids.is_empty()).then(|| (connection.clone(), ids))
+    }
+
+    /// Close with `close` at once or, while a command runs in one of
+    /// `shells`, once the person agrees to end it. `close` says whether it
+    /// saved the close; the shells end after that save.
+    pub(super) fn close_checked(
+        &mut self,
+        shells: Option<(agent_interface_roster::profiles::Connection, Vec<String>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        close: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) -> bool + 'static,
+    ) {
+        let Some((connection, ids)) = shells else {
+            close(self, window, cx);
+            return;
+        };
+        self.close_pending = true;
+        let (socket, checked) = (connection.tmux_socket().to_owned(), ids.clone());
+        let running = cx
+            .background_executor()
+            .spawn(async move { profile_shells::running(&socket, &checked) });
+        cx.spawn_in(window, async move |this, cx| {
+            let agreed = if running.await {
+                let Ok(answer) = this.update_in(cx, |_, window, cx| {
+                    window.prompt(
+                        gpui::PromptLevel::Warning,
+                        "Close this terminal?",
+                        Some("A command is still running in it. Closing ends it."),
+                        &[
+                            gpui::PromptButton::ok("Close"),
+                            gpui::PromptButton::cancel("Cancel"),
+                        ],
+                        cx,
+                    )
+                }) else {
+                    return;
+                };
+                answer.await == Ok(0)
+            } else {
+                true
+            };
+            let _ = this.update_in(cx, |browser, window, cx| {
+                browser.close_pending = false;
+                if agreed {
+                    browser.shells_after_close = Some((connection, ids));
+                    if !close(browser, window, cx) {
+                        browser.shells_after_close = None;
+                        // Changed while the person was asked: say why nothing closed.
+                        if browser.save_notice.is_none() {
+                            browser.save_notice =
+                                Some("Nothing was closed. Choose Close again.".into());
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn detach_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || self.save_failed {
+            return;
+        }
+        let Some(model) = self.layout.as_ref().map(WindowLayout::model) else {
+            return;
+        };
+        let Some((space, leaf)) = model.workspace().zip(model.pane()) else {
+            return;
+        };
+        let (workspace, profile_id, leaf) =
+            (space.id.clone(), space.profile_id.clone(), leaf.clone());
+        if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
+            self.apply(update);
+        }
+        let Some(layout) = &self.layout else { return };
+        let (base, mut proposed) = layout.save_snapshot();
+        // Detaching is a local layout edit, so an unavailable provider need not
+        // be contacted. Recheck the exact displayed workspace and leaf instead.
+        if !proposed
+            .workspace()
+            .is_some_and(|space| space.id == workspace && space.profile_id == profile_id)
+            || proposed.pane() != Some(&leaf)
+            || !proposed.detach_pane()
+        {
+            return;
+        }
+        self.save_edit((base, proposed), window, cx);
+    }
+
+    /// Return the view in `leaf` to the new-pane chooser, as Detach does for
+    /// the focused pane. Only the pane as displayed leaves: a change to it,
+    /// or to its workspace, saved meanwhile elsewhere refuses the edit.
+    pub(super) fn leave_view(
+        &mut self,
+        leaf: &str,
+        view: &View,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving || self.save_failed {
+            return;
+        }
+        let Some(model) = self.layout.as_ref().map(WindowLayout::model) else {
+            return;
+        };
+        let Some(space) = model.workspace() else {
+            return;
+        };
+        let Some(shown) = model
+            .tab()
+            .and_then(|tab| tab.tree.leaves().into_iter().find(|pane| pane.id == leaf))
+            .cloned()
+        else {
+            return;
+        };
+        let (workspace, profile_id) = (space.id.clone(), space.profile_id.clone());
+        if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
+            self.apply(update);
+        }
+        let Some(proposal) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| leave_view_proposal(layout, &workspace, &profile_id, &shown, view))
+        else {
+            return;
+        };
+        self.save_edit(proposal, window, cx);
+    }
+
+    pub(super) fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_tab_id(None, window, cx);
+    }
+
+    /// Close the current workspace's tab `id`, else its selected tab. A
+    /// pinned tab is never closed.
+    pub(super) fn close_tab_id(
+        &mut self,
+        id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving || self.save_failed || self.close_pending {
+            return;
+        }
+        let Some(origin) = self.selected_navigation_origin() else {
+            return;
+        };
+        let Some(model) = self.layout.as_ref().map(WindowLayout::model) else {
+            return;
+        };
+        let tab = match &id {
+            Some(id) => model
+                .workspace()
+                .and_then(|space| space.tabs.iter().find(|tab| &tab.id == id)),
+            None => model.tab(),
+        };
+        let Some(tab) = tab.filter(|tab| !tab.pinned) else {
+            return;
+        };
+        let shells = self.own_shells(tab.tree.leaves());
+        let checked = shells.as_ref().map(|(_, ids)| ids.clone());
+        let tab = tab.id.clone();
+        self.close_checked(shells, window, cx, move |browser, window, cx| {
+            if browser.saving || browser.save_failed {
+                return false;
+            }
+            if let Some(update) = browser.library.as_ref().and_then(Library::take_update) {
+                browser.apply(update);
+            }
+            // A pane that arrived during the check was neither checked nor
+            // would its shell end.
+            let now = browser
+                .layout
+                .as_ref()
+                .and_then(|layout| layout.model().workspace())
+                .and_then(|space| space.tabs.iter().find(|shown| shown.id == tab))
+                .and_then(|shown| browser.own_shells(shown.tree.leaves()))
+                .map(|(_, ids)| ids);
+            if now != checked {
+                browser.save_notice = Some("The tab changed. Choose Close Tab again.".into());
+                cx.notify();
+                return false;
+            }
+            let Some(proposal) = browser.close_tab_for(&origin, &tab) else {
+                cx.notify();
+                return false;
+            };
+            browser.save_edit(proposal, window, cx);
+            true
+        });
+    }
+
+    pub(super) fn detach_pane(
+        &mut self,
+        target: &Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving || self.save_failed {
+            return;
+        }
+        if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
+            self.apply(update);
+        }
+        let Some(layout) = &self.layout else {
+            return;
+        };
+        let expected = target
+            .connection
+            .as_ref()
+            .map(|c| workspace_profiles::Owner::Bound(c.connection_key()))
+            .unwrap_or(workspace_profiles::Owner::Standalone);
+        if self.pane_owner(&target.leaf.id).as_ref() != Some(&expected) {
+            return;
+        }
+        let (base, mut proposed) = layout.save_snapshot();
+        if !target.detach_from(&mut proposed) {
+            return;
+        }
+        self.save_edit((base, proposed), window, cx);
+    }
+
+    /// A finished sign-in has nothing left to show, so its pane goes.
+    pub(super) fn close_ended_pane(
+        &mut self,
+        target: &Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving || self.save_failed {
+            return;
+        }
+        if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
+            self.apply(update);
+        }
+        let Some(layout) = &self.layout else {
+            return;
+        };
+        let shown = layout
+            .model()
+            .pane()
+            .is_some_and(|leaf| leaf.id == target.leaf.id);
+        let (base, mut proposed) = layout.save_snapshot();
+        if !target.close_from(&mut proposed) {
+            return;
+        }
+        if shown {
+            self.save_edit((base, proposed), window, cx);
+        } else {
+            // A pane out of view closes without disturbing what the person is doing.
+            self.pending_save = Some((base, proposed));
+            self.save(cx);
+        }
+    }
+
+    /// Save a layout edit that removes panes, leaving nothing half-edited
+    /// and focus on the navigation.
+    pub(super) fn save_edit(
+        &mut self,
+        proposal: (Document, Layout),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_save = Some(proposal);
+        self.editing = None;
+        self.chooser = None;
+        self.close_menus();
+        if let Some(focus) = &self.navigation {
+            window.focus(focus, cx);
+        }
+        self.save(cx);
+    }
+
+    pub(super) fn open_another(&mut self, cx: &mut Context<Self>) {
+        let source = self
+            .source
+            .clone()
+            .unwrap_or_else(|| Err("Source socket unavailable".into()));
+        if let Err(error) = open_browser_with_status(
+            self.directory.clone(),
+            source,
+            self.workspace_profiles.inherit(),
+            self.profile_client.clone(),
+            cx,
+        ) {
+            self.error = Some(format!("Cannot open window: {error}"));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn stop_reader(&mut self, cx: &mut Context<Self>) {
+        self.updates = None;
+        if let Some(previous) = self.library.take() {
+            cx.background_executor()
+                .spawn(async move { drop(previous) })
+                .detach();
+        }
+    }
+
+    pub(super) fn open(&mut self, directory: Option<PathBuf>, cx: &mut Context<Self>) {
+        if self.saving || self.save_failed {
+            return;
+        }
+        self.jump = None;
+        self.workspace_profiles = workspace_profiles::Registry::default();
+        self.workspace_rosters.clear();
+        self.pane_owners.clear();
+        self.profile_picker = None;
+        self.profile_picker_requested = false;
+        self.profile_change = None;
+        self.binding_report = None;
+        self.profile_flow = None;
+        // First run belongs to the default library: another library ends it,
+        // unfinished, so it returns at the next launch.
+        self.onboarding = None;
+        self.first_open = false;
+        self.first_open_saving = false;
+        self.first_bind = None;
+        self.library_generation += 1;
+        self.pending_profile = None;
+        self.bind_after_save = None;
+        self.views.clear();
+        self.new_panes.clear();
+        // Their views go at the next draw, which frees their frames.
+        self.browser_panes.clear();
+        self.watched_browsers.clear();
+        // Another library's panes may share these IDs.
+        self.openings.clear();
+        self.section_saving = None;
+        self.watched_swarms.clear();
+        self.editing = None;
+        self.chooser = None;
+        self.shell_after_save = None;
+        self.shell_to_open = None;
+        self.shells_after_close = None;
+        self.forget_after_delete = None;
+        self.resize = None;
+        self.pane_drag = None;
+        self.pane_motion = None;
+        self.name_click = None;
+        self.tab_menu = None;
+        self.agent_menu = None;
+        self.presence_menu = None;
+        self.presence_notice = None;
+        self.expanded_agents.clear();
+        self.collapsed_swarms.clear();
+        self.reconcile = ReconcileCache::default();
+        self.agent_actions_in_flight.clear();
+        self.save_notice = None;
+        self.stop_reader(cx);
+        self.terminals.clear();
+        self.window_choices.clear();
+        self.reset_focus = true;
+        self.directory = directory.clone();
+        self.layout = None;
+        self.error = None;
+        self.loading = true;
+        self.start_reader(cx);
+    }
+
+    /// Focus the agent's existing pane or open a remote agent in a new tab.
+    pub(super) fn go_to_agent_target(
+        &mut self,
+        target: &navigation_origin::AgentTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = target.remote_profile.is_none() || self.remote_target_is_current(target);
+        let went = if current && self.select_agent_target(target) {
+            self.save_notice = None;
+            true
+        } else if current
+            && target.remote_profile.is_some()
+            && !self.saving
+            && !self.save_failed
+            && self.select_workspace_origin(&target.origin)
+            && let Some(layout) = &self.layout
+        {
+            let (base, mut proposed) = layout.save_snapshot();
+            let opened = proposed.add_tab(Some(target.name.clone()), "/".into(), true)
+                && proposed.attach(Some(Attachment {
+                    session: target.name.clone(),
+                    remote_profile: target.remote_profile.clone(),
+                    source_socket: None,
+                }));
+            if opened {
+                self.creation_from = Some(Selection::capture(layout.model()));
+                self.save_edit((base, proposed), window, cx);
+            }
+            opened
+        } else {
+            self.save_notice = Some("The original agent destination is unavailable.".into());
+            false
+        };
+        // An empty pane lists the quiet agents gone to last: only those
+        // actually gone to.
+        if went && let Some(profile) = target.origin.profile() {
+            recent_agents::went_to(profile, &target.name);
+        }
+        self.close_menus();
+        if let Some(focus) = &self.navigation {
+            window.focus(focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// Show a run's view, a session on the tmux server of the profile of
+    /// `origin`, the workspace its row was drawn in: the pane already showing
+    /// it, else a new tab there named after `name`.
+    pub(super) fn open_run_view(
+        &mut self,
+        origin: &navigation_origin::Origin,
+        session: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = navigation_origin::AgentTarget {
+            origin: origin.clone(),
+            name: session.to_owned(),
+            remote_profile: None,
+        };
+        if self.select_agent_target(&target) {
+            self.save_notice = None;
+        } else if !self.saving
+            && !self.save_failed
+            && self.select_workspace_origin(origin)
+            && let Some(layout) = &self.layout
+            && let Some(space) = layout.model().workspace()
+            && let workspace_profiles::Route::Bound(connection) =
+                self.workspace_profiles.route(space)
+        {
+            let (base, mut proposed) = layout.save_snapshot();
+            if proposed.add_tab(Some(tab_name(name)), "/".into(), true)
+                && proposed.attach(Some(Attachment {
+                    session: session.to_owned(),
+                    remote_profile: None,
+                    source_socket: connection.tmux_socket().to_str().map(str::to_owned),
+                }))
+            {
+                self.creation_from = Some(Selection::capture(layout.model()));
+                self.save_edit((base, proposed), window, cx);
+            }
+        } else {
+            self.save_notice = Some("The run's view is unavailable.".into());
+        }
+        self.close_menus();
+        if let Some(focus) = &self.navigation {
+            window.focus(focus, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn start_reader(&mut self, cx: &mut Context<Self>) {
+        let directory = self.directory.clone();
+        let (wake, mut woken) = mpsc::unbounded();
+        match Library::start(directory, move || {
+            let _ = wake.unbounded_send(());
+        }) {
+            Ok(library) => self.library = Some(library),
+            Err(error) => {
+                self.error = Some(error.to_string());
+                self.loading = false;
+            }
+        }
+        self.updates = Some(cx.spawn(async move |this, cx| {
+            while woken.next().await.is_some() {
+                if this
+                    .update(cx, |browser, cx| {
+                        if let Some(update) =
+                            browser.library.as_ref().and_then(Library::take_update)
+                        {
+                            browser.apply(update);
+                            // A hidden window draws it when it shows.
+                            if !browser.window_hidden {
+                                cx.notify();
+                            }
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        if !self.window_hidden {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn apply(&mut self, update: Update) {
+        self.loading = false;
+        self.error = update.error.map(|error| error.to_string());
+        if let Some(document) = update.document {
+            if let Some(layout) = &mut self.layout {
+                match layout.refresh(document, "layouts.db".as_ref()) {
+                    Ok(result) if result.conflict => {
+                        self.reset_focus = true;
+                        self.error =
+                            Some("The library changed. Showing the latest saved layout.".into());
+                    }
+                    Ok(result) => {
+                        self.reset_focus |= result.active_tree_changed;
+                    }
+                    Err(error) => self.error = Some(error.to_string()),
+                }
+            } else {
+                self.layout = Some(WindowLayout::new(document));
+                self.reconcile = ReconcileCache::default();
+            }
+        }
+    }
+
+    pub(super) fn begin_name(&mut self, tab: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let origin = self.selected_navigation_origin();
+        self.begin_name_from(tab, origin.as_ref(), window, cx);
+    }
+
+    pub(super) fn begin_name_from(
+        &mut self,
+        tab: bool,
+        origin: Option<&navigation_origin::Origin>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving || self.save_failed || self.editing.is_some() {
+            return;
+        }
+        if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
+            self.apply(update);
+        }
+        if !self.selected_origin_is_current(origin) {
+            self.save_notice = Some("The workspace changed. Choose Rename again.".into());
+            cx.notify();
+            return;
+        }
+        let target = self.layout.as_ref().and_then(|layout| {
+            if tab {
+                layout.model().edit_tab_name()
+            } else {
+                layout.model().edit_workspace_name()
+            }
+        });
+        let Some(target) = target else {
+            return;
+        };
+        self.edit_name(Some(target), tab, window, cx);
+    }
+
+    pub(super) fn begin_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || self.save_failed || self.editing.is_some() || self.layout.is_none() {
+            return;
+        }
+        if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
+            self.apply(update);
+        }
+        // Without Agent Backbone the name is typed in place, as it always was.
+        if matches!(self.profile_client, Some(Err(_))) {
+            self.edit_name(None, false, window, cx);
+        } else {
+            self.request_profile_workspace(cx);
+        }
+    }
+
+    pub(super) fn edit_name(
+        &mut self,
+        target: Option<NameEdit>,
+        tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = target.as_ref().map_or("", NameEdit::name);
+        let field = cx.new(|cx| NameField::new(name, window, cx));
+        let events = cx.subscribe_in(&field, window, |browser, field, event, window, cx| {
+            if !browser
+                .editing
+                .as_ref()
+                .is_some_and(|edit| edit.field == *field)
+            {
+                return;
+            }
+            match event {
+                NameEvent::Changed(_) => {}
+                NameEvent::Save => browser.submit_name(window, cx),
+                NameEvent::Cancel => {
+                    if field.read(cx).focus.is_focused(window)
+                        && let Some(focus) = &browser.navigation
+                    {
+                        window.focus(focus, cx);
+                    }
+                    browser.editing = None;
+                    cx.notify();
+                }
+            }
+        });
+        self.workspace_menu = false;
+        self.tab_menu = None;
+        self.chooser = None;
+        self.reset_focus = false;
+        self.save_notice = None;
+        self.editing = Some(EditingName {
+            origin: self.selected_navigation_origin(),
+            target,
+            tab,
+            field,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn submit_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
+            self.apply(update);
+        }
+        if !self
+            .selected_origin_is_current(self.editing.as_ref().and_then(|edit| edit.origin.as_ref()))
+        {
+            self.editing = None;
+            self.save_notice = Some("The workspace changed. Edit its name again to retry.".into());
+            if let Some(focus) = &self.navigation {
+                window.focus(focus, cx);
+            }
+            cx.notify();
+            return;
+        }
+        let (Some(edit), Some(layout)) = (&self.editing, &mut self.layout) else {
+            return;
+        };
+        let outcome = if let Some(target) = &edit.target {
+            target.apply(layout.model_mut(), edit.field.read(cx).value())
+        } else if let Some(proposal) = workspace::create(layout, edit.field.read(cx).value()) {
+            self.creation_from = Some(Selection::capture(layout.model()));
+            self.pending_save = Some(proposal);
+            RenameOutcome::Applied
+        } else {
+            RenameOutcome::Empty
+        };
+        match outcome {
+            RenameOutcome::Empty => return,
+            RenameOutcome::Changed => {
+                self.editing = None;
+                self.save_notice =
+                    Some("The name or selection changed. Rename it again to retry.".into());
+            }
+            RenameOutcome::Applied => {
+                self.editing = None;
+                self.save(cx);
+            }
+        }
+        if let Some(focus) = &self.navigation {
+            window.focus(focus, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn delete_workspace(
+        &mut self,
+        expected: &str,
+        origin: Option<&navigation_origin::Origin>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving || self.save_failed {
+            return;
+        }
+        if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
+            self.apply(update);
+        }
+        if !self.selected_origin_is_current(origin) {
+            self.save_notice = Some("The workspace changed. Open its options again.".into());
+            cx.notify();
+            return;
+        }
+        let Some(proposal) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| workspace::delete(layout, expected))
+        else {
+            self.save_notice = Some(
+                "Only an empty workspace can be deleted, and one workspace must remain.".into(),
+            );
+            cx.notify();
+            return;
+        };
+        self.pending_save = Some(proposal);
+        // Settings are shared by every library, so only this deletion, once
+        // saved, says a saved peer list choice is no longer needed.
+        self.forget_after_delete = Some(expected.to_owned());
+        self.workspace_menu = false;
+        self.editing = None;
+        self.tab_menu = None;
+        self.chooser = None;
+        if let Some(focus) = &self.navigation {
+            window.focus(focus, cx);
+        }
+        self.save(cx);
+    }
+
+    pub(super) fn create(&mut self, action: Create, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.creation_target();
+        self.create_from(action, target.as_ref(), window, cx);
+    }
+
+    pub(super) fn create_from(
+        &mut self,
+        action: Create,
+        target: Option<&creation_origin::Target>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving || self.save_failed {
+            return;
+        }
+        if !target.is_some_and(|target| self.creation_is_current(target)) {
+            self.save_notice =
+                Some("The destination changed. Choose New tab or Split again.".into());
+            cx.notify();
+            return;
+        }
+        if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
+            self.apply(update);
+        }
+        // A pending peer write may replace the binding without changing selection.
+        if !target.is_some_and(|target| self.creation_is_current(target)) {
+            self.save_notice =
+                Some("The destination changed. Choose New tab or Split again.".into());
+            cx.notify();
+            return;
+        }
+        let Some(cwd) = self.launch_directory() else {
+            self.save_notice = Some("Cannot read the launch directory as text.".into());
+            cx.notify();
+            return;
+        };
+        let Some(layout) = &self.layout else {
+            return;
+        };
+        self.creation_from = Some(Selection::capture(layout.model()));
+        self.pending_creation = Some((action, cwd));
+        self.editing = None;
+        self.chooser = None;
+        self.tab_menu = None;
+        self.workspace_menu = false;
+        if let Some(focus) = &self.navigation {
+            window.focus(focus, cx);
+        }
+        self.save(cx);
+    }
+
+    /// Where a new pane in the selected workspace starts, or none when the
+    /// launch directory is not text.
+    pub(super) fn launch_directory(&self) -> Option<String> {
+        if self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+            .is_some_and(|space| space.profile_id.is_some())
+        {
+            return Some("/".into());
+        }
+        // An app opened from the Dock or Finder runs in "/". New terminals
+        // start in the home folder instead, as other terminal apps do.
+        std::env::current_dir()
+            .ok()
+            .map(|path| {
+                if path.as_os_str() == "/" {
+                    crate::library::location::user_home(None).unwrap_or(path)
+                } else {
+                    path
+                }
+            })
+            .and_then(|path| path.to_str().map(str::to_owned))
+    }
+
+    /// Show a swarm in a tab of its own, named after it: the initiator in the
+    /// left half and the members tiled in the right half. A tab already
+    /// carrying the swarm's name is shown instead. Nothing is started.
+    pub(super) fn open_swarm_tab(
+        &mut self,
+        (initiator, name, members): (&str, &str, &[String]),
+        target: Option<&creation_origin::Target>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving || self.save_failed {
+            return;
+        }
+        if let Some(update) = self.library.as_ref().and_then(Library::take_update) {
+            self.apply(update);
+        }
+        if !target.is_some_and(|target| self.creation_is_current(target)) {
+            self.save_notice = Some("The destination changed. Open the swarm again.".into());
+            cx.notify();
+            return;
+        }
+        let Some(space) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.model().workspace())
+        else {
+            return;
+        };
+        // A tab kept from an earlier swarm of the same name, pinned for
+        // example, is not this swarm's unless it shows its members.
+        let existing = space
+            .tabs
+            .iter()
+            .find(|tab| {
+                tab.name == name
+                    && members.iter().all(|member| {
+                        tab.tree.any_leaf(&mut |leaf| {
+                            leaf.attachment
+                                .as_ref()
+                                .is_some_and(|attachment| attachment.session == *member)
+                        })
+                    })
+            })
+            .map(|tab| tab.id.clone());
+        let key = (space.id.clone(), name.to_owned());
+        let source = self.swarm_source(space);
+        let cwd = self.launch_directory();
+        self.close_menus();
+        if let Some(focus) = &self.navigation {
+            window.focus(focus, cx);
+        }
+        let Some(layout) = &mut self.layout else {
+            return;
+        };
+        if let Some(tab) = existing {
+            self.reset_focus |= layout.model_mut().choose_tab(&tab);
+            cx.notify();
+            return;
+        }
+        let (Some(source), Some(cwd)) = (source, cwd) else {
+            self.save_notice = Some("The workspace session source is unavailable.".into());
+            cx.notify();
+            return;
+        };
+        let attachment = |session: &str| Attachment {
+            remote_profile: None,
+            session: session.into(),
+            source_socket: Some(source.clone()),
+        };
+        // The tab shows these sessions whether or not a later read lists them.
+        watch_swarm(&mut self.watched_swarms, key, &source, initiator, members);
+        let (base, mut proposed) = layout.save_snapshot();
+        if !proposed.add_group_tab(
+            name.into(),
+            attachment(initiator),
+            members.iter().map(|member| attachment(member)).collect(),
+            cwd,
+        ) {
+            return;
+        }
+        // The new tab is not in the displayed model yet; select it once saved.
+        self.creation_from = Some(Selection::capture(layout.model()));
+        self.pending_save = Some((base, proposed));
+        self.save(cx);
+    }
+
+    /// The tmux server holding the sessions of a workspace's swarms.
+    pub(super) fn swarm_source(&self, space: &agent_interface_core::Workspace) -> Option<String> {
+        match self.workspace_profiles.route(space) {
+            workspace_profiles::Route::Bound(connection) => {
+                connection.tmux_socket().to_str().map(str::to_owned)
+            }
+            workspace_profiles::Route::Standalone | workspace_profiles::Route::Unavailable => None,
+        }
+    }
+
+    /// Close the tabs of swarms that finished: once a list read in full no
+    /// longer names a swarm seen running, a tab still showing only that swarm
+    /// goes. What is running is noted on every update; closing waits until
+    /// nothing else is being saved or edited. Whether it changed what the
+    /// window shows: a library update taken, or a close saved.
+    pub(super) fn close_finished_swarm_tabs(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(layout) = &self.layout else {
+            return false;
+        };
+        let mut read: HashMap<&str, (String, Vec<agent_interface_roster::Swarm>)> = HashMap::new();
+        for space in &layout.model().workspaces {
+            if let Some(swarms) = self
+                .workspace_agents(space)
+                .and_then(agent_status::LiveAgents::read_swarms)
+                && let Some(source) = self.swarm_source(space)
+            {
+                read.insert(&space.id, (source, swarms));
+            }
+        }
+        let mut watched = std::mem::take(&mut self.watched_swarms);
+        let spaces = &layout.model().workspaces;
+        // A list from another server says nothing about a swarm seen on this
+        // one, so a workspace that changed server forgets what it watched.
+        watched.retain(|(space, _), (seen, _)| {
+            spaces.iter().any(|other| other.id == *space)
+                && read
+                    .get(space.as_str())
+                    .is_none_or(|(source, _)| source == seen)
+        });
+        // A workspace without a readable list keeps what it watched.
+        let mut finished: Vec<(String, String)> = watched
+            .keys()
+            .filter(|(space, _)| read.contains_key(space.as_str()))
+            .cloned()
+            .collect();
+        for (space, (source, swarms)) in &read {
+            for swarm in swarms {
+                let key = ((*space).to_owned(), swarm.name.clone());
+                finished.retain(|other| *other != key);
+                watch_swarm(&mut watched, key, source, &swarm.initiator, &swarm.members);
+            }
+        }
+        self.watched_swarms = watched;
+        // A save started here must not overlap one the person is about to
+        // make; the swarm stays watched and the next update tries again.
+        if finished.is_empty()
+            || self.saving
+            || self.save_failed
+            || self.pending_save.is_some()
+            || self.editing.is_some()
+            || self.resize.is_some()
+            || self.pane_drag.is_some()
+        {
+            return false;
+        }
+        let applied = match self.library.as_ref().and_then(Library::take_update) {
+            Some(update) => {
+                self.apply(update);
+                true
+            }
+            None => false,
+        };
+        let Some(layout) = &self.layout else {
+            return applied;
+        };
+        let (base, mut proposed) = layout.save_snapshot();
+        let mut closed = false;
+        for key in finished {
+            let (source, sessions) = &self.watched_swarms[&key];
+            let sessions: Vec<&str> = sessions.iter().map(String::as_str).collect();
+            if proposed.close_group_tabs(&key.0, &key.1, source, &sessions) {
+                // Kept until a later read finds the tab gone, so a save the
+                // library refused is tried again.
+                closed = true;
+            } else {
+                self.watched_swarms.remove(&key);
+            }
+        }
+        if closed {
+            self.pending_save = Some((base, proposed));
+            self.save(cx);
+        }
+        applied || closed
+    }
+
+    /// Pause the pane sources while the window is not visible; nothing is
+    /// drawn then, so they are told directly. Shown again, the next frame
+    /// sets them as the layout shows them, and each reads at once. The
+    /// roster reads slowly only while no navigation window is visible.
+    pub(super) fn window_shown(
+        &mut self,
+        visibility: gpui::WindowVisibility,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.window_hidden = !visibility.is_visible();
+        let id = window.window_handle().window_id();
+        agent_status::window_shown(id, Some(visibility.is_visible()), cx);
+        if let Some(attaching) = &self.chooser {
+            attaching.view.read(cx).set_active(!self.window_hidden);
+        }
+        if self.window_hidden {
+            for (view, _) in self.views.values() {
+                // Paused, keeping its native page for when it shows again.
+                view.read(cx).set_visible(false, false, cx);
+            }
+            for (chooser, _) in self.new_panes.values() {
+                chooser.update(cx, |chooser, cx| chooser.set_visible(false, cx));
+            }
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn save(&mut self, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let Some(layout) = &self.layout else {
+            return;
+        };
+        // A profile workspace's shells run on its profile's tmux server.
+        let profile_shells = layout.model().workspace().and_then(|space| {
+            match self.workspace_profiles.route(space) {
+                workspace_profiles::Route::Bound(connection) => {
+                    Some(connection.tmux_socket().to_owned())
+                }
+                _ => None,
+            }
+        });
+        let previous = layout
+            .model()
+            .workspace()
+            .filter(|space| space.profile_id.is_none() || profile_shells.is_some())
+            .and_then(|_| layout.model().tab())
+            .cloned();
+        let creation = self.pending_creation.take();
+        let (mut base, mut local) = self
+            .pending_save
+            .take()
+            .unwrap_or_else(|| layout.save_snapshot());
+        let directory = self.directory.clone();
+        // Discard all pending reads before saving. A fresh reader starts only
+        // after applying the result, so no older snapshot can undo the commit.
+        self.stop_reader(cx);
+        self.saving = true;
+        self.save_failed = false;
+        self.save_notice = None;
+        self.error = None;
+        // Closing this window does not cancel a save while the app is running.
+        // SQLite and its busy timeout never run on the UI thread.
+        let pending = layout_edit::PendingSave::start();
+        let work = cx.background_executor().spawn(async move {
+            let _pending = pending;
+            let result = layout_edit::save(
+                directory.as_deref(),
+                &mut base,
+                &mut local,
+                previous.as_ref(),
+                profile_shells.as_deref(),
+                creation,
+            );
+            (base, local, result)
+        });
+        cx.spawn(async move |this, cx| {
+            let (base, local, result) = work.await;
+            let _ = this.update(cx, |browser, cx| {
+                browser.saving = false;
+                match result {
+                    Ok(result) => {
+                        if let Some(layout) = &mut browser.layout {
+                            let follow = browser.creation_from.as_ref()
+                                .is_some_and(|original| original.unchanged(layout.model()));
+                            browser.reset_focus |= layout.saved(base, &result);
+                            // A pane dropped into another tab keeps the focus it was given there.
+                            if !result.conflict
+                                && let Some(pane) = browser.pane_drag.as_ref().and_then(|drag| drag.landed(layout.model()))
+                            {
+                                browser.reset_focus |= layout.model_mut().choose_pane(pane);
+                            }
+                            if follow && !result.conflict {
+                                layout_edit::select_created(layout.model_mut(), &local);
+                                browser.reset_focus = true;
+                                if let Some(space) = layout.model().workspace()
+                                    && let Some(index) = space.tabs.iter().position(|tab| tab.id == space.selected)
+                                { browser.tabs_scroll.scroll_to_item(sidebar::tab_row(&space.tabs, index)); }
+                            }
+                        }
+                        browser.creation_from = None;
+                        if let Some(workspace) = browser.forget_after_delete.take()
+                            && !result.conflict
+                            && settings::forget_peer_list_of(&workspace)
+                        {
+                            settings::save_in_background(settings::Settings::current(), |result| {
+                                if let Err(error) = result {
+                                    tracing::warn!(%error, "A deleted workspace's peer list not forgotten");
+                                }
+                            });
+                        }
+                        if let Some((connection, ids)) = browser.shells_after_close.take()
+                            && !result.conflict
+                            && let Some(layout) = &browser.layout
+                        {
+                            browser.end_shells(connection, profile_shells::released(layout.model(), ids), cx);
+                        }
+                        browser.shell_to_open = if result.conflict { browser.shell_after_save = None; None } else { browser.shell_after_save.take() };
+                        browser.start_reader(cx);
+                        if result.conflict {
+                            // A profile's binding that did not land left no shells.
+                            browser.binding_report = None;
+                            if let Some(pane) = browser.section_saving.take() {
+                                browser.openings.remove(&pane);
+                            }
+                            browser.save_notice = Some("The library changed. Your edit was not saved; repeat it on the latest layout to retry.".into());
+                        }
+                        browser.section_saving = None;
+                        if let Some((item, connection, name)) = browser.bind_after_save.take() {
+                            browser.bind_workspace(item, connection, &name, cx);
+                        }
+                        browser.first_open_saved(!result.conflict, cx);
+                        if let Some(reorder) = browser.finish_queued_reorder(Some(&result)) {
+                            browser.drop_reorder(reorder, cx);
+                        }
+                    }
+                    Err(error) => {
+                        // A drop made during the failed save is not applied,
+                        // and a drag under way can no longer land.
+                        browser.finish_queued_reorder(None);
+                        browser.reorder_target = None;
+                        browser.save_failed = true;
+                        browser.pending_save = Some((base, local));
+                        // The status bar leads with "Changes not saved".
+                        browser.error = Some(format!("{error}. Retry saving."));
+                        if browser.first_open_saving {
+                            // First run covers the window, so its own Try again
+                            // repeats the edit; the failed one is dropped.
+                            tracing::warn!(event = "first_run_pane_save_failed", %error, "First run's pane was not saved");
+                            browser.discard_save(cx);
+                            browser.first_open_saved(false, cx);
+                        }
+                    }
+                }
+                // A hidden window draws the save when it shows.
+                if !browser.window_hidden {
+                    cx.notify();
+                }
+            });
+        }).detach();
+        if !self.window_hidden {
+            cx.notify();
+        }
+    }
+
+    /// Ask the profile to end the shells `ids`, whose panes are closed, and
+    /// say so when one did not end.
+    pub(super) fn end_shells(
+        &self,
+        connection: agent_interface_roster::profiles::Connection,
+        ids: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if ids.is_empty() {
+            return;
+        }
+        let ended = cx.background_executor().spawn(async move {
+            let mut all = true;
+            for id in ids {
+                if let Err(error) = connection.end_shell(&id) {
+                    tracing::warn!(event = "profile_shell_not_ended", pane_id = %id, ?error, "A closed pane's shell was not ended");
+                    all = false;
+                }
+            }
+            all
+        });
+        cx.spawn(async move |this, cx| {
+            if !ended.await {
+                let _ = this.update(cx, |browser, cx| {
+                    browser.save_notice =
+                        Some("The profile did not end a closed terminal's shell.".into());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn discard_save(&mut self, cx: &mut Context<Self>) {
+        if !self.save_failed || self.saving {
+            return;
+        }
+        // Discarding the binding's own save drops it; saving it again could
+        // fail the same way and leave nothing else to do.
+        self.pending_profile = None;
+        self.binding_report = None;
+        let bind = self.bind_after_save.take();
+        self.pending_save = None;
+        if let Some(pane) = self.section_saving.take() {
+            self.openings.remove(&pane);
+        }
+        self.pending_creation = None;
+        self.creation_from = None;
+        self.shell_after_save = None;
+        self.shell_to_open = None;
+        self.shells_after_close = None;
+        self.forget_after_delete = None;
+        self.resize = None;
+        self.pane_drag = None;
+        // A carried pane has no drag left to let it go.
+        if let Some(motion) = &mut self.pane_motion {
+            motion.release();
+        }
+        self.save_failed = false;
+        self.save_notice = None;
+        self.error = None;
+        if let Some(layout) = &mut self.layout {
+            self.reset_focus |= layout.discard_edits();
+        }
+        self.start_reader(cx);
+        if let Some((item, connection, name)) = bind {
+            self.bind_workspace(item, connection, &name, cx);
+        }
+        cx.notify();
+    }
+}

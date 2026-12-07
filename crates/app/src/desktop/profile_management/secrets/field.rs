@@ -51,11 +51,7 @@ impl Masked {
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let mods = key.modifiers;
-        let command = if cfg!(target_os = "macos") {
-            mods.platform
-        } else {
-            mods.control
-        };
+        let command = crate::desktop::shortcuts::command_modifier(mods);
         match key.key.as_str() {
             "escape" => cx.emit(Event::Cancel),
             "enter" => cx.emit(Event::Save),

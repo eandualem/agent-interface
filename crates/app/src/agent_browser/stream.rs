@@ -616,12 +616,15 @@ fn restart(shared: &Shared) {
 }
 
 /// Leave a connection in `state`: nothing it left is acknowledged, and
-/// input given before is not sent, except a mouse release.
+/// input given before is not sent, except a mouse release: the page keeps a
+/// button pressed across the client's connections until it hears one.
 fn reset(latest: &mut Latest, state: State) {
     latest.state = state;
     latest.acks.clear();
     latest.replaced.clear();
-    forget_input(&mut latest.input);
+    latest
+        .input
+        .retain(|input| matches!(input, Input::Released(_)));
 }
 
 /// A local TCP connection to `port`, waiting at most `RETRY` for each read.
@@ -829,13 +832,6 @@ fn read_wait(frames: bool, input: bool, focused: bool) -> Duration {
     } else {
         IDLE
     }
-}
-
-/// Input given before a new connection is not sent on it, except a mouse
-/// release: the page keeps a button pressed across the client's connections
-/// until it hears one.
-fn forget_input(waiting: &mut VecDeque<Input>) {
-    waiting.retain(|input| matches!(input, Input::Released(_)));
 }
 
 /// When to restart the screencast: once, `REFRESH` after the listing shows a
@@ -1050,15 +1046,14 @@ fn targets(port: u16) -> Option<Vec<Value>> {
 }
 
 /// Whether DevTools port `port` still leads to the Chrome `chrome`, when one
-/// is named.
+/// is named (from `GET /json/version`).
 fn same(port: u16, chrome: Option<&str>) -> bool {
-    chrome.is_none_or(|chrome| browser_id(port).as_deref() == Some(chrome))
-}
-
-/// The id of the Chrome at DevTools port `port`, from the browser endpoint
-/// it gives in `GET /json/version`.
-fn browser_id(port: u16) -> Option<String> {
-    browser_in(&get(port, "/json/version")?)
+    chrome.is_none_or(|chrome| {
+        get(port, "/json/version")
+            .and_then(|version| browser_in(&version))
+            .as_deref()
+            == Some(chrome)
+    })
 }
 
 /// The browser id in a `GET /json/version` answer: the last part of its

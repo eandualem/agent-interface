@@ -1,7 +1,8 @@
 # Use Agent Interface
 
-Start with the [installation guide](INSTALL.md), which covers source builds
-and native packages. Terminal sessions require tmux 3.4 or newer. Agents and
+Start with the [installation guide](INSTALL.md), which covers native packages
+and runtime prerequisites (see [Contributing](../CONTRIBUTING.md) to build from
+source). Terminal sessions require tmux 3.4 or newer. Agents and
 their views belong to a workspace with a profile, served by a running Agent
 Backbone; a workspace without a profile holds terminals and existing
 **Artifacts** panes.
@@ -101,11 +102,12 @@ these also work with selected text inside HTML Documents.
 
 The window follows the Quiet Instrument design ([design language](../DESIGN.md)).
 The workspace icons at the bottom scroll horizontally when they do not fit.
-The agents list shows at most nine rows at once, with working and starting agents
-first; scroll to reach the remaining agents. Each row shows the name and its
-status symbol. When messages wait for an agent's terminal, its view shows how
-many; when Agent Backbone holds them, hovering the agent's row says why. Agent Backbone
-reports a change within about a minute.
+The agents list shows at most nine rows at once, with agents needing you
+first, then working and starting agents; scroll to reach the remaining
+agents. Each row shows the name and its status symbol. When messages wait
+for an agent's terminal, its view shows how many; when Agent Backbone holds
+them, hovering the agent's row says why. Agent Backbone reports a change
+within about a minute.
 
 The navigation panel on the left shows the current workspace (click it for the
 workspace menu), its tabs, and, in a workspace with a profile, the **AGENTS**
@@ -199,8 +201,8 @@ settings file; [Write a theme](THEMES.md) describes their format and tokens.
 Some terminal programs choose their own colours when they start. If their
 colours remain from the previous theme, finish the current work and restart
 that program when convenient; changing the app theme does not restart running
-sessions. In **Settings → Shortcuts**, commands are grouped by Workspace, Tab
-and Pane, with separate Navigation, Terminal and Application groups. Click
+sessions. In **Settings → Shortcuts**, commands are grouped by Workspaces, Tabs
+and Panes, with separate Navigation, Terminal and Application groups. Click
 **Change** beside a shortcut and press the new keys. Changes apply and save
 immediately; Escape or **Cancel** stops editing. A conflict is shown beside
 the shortcut. Rows marked **Fixed** cannot be changed in this editor. If a new
