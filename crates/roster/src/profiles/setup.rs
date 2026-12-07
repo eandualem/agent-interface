@@ -540,28 +540,97 @@ impl Stream {
     }
 }
 
+/// Common validated step or result envelope decoded from one JSON line of a
+/// setup stream.
+enum DecodedLine {
+    Step {
+        seq: u64,
+        step: String,
+        status: String,
+    },
+    Result {
+        seq: u64,
+        status: String,
+        code: String,
+        retry: String,
+        message: Option<String>,
+    },
+}
+
+/// Validate the envelope and step/result fields shared by every setup stream,
+/// in the exact order callers depend on.
+fn decode_line(
+    bytes: &[u8],
+    request_id: &str,
+    sequence: u64,
+    has_result: bool,
+    action_name: &str,
+) -> Result<DecodedLine, Error> {
+    if !unique_keys(bytes) {
+        return Err(Error::Invalid);
+    }
+    let wire: Wire = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
+    if wire.schema_version != SCHEMA_VERSION {
+        return Err(Error::Unsupported);
+    }
+    if wire.request_id != request_id || wire.seq <= sequence || wire.seq > EVENT_LIMIT || has_result
+    {
+        return Err(Error::Invalid);
+    }
+    match wire.kind.as_str() {
+        "step" => {
+            // A status this app doesn't know is kept as it came.
+            let step: StepWire = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
+            if !valid_id(&step.step) || !token(&step.status) {
+                return Err(Error::Invalid);
+            }
+            Ok(DecodedLine::Step {
+                seq: wire.seq,
+                step: step.step,
+                status: step.status,
+            })
+        }
+        "result" => {
+            let result: ResultWire = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
+            if result.action != action_name
+                || !token(&result.status)
+                || !token(&result.code)
+                || !token(&result.retry)
+                || result.completed_steps.iter().any(|step| !valid_id(step))
+                || !result.data.is_object()
+            {
+                return Err(Error::Invalid);
+            }
+            Ok(DecodedLine::Result {
+                seq: wire.seq,
+                status: result.status,
+                code: result.code,
+                retry: result.retry,
+                message: Some(one_line(&result.message)).filter(|line| !line.is_empty()),
+            })
+        }
+        _ => Err(Error::Invalid),
+    }
+}
+
 impl Decoder {
     fn line(&mut self, bytes: &[u8]) -> Result<Event, Error> {
-        if !unique_keys(bytes) {
-            return Err(Error::Invalid);
-        }
-        let wire: Wire = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
-        if wire.schema_version != SCHEMA_VERSION {
-            return Err(Error::Unsupported);
-        }
-        if wire.request_id != self.request_id
-            || wire.seq <= self.sequence
-            || wire.seq > EVENT_LIMIT
-            || self.result.is_some()
-        {
-            return Err(Error::Invalid);
-        }
-        let result = wire.kind == "result";
+        let decoded = decode_line(
+            bytes,
+            &self.request_id,
+            self.sequence,
+            self.result.is_some(),
+            self.action.name(),
+        )?;
+        let (seq, is_result) = match &decoded {
+            DecodedLine::Step { seq, .. } => (*seq, false),
+            DecodedLine::Result { seq, .. } => (*seq, true),
+        };
         let mut event = Event {
             profile_id: self.profile_id.clone(),
             request_id: self.request_id.clone(),
             action: self.action,
-            sequence: wire.seq,
+            sequence: seq,
             step: None,
             status: String::new(),
             code: None,
@@ -571,80 +640,73 @@ impl Decoder {
             launch_id: None,
             message: None,
         };
-        if wire.kind == "step" {
-            // A status this app doesn't know is kept as it came.
-            let step: StepWire = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
-            if !valid_id(&step.step) || !token(&step.status) {
-                return Err(Error::Invalid);
+        match decoded {
+            DecodedLine::Step { step, status, .. } => {
+                event.step = Some(step);
+                event.status = status;
             }
-            event.step = Some(step.step);
-            event.status = step.status;
-        } else if result {
-            let wire: ResultWire = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
-            let (code, retry) = (wire.code, wire.retry);
-            if wire.action != self.action.name()
-                || !token(&wire.status)
-                || !token(&code)
-                || !token(&retry)
-                || wire.completed_steps.iter().any(|step| !valid_id(step))
-                || !wire.data.is_object()
-            {
-                return Err(Error::Invalid);
-            }
-            event.status = wire.status;
-            event.message = Some(one_line(&wire.message)).filter(|line| !line.is_empty());
-            let completed = event.status == "completed";
-            match self.action {
-                Action::CancelFirstAgent => {
-                    let data = serde_json::from_slice::<DataWire<CancelData>>(bytes)
-                        .map_err(|_| Error::Invalid)?
-                        .data;
-                    if data.cancelled_request_id.is_some() != data.can_start_new_request.is_some() {
-                        return Err(Error::Invalid);
-                    }
-                    if completed && code == "request_cancelled" {
-                        // Only this answer confirms the cancellation; naming
-                        // another request contradicts it.
-                        if data.cancelled_request_id.as_deref() != Some(&self.request_id)
-                            || data.can_start_new_request != Some(true)
+            DecodedLine::Result {
+                status,
+                code,
+                retry,
+                message,
+                ..
+            } => {
+                event.status = status;
+                event.message = message;
+                let completed = event.status == "completed";
+                match self.action {
+                    Action::CancelFirstAgent => {
+                        let data = serde_json::from_slice::<DataWire<CancelData>>(bytes)
+                            .map_err(|_| Error::Invalid)?
+                            .data;
+                        if data.cancelled_request_id.is_some()
+                            != data.can_start_new_request.is_some()
                         {
                             return Err(Error::Invalid);
                         }
-                        event.cancelled = true;
+                        if completed && code == "request_cancelled" {
+                            // Only this answer confirms the cancellation; naming
+                            // another request contradicts it.
+                            if data.cancelled_request_id.as_deref() != Some(&self.request_id)
+                                || data.can_start_new_request != Some(true)
+                            {
+                                return Err(Error::Invalid);
+                            }
+                            event.cancelled = true;
+                        }
                     }
-                }
-                Action::FirstAgent => {
-                    let data = serde_json::from_slice::<DataWire<FirstAgentData>>(bytes)
-                        .map_err(|_| Error::Invalid)?
-                        .data;
-                    let launch_id = data.launch_id.clone().flatten();
-                    if !data.whole()
-                        || [&data.ready, &launch_id]
-                            .into_iter()
-                            .any(|value| value.as_deref().is_some_and(|value| !token(value)))
-                    {
-                        return Err(Error::Invalid);
-                    }
-                    if completed && code == "agent_ready" {
-                        // Ready only for this agent, whose CLI still ran after
-                        // its launch; a launch is not always named.
-                        if data.agent_name.as_deref() != Some(&self.name)
-                            || data.ready.as_deref() != Some("ready")
+                    Action::FirstAgent => {
+                        let data = serde_json::from_slice::<DataWire<FirstAgentData>>(bytes)
+                            .map_err(|_| Error::Invalid)?
+                            .data;
+                        let launch_id = data.launch_id.clone().flatten();
+                        if !data.whole()
+                            || [&data.ready, &launch_id]
+                                .into_iter()
+                                .any(|value| value.as_deref().is_some_and(|value| !token(value)))
                         {
                             return Err(Error::Invalid);
                         }
-                        event.ready_agent = Some(self.name.clone());
-                        event.launch_id = launch_id;
+                        if completed && code == "agent_ready" {
+                            // Ready only for this agent, whose CLI still ran after
+                            // its launch; a launch is not always named.
+                            if data.agent_name.as_deref() != Some(&self.name)
+                                || data.ready.as_deref() != Some("ready")
+                            {
+                                return Err(Error::Invalid);
+                            }
+                            event.ready_agent = Some(self.name.clone());
+                            event.launch_id = launch_id;
+                        }
                     }
                 }
+                event.code = Some(code);
+                event.retry = Some(retry);
             }
-            event.code = Some(code);
-            event.retry = Some(retry);
-        } else {
-            return Err(Error::Invalid);
         }
-        self.sequence = wire.seq;
-        if result {
+        self.sequence = seq;
+        if is_result {
             self.result = Some(event.clone());
         }
         Ok(event)

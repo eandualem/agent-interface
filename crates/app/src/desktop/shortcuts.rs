@@ -9,6 +9,15 @@ use std::{
     sync::{LazyLock, RwLock},
 };
 
+/// Whether the platform command modifier (Cmd on macOS, Ctrl elsewhere) is held.
+pub(super) fn command_modifier(mods: gpui::Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        mods.platform
+    } else {
+        mods.control
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Command {
     NewTab,

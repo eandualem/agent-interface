@@ -262,7 +262,13 @@ impl SettingsWindow {
         let mut next = Settings::current();
         update(&mut next);
         let resized = next.interface_size != Settings::current().interface_size;
-        let controls = |size: &design::Size| (size.window_controls_x, size.window_controls_y);
+        let controls = |size: &design::Size| {
+            (
+                size.window_controls_x,
+                size.window_controls_y,
+                size.controls_row_y,
+            )
+        };
         let before = controls(&tokens().size);
         next.apply();
         // A theme may move the native window buttons, as a new scale does.
@@ -270,16 +276,23 @@ impl SettingsWindow {
             // Each window takes the new scale and lays out again; deferred so
             // this window is no longer borrowed.
             cx.defer(|cx| {
-                #[cfg(target_os = "macos")]
-                let controls = gpui::point(
-                    px(tokens().size.window_controls_x),
-                    px(tokens().size.window_controls_y),
-                );
                 for window in cx.windows() {
-                    let _ = window.update(cx, |_, window, cx| {
-                        // Native window buttons keep their place in the panel's top strip.
+                    let _ = window.update(cx, |_root, window, cx| {
+                        // Native window buttons keep their place: in the main
+                        // window's controls row, else in the top strip.
                         #[cfg(target_os = "macos")]
-                        window.set_traffic_light_position(controls);
+                        {
+                            let size = &tokens().size;
+                            let y = if _root.downcast::<super::Browser>().is_ok() {
+                                size.controls_row_y
+                            } else {
+                                size.window_controls_y
+                            };
+                            window.set_traffic_light_position(gpui::point(
+                                px(size.window_controls_x),
+                                px(y),
+                            ));
+                        }
                         window.bounds_changed(cx)
                     });
                 }

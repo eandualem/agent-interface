@@ -4,6 +4,12 @@ use crate::{RESPONSE_LIMIT, views::encode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
+mod shares;
+pub use shares::{
+    KeepError, Kept, KeptAs, NO_AGENT, NO_ROOM, Share, ShareContent, ShareDetail, ShareKind,
+    SharePage, ShareReason, ShareSource, ShareState, Shared, Verdict,
+};
+
 const ROOT: &str = "/api/peer-connections";
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -17,6 +23,10 @@ pub struct Overview {
     pub connections: Vec<Peer>,
     /// Total number of messages waiting for local review.
     pub pending_reviews: usize,
+    /// Shares from peers waiting for the owner to keep or decline them;
+    /// absent before services shared revisions.
+    #[serde(default)]
+    pub pending_share_reviews: usize,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -47,7 +57,7 @@ pub struct Answer {
     pub connection: Option<Peer>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 /// An accepted relationship between two profiles, distinct from any earlier connection.
 pub struct Generation {
     /// Full shareable identity of the external profile.
@@ -70,6 +80,40 @@ pub struct Peer {
     /// The relay's lasting refusal of a local disconnect, only while the
     /// state is `revocation_pending`.
     pub revocation_failure: Option<RevocationFailure>,
+    /// Why the connection ended, for the few endings the service explains;
+    /// absent for every other ending, and on services from before it.
+    #[serde(default, deserialize_with = "lenient_reason")]
+    pub disconnect_reason: Option<DisconnectReason>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+/// Why a connection ended, as the service explains it to the owner.
+pub struct DisconnectReason {
+    /// What ended it, from a closed set that may grow.
+    pub code: DisconnectCode,
+    /// One plain sentence for the owner saying what to do.
+    pub note: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+/// The endings the service explains.
+pub enum DisconnectCode {
+    /// The relay no longer knew the connection: it went unused too long, or
+    /// the relay changed. Only a new connection request connects again.
+    RelayForgot,
+    /// A code this client does not know: its note is shown, with no action.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Read an optional disconnect reason so that one out of form never makes
+/// the connection unreadable: it reads as none.
+fn lenient_reason<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<DisconnectReason>, D::Error> {
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -200,6 +244,8 @@ pub enum EventKind {
     },
     /// The local owner asked to disconnect.
     DisconnectRequested,
+    /// The relay no longer knew the connection, which then ended.
+    RelayForgot,
     /// The connection ended.
     Disconnected,
     /// A kind this client does not know.
@@ -231,6 +277,20 @@ pub enum Receipt {
         /// When the terminal receipt was recorded.
         recorded_at: String,
     },
+}
+
+#[derive(Clone, Debug, Deserialize)]
+/// One page of what waits for the owner: messages oldest first, and on the
+/// first page every share from a peer waiting to be kept or declined.
+pub struct Reviews {
+    /// Messages ordered oldest first within this page.
+    pub items: Vec<Review>,
+    /// Opaque cursor to the preceding page.
+    pub older: Option<String>,
+    /// Shares waiting, oldest first; only on the first page, and absent
+    /// before services shared revisions.
+    #[serde(default)]
+    pub shares: Vec<Share>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -268,7 +328,15 @@ fn page_path(path: String, before: Option<&str>) -> String {
 
 impl Connection {
     fn read_peer<T: DeserializeOwned>(&self, path: String) -> Result<T, Error> {
-        let response = self.response(&path, None, RESPONSE_LIMIT)?;
+        self.read_peer_within(path, RESPONSE_LIMIT)
+    }
+
+    fn read_peer_within<T: DeserializeOwned>(
+        &self,
+        path: String,
+        limit: usize,
+    ) -> Result<T, Error> {
+        let response = self.response(&path, None, limit)?;
         successful(&response)?;
         serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)
     }
@@ -303,6 +371,18 @@ impl Connection {
         }
         let body = serde_json::to_vec(body).map_err(|_| Error::Invalid)?;
         self.write(method, path, Some(body), Some(key))
+    }
+
+    fn send_peer_without_body(
+        &self,
+        method: &'static str,
+        path: &str,
+        key: &str,
+    ) -> Result<crate::transport::local::Response, Error> {
+        if !valid_id(key) || key.len() > 1024 {
+            return Err(Error::Invalid);
+        }
+        self.write(method, path, None, Some(key))
     }
 
     /// A connection request keeps the service's reason only for a conflict, an
@@ -345,7 +425,7 @@ impl Connection {
     }
 
     /// Read the local owner’s pending reviews in queue order.
-    pub fn peer_reviews(&self, before: Option<&str>) -> Result<Page<Review>, Error> {
+    pub fn peer_reviews(&self, before: Option<&str>) -> Result<Reviews, Error> {
         self.read_peer(page_path(format!("{ROOT}/reviews"), before))
     }
 

@@ -23,6 +23,7 @@ mod rules;
 pub(in crate::desktop) use live::peer_mark;
 pub(in crate::desktop) use peers::{Badge, Entry, badge, badge_color, entries, name_color};
 pub(in crate::desktop) use rules::display_name;
+pub(super) use rules::known_as;
 
 pub(super) struct Pane {
     live: live::Live,
@@ -50,6 +51,12 @@ pub(super) struct Pane {
     confirm_focus: gpui::FocusHandle,
     decline_focus: gpui::FocusHandle,
     decline_opener: Option<String>,
+    /// The share whose "Keep as sheet…" opened the agent chooser, and the
+    /// focus that opener takes so Cancel gives it back.
+    keep_opener: Option<String>,
+    /// The profile's agents, one of which owns a Sheet kept from a share.
+    agents: crate::desktop::agent_status::LiveAgents,
+    keep_opener_focus: gpui::FocusHandle,
     /// The Ask to revise that opened a note, to return to.
     revise_focus: gpui::FocusHandle,
     revise_opener: Option<String>,
@@ -106,6 +113,7 @@ impl Pane {
     pub(super) fn new(
         connection: super::Connection,
         visible: Rc<Cell<bool>>,
+        agents: crate::desktop::agent_status::LiveAgents,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -173,6 +181,9 @@ impl Pane {
             confirm_focus: cx.focus_handle().tab_stop(true),
             decline_focus: cx.focus_handle().tab_stop(true),
             decline_opener: None,
+            keep_opener: None,
+            agents,
+            keep_opener_focus: cx.focus_handle().tab_stop(true),
             revise_focus: cx.focus_handle().tab_stop(true),
             revise_opener: None,
             dismissed: None,
@@ -296,8 +307,11 @@ impl Pane {
     fn cancel_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let opener = match self.live.form.take() {
             Some(live::Form::Disconnect(_)) => Some(self.more_focus.clone()),
-            Some(live::Form::Decline(_)) => Some(self.decline_focus.clone()),
+            Some(live::Form::Decline(_) | live::Form::Share(..)) => {
+                Some(self.decline_focus.clone())
+            }
             Some(live::Form::Revise(_)) => Some(self.revise_focus.clone()),
+            Some(live::Form::KeepSheet(_)) => Some(self.keep_opener_focus.clone()),
             _ => None,
         };
         if let Some(opener) = opener {
@@ -325,11 +339,39 @@ impl Pane {
     /// handle that lasts while it is drawn.
     fn in_view(
         &self,
-        mut control: gpui::Stateful<Div>,
+        control: gpui::Stateful<Div>,
         focus: Option<&gpui::FocusHandle>,
         scroll: &gpui::ScrollHandle,
         window: &mut Window,
         cx: &mut gpui::App,
+    ) -> gpui::Stateful<Div> {
+        self.revealed(control, focus, window, cx, |reveal, focus| {
+            reveal.within(focus, scroll)
+        })
+    }
+
+    /// As [`Self::in_view`], for a tab stop inside the scrolling element
+    /// `inner` tracks, which itself scrolls inside the one `outer` tracks.
+    fn in_nested_view(
+        &self,
+        control: gpui::Stateful<Div>,
+        inner: &gpui::ScrollHandle,
+        outer: &gpui::ScrollHandle,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> gpui::Stateful<Div> {
+        self.revealed(control, None, window, cx, |reveal, focus| {
+            reveal.within_nested(focus, inner, outer)
+        })
+    }
+
+    fn revealed(
+        &self,
+        mut control: gpui::Stateful<Div>,
+        focus: Option<&gpui::FocusHandle>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+        layer: impl FnOnce(&ui::Reveal, &gpui::FocusHandle) -> gpui::Canvas<()>,
     ) -> gpui::Stateful<Div> {
         let focus = match (focus, control.interactivity().element_id.clone()) {
             (Some(focus), _) => focus.clone(),
@@ -342,7 +384,7 @@ impl Pane {
         control
             .track_focus(&focus)
             .relative()
-            .child(self.reveal.within(&focus, scroll))
+            .child(layer(&self.reveal, &focus))
     }
 
     /// The scroll position of a scrolling element, kept while it is drawn
@@ -469,13 +511,41 @@ pub(in crate::desktop) fn hinted(
                         .flex()
                         .items_center()
                         .text_color(c.muted)
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .child(hint),
+                        // A hint wider than the field ends in an ellipsis.
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(hint),
+                        ),
                 )
             },
         )
         .child(field.clone())
+}
+
+impl gpui::EventEmitter<super::Leave> for Pane {}
+
+/// Open a share the owner made their own, a Document or a Sheet, in a
+/// workspace pane beside this one.
+pub(super) struct OpenKept(pub agent_interface_roster::views::decisions::Link);
+
+impl gpui::EventEmitter<OpenKept> for Pane {}
+
+impl Pane {
+    /// Nothing open over the list, such as a menu or sample data: Escape
+    /// leaves the view.
+    /// Whether the pane may close: no action still waiting for its answer.
+    pub(super) fn can_leave(&self) -> bool {
+        !self.live.holds_action()
+    }
+
+    pub(super) fn at_top(&self) -> bool {
+        self.preview.is_none() && matches!(self.menu, Menu::None) && self.live.form.is_none()
+    }
 }
 
 impl Render for Pane {
@@ -552,6 +622,22 @@ impl Render for Pane {
         let frame = div()
             .track_focus(&self.root_focus)
             .tab_group()
+            // Escape not taken by a menu or form inside leaves the view,
+            // unless it was typed in a field.
+            .on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                let typing = pane.filter.read(cx).focus.is_focused(window)
+                    || pane.input.read(cx).focus.is_focused(window);
+                if key.key == "escape"
+                    && !key.modifiers.modified()
+                    && !event.is_held
+                    && !typing
+                    && pane.at_top()
+                {
+                    cx.stop_propagation();
+                    cx.emit(super::Leave);
+                }
+            }))
             .capture_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
                 if Self::is_tab(&event.keystroke) {
                     if event.keystroke.modifiers.shift {
@@ -572,9 +658,16 @@ impl Render for Pane {
             .bg(c.surface)
             .child(tracker)
             .child(
-                ui::view_header("link-2", "Connections")
-                    .child(div().flex_1())
-                    .children(self.read_at().map(ui::live_read_note)),
+                ui::view_header_led(
+                    Some(
+                        ui::icon_button("connections-leave", "layout-grid")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(super::Leave))),
+                    ),
+                    "link-2",
+                    "Connections",
+                )
+                .child(div().flex_1())
+                .children(self.read_at().map(ui::live_read_note)),
             );
         let frame = frame.when(self.preview.is_some(), |el| {
             el.child(

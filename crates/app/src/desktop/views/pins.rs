@@ -1,11 +1,13 @@
-//! Documents and Sheets the person pinned, kept beside the settings in
+//! Documents, Sheets and Responses the person pinned, kept beside the settings in
 //! `agent-interface/pins.json`. Pins belong to the profile the item came
 //! from and change nothing in Agent Backbone.
 //!
 //! A document's pin follows its stable `document_id`, through every
 //! revision, and keeps the metadata of its newest revision as last read, so
 //! the list can show it when it is not on the page read. A workbook's pin
-//! follows its sheet ID.
+//! follows its sheet ID, and a response's its first answer, through every
+//! correction: that answer's number and the time it was published, since
+//! the service has begun its numbering again within one profile.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,14 +24,13 @@ struct Pins {
     documents: BTreeMap<String, DocumentMetadata>,
     /// Pinned workbooks by profile and sheet ID.
     sheets: BTreeSet<String>,
+    /// Pinned responses by profile and first answer.
+    #[serde(default)]
+    responses: BTreeSet<String>,
 }
 
-static PINS: LazyLock<Mutex<Pins>> = LazyLock::new(|| {
-    let read = crate::desktop::settings::path()
-        .and_then(|path| std::fs::read(path.with_file_name("pins.json")).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-    Mutex::new(read.unwrap_or_default())
-});
+static PINS: LazyLock<Mutex<Pins>> =
+    LazyLock::new(|| Mutex::new(super::seen::load_beside_settings("pins.json")));
 
 fn lock() -> std::sync::MutexGuard<'static, Pins> {
     PINS.lock().unwrap_or_else(|poison| poison.into_inner())
@@ -156,6 +157,18 @@ impl<'a> Lookup<'a> {
         self.fill_key(sheet_id);
         self.pins.sheets.contains(&self.key)
     }
+
+    /// Whether the response whose first answer is `first` is pinned.
+    pub(super) fn response(&mut self, first: &str) -> bool {
+        self.fill_key(first);
+        self.pins.responses.contains(&self.key)
+    }
+}
+
+/// Whether a document is pinned, by the key its pin is kept under: its
+/// profile's origin key, a bar, and its document ID.
+pub(super) fn holds_document(key: &str) -> bool {
+    lock().documents.contains_key(key)
 }
 
 /// Run a short batch of pin lookups under one lock of [`Pins`].
@@ -191,6 +204,41 @@ pub(super) fn forget_document(origin: &Identity, document_id: &str, cx: &mut gpu
     }
 }
 
+/// Pin or unpin the response whose first answer is `first`.
+pub(super) fn toggle_response(origin: &Identity, first: &str, cx: &mut gpui::App) {
+    toggle_response_in(&mut lock(), origin, first);
+    changed(cx);
+}
+
+fn toggle_response_in(pins: &mut Pins, origin: &Identity, first: &str) -> bool {
+    let key = key(origin, first);
+    if pins.responses.remove(&key) {
+        return false;
+    }
+    pins.responses.insert(key);
+    true
+}
+
+/// The numbers of the responses `origin_key` pinned by number alone.
+pub(super) fn numbered_responses(origin_key: &str) -> Vec<u64> {
+    super::response_marks::numbered(&lock().responses, origin_key)
+}
+
+/// Give each pin `origin_key` keeps by number alone to the chain of that
+/// number among `chains`, each with the time its first answer was published.
+pub(super) fn adopt_responses(origin_key: &str, chains: &[(&str, &str)], cx: &mut gpui::App) {
+    if super::response_marks::adopt(&mut lock().responses, origin_key, chains) {
+        changed(cx);
+    }
+}
+
+/// Drop every pin `origin_key` keeps for a response by number alone.
+pub(super) fn forget_numbered_responses(origin_key: &str, cx: &mut gpui::App) {
+    if super::response_marks::forget(&mut lock().responses, origin_key) {
+        changed(cx);
+    }
+}
+
 /// Pin or unpin a workbook.
 pub(super) fn toggle_sheet(origin: &Identity, sheet_id: &str, cx: &mut gpui::App) {
     lock().toggle_sheet(origin, sheet_id);
@@ -222,6 +270,8 @@ mod tests {
             content_sha256: "0".repeat(64),
             supersedes_id: None,
             superseded_by: None,
+            summary: None,
+            origin: None,
         }
     }
 

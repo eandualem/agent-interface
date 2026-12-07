@@ -16,6 +16,7 @@ import time
 import tomllib
 
 from accepted_terms import accepted_terms
+from linux_smoke import terminate_processes
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
@@ -41,10 +42,11 @@ def wait_for(check, description):
 with tempfile.TemporaryDirectory(prefix="agent-interface-desktop-") as directory:
     root = Path(directory)
     env = {key: value for key, value in os.environ.items()
-           if key != "TMUX" and not key.startswith(("BACKBONE_", "AGENT_INTERFACE_"))}
+           if key != "TMUX" and not key.startswith(("BACKBONE_", "AGENT_INTERFACE_", "AGENT_BROWSER_"))}
     env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / "config"),
                XDG_DATA_HOME=str(root / "data"), XDG_STATE_HOME=str(root / "state"),
-               TMUX_TMPDIR=str(root / "tmux"), LIBGL_ALWAYS_SOFTWARE="1")
+               TMUX_TMPDIR=str(root / "tmux"),
+               AGENT_BROWSER_SOCKET_DIR=str(root / "agent-browser"), LIBGL_ALWAYS_SOFTWARE="1")
     (root / "tmux").mkdir(mode=0o700)
     settings = root / "config/agent-interface"
     settings.mkdir(parents=True)
@@ -169,13 +171,10 @@ with tempfile.TemporaryDirectory(prefix="agent-interface-desktop-") as directory
             (OUTPUT / "geometry.json").write_text(json.dumps(geometry_observations, indent=2) + "\n")
         except OSError as error:
             print(f"Could not retain window geometry: {error}", file=sys.stderr)
-        if app is not None and app.poll() is None:
-            app.terminate()
-            app.wait(timeout=15)
+        terminate_processes(app, timeout=15)
         if server_created:
             command("tmux", "-L", "desktop-smoke", "kill-server", check=False)
-        wm.terminate()
-        wm.wait(timeout=15)
+        terminate_processes(wm, timeout=15)
         wm_log.close()
         app_log.close()
 
@@ -216,6 +215,30 @@ if not (args.no_compositor or args.light):
         "xvfb-run", "-a", "-s", "-screen 0 2560x1800x24",
         "dbus-run-session", "--", sys.executable,
         str(ROOT / "scripts/test-linux-interactions.py"),
+    ], check=True)
+
+# Waiting on You against the Decisions fixtures, in its own fresh desktop.
+if not (args.no_compositor or args.light):
+    subprocess.run([
+        "xvfb-run", "-a", "-s", "-screen 0 2560x1800x24",
+        "dbus-run-session", "--", sys.executable,
+        str(ROOT / "scripts/test-linux-waiting.py"),
+    ], check=True)
+
+# The Responses inbox against response fixtures, in its own fresh desktop.
+if not (args.no_compositor or args.light):
+    subprocess.run([
+        "xvfb-run", "-a", "-s", "-screen 0 2560x1800x24",
+        "dbus-run-session", "--", sys.executable,
+        str(ROOT / "scripts/test-linux-responses.py"),
+    ], check=True)
+
+# The Documents and Sheets lists in every state, in their own fresh desktop.
+if not (args.no_compositor or args.light):
+    subprocess.run([
+        "xvfb-run", "-a", "-s", "-screen 0 2560x1800x24",
+        "dbus-run-session", "--", sys.executable,
+        str(ROOT / "scripts/test-linux-lists.py"),
     ], check=True)
 
 # The panel's drag reordering, in its own fresh desktop.

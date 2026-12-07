@@ -1,0 +1,397 @@
+{
+  "connection": {
+    "peer_id": "v1:b7d941aca3a219a4fcd5b935ed560633c7b0fb5753cf9da261c794eddf1aca5d",
+    "generation": "aef63a8b3462834f60bceb97d0263b04"
+  },
+  "share_id": "1a3ad555249d206abd1be5656c2b4ff7",
+  "direction": "incoming",
+  "kind": "sheet",
+  "title": "Opportunity tracker",
+  "size_bytes": 6561,
+  "content_sha256": "9e1fd71a156476a41a74827e2cb35ffc6cf8cb3fa92cff43b26248d1c24dcb18",
+  "state": "kept",
+  "submitted_at": "2026-12-06T16:09:41.268Z",
+  "expires_at": "2026-12-13T15:09:41.268Z",
+  "ended_at": "2026-12-06T16:09:41.268Z",
+  "content": {
+    "sheet": {
+      "results": [
+        {
+          "cells": [
+            {
+              "column_id": "c7137ba4645457f1bd56198dc4c4939a",
+              "display": "FALSE",
+              "row_id": "754a529cad9b5ddcbf68287f2fc35f14",
+              "value": {
+                "kind": "boolean",
+                "value": false
+              }
+            },
+            {
+              "column_id": "0780d6cd56a4540c82177357e1545eb7",
+              "display": "2026-10-27",
+              "row_id": "754a529cad9b5ddcbf68287f2fc35f14",
+              "value": {
+                "kind": "date",
+                "value": "2026-10-27"
+              }
+            },
+            {
+              "column_id": "c7137ba4645457f1bd56198dc4c4939a",
+              "display": "TRUE",
+              "row_id": "0d06e9b73b685348bfce7d5ebb6f3348",
+              "value": {
+                "kind": "boolean",
+                "value": true
+              }
+            },
+            {
+              "column_id": "0780d6cd56a4540c82177357e1545eb7",
+              "display": "2026-10-27",
+              "row_id": "0d06e9b73b685348bfce7d5ebb6f3348",
+              "value": {
+                "kind": "date",
+                "value": "2026-10-27"
+              }
+            },
+            {
+              "column_id": "c7137ba4645457f1bd56198dc4c4939a",
+              "display": "FALSE",
+              "row_id": "9cc15604e9a5535c8b07a143c088249b",
+              "value": {
+                "kind": "boolean",
+                "value": false
+              }
+            },
+            {
+              "column_id": "0780d6cd56a4540c82177357e1545eb7",
+              "display": "2026-10-27",
+              "row_id": "9cc15604e9a5535c8b07a143c088249b",
+              "value": {
+                "kind": "date",
+                "value": "2026-10-27"
+              }
+            }
+          ],
+          "tab_id": "dd01fcfa08e254d49cdd3d91819966ed"
+        },
+        {
+          "cells": [
+            {
+              "column_id": "c2113bd00c3453579a189b0c6e978141",
+              "display": "1",
+              "row_id": "bde28131369e5841bf0048120a879af7",
+              "value": {
+                "kind": "number",
+                "value": 1.0
+              }
+            },
+            {
+              "column_id": "4f1c9a2e7b3d4e5f8a6b0c1d2e3f4a5b",
+              "display": "42.5",
+              "row_id": "bde28131369e5841bf0048120a879af7",
+              "value": {
+                "kind": "number",
+                "value": 42.5
+              }
+            }
+          ],
+          "tab_id": "ae6e262b083c5562b8a279943bb70ec6"
+        }
+      ],
+      "workbook": {
+        "tabs": [
+          {
+            "cells": [
+              {
+                "column_id": "d8739daf54455ee985e9fa172f1fad96",
+                "input": {
+                  "kind": "text",
+                  "value": "Opportunity"
+                },
+                "number_format": null,
+                "row_id": "f07649606b1c53d489f4ff7f9f333993"
+              },
+              {
+                "column_id": "91bd155629085c8a8ea32b37068ecfdd",
+                "input": {
+                  "kind": "text",
+                  "value": "Stage"
+                },
+                "number_format": null,
+                "row_id": "f07649606b1c53d489f4ff7f9f333993"
+              },
+              {
+                "column_id": "c7137ba4645457f1bd56198dc4c4939a",
+                "input": {
+                  "kind": "text",
+                  "value": "Applied"
+                },
+                "number_format": null,
+                "row_id": "f07649606b1c53d489f4ff7f9f333993"
+              },
+              {
+                "column_id": "213aaa1a59955085a90ef0b438432177",
+                "input": {
+                  "kind": "text",
+                  "value": "Initial response"
+                },
+                "number_format": null,
+                "row_id": "f07649606b1c53d489f4ff7f9f333993"
+              },
+              {
+                "column_id": "d32e35fe926656e69661340fc438024b",
+                "input": {
+                  "kind": "text",
+                  "value": "Next action"
+                },
+                "number_format": null,
+                "row_id": "f07649606b1c53d489f4ff7f9f333993"
+              },
+              {
+                "column_id": "0780d6cd56a4540c82177357e1545eb7",
+                "input": {
+                  "kind": "text",
+                  "value": "Updated"
+                },
+                "number_format": null,
+                "row_id": "f07649606b1c53d489f4ff7f9f333993"
+              },
+              {
+                "column_id": "d8739daf54455ee985e9fa172f1fad96",
+                "input": {
+                  "kind": "text",
+                  "value": "Community demo"
+                },
+                "number_format": null,
+                "row_id": "754a529cad9b5ddcbf68287f2fc35f14"
+              },
+              {
+                "column_id": "91bd155629085c8a8ea32b37068ecfdd",
+                "input": {
+                  "kind": "text",
+                  "value": "Research"
+                },
+                "number_format": null,
+                "row_id": "754a529cad9b5ddcbf68287f2fc35f14"
+              },
+              {
+                "column_id": "c7137ba4645457f1bd56198dc4c4939a",
+                "input": {
+                  "kind": "boolean",
+                  "value": false
+                },
+                "number_format": null,
+                "row_id": "754a529cad9b5ddcbf68287f2fc35f14"
+              },
+              {
+                "column_id": "213aaa1a59955085a90ef0b438432177",
+                "input": {
+                  "kind": "text",
+                  "value": ""
+                },
+                "number_format": null,
+                "row_id": "754a529cad9b5ddcbf68287f2fc35f14"
+              },
+              {
+                "column_id": "d32e35fe926656e69661340fc438024b",
+                "input": {
+                  "kind": "text",
+                  "value": "Prepare a demo"
+                },
+                "number_format": null,
+                "row_id": "754a529cad9b5ddcbf68287f2fc35f14"
+              },
+              {
+                "column_id": "0780d6cd56a4540c82177357e1545eb7",
+                "input": {
+                  "kind": "date",
+                  "value": "2026-10-27"
+                },
+                "number_format": null,
+                "row_id": "754a529cad9b5ddcbf68287f2fc35f14"
+              },
+              {
+                "column_id": "d8739daf54455ee985e9fa172f1fad96",
+                "input": {
+                  "kind": "text",
+                  "value": "Open tools program"
+                },
+                "number_format": null,
+                "row_id": "0d06e9b73b685348bfce7d5ebb6f3348"
+              },
+              {
+                "column_id": "91bd155629085c8a8ea32b37068ecfdd",
+                "input": {
+                  "kind": "text",
+                  "value": "Application"
+                },
+                "number_format": null,
+                "row_id": "0d06e9b73b685348bfce7d5ebb6f3348"
+              },
+              {
+                "column_id": "c7137ba4645457f1bd56198dc4c4939a",
+                "input": {
+                  "kind": "boolean",
+                  "value": true
+                },
+                "number_format": null,
+                "row_id": "0d06e9b73b685348bfce7d5ebb6f3348"
+              },
+              {
+                "column_id": "213aaa1a59955085a90ef0b438432177",
+                "input": {
+                  "kind": "text",
+                  "value": "Received"
+                },
+                "number_format": null,
+                "row_id": "0d06e9b73b685348bfce7d5ebb6f3348"
+              },
+              {
+                "column_id": "d32e35fe926656e69661340fc438024b",
+                "input": {
+                  "kind": "text",
+                  "value": "Review requirements"
+                },
+                "number_format": null,
+                "row_id": "0d06e9b73b685348bfce7d5ebb6f3348"
+              },
+              {
+                "column_id": "0780d6cd56a4540c82177357e1545eb7",
+                "input": {
+                  "kind": "date",
+                  "value": "2026-10-27"
+                },
+                "number_format": null,
+                "row_id": "0d06e9b73b685348bfce7d5ebb6f3348"
+              },
+              {
+                "column_id": "d8739daf54455ee985e9fa172f1fad96",
+                "input": {
+                  "kind": "text",
+                  "value": "Partner workshop"
+                },
+                "number_format": null,
+                "row_id": "9cc15604e9a5535c8b07a143c088249b"
+              },
+              {
+                "column_id": "91bd155629085c8a8ea32b37068ecfdd",
+                "input": {
+                  "kind": "text",
+                  "value": "Conversation"
+                },
+                "number_format": null,
+                "row_id": "9cc15604e9a5535c8b07a143c088249b"
+              },
+              {
+                "column_id": "c7137ba4645457f1bd56198dc4c4939a",
+                "input": {
+                  "kind": "boolean",
+                  "value": false
+                },
+                "number_format": null,
+                "row_id": "9cc15604e9a5535c8b07a143c088249b"
+              },
+              {
+                "column_id": "213aaa1a59955085a90ef0b438432177",
+                "input": {
+                  "kind": "text",
+                  "value": "Interested"
+                },
+                "number_format": null,
+                "row_id": "9cc15604e9a5535c8b07a143c088249b"
+              },
+              {
+                "column_id": "d32e35fe926656e69661340fc438024b",
+                "input": {
+                  "kind": "text",
+                  "value": "Draft agenda"
+                },
+                "number_format": null,
+                "row_id": "9cc15604e9a5535c8b07a143c088249b"
+              },
+              {
+                "column_id": "0780d6cd56a4540c82177357e1545eb7",
+                "input": {
+                  "kind": "date",
+                  "value": "2026-10-27"
+                },
+                "number_format": null,
+                "row_id": "9cc15604e9a5535c8b07a143c088249b"
+              }
+            ],
+            "column_ids": [
+              "d8739daf54455ee985e9fa172f1fad96",
+              "91bd155629085c8a8ea32b37068ecfdd",
+              "c7137ba4645457f1bd56198dc4c4939a",
+              "213aaa1a59955085a90ef0b438432177",
+              "d32e35fe926656e69661340fc438024b",
+              "0780d6cd56a4540c82177357e1545eb7"
+            ],
+            "name": "Opportunities",
+            "row_ids": [
+              "f07649606b1c53d489f4ff7f9f333993",
+              "754a529cad9b5ddcbf68287f2fc35f14",
+              "0d06e9b73b685348bfce7d5ebb6f3348",
+              "9cc15604e9a5535c8b07a143c088249b",
+              "db25767913e35de889ce4cfdbb5545c7"
+            ],
+            "tab_id": "dd01fcfa08e254d49cdd3d91819966ed",
+            "view": {
+              "filters": [],
+              "header_row_id": "f07649606b1c53d489f4ff7f9f333993",
+              "sort": []
+            }
+          },
+          {
+            "cells": [
+              {
+                "column_id": "c2113bd00c3453579a189b0c6e978141",
+                "input": {
+                  "kind": "formula",
+                  "value": "=COUNTIF(Opportunities!C2:C4,TRUE)"
+                },
+                "number_format": "0",
+                "row_id": "bde28131369e5841bf0048120a879af7"
+              },
+              {
+                "column_id": "4f1c9a2e7b3d4e5f8a6b0c1d2e3f4a5b",
+                "input": {
+                  "kind": "number",
+                  "value": 42.5
+                },
+                "number_format": null,
+                "row_id": "bde28131369e5841bf0048120a879af7"
+              },
+              {
+                "column_id": "9e8d7c6b5a4f4e3d8c2b1a0f9e8d7c6b",
+                "input": {
+                  "kind": "formula",
+                  "value": "=1/0"
+                },
+                "number_format": null,
+                "row_id": "bde28131369e5841bf0048120a879af7"
+              }
+            ],
+            "column_ids": [
+              "c2113bd00c3453579a189b0c6e978141",
+              "4f1c9a2e7b3d4e5f8a6b0c1d2e3f4a5b",
+              "9e8d7c6b5a4f4e3d8c2b1a0f9e8d7c6b"
+            ],
+            "name": "Summary",
+            "row_ids": [
+              "bde28131369e5841bf0048120a879af7"
+            ],
+            "tab_id": "ae6e262b083c5562b8a279943bb70ec6",
+            "view": {
+              "filters": [],
+              "header_row_id": null,
+              "sort": []
+            }
+          }
+        ]
+      }
+    }
+  },
+  "kept_as": null
+}

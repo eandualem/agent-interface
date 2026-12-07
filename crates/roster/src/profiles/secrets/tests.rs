@@ -15,6 +15,10 @@ fn fixture(name: &str) -> Json {
     serde_json::from_str(match name {
         "secrets" => include_str!("fixtures/secrets.json"),
         "secret-value" => include_str!("fixtures/secret-value.json"),
+        "secrets-gate-identity" => include_str!("fixtures/secrets-gate-identity.json"),
+        "secrets-gate-identity-app-missing" => {
+            include_str!("fixtures/secrets-gate-identity-app-missing.json")
+        }
         _ => include_str!("fixtures/secret-changed.json"),
     })
     .unwrap()
@@ -97,16 +101,67 @@ fn the_list_has_names_only_set_or_not() {
         Ok(vec![
             Secret {
                 name: "GITHUB_TOKEN".into(),
-                set: true
+                set: true,
+                problem: None,
             },
             Secret {
                 name: "TELEGRAM_TOKEN".into(),
-                set: false
+                set: false,
+                problem: None,
             },
         ])
     );
     let requests = server.join().unwrap();
     assert!(requests[1].starts_with("GET /api/secrets HTTP/1.1\r\n"));
+}
+
+#[test]
+fn the_gate_reports_a_missing_or_refused_credential_on_its_secret() {
+    let (connection, server) = served(vec![
+        (200, fixture("secrets-gate-identity")),
+        (200, fixture("secrets-gate-identity-app-missing")),
+    ]);
+    let problems = |list: Vec<Secret>| -> Vec<(String, bool, Option<String>)> {
+        list.into_iter()
+            .map(|secret| (secret.name, secret.set, secret.problem.map(|p| p.code)))
+            .collect()
+    };
+    let own = |name: &str, set, code: Option<&str>| (name.to_owned(), set, code.map(str::to_owned));
+    let missing = connection.secrets().unwrap();
+    assert!(
+        missing[0]
+            .problem
+            .as_ref()
+            .is_some_and(|problem| problem.message.contains("no GITHUB_TOKEN")),
+        "the message is the service's, for the person"
+    );
+    assert_eq!(
+        problems(missing),
+        [
+            own("GITHUB_TOKEN", false, Some("personal_token_missing")),
+            own("GITHUB_APP_ID", true, None),
+            own("GITHUB_APP_PRIVATE_KEY_PATH", true, None),
+        ]
+    );
+    assert_eq!(
+        problems(connection.secrets().unwrap()),
+        [
+            own("GITHUB_TOKEN", true, Some("rejected")),
+            own("GITHUB_APP_ID", false, Some("app_missing")),
+            own("GITHUB_APP_PRIVATE_KEY_PATH", false, None),
+        ]
+    );
+    server.join().unwrap();
+    // A problem that cannot be read leaves the secret listed without one.
+    let (connection, server) = served(vec![(
+        200,
+        json!({"secrets": [{"name": "GITHUB_TOKEN", "set": true, "problem": "odd"}]}),
+    )]);
+    assert_eq!(
+        problems(connection.secrets().unwrap()),
+        [own("GITHUB_TOKEN", true, None)]
+    );
+    server.join().unwrap();
 }
 
 #[test]

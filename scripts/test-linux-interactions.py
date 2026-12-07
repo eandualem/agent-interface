@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix="interactions-smoke-", dir="/tmp") as di
             path = self.path.split("?", 1)[0]
             if path == "/health":
                 # The version check the app makes before each connection.
-                body = dict(status="ok", version="0.2.0")
+                body = dict(status="ok", version="0.3.0")
             elif path == "/api/profile":
                 body = served
             else:
@@ -52,9 +52,9 @@ with tempfile.TemporaryDirectory(prefix="interactions-smoke-", dir="/tmp") as di
             pass
 
     server = start_unix_server(socket_path, Provider)
-    # One workspace whose only pane is Reports; its Interactions tab shows the
-    # interaction history.
-    leaf = dict(id="000000000003", agent=None, view="reports")
+    # One workspace whose only pane is empty: the new pane, which opens
+    # Interactions once its name is typed.
+    leaf = dict(id="000000000003", agent=None, empty=True)
     model = dict(version=2, focus=False, selected="000000000001", workspaces=[
         dict(id="000000000001", name="Fixture", profile_id=PROFILE, selected="000000000002", tabs=[
             dict(id="000000000002", name="Fixture tab", focus=leaf["id"], tree=leaf)])])
@@ -100,18 +100,41 @@ with tempfile.TemporaryDirectory(prefix="interactions-smoke-", dir="/tmp") as di
             # window is captured at fixed times after each resize, well within
             # the view's 20 s refresh, and read afterwards, so a slow reading
             # cannot stretch the wait.
-            # A click while the pane is still settling can be lost, so press
-            # the tab again until the history's footer shows.
-            for attempt in range(4):
-                word = wait_for(lambda: find("Interactions"), "the Interactions tab")
+            # A key while the pane is still settling can be lost, so type
+            # again until the history's footer shows. The chooser's own
+            # description also says Recorded, so the footer counts only once
+            # the chooser's prompt is gone.
+            def click(word):
                 command("xdotool", "mousemove", "--window", window,
                         str(int(word["left"]) + int(word["width"]) // 2),
                         str(int(word["top"]) + int(word["height"]) // 2))
                 time.sleep(0.2)
                 command("xdotool", "click", "1")
                 time.sleep(0.5)
+
+            def footer():
+                words = read()
+                texts = {word["text"].strip().rstrip(".,:;&") for word in words}
+                return "Recorded" in texts and "choose" not in texts
+
+            for attempt in range(4):
+                if footer():
+                    break
                 try:
-                    wait_for(lambda: find("Recorded"), "the Interactions footer", 30)
+                    # The prompt is found by its hint, which shows while it
+                    # is empty; after a first try it already takes the keys.
+                    # Escape empties what that try left, the text names one
+                    # view, and Enter opens it.
+                    hint = find("Type")
+                    if hint:
+                        click(hint)
+                    command("xdotool", "key", "Escape")
+                    command("xdotool", "type", "--delay", "60", "interactions")
+                    # The row names its group; the heading's small capitals
+                    # are not read reliably.
+                    wait_for(lambda: find("Monitoring"), "the view answering the prompt", 30)
+                    command("xdotool", "key", "Return")
+                    wait_for(footer, "the Interactions footer", 30)
                     break
                 except AssertionError:
                     if attempt == 3:

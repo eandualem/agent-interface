@@ -52,7 +52,7 @@ def prepare_profile_env(
 
     Returns `(env, served_identity, api_socket_path)`.
     """
-    strip_prefixes = ("BACKBONE_", "AGENT_INTERFACE_", *extra_strip_prefixes)
+    strip_prefixes = ("BACKBONE_", "AGENT_INTERFACE_", "AGENT_BROWSER_", *extra_strip_prefixes)
     env = {
         k: v
         for k, v in os.environ.items()
@@ -69,6 +69,10 @@ def prepare_profile_env(
         XDG_STATE_HOME=str(root / "state"),
         TMUX_TMPDIR=str(root / "tmux"),
         LIBGL_ALWAYS_SOFTWARE="1",
+        # Browser discovery reads this folder before XDG_RUNTIME_DIR, so the
+        # app never finds the operator's own agent-browser sessions. A check
+        # that wants sessions puts them here.
+        AGENT_BROWSER_SOCKET_DIR=str(root / "agent-browser"),
     )
     if include_xdg_cache:
         env["XDG_CACHE_HOME"] = str(root / "cache")
@@ -159,6 +163,67 @@ def write_library(root, model):
         db.execute("CREATE TABLE terminal_layout (id INTEGER PRIMARY KEY, value TEXT)")
         db.execute("INSERT INTO terminal_layout VALUES (1, ?)", (json.dumps(model),))
     return library
+
+
+# Wider than a workspace view's column and the panel beside it, so the column
+# is centred in its pane. The screen has to be wider still.
+WIDE = 2100
+
+
+def _edges(words, starts, ends):
+    """Where each of `starts` begins and each of `ends` stops, each word the
+    first of its spelling from the top of what `words()` reads."""
+    def read():
+        found = {}
+        for row in sorted(words(), key=lambda w: (int(w["top"]), int(w["left"]))):
+            found.setdefault((row.get("text") or "").strip().strip(".,:;?‘'\"“"), row)
+        return found if all(word in found for word in (*starts, *ends)) else None
+
+    found = wait_for(read, f"the words {(*starts, *ends)}", seconds=40)
+    return (
+        [int(found[word]["left"]) for word in starts],
+        [int(found[word]["left"]) + int(found[word]["width"]) for word in ends],
+    )
+
+
+def one_column(words, widen, starts, ends, slack=3):
+    """Check that a view's bar, content and footer share one column.
+
+    `words()` reads the window as OCR rows and `widen()` makes it `WIDE`.
+    `starts` names a word from each row that keeps its distance to the
+    column's left edge, `ends` a word from each that keeps its distance to
+    the right edge, each the first of its spelling from the top. Widened,
+    the column is centred, so every start moves right by one distance and
+    every end by another; a row on a column of its own moves differently.
+    """
+    before = _edges(words, starts, ends)
+    widen()
+    after = _edges(words, starts, ends)
+    for names, was, now in zip((starts, ends), before, after):
+        moved = [n - w for n, w in zip(now, was)]
+        # Unmoved, the pane is no wider than the column and nothing is shown.
+        assert not moved or min(moved) > 10 * slack, f"the column is not centred: {dict(zip(names, moved))}"
+        assert not moved or max(moved) - min(moved) <= slack, (
+            f"rows on different columns: {dict(zip(names, moved))} moved")
+
+
+def pane_wide(words, widen, starts, ends, slack=3):
+    """Check that the rows over something opened run from edge to edge.
+
+    As `one_column`, for a document or a workbook, which fills its pane: the
+    bar and the toolbar under it start at the pane's left edge and end at
+    its right one. Widened, every start stays where it was and every end
+    moves right with the pane; a row left in the centred column moves its
+    start.
+    """
+    before = _edges(words, starts, ends)
+    widen()
+    after = _edges(words, starts, ends)
+    (began, ended) = ([n - w for n, w in zip(now, was)] for was, now in zip(before, after))
+    assert ended and min(ended) > 10 * slack, f"the pane is no wider: {dict(zip(ends, ended))}"
+    assert max(ended) - min(ended) <= slack, f"rows end apart: {dict(zip(ends, ended))} moved"
+    assert all(abs(moved) <= slack for moved in began), (
+        f"rows left the pane's edge: {dict(zip(starts, began))} moved")
 
 
 def run_command(env, *args, check=True, ocr_timeout=60):

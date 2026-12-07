@@ -48,6 +48,11 @@ pub(crate) struct Rename {
 }
 
 impl Rename {
+    /// Whether the filter is idle (not after an escape or inside a rename).
+    pub(crate) fn is_pass(&self) -> bool {
+        self.state == State::Pass
+    }
+
     /// Hands `bytes`, without rename sequences, to `write` in order.
     pub(crate) fn filter(&mut self, bytes: &[u8], mut write: impl FnMut(&[u8])) {
         // The first byte not yet written or dropped.

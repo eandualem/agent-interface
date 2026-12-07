@@ -1,0 +1,7 @@
+{
+  "name": "claude-relayed",
+  "runtime": "claude",
+  "model": null,
+  "built_in": true,
+  "text": "Messages from the owner may arrive as pasted text.\n"
+}

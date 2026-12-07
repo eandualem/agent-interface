@@ -10,6 +10,6 @@
     "outgoing": "review"
   },
   "revocation_failure": {
-    "code": "generation_mismatch"
+    "code": "generation_expired"
   }
 }

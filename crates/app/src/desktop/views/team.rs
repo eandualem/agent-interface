@@ -90,8 +90,7 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
             })),
         );
     }
-    let header = ui::view_header("bot", "Team")
-        .pr(px(t.space.s6))
+    let header = super::header("bot", "Team", cx)
         .child(format!("{} agents · {online} online", team.members.len()))
         .child(div().flex_1())
         .child(grouping);
@@ -103,7 +102,6 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
             .items_center()
             .gap(px(t.space.s16))
             .h(px(t.size.view_toolbar))
-            .px(px(t.space.s14))
             .border_b(px(t.size.hairline))
             .border_color(c.line)
             .text_color(c.muted),
@@ -167,7 +165,6 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(t.space.s8))
-                .px(px(t.space.s14))
                 .py(px(t.space.s6))
                 .bg(c.panel)
                 .border_b(px(t.size.hairline))
@@ -187,14 +184,14 @@ pub(super) fn body(pane: &ViewPane, team: &Team, cx: &mut Context<ViewPane>) -> 
         .size_full()
         .flex()
         .flex_col()
-        .child(header)
-        .child(summary)
-        .children(notice)
+        .child(ui::grouped_header(header))
+        .child(ui::grouped_strip(summary))
+        .children(notice.map(ui::grouped_strip))
         .child(ui::grouped_page("team-rows", column))
-        .child(ui::view_footer(
+        .child(ui::grouped_strip(ui::view_footer(
             &[("⌥ click", "agent card beside")],
             "updates every 3 s",
-        ))
+        )))
         .into_any_element()
 }
 

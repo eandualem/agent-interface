@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use super::host;
 use super::seed::{self, Kind, Pane};
 use super::serve::{self, Profile, Served};
+use super::sheets;
 use super::status;
 use crate::document;
 use crate::options::Options;
@@ -66,6 +67,7 @@ struct Load {
     runs: usize,
     conversation_messages: usize,
     conversation_images: usize,
+    sheets: sheets::Spec,
     opencode: Option<PathBuf>,
     opencode_max: usize,
     opencode_every: Duration,
@@ -127,6 +129,13 @@ impl Load {
             runs: options.get("runs", 0)?,
             conversation_messages: options.get("conversation-messages", 0)?,
             conversation_images: options.get("conversation-images", 0)?,
+            sheets: sheets::Spec {
+                count: options.get("sheets", 0)?,
+                case: match options.required("sheet-case") {
+                    Err(_) => None,
+                    Ok(name) => Some(sheets::Case::parse(name)?),
+                },
+            },
             opencode: match options.required("opencode") {
                 Err(_) => None,
                 // A mistyped path would only count failed starts.
@@ -218,6 +227,8 @@ pub fn run(options: &Options) -> Result<(), String> {
     if root.path("manifest.json").exists() {
         return Err("--root already holds a run".into());
     }
+    // As `stress stop` checks it, so every run that starts can be stopped.
+    status::private_root(&root.0).map_err(|error| format!("not starting: {error}"))?;
     // `stress guard` creates the directory and keeps its status; nothing
     // starts without a fresh status that allows load.
     let guard = status::fresh(&root.0, start, status::FRESH)
@@ -273,6 +284,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         runs: load.runs,
         conversation_messages: load.conversation_messages,
         conversation_images: load.conversation_images,
+        sheets: load.sheets,
     };
     let served = Served::with_workload(
         profile.clone(),
@@ -457,6 +469,8 @@ pub fn run(options: &Options) -> Result<(), String> {
             "document_json_bytes": load.document_json_bytes,
             "conversation_messages": load.conversation_messages,
             "conversation_images": load.conversation_images,
+            "sheets": load.sheets.count,
+            "sheet_case": load.sheets.case.map(sheets::Case::name),
         },
         "tmux": {
             "tmpdir": tmpdir,
@@ -904,6 +918,18 @@ fn start_opencode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_refuses_a_root_reached_through_a_link() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("r");
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let link = parent.path().join("l");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let args = ["--root".to_owned(), link.to_string_lossy().into_owned()];
+        let refused = run(&Options::parse(&args).unwrap()).unwrap_err();
+        assert!(refused.contains("not a private directory"), "{refused}");
+    }
 
     #[test]
     fn the_load_options_parse_and_refuse_bad_values() {

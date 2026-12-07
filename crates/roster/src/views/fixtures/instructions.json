@@ -1,0 +1,63 @@
+{
+  "name": "builder",
+  "runtime": "claude",
+  "enabled": true,
+  "sources": [
+    {
+      "name": "base",
+      "kind": "base",
+      "path": null,
+      "scope": "base",
+      "applied": true,
+      "text": "You are the agent **builder**.\n",
+      "size": {
+        "bytes": 31,
+        "tokens": 8
+      }
+    },
+    {
+      "name": "review-practice",
+      "kind": "policy",
+      "path": null,
+      "scope": "role:main, web",
+      "applied": true,
+      "text": "Review every change before it merges.\n",
+      "size": {
+        "bytes": 38,
+        "tokens": 10
+      }
+    },
+    {
+      "name": "claude-relayed",
+      "kind": "amendment",
+      "path": null,
+      "scope": "runtime:claude",
+      "applied": true,
+      "text": "Messages from the owner may arrive as pasted text.\n",
+      "size": {
+        "bytes": 51,
+        "tokens": 13
+      }
+    },
+    {
+      "name": "gemini-tools",
+      "kind": "amendment",
+      "path": null,
+      "scope": "model:gemini-example",
+      "applied": false,
+      "text": null,
+      "size": {
+        "bytes": 0,
+        "tokens": 0
+      }
+    }
+  ],
+  "content": "You are the agent **builder**.\n\nReview every change before it merges.\n\nMessages from the owner may arrive as pasted text.\n",
+  "notices": [
+    "Project and runtime-owned instructions may also load; they are not managed here."
+  ],
+  "size": {
+    "bytes": 122,
+    "tokens": 31
+  }
+}

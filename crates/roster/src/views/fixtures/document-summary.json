@@ -1,0 +1,15 @@
+{
+  "id": 41,
+  "document_id": "019a7b2c5d107c3e9a412f6b8c0d1e23",
+  "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+  "author_name": "builder",
+  "agent_name": "builder",
+  "title": "How the queue works",
+  "summary": "How a message waits for an agent and what holds it.",
+  "created_at": "2026-11-09T16:12:05Z",
+  "content_bytes": 29,
+  "content_sha256": "f0abf8f0f59f96e1228a0f81149e5acb91316c61973d0061629f49b766b678d9",
+  "supersedes_id": null,
+  "superseded_by": 42,
+  "html": "<h1>How the queue works</h1>\n"
+}

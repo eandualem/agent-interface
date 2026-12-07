@@ -79,7 +79,8 @@ impl Target {
     }
 
     /// Remove this pane from whichever workspace of its profile holds it,
-    /// keeping the workspace and tab in view.
+    /// keeping the workspace and tab in view; a pinned tab's last pane is
+    /// emptied instead.
     pub fn close_from(&self, layout: &mut agent_interface_core::Layout) -> bool {
         let Some((space, tab)) = layout
             .workspaces
@@ -100,8 +101,17 @@ impl Target {
             return false;
         }
         let shown_tab = layout.tab().map(|tab| tab.id.clone());
-        let closed =
-            layout.choose_tab(&tab) && layout.choose_pane(&self.leaf.id) && layout.close_pane();
+        // A pinned tab keeps its last pane, which returns to its chooser.
+        let closed = layout.choose_tab(&tab)
+            && layout.choose_pane(&self.leaf.id)
+            && if layout
+                .tab()
+                .is_some_and(|tab| tab.pinned && tab.tree.leaf_count() == 1)
+            {
+                layout.detach_pane()
+            } else {
+                layout.close_pane()
+            };
         if let Some(shown) = shown_tab {
             layout.choose_tab(&shown);
         }
@@ -348,7 +358,34 @@ pub(super) struct LiveTerminal {
     hold_size: bool,
     /// Whether the session's windows may differ from `windows`.
     windows_stale: bool,
-    _windows: Task<()>,
+    /// Recurring 2s window-list check, armed only while shown on a local pane.
+    windows_task: Option<Task<()>>,
+    /// Recurring reconnect check, armed only while reconnect is eligible.
+    reconnect_task: Option<Task<()>>,
+}
+
+/// Which recurring background tasks a `LiveTerminal` needs right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MaintenanceTasks {
+    windows: bool,
+    reconnect: bool,
+}
+
+fn maintenance_tasks(
+    shown: bool,
+    remote: bool,
+    has_attachment: bool,
+    error: Option<&str>,
+    remote_retry: bool,
+    remote_restarting: bool,
+    restarts: &Restarts,
+) -> MaintenanceTasks {
+    let windows = shown && !remote;
+    let reconnect = error.is_some()
+        && error != Some(RUN_VIEW_ENDED)
+        && has_attachment
+        && (!remote || reopens_remote(remote_retry, remote_restarting, restarts));
+    MaintenanceTasks { windows, reconnect }
 }
 
 pub(super) struct Detach;
@@ -398,6 +435,7 @@ impl LiveTerminal {
             self.agent = agent;
             self.launch_result = None;
             self.retry = Retry::default();
+            self.sync_reconnect_task(cx);
             cx.notify();
         }
     }
@@ -422,6 +460,7 @@ impl LiveTerminal {
         // never reached one says nothing.
         let step = self.restarts.list(&seen, self.client_gone(cx));
         self.restart_step(step, cx);
+        self.sync_reconnect_task(cx);
         if self.restarts != before {
             cx.notify();
         }
@@ -468,6 +507,7 @@ impl LiveTerminal {
                             gone,
                         );
                         terminal.restart_step(step, cx);
+                        terminal.sync_reconnect_task(cx);
                         cx.notify();
                     });
                 })
@@ -517,6 +557,7 @@ impl LiveTerminal {
                     if closed {
                         terminal.start(cx);
                     }
+                    terminal.sync_reconnect_task(cx);
                 }
                 cx.notify();
             });
@@ -527,6 +568,7 @@ impl LiveTerminal {
 
     pub fn hide(&mut self, cx: &mut Context<Self>) {
         self.shown = false;
+        self.windows_task = None;
         if let Some(view) = &self.view {
             view.update(cx, |view, cx| view.hide(cx));
         }
@@ -550,12 +592,13 @@ impl LiveTerminal {
 
     /// The browser shows this terminal again: follow the window list, and
     /// try a lost attachment at the next refresh.
-    pub fn show(&mut self, cx: &gpui::App) {
-        if let Some(view) = &self.view {
-            view.read(cx).show();
-        }
+    pub fn show(&mut self, cx: &mut Context<Self>) {
         self.shown = true;
         self.retry = Retry::default();
+        if let Some(view) = &self.view {
+            view.update(cx, |view, cx| view.show(cx));
+        }
+        self.sync_maintenance(cx);
     }
 
     /// Whether this leaf's terminal has keyboard focus.
@@ -636,82 +679,134 @@ impl LiveTerminal {
             retry: Retry::default(),
             hold_size: false,
             windows_stale: false,
-            _windows: cx.spawn(async |this, cx| {
-                // tmux shows a session's windows live. Follow additions,
-                // removals and renames without a refresh control: list them
-                // when the client reports a change, or has gone.
-                loop {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_secs(2))
-                        .await;
-                    let Ok(query) = this.update(cx, |terminal, cx| {
-                        terminal.windows_stale |= terminal.view.as_ref().is_none_or(|view| {
-                            view.update(cx, |view, cx| {
-                                view.refresh_connection(cx);
-                                view.windows_changed()
-                            })
-                        });
-                        (terminal.windows_stale && !terminal.connecting && terminal.shown)
-                            .then(|| {
-                                terminal
-                                    .socket
-                                    .clone()
-                                    .zip(terminal.selected_window.clone())
-                            })
-                            .flatten()
-                    }) else {
-                        break;
-                    };
-                    let listed = if let Some((socket, window)) = query {
-                        Some(
-                            cx.background_executor()
-                                .spawn(async move {
-                                    let windows = agent_interface_tmux::connection::session_windows(
-                                        &socket, &window,
-                                    );
-                                    (socket, window, windows)
-                                })
-                                .await,
-                        )
-                    } else {
-                        None
-                    };
-                    let _ = this.update(cx, |terminal, cx| {
-                        if !terminal.connecting {
-                            // Refresh even after a disconnect, so a removed
-                            // selected window cannot hide the remaining choices.
-                            if let Some((socket, window, Ok(windows))) = listed
-                                && terminal.socket.as_ref() == Some(&socket)
-                                && terminal.selected_window.as_ref() == Some(&window)
-                            {
-                                terminal.windows_stale = false;
-                                if terminal.windows != windows {
-                                    terminal.windows = windows;
-                                    cx.notify();
-                                }
-                            }
-                            if terminal.error.is_some()
-                                && terminal.error.as_deref() != Some(RUN_VIEW_ENDED)
-                                && terminal.target.leaf.attachment.is_some()
-                                && (terminal.target.remote().is_none()
-                                    || reopens_remote(
-                                        terminal.remote_retry,
-                                        terminal.remote_restarting,
-                                        &terminal.restarts,
-                                    ))
-                                && terminal.retry.due(terminal.shown)
-                            {
-                                // Retry only the saved attachment. This never
-                                // starts an agent, server or replacement shell.
-                                terminal.start(cx);
-                            }
-                        }
-                    });
-                }
-            }),
+            windows_task: None,
+            reconnect_task: None,
         };
+        terminal.sync_windows_task(cx);
         terminal.start_window(selected, None, false, cx);
         terminal
+    }
+
+    fn maintenance(&self) -> MaintenanceTasks {
+        maintenance_tasks(
+            self.shown,
+            self.target.remote().is_some(),
+            self.target.leaf.attachment.is_some(),
+            self.error.as_deref(),
+            self.remote_retry,
+            self.remote_restarting,
+            &self.restarts,
+        )
+    }
+
+    fn sync_maintenance(&mut self, cx: &mut Context<Self>) {
+        self.sync_windows_task(cx);
+        self.sync_reconnect_task(cx);
+    }
+
+    fn sync_windows_task(&mut self, cx: &mut Context<Self>) {
+        if !self.maintenance().windows {
+            self.windows_task = None;
+            return;
+        }
+        if self.windows_task.is_some() {
+            return;
+        }
+        self.windows_task = Some(cx.spawn(async |this, cx| {
+            // tmux shows a session's windows live. Follow additions,
+            // removals and renames without a refresh control: list them
+            // when the client reports a change, or has gone, only while shown.
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(2))
+                    .await;
+                let Ok(query) = this.update(cx, |terminal, cx| {
+                    if !terminal.maintenance().windows {
+                        terminal.windows_task = None;
+                        return None;
+                    }
+                    terminal.windows_stale |= terminal
+                        .view
+                        .as_ref()
+                        .is_none_or(|view| view.read(cx).windows_changed());
+                    (terminal.windows_stale && !terminal.connecting)
+                        .then(|| {
+                            terminal
+                                .socket
+                                .clone()
+                                .zip(terminal.selected_window.clone())
+                        })
+                        .flatten()
+                }) else {
+                    break;
+                };
+                let Some((socket, window)) = query else {
+                    continue;
+                };
+                let (socket, window, windows) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let windows =
+                            agent_interface_tmux::connection::session_windows(&socket, &window);
+                        (socket, window, windows)
+                    })
+                    .await;
+                if this
+                    .update(cx, |terminal, cx| {
+                        // Refresh even after a disconnect, so a removed
+                        // selected window cannot hide the remaining choices.
+                        if !terminal.connecting
+                            && let Ok(windows) = windows
+                            && terminal.socket.as_ref() == Some(&socket)
+                            && terminal.selected_window.as_ref() == Some(&window)
+                        {
+                            terminal.windows_stale = false;
+                            if terminal.windows != windows {
+                                terminal.windows = windows;
+                                cx.notify();
+                            }
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn sync_reconnect_task(&mut self, cx: &mut Context<Self>) {
+        if !self.maintenance().reconnect {
+            self.reconnect_task = None;
+            return;
+        }
+        if self.reconnect_task.is_some() {
+            return;
+        }
+        self.reconnect_task = Some(cx.spawn(async |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(2))
+                    .await;
+                let Ok(keep_running) = this.update(cx, |terminal, cx| {
+                    if !terminal.maintenance().reconnect {
+                        terminal.reconnect_task = None;
+                        return false;
+                    }
+                    if !terminal.connecting && terminal.retry.due(terminal.shown) {
+                        // Retry only the saved attachment. This never
+                        // starts an agent, server or replacement shell.
+                        terminal.start(cx);
+                    }
+                    true
+                }) else {
+                    break;
+                };
+                if !keep_running {
+                    break;
+                }
+            }
+        }));
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
@@ -811,6 +906,7 @@ impl LiveTerminal {
                                 terminal.error = Some(error);
                                 terminal.error_is_end = true;
                                 terminal.restarts.disconnected();
+                                terminal.sync_reconnect_task(cx);
                                 cx.notify();
                             },
                         ));
@@ -819,6 +915,7 @@ impl LiveTerminal {
                         })
                         .detach();
                         terminal.view = Some(view);
+                        terminal.sync_reconnect_task(cx);
                         cx.emit(Connected);
                     }
                     Err(error) => {
@@ -837,6 +934,7 @@ impl LiveTerminal {
                         terminal.error = Some(error.to_string());
                         terminal.error_is_end = false;
                         terminal.restarts.attach_failed(false);
+                        terminal.sync_reconnect_task(cx);
                     }
                 }
                 cx.notify();
@@ -979,6 +1077,7 @@ impl LiveTerminal {
                                 if terminal.target.is_sign_in() {
                                     cx.emit(SignInEnded);
                                 }
+                                terminal.sync_reconnect_task(cx);
                                 cx.notify();
                             },
                         ));
@@ -987,6 +1086,7 @@ impl LiveTerminal {
                         })
                         .detach();
                         terminal.view = Some(view);
+                        terminal.sync_reconnect_task(cx);
                         cx.emit(Connected);
                     }
                     Err(error) => {
@@ -1020,6 +1120,7 @@ impl LiveTerminal {
                             if session_gone && terminal.target.is_sign_in() {
                                 cx.emit(SignInEnded);
                             }
+                            terminal.sync_reconnect_task(cx);
                         }
                     }
                 }
@@ -1518,6 +1619,31 @@ mod tests {
                 .all(|tab| tab.id != finished)
         );
         assert!(!target.close_from(&mut layout));
+    }
+
+    #[test]
+    fn a_finished_pane_empties_a_pinned_tab_instead_of_closing_it() {
+        let mut layout = agent_interface_core::Layout::initial("/".into());
+        layout.add_tab(Some("sign-in-codex".into()), "/".into(), true);
+        layout.attach(Some(Attachment {
+            remote_profile: None,
+            session: "sign-in-codex".into(),
+            source_socket: None,
+        }));
+        let tab = layout.tab().unwrap().id.clone();
+        assert!(layout.set_tab_pinned(&tab, true));
+        let target = Target {
+            connection: None,
+            leaf: (*layout.pane().unwrap()).clone(),
+            directory: None,
+            source: Err("unused".into()),
+        };
+
+        assert!(target.close_from(&mut layout));
+
+        assert_eq!(layout.tab().unwrap().id, tab);
+        let pane = layout.pane().unwrap();
+        assert!(pane.empty && pane.attachment.is_none());
     }
 
     #[test]
@@ -2108,5 +2234,188 @@ mod tests {
             Some(missing.to_str().unwrap().into());
         assert!(connect(target).is_err());
         assert!(!missing.exists());
+    }
+
+    #[test]
+    fn maintenance_tasks_keeps_hidden_healthy_panes_timer_free_and_arms_only_eligible_reconnects() {
+        let idle_restarts = Restarts::default();
+        // Healthy hidden local and remote panes schedule zero recurring timers.
+        assert_eq!(
+            maintenance_tasks(false, false, true, None, false, false, &idle_restarts),
+            MaintenanceTasks {
+                windows: false,
+                reconnect: false,
+            }
+        );
+        assert_eq!(
+            maintenance_tasks(false, true, true, None, false, false, &idle_restarts),
+            MaintenanceTasks {
+                windows: false,
+                reconnect: false,
+            }
+        );
+        // Healthy shown local pane runs only window-list maintenance; shown remote needs neither.
+        assert_eq!(
+            maintenance_tasks(true, false, true, None, false, false, &idle_restarts),
+            MaintenanceTasks {
+                windows: true,
+                reconnect: false,
+            }
+        );
+        assert_eq!(
+            maintenance_tasks(true, true, true, None, false, false, &idle_restarts),
+            MaintenanceTasks {
+                windows: false,
+                reconnect: false,
+            }
+        );
+        // Rapid hide/show toggles only arm/disarm window-list maintenance on healthy local panes.
+        for shown in [false, true, false, true, false] {
+            assert_eq!(
+                maintenance_tasks(shown, false, true, None, false, false, &idle_restarts),
+                MaintenanceTasks {
+                    windows: shown,
+                    reconnect: false,
+                }
+            );
+        }
+        // Disconnected saved local attachment arms reconnect (hidden has no window-list timer).
+        assert_eq!(
+            maintenance_tasks(
+                false,
+                false,
+                true,
+                Some("Session disconnected"),
+                false,
+                false,
+                &idle_restarts,
+            ),
+            MaintenanceTasks {
+                windows: false,
+                reconnect: true,
+            }
+        );
+        // Ended run view and ordinary shells never arm recurring reconnect timers.
+        assert_eq!(
+            maintenance_tasks(
+                false,
+                false,
+                true,
+                Some(RUN_VIEW_ENDED),
+                false,
+                false,
+                &idle_restarts,
+            ),
+            MaintenanceTasks {
+                windows: false,
+                reconnect: false,
+            }
+        );
+        assert_eq!(
+            maintenance_tasks(
+                false,
+                false,
+                false,
+                Some("This saved shell is not running."),
+                false,
+                false,
+                &idle_restarts,
+            ),
+            MaintenanceTasks {
+                windows: false,
+                reconnect: false,
+            }
+        );
+        // Remote transient disconnect arms reconnect; non-transient refusal does not.
+        assert_eq!(
+            maintenance_tasks(
+                false,
+                true,
+                true,
+                Some(crate::view::remote::CONNECTION_LOST),
+                true,
+                false,
+                &idle_restarts,
+            ),
+            MaintenanceTasks {
+                windows: false,
+                reconnect: true,
+            }
+        );
+        assert_eq!(
+            maintenance_tasks(
+                false,
+                true,
+                true,
+                Some(crate::view::remote::PROCESS_EXITED),
+                false,
+                true,
+                &idle_restarts,
+            ),
+            MaintenanceTasks {
+                windows: false,
+                reconnect: false,
+            }
+        );
+        // Once a restart is under way, remote_restarting becomes eligible for reconnect.
+        let mut restarting = Restarts::default();
+        let agents = super::super::agent_status::LiveAgents::default();
+        let body = serde_json::json!({
+            "items": [{
+                "name": "worker",
+                "state": "offline",
+                "restart": { "id": 7, "phase": "stopping", "resume": true }
+            }]
+        });
+        let mut snapshot = agent_interface_roster::Snapshot::default();
+        snapshot.update(body.to_string().as_bytes());
+        snapshot.observed_at = Some(Instant::now());
+        agents.update(snapshot);
+        let seen = Observation::of(&agents, "worker").unwrap();
+        let _ = restarting.list(&seen, true);
+        assert!(restarting.under_way());
+        assert_eq!(
+            maintenance_tasks(
+                false,
+                true,
+                true,
+                Some(crate::view::remote::PROCESS_EXITED),
+                false,
+                true,
+                &restarting,
+            ),
+            MaintenanceTasks {
+                windows: false,
+                reconnect: true,
+            }
+        );
+    }
+
+    #[test]
+    fn retry_due_backoff_sequence_and_shown_vs_hidden_caps() {
+        let collect_gaps = |shown: bool, attempts: usize| -> Vec<usize> {
+            let mut retry = Retry::default();
+            let mut gaps = Vec::new();
+            let mut ticks_since = 0usize;
+            while gaps.len() < attempts {
+                ticks_since += 1;
+                if retry.due(shown) {
+                    gaps.push(ticks_since);
+                    ticks_since = 0;
+                }
+            }
+            gaps
+        };
+        // Shown caps at 15 ticks (30s): attempts at tick 1, +1, +2, +4, +8, +15, +15.
+        assert_eq!(collect_gaps(true, 7), vec![1, 1, 2, 4, 8, 15, 15]);
+        // Hidden caps at 60 ticks (120s): attempts at tick 1, +1, +2, +4, +8, +16, +32, +60, +60.
+        assert_eq!(collect_gaps(false, 9), vec![1, 1, 2, 4, 8, 16, 32, 60, 60]);
+        // Resetting on show/restart fires immediately on the very next tick.
+        let mut retry = Retry::default();
+        for _ in 0..10 {
+            let _ = retry.due(false);
+        }
+        retry = Retry::default();
+        assert!(retry.due(true));
     }
 }

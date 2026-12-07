@@ -132,6 +132,7 @@ fn tab(name: Option<String>, cwd: String, empty: bool) -> Tab {
             .unwrap_or_else(|| format!("Tab {}", &identity()[..4])),
         focus: pane.id.clone(),
         expanded: false,
+        pinned: false,
         tree: Node::Leaf(pane),
     }
 }
@@ -447,27 +448,6 @@ impl Layout {
         true
     }
 
-    /// Move the selected tab within its workspace, stopping at either end.
-    pub fn move_tab(&mut self, offset: isize) -> bool {
-        let Some(space) = self.workspace_mut() else {
-            return false;
-        };
-        if space.tabs.is_empty() {
-            return false;
-        }
-        let index = space
-            .tabs
-            .iter()
-            .position(|tab| tab.id == space.selected)
-            .unwrap_or(0);
-        let target = index
-            .saturating_add_signed(offset)
-            .min(space.tabs.len() - 1);
-        let tab = space.tabs.remove(index);
-        space.tabs.insert(target, tab);
-        true
-    }
-
     /// Move a workspace to just before or after another, by id. The
     /// selection stays where it is. Missing ids, a workspace dropped on itself
     /// and a move that leaves the order as it was do nothing.
@@ -509,7 +489,10 @@ impl Layout {
         {
             return false;
         }
-        let tab = tab.clone();
+        let tab = Tab {
+            pinned: false,
+            ..tab.clone()
+        };
         self.close_tab();
         self.selected = destination.to_owned();
         let space = self.workspace_mut().expect("destination exists");
@@ -620,6 +603,7 @@ impl Layout {
             tree,
             focus,
             expanded: false,
+            pinned: false,
         };
         space.selected = tab.id.clone();
         space.tabs.push(tab);
@@ -647,7 +631,9 @@ impl Layout {
         };
         let before = space.tabs.len();
         space.tabs.retain(|tab| {
-            tab.name != name
+            // A pinned tab was chosen to stay.
+            tab.pinned
+                || tab.name != name
                 || !tab.tree.leaves().iter().all(|leaf| {
                     leaf.attachment.as_ref().is_some_and(|attachment| {
                         // Session names are only unique within one server.
@@ -842,12 +828,46 @@ impl Layout {
             .iter()
             .position(|tab| tab.id == space.selected)
             .unwrap_or(0);
+        let id = space.tabs[index].id.clone();
+        self.close_tab_id(&id)
+    }
+
+    /// Remove the current workspace's tab `id`. Closing the selected tab
+    /// selects the first remaining one; closing another keeps the selection.
+    pub fn close_tab_id(&mut self, id: &str) -> bool {
+        let Some(space) = self.workspace_mut() else {
+            return false;
+        };
+        let Some(index) = space.tabs.iter().position(|tab| tab.id == id) else {
+            return false;
+        };
         space.tabs.remove(index);
-        space.selected = space
-            .tabs
-            .first()
-            .map(|tab| tab.id.clone())
-            .unwrap_or_default();
+        if space.selected == id {
+            space.selected = space
+                .tabs
+                .first()
+                .map(|tab| tab.id.clone())
+                .unwrap_or_default();
+        }
+        true
+    }
+
+    /// Pin or unpin the current workspace's tab `id`. Pinned tabs stay first:
+    /// a tab pinned goes last among them, a tab unpinned first after them.
+    pub fn set_tab_pinned(&mut self, id: &str, pinned: bool) -> bool {
+        let Some(space) = self.workspace_mut() else {
+            return false;
+        };
+        let Some(from) = space.tabs.iter().position(|tab| tab.id == id) else {
+            return false;
+        };
+        if space.tabs[from].pinned == pinned {
+            return false;
+        }
+        let mut tab = space.tabs.remove(from);
+        tab.pinned = pinned;
+        let to = space.tabs.iter().take_while(|tab| tab.pinned).count();
+        space.tabs.insert(to, tab);
         true
     }
 
@@ -1017,6 +1037,12 @@ mod tests {
         assert_eq!(tabs, [first.clone(), kept]);
         // The closed tab was selected, so the first one is now.
         assert_eq!(space.selected, first);
+        // A pinned group tab stays when its group finishes.
+        let space = space.id.clone();
+        assert!(group(&mut model));
+        let pinned = model.tab().unwrap().id.clone();
+        assert!(model.set_tab_pinned(&pinned, true));
+        assert!(!model.close_group_tabs(&space, "fix", source, &sessions));
     }
 
     #[test]
@@ -1314,10 +1340,6 @@ mod tests {
         let first_tab = model.tab().unwrap().id.clone();
         assert!(model.add_tab(Some("Second tab".into()), "/tmp".into(), true));
         let moved = model.tab().unwrap().clone();
-        assert!(model.move_tab(-1));
-        assert_eq!(model.workspace().unwrap().tabs[0], moved);
-        assert!(model.move_tab(isize::MAX));
-        assert_eq!(model.workspace().unwrap().tabs[1], moved);
         assert!(model.next_tab(1));
         assert_eq!(model.tab().unwrap().id, first_tab);
         assert!(model.next_tab(-1));
@@ -1534,5 +1556,47 @@ mod tests {
         assert!(!model.choose_workspace_number(1));
         assert!(!model.choose_tab_number(1));
         assert_eq!(model, empty);
+    }
+
+    #[test]
+    fn pinned_tabs_stay_first_and_a_tab_closes_by_id() {
+        let mut model = Layout::initial("/tmp".into());
+        for _ in 0..3 {
+            model.add_tab(None, "/tmp".into(), true);
+        }
+        let ids = |model: &Layout| -> Vec<String> {
+            model
+                .workspace()
+                .unwrap()
+                .tabs
+                .iter()
+                .map(|tab| tab.id.clone())
+                .collect()
+        };
+        let [a, b, c, d] = <[String; 4]>::try_from(ids(&model)).unwrap();
+        assert!(model.set_tab_pinned(&c, true));
+        assert!(model.set_tab_pinned(&d, true));
+        assert!(!model.set_tab_pinned(&d, true));
+        assert_eq!(ids(&model), [c.clone(), d.clone(), a.clone(), b.clone()]);
+        assert!(model.set_tab_pinned(&c, false));
+        assert_eq!(ids(&model), [d.clone(), c.clone(), a.clone(), b.clone()]);
+        // Closing a tab that is not selected keeps the selection.
+        let selected = model.workspace().unwrap().selected.clone();
+        assert_eq!(selected, d);
+        assert!(model.close_tab_id(&a));
+        assert_eq!(model.workspace().unwrap().selected, d);
+        assert!(model.close_tab_id(&d));
+        assert_eq!(model.workspace().unwrap().selected, c);
+        assert!(!model.close_tab_id(&a));
+        // A tab moved to another workspace arrives unpinned.
+        assert!(model.set_tab_pinned(&b, true));
+        assert!(model.choose_tab(&b));
+        let first = model.selected.clone();
+        model.add_workspace("Second".into());
+        let second = model.selected.clone();
+        assert!(model.choose_workspace(&first));
+        assert!(model.transfer_tab(&second));
+        assert_eq!(model.tab().unwrap().id, b);
+        assert!(!model.tab().unwrap().pinned);
     }
 }

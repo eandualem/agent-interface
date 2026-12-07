@@ -20,7 +20,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.2"
+version = "0.5.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/eandualem/agent-interface"
@@ -59,7 +59,7 @@ thiserror = "2.0.21"
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
 serde = "=1.0.229"
 toml = "=0.8.23"
-serde_json = { version = "=1.0.154", features = ["raw_value", "arbitrary_precision"] }
+serde_json = { version = "=1.0.157", features = ["raw_value", "arbitrary_precision"] }
 unicode-segmentation = "=1.13.3"
 # CommonMark parsing for the document readers (MIT). Exact: its event types
 # change between minor versions.

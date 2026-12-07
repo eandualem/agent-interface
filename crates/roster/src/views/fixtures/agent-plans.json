@@ -1,0 +1,225 @@
+{
+  "plans": [
+    {
+      "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+      "author_name": "builder",
+      "agent_name": "builder",
+      "revision_id": "019b0d4e000003017a108b203c40d5e6",
+      "updated_at": "2026-12-05T15:30:00Z",
+      "why": [
+        "The app should be something a person installs and uses without help."
+      ],
+      "directions": [
+        {
+          "node_id": "019b0d4e000001017a108b203c40d5e6",
+          "state": "active",
+          "shown_as": "waiting_on_you",
+          "title": "Release 0.5",
+          "summary": "People can install the app without a terminal.",
+          "why": [
+            "The app is ready for people outside the team.",
+            "Installing it is the last hard step."
+          ],
+          "outline_note": "",
+          "waits_on": [],
+          "unblocks": [],
+          "links": [
+            {
+              "kind": "issue",
+              "repository": "example/app",
+              "number": 400,
+              "title": "Release 0.5",
+              "state": "found"
+            }
+          ],
+          "references": [],
+          "work": [
+            {
+              "node_id": "019b0d4e000001027a108b203c40d5e6",
+              "state": "active",
+              "shown_as": "waiting_on_you",
+              "title": "Signed installer",
+              "summary": "One file a person opens to install the app.",
+              "why": [
+                "Most people who try the app stop at the terminal step."
+              ],
+              "outline_note": "",
+              "waits_on": [
+                {
+                  "kind": "decision",
+                  "decision_id": "019b0d4e000004017a108b203c40d5e6",
+                  "title": "Resume the paused builds tonight?",
+                  "state": "open"
+                },
+                {
+                  "kind": "plan_node",
+                  "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                  "node_id": "019b0d4e000001317a108b203c40d5e6",
+                  "agent_name": "builder",
+                  "level": "direction",
+                  "title": "First run",
+                  "state": "resolved"
+                }
+              ],
+              "unblocks": [
+                {
+                  "kind": "plan_node",
+                  "author_id": "019b0d4e000000137a108b203c40d5e6",
+                  "node_id": "019b0d4e000002027a108b203c40d5e6",
+                  "agent_name": "packager",
+                  "level": "work",
+                  "title": "Publish the download page",
+                  "state": "open"
+                }
+              ],
+              "links": [
+                {
+                  "kind": "pull_request",
+                  "repository": "example/app",
+                  "number": 431,
+                  "title": "Sign the macOS installer",
+                  "state": "found"
+                },
+                {
+                  "kind": "document",
+                  "document_id": "019a7b2c5d107c3e9a412f6b8c0d1e23",
+                  "title": "How the queue works",
+                  "state": "found"
+                }
+              ],
+              "references": [
+                "review round 2 of 2, fresh context"
+              ],
+              "progress": {
+                "done": 2,
+                "of": 4
+              },
+              "current_step": {
+                "node_id": "019b0d4e000001137a108b203c40d5e6",
+                "title": "Sign and notarize the installer",
+                "position": 3,
+                "of": 4
+              }
+            },
+            {
+              "node_id": "019b0d4e000001037a108b203c40d5e6",
+              "state": "queued",
+              "shown_as": "outline",
+              "title": "Release notes",
+              "summary": "What changed, for people who use the app.",
+              "why": [],
+              "outline_note": "Written once the installer is signed.",
+              "waits_on": [
+                {
+                  "kind": "decision",
+                  "decision_id": "019b0d4e000004047a108b203c40d5e6",
+                  "title": "Buy a second test machine?",
+                  "state": "void"
+                }
+              ],
+              "unblocks": [],
+              "links": [
+                {
+                  "kind": "issue",
+                  "repository": "example/app",
+                  "number": 398,
+                  "title": "Release notes template",
+                  "state": "missing"
+                }
+              ],
+              "references": [],
+              "progress": {
+                "done": 0,
+                "of": 0
+              }
+            }
+          ]
+        },
+        {
+          "node_id": "019b0d4e000001217a108b203c40d5e6",
+          "state": "queued",
+          "shown_as": "outline",
+          "title": "Automatic updates",
+          "summary": "The app keeps itself current.",
+          "why": [],
+          "outline_note": "Planned after the release.",
+          "waits_on": [],
+          "unblocks": [],
+          "links": [],
+          "references": [],
+          "work": []
+        }
+      ],
+      "closed": {
+        "count": 1,
+        "items": [],
+        "older": null
+      }
+    },
+    {
+      "author_id": "019b0d4e000000137a108b203c40d5e6",
+      "author_name": "packager",
+      "agent_name": "packager",
+      "revision_id": "019b0d4e000003117a108b203c40d5e6",
+      "updated_at": "2026-12-05T12:00:00Z",
+      "why": [
+        "People find the app and get it in one place."
+      ],
+      "directions": [
+        {
+          "node_id": "019b0d4e000002017a108b203c40d5e6",
+          "state": "active",
+          "shown_as": "waiting_on_agent",
+          "title": "Website",
+          "summary": "One page that says what the app is and offers it.",
+          "why": [],
+          "outline_note": "",
+          "waits_on": [],
+          "unblocks": [],
+          "links": [],
+          "references": [],
+          "work": [
+            {
+              "node_id": "019b0d4e000002027a108b203c40d5e6",
+              "state": "active",
+              "shown_as": "waiting_on_agent",
+              "title": "Publish the download page",
+              "summary": "The page people get the installer from.",
+              "why": [],
+              "outline_note": "",
+              "waits_on": [
+                {
+                  "kind": "plan_node",
+                  "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+                  "node_id": "019b0d4e000001027a108b203c40d5e6",
+                  "agent_name": "builder",
+                  "level": "work",
+                  "title": "Signed installer",
+                  "state": "open"
+                }
+              ],
+              "unblocks": [],
+              "links": [],
+              "references": [],
+              "progress": {
+                "done": 1,
+                "of": 2
+              },
+              "current_step": {
+                "node_id": "019b0d4e000002047a108b203c40d5e6",
+                "title": "Add the download link",
+                "position": 2,
+                "of": 2
+              }
+            }
+          ]
+        }
+      ],
+      "closed": {
+        "count": 0,
+        "items": [],
+        "older": null
+      }
+    }
+  ]
+}

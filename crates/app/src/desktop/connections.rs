@@ -5,7 +5,60 @@ use super::{
     workspace_profiles::Route,
 };
 use agent_interface_core::{Layout, View, ViewKind, Workspace};
-use gpui::{Context, Window};
+use agent_interface_roster::profiles::ConnectionKey;
+use gpui::{App, AppContext, Context, Entity, Global, WeakEntity, Window};
+use std::{collections::HashMap, time::Duration};
+
+/// Return the live entity cached in global `G` for `key`, or construct, prune
+/// dead entries, and store a new one.
+pub(super) fn shared_entity<G, T>(
+    key: ConnectionKey,
+    map: impl Fn(&G) -> &HashMap<ConnectionKey, WeakEntity<T>>,
+    map_mut: impl Fn(&mut G) -> &mut HashMap<ConnectionKey, WeakEntity<T>>,
+    build: impl FnOnce(&mut Context<T>) -> T,
+    cx: &mut App,
+) -> Entity<T>
+where
+    G: Global + Default,
+    T: 'static,
+{
+    if let Some(existing) = cx
+        .try_global::<G>()
+        .and_then(|sources| map(sources).get(&key))
+        .and_then(|entity| entity.upgrade())
+    {
+        return existing;
+    }
+    let entity = cx.new(build);
+    if !cx.has_global::<G>() {
+        cx.set_global(G::default());
+    }
+    let entries = map_mut(cx.global_mut::<G>());
+    entries.retain(|_, existing| existing.upgrade().is_some());
+    entries.insert(key, entity.downgrade());
+    entity
+}
+
+/// Sleep for `wait` quarter-seconds in 250 ms steps while `running` stays live,
+/// doubling `wait` up to `max` after refusals and returning `false` if cancelled.
+pub(super) fn sleep_backoff(
+    running: &agent_interface_roster::StreamCancel,
+    wait: &mut u32,
+    refused: bool,
+    max: u32,
+) -> bool {
+    let quarters = *wait;
+    if refused {
+        *wait = (*wait * 2).min(max);
+    }
+    for _ in 0..quarters {
+        if !running.is_live() {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    true
+}
 
 fn existing_pane(space: &Workspace, kind: ViewKind) -> Option<(&str, &str)> {
     space.tabs.iter().find_map(|tab| {
@@ -114,18 +167,16 @@ pub(super) fn heading(summary: &Summary) -> Vec<(String, Badge)> {
         n => format!("{n} {many}"),
     };
     let overview = &summary.overview;
+    // A connection that ended for a reason the service gives is not counted:
+    // it stays listed after the owners pair again, and the service tells the
+    // owner once; its own row says it ended.
     let refused = overview
         .connections
         .iter()
         .filter(|p| p.state == "revocation_pending" && p.revocation_failure.is_some())
         .count();
     let parts = [
-        (
-            overview.pending_reviews,
-            "to review",
-            "to review",
-            Badge::Waiting,
-        ),
+        (summary.reviews(), "to review", "to review", Badge::Waiting),
         (summary.requests(), "request", "requests", Badge::Waiting),
         (
             summary.declined_outgoing(),
@@ -461,6 +512,7 @@ mod tests {
             invitations,
             connections: Vec::new(),
             pending_reviews,
+            pending_share_reviews: 0,
         };
         let summary = Summary::from_overview(overview(
             2,

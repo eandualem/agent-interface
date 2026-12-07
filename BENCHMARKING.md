@@ -41,21 +41,31 @@ Partial scenario or fixture selections do not establish full recovery coverage.
 
 ### Headless microbenchmarks
 
-Component-level microbenchmarks for Document decoding and reveal, tagged JSON
-and Git code figures, Browser reconciliation, live-roster diffing, run
-indexing, Access grouping, and local SSE cancellation are kept as ignored
-`perf_r2_*` unit tests so they run in release mode without opening a display
-window:
+Component-level microbenchmarks for terminal screen extraction and key encoding
+(`perf_r2_load4_read_screen`, `perf_r2_load4_encode_input`), bounded tmux
+command capture and cold attach (`perf_r2_load4_capture_limited`), streaming
+wrap handling, busy-neighbour input dispatch, and hidden-pane lifecycle
+(`perf_r2_load4_write_until_wrap`, `perf_r2_load4_busy_neighbour_input`,
+`perf_r2_load4_hidden_panes`, `perf_r2_load4_hidden_lifecycle`), plus Document
+decoding and reveal, tagged JSON and Git code figures, Browser reconciliation,
+live-roster diffing, run indexing, Access grouping, and local SSE cancellation
+are kept as ignored `perf_r2_*` unit tests so they run in release mode without
+opening a display window:
 
 ```sh
+LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo test --release --locked -p agent-interface-term --lib -- perf_r2_ --ignored --nocapture --test-threads=1
+LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo test --release --locked -p agent-interface-tmux --lib -- perf_r2_ --ignored --nocapture --test-threads=1
 LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo test --release --locked -p agent-interface-roster --lib -- perf_r2_ --ignored --nocapture --test-threads=1
 LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo test --release --locked -p agent-interface-app --lib -- perf_r2_ --ignored --nocapture --test-threads=1
 ```
 
 Run with `--test-threads=1` on a quiet machine and compare paired baseline and
-candidate runs (alternating order such as AB/BA) so background load does not
-skew medians or tails. Each microbenchmark also checks output parity against
-its reference oracle before printing timings.
+candidate runs (alternating order such as AB/BA against built baseline and
+candidate test binaries) so background load does not skew medians or tails.
+Each microbenchmark also checks output parity against its reference oracle
+before printing timings. Terminal grid painting and accessibility changes are
+evaluated separately with the display-gated measurements (`gate2`, `gate3`, and
+`gate4`) below.
 
 ## Measurements with a display
 
@@ -193,7 +203,9 @@ while you drive and measure the app. It has three parts:
    starts `stress guard`, which keeps the run within the host's limits, and
    once the load is ready it starts an app build against it.
 2. `stress run` builds the load in that directory and keeps it running.
-3. `stress stop` stops everything again.
+3. `stress stop` stops everything again. It acts only on a directory private
+   to your account, as `stress launch` makes it; `stress guard` and
+   `stress run` refuse any other.
 
 Build the app and the harness from the same commit, then start the
 supervisor and, once `guard-status.json` exists, the load:
@@ -201,7 +213,19 @@ supervisor and, once `guard-status.json` exists, the load:
 ```sh
 LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast cargo build --release --locked -p agent-interface-app -p agent-interface-bench
 ./target/release/agent-interface-bench stress launch --root /tmp/stress-1 --app ./target/release/agent-interface --commit "$(git rev-parse HEAD)" &
-until [ -f /tmp/stress-1/guard-status.json ]; do sleep 0.2; done
+launch=$!
+# Give up after a minute, or at once if the supervisor has already exited.
+for _ in $(seq 300); do
+  [ -f /tmp/stress-1/guard-status.json ] && break
+  kill -0 "$launch" 2>/dev/null || exit 1
+  sleep 0.2
+done
+if [ ! -f /tmp/stress-1/guard-status.json ]; then
+  # Five seconds to stop, then forced.
+  kill "$launch"
+  for _ in $(seq 25); do kill -0 "$launch" 2>/dev/null || break; sleep 0.2; done
+  kill -KILL "$launch" 2>/dev/null; wait "$launch"; exit 1
+fi
 # A guard that refuses to start writes its reason with state "refused".
 grep -q '"state":"ok"' /tmp/stress-1/guard-status.json || exit 1
 ./target/release/agent-interface-bench stress run --root /tmp/stress-1 &
@@ -226,7 +250,8 @@ socket. It answers the app's reads with one large Document per tab (up to 32 MiB
 with optional `--document-json-blocks` and `--document-json-bytes`), generated
 on request, and optional synthetic roster, swarm, run, SSE and conversation
 workloads (`--agents`, `--swarms`, `--runs`, `--show-agents`,
-`--conversation-messages`, `--conversation-images`). Each swarm takes six
+`--conversation-messages`, `--conversation-images`), and Sheets (`--sheets`,
+see [Served Sheets](#served-sheets)). Each swarm takes six
 agents of its own, so `--swarms` is at most a sixth of `--agents`, and the
 agents carry the swarm roles the Access view groups by. Every other
 conversation message is the owner's, with up to four images, so
@@ -253,6 +278,62 @@ the condition named in the directory's `condition` file (`run` without one),
 and `monotonic_s`, seconds of the host's `CLOCK_MONOTONIC`. Host values come
 from the guard's latest reading. Process values are read inside the fixture's
 own process, without starting `ps`, `sysctl` or similar programs.
+
+### Served Sheets
+
+`--sheets N` adds N workbooks to the served profile, in Agent Backbone's Sheets
+shapes: a catalog paged by an opaque cursor, 50 to a page by default and 100
+at most, revision history, and range pages in canonical or saved-view order.
+The first workbook is the large one. Its first tab is a sparse 10,000 by 256
+grid with `top-left` and `bottom-right` in opposite corners, a dense range of
+2,000 numbers in rows 2 to 101 and columns A to T, formulas `=A{row}+B{row}`
+with their results in column U, and a blank that carries only a number format
+at row 3, column 30. Its two immutable revisions hold the same cells. Their
+saved view pins row 1 as the header and sorts the other rows by column A as
+Agent Backbone does: blanks before numbers, ascending in the first revision
+and the whole order reversed in the second, the current one, with ties in
+canonical order. So the older revision opens on blank rows and the current
+one on the largest numbers. Row and column identities depend only on the
+canonical index, so they can be compared across sorting and revisions. Every
+other workbook is a small one. A range reply over 4 MiB is refused as
+`range_too_large` and a catalog page over 1 MiB as `response_too_large`, as
+Agent Backbone does, so the app shrinks its request.
+
+`--sheet-case NAME` changes one bound to one unit below (`-below`), exactly at
+(`-at`) or one unit above (`-above`) the app's limit, so a run checks which
+replies the app accepts. Bounds counted in characters use three-byte
+characters and bounds counted in bytes use two-byte characters, and byte
+bounds on a whole reply count its serialized JSON, padded with characters JSON
+escapes. The app reads the catalog to at most 20 pages: serve 950, 1,000 and
+1,001 workbooks to check that bound.
+
+| Case | Bound |
+| --- | --- |
+| `tabs` | 16 tabs in the large workbook |
+| `rows`, `columns` | 10,000 rows and 256 columns in its first tab |
+| `cursor` | 512 characters in each next-page cursor |
+| `title`, `tab-name` | 240 characters of title, 31 of tab name |
+| `text`, `formula` | 16 KiB of text input and 4 KiB of formula input, in row 1, column B |
+| `result`, `display` | 64 KiB of text result and of display text, in the same cell |
+| `metadata-bytes` | 1 MiB for the first catalog page; above it, the page is sent anyway |
+| `range-bytes` | 4 MiB for every range page, filled by a field the app ignores; above it, the page is sent anyway |
+
+The per-cell cases put their cell in the pinned header row, so it is in the
+first viewport in either order. The formula's bound counts bytes, so its
+literal uses two-byte characters too.
+
+Three cases have no edge: `metadata-shrink` gives every workbook a long
+description, so a full first page is refused and the app asks for fewer;
+`range-shrink` refuses range pages over 64 KiB, so the first viewport shrinks
+before it succeeds; `repeat-cursor` sends the second catalog page with the
+cursor the app has already followed. `cursor`, `metadata-shrink` and
+`repeat-cursor` act on a second catalog page, so they need more than 50
+`--sheets`.
+
+These replies come from a stand-in shaped on purpose. What Agent Backbone
+itself admits, such as its 50,000-cell and storage limits, is tested in its own
+repository. The bench's tests read every case through the app's own Sheets
+reader.
 
 ### The guard
 

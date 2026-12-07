@@ -338,7 +338,7 @@ mod tests {
             r#"<details open><summary><span class="ai-json-key">&quot;nested&quot;</span>: [4]</summary>"#
         ));
 
-        // Unpaired UTF-16 surrogate escapes match serde_json 1.0.154 RawValue's
+        // Unpaired UTF-16 surrogate escapes match serde_json RawValue's
         // ignore_escape behavior and preserve literal tokens verbatim.
         for unpaired in [r#""\uD800""#, r#""\uDC00""#, r#""\uD800\u0041""#] {
             let rendered = render(unpaired, VIEW_LIMIT, &later())

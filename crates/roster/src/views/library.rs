@@ -4,8 +4,9 @@
 //!
 //! Backbone serves skills and briefs per agent, so a library is gathered
 //! from up to [`PREVIEW_LIMIT`] agents' reads within [`BUDGET`] and merged by
-//! file path. A refresh where every such read fails is an error, so the view
-//! keeps its last data and says it is stale.
+//! file path. For skills, a refresh where every such read fails is an error,
+//! so the view keeps its last data and says it is stale; the policies are the
+//! service's catalog, listed whether or not any brief could be read.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,7 +15,9 @@ use std::{
 
 use serde::Deserialize;
 
-use super::{Api, Instructions, Member, Skill, Skills, Source, document, instructions, items};
+use super::{
+    Api, Instructions, Member, Skill, Skills, Source, SourceKind, document, instructions, items,
+};
 use crate::valid_agent;
 
 /// The most agents whose previews one refresh reads.
@@ -113,8 +116,14 @@ impl Reason {
         if let Some(tag) = skill_tags.iter().find(|tag| tags.contains(tag)) {
             return Some(Self::Tag(tag.clone()));
         }
+        // Backbone matches the name without regard to case: `agent:worker`
+        // reaches an agent named `Worker`.
         skill_tags
-            .contains(&format!("agent:{agent}"))
+            .iter()
+            .any(|tag| {
+                tag.strip_prefix("agent:")
+                    .is_some_and(|name| name.eq_ignore_ascii_case(agent))
+            })
             .then_some(Self::Direct)
     }
 
@@ -273,20 +282,149 @@ fn project_of(path: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The layers a brief is built from, gathered from the agents' briefs: base,
-/// the global policies in order, each tag's policies, and swarm briefs.
+/// Whom a policy is given to, as one of its scope words says.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Scope {
+    /// `all`: every agent, swarm members included.
+    All,
+    /// `persistent`: every agent outside a swarm.
+    Persistent,
+    /// `role:NAME`: an agent outside a swarm with that role.
+    Role(String),
+    /// `swarm`: every agent of a swarm, its coordinator included.
+    Swarm,
+    /// `swarm-member`: every agent of a swarm but its coordinator.
+    SwarmMember,
+    /// `swarm-role:NAME`: a swarm agent with that role in its swarm.
+    SwarmRole(String),
+    /// Any other word: an agent that carries that tag.
+    Tag(String),
+}
+
+/// The order an agent's policies come in, by the scope that gives each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Layer {
+    /// `all` and `persistent`.
+    Global,
+    /// `role:NAME`.
+    Role,
+    /// `swarm` and `swarm-member`.
+    Swarm,
+    /// `swarm-role:NAME`.
+    SwarmRole,
+    /// A tag.
+    Tag,
+}
+
+/// The roles a `role:` scope names, in the order the team stands in.
+const ROLES: [&str; 4] = ["orchestrator", "coordinator", "main", "reviewer"];
+
+impl Scope {
+    /// One scope word of a policy. Only a policy's words are read this way:
+    /// the base brief's `base` and an amendment's `runtime:NAME` are not
+    /// scopes.
+    pub fn of(word: &str) -> Self {
+        match word {
+            "all" => Self::All,
+            "persistent" => Self::Persistent,
+            "swarm" => Self::Swarm,
+            "swarm-member" => Self::SwarmMember,
+            other => {
+                if let Some(role) = other.strip_prefix("role:") {
+                    Self::Role(role.to_owned())
+                } else if let Some(role) = other.strip_prefix("swarm-role:") {
+                    Self::SwarmRole(role.to_owned())
+                } else {
+                    Self::Tag(other.to_owned())
+                }
+            }
+        }
+    }
+
+    /// Every scope word of a policy source, in the order it names them.
+    pub fn all_of(source: &Source) -> Vec<Self> {
+        source
+            .scope
+            .split(", ")
+            .filter(|word| !word.is_empty())
+            .map(Self::of)
+            .collect()
+    }
+
+    /// The layer of the policies this scope gives.
+    pub fn layer(&self) -> Layer {
+        match self {
+            Self::All | Self::Persistent => Layer::Global,
+            Self::Role(_) => Layer::Role,
+            Self::Swarm | Self::SwarmMember => Layer::Swarm,
+            Self::SwarmRole(_) => Layer::SwarmRole,
+            Self::Tag(_) => Layer::Tag,
+        }
+    }
+
+    /// How a pill words it: `every agent`, `role main`, `tag security`.
+    pub fn label(&self) -> String {
+        match self {
+            Self::All => "every agent".into(),
+            Self::Persistent => "outside swarms".into(),
+            Self::Role(role) => format!("role {role}"),
+            Self::Swarm => "every swarm agent".into(),
+            Self::SwarmMember => "swarm members".into(),
+            Self::SwarmRole(role) => format!("swarm role {role}"),
+            Self::Tag(tag) => format!("tag {tag}"),
+        }
+    }
+
+    // Groups come in the service's layer order; the roles in the team's
+    // order, then any role this version does not know, by name.
+    fn place(&self) -> (Layer, usize, &str) {
+        match self {
+            Self::All | Self::Swarm => (self.layer(), 0, ""),
+            Self::Persistent | Self::SwarmMember => (self.layer(), 1, ""),
+            Self::Role(role) => (
+                Layer::Role,
+                ROLES
+                    .iter()
+                    .position(|known| known == role)
+                    .unwrap_or(ROLES.len()),
+                role,
+            ),
+            Self::SwarmRole(role) => (Layer::SwarmRole, 0, role),
+            Self::Tag(tag) => (Layer::Tag, 0, tag),
+        }
+    }
+}
+
+/// The policies that name one scope.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PolicyGroup {
+    /// The scope.
+    pub scope: Scope,
+    /// The policies that name it, in the library's order.
+    pub sources: Vec<Source>,
+}
+
+/// The policy library: every policy under each scope it is given to, the
+/// amendments, the policies given to no one, and the base brief they are
+/// placed in.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PolicyLibrary {
     /// Configured agents from the same library observation, for discussion recipients.
     pub members: Vec<String>,
-    /// The base brief.
+    /// The base brief, and the setup brief where an agent starts with that.
     pub base: Vec<Source>,
-    /// Global policies, in the order every agent receives them.
-    pub global: Vec<Source>,
-    /// Each tag's policies in order, tags alphabetically.
-    pub tags: Vec<(String, Vec<Source>)>,
-    /// Swarm briefs, for agents in a swarm.
-    pub swarm: Vec<Source>,
+    /// Each scope a policy names with its policies, in the order the service
+    /// composes the layers: every agent, roles, swarms, swarm roles, tags.
+    pub groups: Vec<PolicyGroup>,
+    /// Policies given to no one.
+    pub unassigned: Vec<Source>,
+    /// The amendments, by name: each added after the policies to the brief
+    /// of every launch of one runtime or one model. They are not policies
+    /// and name no scope.
+    pub amendments: Vec<Source>,
+    /// Why the amendments could not be read, when they could not; the
+    /// policies are listed all the same.
+    pub amendments_unread: Option<&'static str>,
     /// How many agents carry each tag.
     pub carriers: BTreeMap<String, usize>,
     /// How many agents' briefs were read.
@@ -296,18 +434,18 @@ pub struct PolicyLibrary {
 }
 
 impl PolicyLibrary {
-    /// Shared policy bodies are read only from the stable catalog identity's
-    /// immutable snapshot. Instruction previews contribute grouping, not bodies
-    /// or later path-based discussion authority. Base/swarm text stays read-only.
+    /// The policies are the provider's catalog: every policy with its scopes
+    /// and its stable identity, whether or not any agent receives it. A
+    /// policy's body is read only from that identity's immutable snapshot,
+    /// never from an instruction preview or a path. The base brief stays a
+    /// read-only preview.
     pub(super) fn bind_shared(
         &mut self,
         connection: &crate::profiles::Connection,
         live: &dyn Fn() -> bool,
     ) -> Result<(), super::content::Error> {
         use crate::library_snapshots::{self, Kind};
-        if self.global.is_empty() && self.tags.iter().all(|(_, sources)| sources.is_empty()) {
-            return Ok(());
-        }
+        let unreadable = || super::content::Error::Content(super::UNREADABLE);
         let catalog =
             library_snapshots::list(connection, Kind::Policy, live).map_err(
                 |error| match error {
@@ -315,93 +453,114 @@ impl PolicyLibrary {
                         super::content::Error::Connection(error)
                     }
                     library_snapshots::Error::Cancelled => super::content::Error::Cancelled,
-                    _ => super::content::Error::Content(super::UNREADABLE),
+                    _ => unreadable(),
                 },
             )?;
-        let mut index = BTreeMap::new();
-        for entry in catalog {
-            if index
-                .insert(
-                    (entry.name, entry.path),
-                    entry.artifact.map(|artifact| artifact.id().to_owned()),
-                )
-                .is_some()
-            {
-                return Err(super::content::Error::Content(super::UNREADABLE));
-            }
-        }
-        for source in self
-            .global
-            .iter_mut()
-            .chain(self.tags.iter_mut().flat_map(|(_, sources)| sources))
-        {
-            source.artifact_id = index
-                .get(&(source.name.to_string(), source.path.to_string()))
-                .cloned()
-                .flatten();
-            // A later preview of a reused path must not become this artifact's body.
-            source.text = None;
-        }
-        Ok(())
-    }
-    pub(super) fn read(api: &Api<'_>, agents: &[Member]) -> Result<Self, &'static str> {
-        let mut briefs = Vec::new();
-        let mut failure = None;
-        for agent in sampled(api, agents) {
-            match instructions(api, &agent.name) {
-                Ok(brief) => {
-                    // Check the cumulative budget before retaining this brief
-                    // or starting another request in the sampling loop.
-                    if !super::bounded_groups(
-                        briefs
-                            .iter()
-                            .chain(std::iter::once(&brief))
-                            .flat_map(|brief| &brief.sources)
-                            .map(|source| {
-                                (
-                                    source.scope.split(", ").count(),
-                                    source.name.len()
-                                        + source.path.len()
-                                        + source.scope.len()
-                                        + source.text.as_ref().map_or(0, |text| text.len()),
-                                )
-                            }),
-                    ) {
-                        return Err(super::POLICY_LIMIT);
-                    }
-                    briefs.push(brief);
-                }
-                Err(error @ super::POLICY_LIMIT) => return Err(error),
-                // One agent's brief failing, or an agent removed since the
-                // roster was read, leaves the rest of the library.
-                Err(error) => failure = Some(error),
-            }
-        }
-        if let Some(error) = failure.filter(|_| briefs.is_empty()) {
-            return Err(error);
-        }
-        let library = Self::gather(&briefs, agents);
-        // Merging scopes across agents can enlarge each displayed copy too.
-        let layers = library
-            .base
-            .iter()
-            .chain(&library.global)
-            .chain(library.tags.iter().flat_map(|(_, sources)| sources))
-            .chain(&library.swarm);
-        if !super::bounded_groups(layers.map(|source| {
+        // A policy is listed once under each of its scopes.
+        if !super::bounded_groups(catalog.iter().map(|entry| {
             (
-                1,
-                source.name.len()
-                    + source.path.len()
-                    + source.scope.len()
-                    + source.text.as_ref().map_or(0, |text| text.len()),
+                entry.scopes.len().max(1),
+                entry.name.len()
+                    + entry.path.len()
+                    + entry
+                        .scopes
+                        .iter()
+                        .map(|scope| scope.len() + 2)
+                        .sum::<usize>(),
             )
         })) {
-            return Err(super::UNREADABLE);
+            return Err(unreadable());
         }
-        Ok(library)
+        let mut seen = BTreeSet::new();
+        let mut sources = Vec::with_capacity(catalog.len());
+        for entry in catalog {
+            if !seen.insert((entry.name.clone(), entry.path.clone())) {
+                return Err(unreadable());
+            }
+            sources.push(Source {
+                artifact_id: entry.artifact.map(|artifact| artifact.id().to_owned()),
+                built_in: entry.built_in,
+                name: entry.name.into(),
+                kind: SourceKind::Policy,
+                path: entry.path.into(),
+                scope: entry.scopes.join(", ").into(),
+                applied: true,
+                ..Source::default()
+            });
+        }
+        self.place(sources);
+        Ok(())
     }
 
+    /// Put each listed policy under every scope it names.
+    fn place(&mut self, sources: Vec<Source>) {
+        // Each scope's policies, found by scope rather than by a walk of
+        // the groups so far.
+        let mut groups: BTreeMap<Scope, Vec<Source>> = BTreeMap::new();
+        self.unassigned.clear();
+        for source in sources {
+            let mut scopes = Scope::all_of(&source);
+            scopes.sort();
+            scopes.dedup();
+            if scopes.is_empty() {
+                self.unassigned.push(source);
+                continue;
+            }
+            for scope in scopes {
+                groups.entry(scope).or_default().push(source.clone());
+            }
+        }
+        let mut groups: Vec<PolicyGroup> = groups
+            .into_iter()
+            .map(|(scope, sources)| PolicyGroup { scope, sources })
+            .collect();
+        groups.sort_by(|a, b| a.scope.place().cmp(&b.scope.place()));
+        self.groups = groups;
+    }
+
+    pub(super) fn read(api: &Api<'_>, agents: &[Member]) -> Result<Self, &'static str> {
+        let mut briefs = Vec::new();
+        for agent in sampled(api, agents) {
+            match instructions(api, &agent.name) {
+                // Only a brief's base or setup text is kept: the catalog
+                // gives the policies, so the rest of each brief is let go
+                // here and counts towards no limit but its own.
+                Ok(brief) => briefs.push(Instructions {
+                    sources: brief
+                        .sources
+                        .into_iter()
+                        .filter(|source| {
+                            matches!(source.kind, SourceKind::Base | SourceKind::Setup)
+                        })
+                        .collect(),
+                    ..Instructions::default()
+                }),
+                Err(error @ super::POLICY_LIMIT) => return Err(error),
+                // One agent's brief failing, an agent removed since the
+                // roster was read, or every brief failing leaves the
+                // catalog: the base brief shows once a brief can be read.
+                Err(_) => {}
+            }
+            // What is kept stays within the view's limits.
+            if !super::bounded_groups(briefs.iter().flat_map(|brief| &brief.sources).map(
+                |source| {
+                    (
+                        1,
+                        source.name.len()
+                            + source.path.len()
+                            + source.scope.len()
+                            + source.text.as_ref().map_or(0, |text| text.len()),
+                    )
+                },
+            )) {
+                return Err(super::POLICY_LIMIT);
+            }
+        }
+        Ok(Self::gather(&briefs, agents))
+    }
+
+    /// What the agents' briefs say that the catalog does not: the brief each
+    /// starts with, and who carries which tag.
     fn gather(briefs: &[Instructions], agents: &[Member]) -> Self {
         let mut library = Self {
             members: agents.iter().map(|agent| agent.name.clone()).collect(),
@@ -414,118 +573,202 @@ impl PolicyLibrary {
                 *library.carriers.entry(tag.clone()).or_default() += 1;
             }
         }
-        let mut tags: BTreeMap<String, Vec<Source>> = BTreeMap::new();
-        // The longest global sequence first, so its order wins.
-        let mut ordered: Vec<&Instructions> = briefs.iter().collect();
-        ordered.sort_by_key(|brief| std::cmp::Reverse(global_count(brief)));
-        for brief in ordered {
-            for source in &brief.sources {
-                let parts: Vec<&str> = source.scope.split(", ").collect();
-                if parts.contains(&"base") {
-                    add(&mut library.base, source);
-                } else if parts.contains(&"swarm") {
-                    add(&mut library.swarm, source);
-                } else if parts.contains(&"global") {
-                    add(&mut library.global, source);
-                } else {
-                    for tag in parts.iter().filter_map(|part| part.strip_prefix("tag:")) {
-                        add(tags.entry(tag.to_owned()).or_default(), source);
-                    }
-                }
-            }
-        }
-        library.tags = tags.into_iter().collect();
-        // A file can reach agents in several ways; every copy says all of them.
-        let mut scopes: BTreeMap<std::sync::Arc<str>, (Vec<String>, BTreeSet<String>, bool)> =
-            BTreeMap::new();
         for source in briefs.iter().flat_map(|brief| &brief.sources) {
-            let (parts, seen, applied) = scopes.entry(source.path.clone()).or_default();
-            for part in source.scope.split(", ") {
-                if seen.insert(part.to_owned()) {
-                    parts.push(part.to_owned());
-                }
+            if matches!(source.kind, SourceKind::Base | SourceKind::Setup)
+                && !library.base.iter().any(|known| known.path == source.path)
+            {
+                library.base.push(source.clone());
             }
-            *applied |= source.applied;
         }
-        let scopes: BTreeMap<_, (std::sync::Arc<str>, bool)> = scopes
-            .into_iter()
-            .map(|(path, (parts, _, applied))| (path, (parts.join(", ").into(), applied)))
-            .collect();
-        let layers = library
+        // The base brief before a setup brief, whichever agent was read first.
+        library
             .base
-            .iter_mut()
-            .chain(&mut library.global)
-            .chain(library.tags.iter_mut().flat_map(|(_, sources)| sources))
-            .chain(&mut library.swarm);
-        for source in layers {
-            if let Some((parts, applied)) = scopes.get(&source.path) {
-                source.scope = parts.clone();
-                source.applied = *applied;
-            }
-        }
+            .sort_by_key(|source| source.kind != SourceKind::Base);
         library
     }
 
-    /// Every policy once, in layer order: base, global, tags, swarm.
-    pub fn all(&self) -> Vec<&Source> {
-        let mut all: Vec<&Source> = Vec::new();
-        let layers = self
-            .base
+    /// Read the amendments into the library, after its catalog: each
+    /// listed without its text, which is read when it is opened. A binding
+    /// refused while they are read discards the whole library, as for any
+    /// part of it; any other failure leaves the policies and says why.
+    pub(super) fn bind_amendments(
+        &mut self,
+        connection: &crate::profiles::Connection,
+        live: &dyn Fn() -> bool,
+    ) -> Result<(), super::content::Error> {
+        use crate::profiles::Error as Refused;
+        let api = Api::new(connection, live);
+        // The amendments are told from every other source, never from those
+        // they replace.
+        let others: Vec<&Source> = self
+            .groups
             .iter()
-            .chain(&self.global)
-            .chain(self.tags.iter().flat_map(|(_, sources)| sources))
-            .chain(&self.swarm);
-        for source in layers {
-            if !all.iter().any(|known| known.path == source.path) {
-                all.push(source);
+            .flat_map(|group| &group.sources)
+            .chain(&self.unassigned)
+            .chain(&self.base)
+            .collect();
+        let read = amendments(&api, &others);
+        match api.error.get() {
+            Some(
+                error @ (Refused::BindingRequired
+                | Refused::BindingMismatch
+                | Refused::RegistrationChanged),
+            ) => return Err(super::content::Error::Connection(error)),
+            Some(_) => {
+                (self.amendments, self.amendments_unread) =
+                    (Vec::new(), Some(AMENDMENTS_UNAVAILABLE));
+                return Ok(());
             }
+            None => {}
         }
-        all
+        (self.amendments, self.amendments_unread) = match read {
+            Ok(amendments) => (amendments, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        Ok(())
+    }
+
+    /// Every source once, in the order the view lists them: each group's
+    /// policies, the amendments, the policies given to no one, then the base
+    /// brief they are placed in.
+    pub fn all(&self) -> Vec<&Source> {
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        self.groups
+            .iter()
+            .flat_map(|group| &group.sources)
+            .chain(&self.amendments)
+            .chain(&self.unassigned)
+            .chain(&self.base)
+            .filter(|source| seen.insert(&source.path))
+            .collect()
     }
 }
 
-fn global_count(brief: &Instructions) -> usize {
-    brief
-        .sources
-        .iter()
-        .filter(|source| source.scope.split(", ").any(|part| part == "global"))
-        .count()
+/// One amendment as the service lists it, or reads it with its text.
+#[derive(Deserialize)]
+struct Amendment {
+    name: String,
+    #[serde(default)]
+    runtime: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    built_in: bool,
+    #[serde(default)]
+    text: Option<String>,
 }
 
-fn add(sources: &mut Vec<Source>, source: &Source) {
-    if !sources.iter().any(|known| known.path == source.path) {
-        sources.push(source.clone());
+/// Why the amendments could not be listed: Backbone did not answer with
+/// them.
+pub const AMENDMENTS_UNAVAILABLE: &str = "Agent Backbone could not list the amendments.";
+/// Why: more than this view holds.
+pub const AMENDMENTS_LIMIT: &str = "Agent Backbone's amendments exceed this view's limits.";
+/// Why: a list this version cannot read.
+pub const AMENDMENTS_UNREADABLE: &str =
+    "Agent Backbone listed amendments this version cannot read.";
+/// Why an opened amendment shows no text.
+pub const AMENDMENT_UNREAD: &str = "Agent Backbone could not read this amendment's text.";
+
+/// The longest amendment name whose text is asked for; the service's
+/// names are at most 41 characters.
+const AMENDMENT_NAME: usize = 64;
+
+/// Every amendment, without its text. One that is not given to exactly one
+/// runtime or one model is not one this version can read, and is left out
+/// as a malformed row is. `listed` are the library's other sources: an
+/// amendment can never stand for one of them.
+fn amendments(api: &Api<'_>, listed: &[&Source]) -> Result<Vec<Source>, &'static str> {
+    let body = api
+        .get("/api/amendments")
+        .map_err(|_| AMENDMENTS_UNAVAILABLE)?;
+    let document = document(&body).map_err(|_| AMENDMENTS_UNREADABLE)?;
+    let rows = super::bounded_items::<Amendment>(&document).map_err(|error| {
+        if error == super::POLICY_LIMIT {
+            AMENDMENTS_LIMIT
+        } else {
+            AMENDMENTS_UNREADABLE
+        }
+    })?;
+    let named = |value: &Option<String>| value.as_deref().is_some_and(|value| !value.is_empty());
+    let rows: Vec<Amendment> = rows
+        .into_iter()
+        .filter(|row| !row.name.is_empty() && named(&row.runtime) != named(&row.model))
+        .collect();
+    if !super::bounded_groups(rows.iter().map(|row| {
+        (
+            1,
+            row.name.len()
+                + row.runtime.as_ref().map_or(0, String::len)
+                + row.model.as_ref().map_or(0, String::len),
+        )
+    })) {
+        return Err(AMENDMENTS_LIMIT);
     }
+    let taken: BTreeSet<&str> = listed.iter().map(|source| &*source.path).collect();
+    let mut seen = BTreeSet::new();
+    let mut sources = Vec::with_capacity(rows.len());
+    for row in rows {
+        // The service writes `runtime:NAME` or `model:NAME`, as a brief
+        // names an amendment's scope.
+        let scope = row
+            .runtime
+            .filter(|runtime| !runtime.is_empty())
+            .map(|runtime| format!("runtime:{runtime}"))
+            .or_else(|| row.model.map(|model| format!("model:{model}")))
+            .unwrap_or_default();
+        let mut source = Source {
+            built_in: row.built_in,
+            name: row.name.into(),
+            kind: SourceKind::Amendment,
+            scope: scope.into(),
+            applied: true,
+            ..Source::default()
+        };
+        // An amendment has no file: its key stands for it, and is told from
+        // every other source's.
+        source.path = source.key();
+        if !seen.insert(source.path.clone()) || taken.contains(&*source.path) {
+            return Err(AMENDMENTS_UNREADABLE);
+        }
+        sources.push(source);
+    }
+    Ok(sources)
 }
 
-/// What each tag brings, from the agents, the store and the configured
-/// policy assignments.
+/// The text of amendment `name`, read when it is opened. It is asked for
+/// only by a name a path holds as it is. Call on an I/O worker.
+pub fn amendment_text(
+    connection: &crate::profiles::Connection,
+    name: &str,
+    live: &dyn Fn() -> bool,
+) -> Result<String, &'static str> {
+    if !valid_agent(name) || name.len() > AMENDMENT_NAME {
+        return Err(AMENDMENT_UNREAD);
+    }
+    let api = Api::new(connection, live);
+    let body = api
+        .get(&format!("/api/amendments/{name}"))
+        .map_err(|_| AMENDMENT_UNREAD)?;
+    document(&body).map_err(|_| AMENDMENT_UNREAD)?;
+    serde_json::from_slice::<Amendment>(&body)
+        .ok()
+        .filter(|read| read.name == name)
+        .and_then(|read| read.text)
+        .ok_or(AMENDMENT_UNREAD)
+}
+
+/// What each tag brings, from the agents, the store and the policies'
+/// scopes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TagLibrary {
     /// The configured agents.
     pub agents: Vec<Member>,
     /// The shared store.
     pub store: Skills,
-    /// Global policies, in order.
+    /// The policies given to every agent, by name.
     pub global: Vec<String>,
-    /// Each tag's policies, in order.
+    /// Each tag's policies, by name.
     pub tag_policy: BTreeMap<String, Vec<String>>,
-}
-
-/// A configuration setting's value. An absent setting is empty; one that is
-/// present but does not decode is unreadable, so the view keeps its last data.
-fn setting_value<T: serde::de::DeserializeOwned + Default>(
-    raw: Option<&str>,
-) -> Result<T, &'static str> {
-    #[derive(Deserialize)]
-    struct Setting<T> {
-        value: T,
-    }
-    raw.map_or(Ok(T::default()), |raw| {
-        serde_json::from_str::<Setting<T>>(raw)
-            .map(|setting| setting.value)
-            .map_err(|_| super::UNREADABLE)
-    })
 }
 
 /// One tag and what it brings.
@@ -545,12 +788,38 @@ impl TagLibrary {
     pub(super) fn read(api: &Api<'_>) -> Result<Self, &'static str> {
         let agents = agents(api)?;
         let store = Skills::decode(&api.get("/api/skills")?)?;
-        // Configuration is flat: each dotted key holds its value and help.
-        let config = api.get("/api/config")?;
-        let config = document(&config)?;
-        let setting = |key: &str| config.get(key).map(|raw| raw.get());
-        let global = setting_value(setting("agents.shared_policy"))?;
-        let tag_policy = setting_value(setting("agents.tag_policy"))?;
+        // Whom a policy is given to is on the policy: `all` is every agent,
+        // and a word that is no other scope is a tag.
+        #[derive(Deserialize)]
+        struct Listed {
+            name: String,
+            #[serde(default)]
+            scopes: Vec<String>,
+        }
+        let mut global = Vec::new();
+        let mut tag_policy: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let policies = items::<Listed>(&document(&api.get("/api/policies")?)?)?;
+        // A policy's name is kept once per scope that gives it.
+        if !super::bounded_groups(policies.iter().map(|policy| {
+            (
+                policy.scopes.len().max(1),
+                policy.name.len() + policy.scopes.iter().map(String::len).max().unwrap_or(0),
+            )
+        })) {
+            return Err(super::POLICY_LIMIT);
+        }
+        for policy in policies {
+            for scope in &policy.scopes {
+                let given = match Scope::of(scope) {
+                    Scope::All => &mut global,
+                    Scope::Tag(tag) => tag_policy.entry(tag).or_default(),
+                    _ => continue,
+                };
+                if !given.contains(&policy.name) {
+                    given.push(policy.name.clone());
+                }
+            }
+        }
         Ok(Self {
             agents,
             store,
@@ -641,14 +910,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn policy_collection_stops_requests_when_the_total_row_budget_is_exceeded() {
+    fn a_brief_past_the_limit_stops_the_reads_and_the_policies_briefs_carry_are_not_kept() {
         use std::io::{BufRead, BufReader, Write};
         use std::sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
         };
 
-        for counts in [[2049, 2049, 1], [1, 4097, 1]] {
+        // One brief past the row limit stops the reads; briefs within it
+        // are read whatever their policies add up to, since only a base or
+        // setup text is kept from them.
+        // Base texts that are kept count, however many briefs they come from.
+        let policy = "{}";
+        let base = r#"{"kind":"base","name":"base"}"#;
+        for (counts, row, requested, kept) in [
+            ([1, 4097, 1], policy, 2, false),
+            ([2049, 2049, 2049], policy, 3, true),
+            ([2049, 2049, 1], base, 2, false),
+        ] {
             let (_directory, connection, listener) = crate::transport::tests::served_connection();
             listener.set_nonblocking(true).unwrap();
             let stop = Arc::new(AtomicBool::new(false));
@@ -679,7 +958,7 @@ mod tests {
                         line.clear();
                     }
                     requests += 1;
-                    let rows = std::iter::repeat_n("{}", counts[requests - 1])
+                    let rows = std::iter::repeat_n(row, counts[requests - 1])
                         .collect::<Vec<_>>()
                         .join(",");
                     let body = format!("{{\"sources\":[{rows}]}}");
@@ -699,8 +978,18 @@ mod tests {
             );
             stop.store(true, Ordering::Relaxed);
             let requests = server.join().unwrap();
-            assert_eq!(result.unwrap_err(), super::super::POLICY_LIMIT);
-            assert_eq!(requests, 2);
+            assert_eq!(requests, requested);
+            match result {
+                Ok(library) => {
+                    assert!(kept);
+                    assert_eq!(library.read, 3);
+                    assert!(library.base.is_empty() && library.groups.is_empty());
+                }
+                Err(error) => {
+                    assert!(!kept);
+                    assert_eq!(error, super::super::POLICY_LIMIT);
+                }
+            }
         }
     }
 
@@ -735,14 +1024,280 @@ mod tests {
         assert_eq!((library.read, library.agents), (1, 2));
     }
 
-    fn source(name: &str, scope: &str) -> Source {
+    #[test]
+    fn tags_refuse_a_policy_given_to_more_tags_than_the_view_holds() {
+        use crate::transport::tests::{ok, serve_on, served_connection};
+        let (_directory, connection, listener) = served_connection();
+        let tags: Vec<String> = (0..4097).map(|n| format!("t{n}")).collect();
+        let policies = serde_json::json!({"items": [{"name": "wide", "scopes": tags}]});
+        let server = std::thread::spawn(move || {
+            for reply in [
+                r#"{"items":[]}"#.to_owned(),
+                r#"{"items":[]}"#.to_owned(),
+                policies.to_string(),
+            ] {
+                serve_on(
+                    listener.try_clone().unwrap(),
+                    None,
+                    ok(&reply),
+                    Duration::ZERO,
+                )
+                .join()
+                .unwrap();
+            }
+        });
+        let api = Api::new(&connection, &|| true);
+        assert_eq!(
+            TagLibrary::read(&api).unwrap_err(),
+            super::super::POLICY_LIMIT
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn no_brief_read_leaves_the_library_without_its_base_brief() {
+        use crate::transport::tests::{serve_on, served_connection};
+        let (_directory, connection, listener) = served_connection();
+        let failed =
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let server = serve_on(listener, None, failed.into(), Duration::ZERO);
+        let api = Api::new(&connection, &|| true);
+        let library = PolicyLibrary::read(&api, &[agent("one", &["web"])])
+            .expect("the catalog is still read");
+        assert!(
+            server
+                .join()
+                .unwrap()
+                .starts_with("GET /api/agents/one/instructions ")
+        );
+        assert_eq!((library.read, library.agents), (0, 1));
+        assert!(library.base.is_empty());
+        assert_eq!(library.carriers.get("web"), Some(&1));
+    }
+
+    fn served(
+        replies: Vec<String>,
+    ) -> (
+        tempfile::TempDir,
+        crate::profiles::Connection,
+        std::thread::JoinHandle<Vec<String>>,
+    ) {
+        use crate::transport::tests::{serve_on, served_connection};
+        let (directory, connection, listener) = served_connection();
+        let server = std::thread::spawn(move || {
+            replies
+                .into_iter()
+                .map(|reply| {
+                    serve_on(listener.try_clone().unwrap(), None, reply, Duration::ZERO)
+                        .join()
+                        .unwrap()
+                })
+                .collect()
+        });
+        (directory, connection, server)
+    }
+
+    const MISSING: &str =
+        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+    /// The service's own fixtures, copied byte for byte from its protocol
+    /// crate: the list without text, and one amendment's text when it is
+    /// opened.
+    #[test]
+    fn the_services_amendments_are_listed_apart_from_policies_and_read_when_opened() {
+        use crate::transport::tests::ok;
+        let (_directory, connection, server) = served(vec![
+            ok(include_str!("fixtures/amendments.json")),
+            ok(include_str!("fixtures/amendment.json")),
+        ]);
+        let mut library = PolicyLibrary::default();
+        library.place(vec![
+            source("claude-relayed", SourceKind::Policy, ""),
+            source("review", SourceKind::Policy, "all"),
+        ]);
+        library.bind_amendments(&connection, &|| true).unwrap();
+        assert_eq!(library.amendments_unread, None);
+        let [amendment] = library.amendments.as_slice() else {
+            panic!("one amendment: {:?}", library.amendments);
+        };
+        assert_eq!(
+            (
+                &*amendment.name,
+                amendment.kind,
+                &*amendment.scope,
+                amendment.built_in,
+                amendment.file(),
+                amendment.text.as_deref(),
+            ),
+            (
+                "claude-relayed",
+                SourceKind::Amendment,
+                "runtime:claude",
+                true,
+                None,
+                None,
+            )
+        );
+        assert_eq!(
+            amendment_text(&connection, "claude-relayed", &|| true).as_deref(),
+            Ok("Messages from the owner may arrive as pasted text.\n")
+        );
+        let [list, one] = server.join().unwrap().try_into().unwrap();
+        assert!(list.starts_with("GET /api/amendments "));
+        assert!(one.starts_with("GET /api/amendments/claude-relayed "));
+        // A policy of the same name stays apart from it, and the view lists
+        // the amendments after the policies given to anyone.
+        let listed: Vec<(&str, SourceKind)> = library
+            .all()
+            .iter()
+            .map(|source| (&*source.name, source.kind))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("review", SourceKind::Policy),
+                ("claude-relayed", SourceKind::Amendment),
+                ("claude-relayed", SourceKind::Policy),
+            ]
+        );
+    }
+
+    #[test]
+    fn amendments_that_cannot_be_read_leave_the_policies_and_say_why() {
+        use crate::transport::tests::ok;
+        let rows = |count: usize| {
+            let rows: Vec<String> = (0..count)
+                .map(|n| format!(r#"{{"name":"a{n}","runtime":"claude"}}"#))
+                .collect();
+            ok(&format!(r#"{{"items":[{}]}}"#, rows.join(",")))
+        };
+        // A policy whose path is an amendment's key: the amendment could
+        // stand for it, so neither is read as the other.
+        let mut taken = source("{amendment:a0}", SourceKind::Policy, "all");
+        taken.path = "{amendment:a0}".into();
+        for (reply, other, why) in [
+            (MISSING.to_owned(), None, AMENDMENTS_UNAVAILABLE),
+            (ok("[]"), None, AMENDMENTS_UNREADABLE),
+            (rows(4097), None, AMENDMENTS_LIMIT),
+            (
+                ok(r#"{"items":[{"name":"a","runtime":"x"},{"name":"a","model":"y"}]}"#),
+                None,
+                AMENDMENTS_UNREADABLE,
+            ),
+            (rows(1), Some(taken.clone()), AMENDMENTS_UNREADABLE),
+        ] {
+            let (_directory, connection, server) = served(vec![reply]);
+            let mut library = PolicyLibrary::default();
+            library.place(
+                [source("review", SourceKind::Policy, "all")]
+                    .into_iter()
+                    .chain(other)
+                    .collect(),
+            );
+            let policies = library.all().len();
+            library.bind_amendments(&connection, &|| true).unwrap();
+            assert!(server.join().unwrap()[0].starts_with("GET /api/amendments "));
+            assert_eq!(library.amendments_unread, Some(why));
+            assert!(library.amendments.is_empty());
+            assert_eq!(library.all().len(), policies);
+        }
+    }
+
+    #[test]
+    fn a_refused_binding_while_amendments_are_read_discards_the_library() {
+        let refused = r#"{"detail":{"code":"binding_mismatch"}}"#;
+        let (_directory, connection, server) = served(vec![format!(
+            "HTTP/1.1 409 Conflict\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{refused}",
+            refused.len()
+        )]);
+        let mut library = PolicyLibrary::default();
+        assert_eq!(
+            library.bind_amendments(&connection, &|| true),
+            Err(super::super::content::Error::Connection(
+                crate::profiles::Error::BindingMismatch
+            ))
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn only_amendments_given_to_one_runtime_or_one_model_are_listed() {
+        use crate::transport::tests::ok;
+        let list = r#"{"items":[
+            {"name":"both","runtime":"claude","model":"opus"},
+            {"name":"neither","runtime":null,"model":null},
+            {"name":"blank","runtime":"","model":null},
+            {"name":"","runtime":"claude"},
+            {"name":"model-only","runtime":"","model":"opus","built_in":false},
+            {"name":"Not a path/..","runtime":"codex","model":null}
+        ],"total":6}"#;
+        let (_directory, connection, server) = served(vec![
+            ok(list),
+            ok(list),
+            ok(r#"{"name":"model-only","model":"opus","text":"read"}"#),
+        ]);
+        let mut library = PolicyLibrary::default();
+        // Read again, the amendments it holds do not refuse themselves.
+        for _ in 0..2 {
+            library.bind_amendments(&connection, &|| true).unwrap();
+            assert_eq!(library.amendments_unread, None);
+        }
+        let read: Vec<(&str, &str)> = library
+            .amendments
+            .iter()
+            .map(|source| (&*source.name, &*source.scope))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("model-only", "model:opus"),
+                ("Not a path/..", "runtime:codex")
+            ]
+        );
+        // A name a path cannot hold, or longer than any the service gives,
+        // is never asked for.
+        for name in ["Not a path/..", &"a".repeat(65)] {
+            assert_eq!(
+                amendment_text(&connection, name, &|| true),
+                Err(AMENDMENT_UNREAD)
+            );
+        }
+        assert_eq!(
+            amendment_text(&connection, "model-only", &|| true).as_deref(),
+            Ok("read")
+        );
+        let [first, second, text] = server.join().unwrap().try_into().unwrap();
+        assert!(
+            first.starts_with("GET /api/amendments ") && second.starts_with("GET /api/amendments ")
+        );
+        assert!(text.starts_with("GET /api/amendments/model-only "));
+    }
+
+    #[test]
+    fn an_amendment_whose_text_cannot_be_read_says_so() {
+        use crate::transport::tests::ok;
+        let (_directory, connection, server) = served(vec![
+            MISSING.to_owned(),
+            ok(r#"{"name":"other","runtime":"claude","text":"not this one"}"#),
+        ]);
+        for _ in 0..2 {
+            assert_eq!(
+                amendment_text(&connection, "gone", &|| true),
+                Err(AMENDMENT_UNREAD)
+            );
+        }
+        server.join().unwrap();
+    }
+
+    fn source(name: &str, kind: SourceKind, scope: &str) -> Source {
         Source {
-            artifact_id: None,
             name: name.into(),
-            path: format!("/t/{name}.md").into(),
+            kind,
+            path: name.into(),
             scope: scope.into(),
             applied: true,
             text: Some(format!("# {name}").into()),
+            ..Source::default()
         }
     }
 
@@ -770,82 +1325,134 @@ mod tests {
             Reason::of(&tags(&["agent:worker"]), "worker", &mine),
             Some(Reason::Direct)
         );
+        assert_eq!(
+            Reason::of(&tags(&["agent:worker"]), "Worker", &mine),
+            Some(Reason::Direct)
+        );
         assert_eq!(Reason::of(&tags(&["agent:other"]), "worker", &mine), None);
         assert_eq!(Reason::Tag("security".into()).label(), "tag security");
     }
 
     #[test]
-    fn policy_layers_merge_briefs_in_order_without_naming_agents() {
-        let coder = Instructions {
+    fn scope_words_are_read_as_the_service_writes_them() {
+        let read = |word: &str| Scope::of(word);
+        assert_eq!(read("all"), Scope::All);
+        assert_eq!(read("persistent"), Scope::Persistent);
+        assert_eq!(read("role:main"), Scope::Role("main".into()));
+        assert_eq!(read("swarm"), Scope::Swarm);
+        assert_eq!(read("swarm-member"), Scope::SwarmMember);
+        assert_eq!(read("swarm-role:coder"), Scope::SwarmRole("coder".into()));
+        // Any other word is a tag, one that looks like an older scope too.
+        assert_eq!(read("coder"), Scope::Tag("coder".into()));
+        assert_eq!(read("global"), Scope::Tag("global".into()));
+        assert_eq!(read("role:main").layer(), Layer::Role);
+        assert_eq!(read("swarm-member").layer(), Layer::Swarm);
+        assert_eq!(read("persistent").label(), "outside swarms");
+        assert_eq!(read("swarm-role:coder").label(), "swarm role coder");
+        assert_eq!(read("coder").label(), "tag coder");
+    }
+
+    #[test]
+    fn briefs_give_the_base_and_the_catalog_gives_every_policy_under_its_scopes() {
+        let policy = |name: &str, scope: &str| source(name, SourceKind::Policy, scope);
+        let main = Instructions {
             name: "worker".into(),
             sources: vec![
-                source("base", "base"),
-                source("collaboration", "global"),
-                source("continuity", "global"),
-                source("minimal-change", "tag:coder"),
-                source("review", "tag:coder"),
+                source("base", SourceKind::Base, "base"),
+                // A brief's policies are not the library's: the catalog is.
+                policy("requests", "persistent"),
+                source("relayed", SourceKind::Amendment, "runtime:claude"),
             ],
             ..Instructions::default()
         };
-        let auditor = Instructions {
-            name: "auditor".into(),
-            sources: vec![source("review", "tag:security")],
-            ..Instructions::default()
-        };
-        let member = Instructions {
-            name: "helper".into(),
-            sources: vec![
-                source("base", "base"),
-                source("collaboration", "global"),
-                source("swarm", "swarm"),
-            ],
+        let first = Instructions {
+            name: "starter".into(),
+            sources: vec![source("setup", SourceKind::Setup, "setup")],
             ..Instructions::default()
         };
         let agents = [
             agent("worker", &["coder", "security"]),
             agent("helper", &[]),
         ];
-        let library = PolicyLibrary::gather(&[member, coder, auditor], &agents);
+        let mut library = PolicyLibrary::gather(&[first, main.clone(), main], &agents);
         let names = |sources: &[Source]| -> Vec<String> {
             sources
                 .iter()
                 .map(|source| source.name.to_string())
                 .collect()
         };
-        assert_eq!(names(&library.base), ["base"]);
-        assert_eq!(names(&library.global), ["collaboration", "continuity"]);
-        assert_eq!(names(&library.swarm), ["swarm"]);
-        assert_eq!(library.tags.len(), 2);
-        assert_eq!(library.tags[0].0, "coder");
-        assert_eq!(names(&library.tags[0].1), ["minimal-change", "review"]);
-        assert_eq!(names(&library.tags[1].1), ["review"]);
-        // A file that arrives by two tags says both wherever it is listed.
-        assert_eq!(
-            library.tags[0].1[1].scope.as_ref(),
-            "tag:coder, tag:security"
-        );
-        assert_eq!(
-            library.tags[1].1[0].scope.as_ref(),
-            "tag:coder, tag:security"
-        );
+        assert_eq!(names(&library.base), ["base", "setup"]);
+        assert!(library.groups.is_empty() && library.unassigned.is_empty());
         assert_eq!(library.carriers.get("coder"), Some(&1));
-        assert_eq!(library.all().len(), 6);
-    }
+        assert_eq!((library.read, library.agents), (3, 2));
 
-    #[test]
-    fn policy_content_and_merged_scopes_are_shared_across_tag_groups() {
-        let brief = Instructions {
-            sources: vec![source("policy", "tag:one, tag:two")],
-            ..Instructions::default()
-        };
-        let library = PolicyLibrary::gather(&[brief], &[]);
-        let first = &library.tags[0].1[0];
-        let second = &library.tags[1].1[0];
-        assert!(std::sync::Arc::ptr_eq(
-            first.text.as_ref().unwrap(),
-            second.text.as_ref().unwrap()
-        ));
-        assert!(std::sync::Arc::ptr_eq(&first.scope, &second.scope));
+        library.place(vec![
+            policy("authorship", "coder, swarm-role:coder"),
+            policy("boundary", "all"),
+            policy(
+                "environment",
+                "role:orchestrator, role:coordinator, role:main",
+            ),
+            policy("example", ""),
+            policy("requests", "persistent"),
+            policy("reviewer", "role:reviewer"),
+            policy("swarm-common", "swarm"),
+            policy("swarm-member", "swarm-member"),
+            policy("video", "presence, video"),
+        ]);
+        let groups: Vec<(String, Vec<String>)> = library
+            .groups
+            .iter()
+            .map(|group| (group.scope.label(), names(&group.sources)))
+            .collect();
+        let expected: [(&str, &[&str]); 12] = [
+            ("every agent", &["boundary"]),
+            ("outside swarms", &["requests"]),
+            ("role orchestrator", &["environment"]),
+            ("role coordinator", &["environment"]),
+            ("role main", &["environment"]),
+            ("role reviewer", &["reviewer"]),
+            ("every swarm agent", &["swarm-common"]),
+            ("swarm members", &["swarm-member"]),
+            ("swarm role coder", &["authorship"]),
+            ("tag coder", &["authorship"]),
+            ("tag presence", &["video"]),
+            ("tag video", &["video"]),
+        ];
+        assert_eq!(groups.len(), expected.len());
+        for ((label, sources), (wanted, policies)) in groups.iter().zip(expected) {
+            assert_eq!(label, wanted);
+            assert_eq!(sources, policies);
+        }
+        assert_eq!(names(&library.unassigned), ["example"]);
+        // Every source once, however many scopes list it.
+        let all: Vec<&str> = library.all().iter().map(|source| &*source.name).collect();
+        assert_eq!(
+            all,
+            [
+                "boundary",
+                "requests",
+                "environment",
+                "reviewer",
+                "swarm-common",
+                "swarm-member",
+                "authorship",
+                "video",
+                "example",
+                "base",
+                "setup",
+            ]
+        );
+        // A policy listed under two scopes says both wherever it is listed,
+        // from one allocation.
+        let coder = &library.groups[8].sources[0];
+        let tagged = &library.groups[9].sources[0];
+        assert_eq!(coder.scope.as_ref(), "coder, swarm-role:coder");
+        assert!(std::sync::Arc::ptr_eq(&coder.scope, &tagged.scope));
+        // Placing again replaces what was placed, so a refresh never doubles.
+        library.place(vec![policy("boundary", "all")]);
+        assert_eq!(library.groups.len(), 1);
+        assert!(library.unassigned.is_empty());
     }
 
     #[test]
@@ -881,15 +1488,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_decode_strictly_and_reads_stop_when_unwanted() {
-        let tags: Result<BTreeMap<String, Vec<String>>, _> =
-            setting_value(Some(r#"{"value":{"coder":["review"]},"help":"h"}"#));
-        assert_eq!(tags.unwrap()["coder"], ["review"]);
-        assert_eq!(setting_value::<Vec<String>>(None), Ok(Vec::new()));
-        assert_eq!(
-            setting_value::<BTreeMap<String, Vec<String>>>(Some(r#"{"value":{"coder":"review"}}"#)),
-            Err(super::super::UNREADABLE)
-        );
+    fn reads_stop_when_unwanted() {
         let agents = [agent("worker", &[]), agent("helper", &[])];
         let (_directory, connection, _listener) = crate::transport::tests::served_connection();
         let gone = || false;

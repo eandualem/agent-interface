@@ -19,6 +19,23 @@ use std::path::PathBuf;
 mod controls;
 mod grid;
 
+/// The first rows of a pinned workbook's first tab, for its card.
+#[derive(Clone, Default)]
+struct Preview {
+    /// The tab's header row, when the tab has one and it is the first row.
+    header: Option<Vec<String>>,
+    rows: Vec<Vec<String>>,
+}
+
+/// A pinned workbook's first rows, for one revision.
+enum PreviewRead {
+    Reading,
+    Shown(Preview),
+    /// The read failed; it is tried again when the list is refreshed or the
+    /// workbook changes, never on its own.
+    Failed,
+}
+
 struct Open {
     record: Record,
     grid: Grid,
@@ -90,6 +107,8 @@ impl Source {
     }
 }
 
+impl gpui::EventEmitter<super::Leave> for Sheets {}
+
 pub(super) struct Sheets {
     focus: gpui::FocusHandle,
     rows_scroll: UniformListScrollHandle,
@@ -114,6 +133,8 @@ pub(super) struct Sheets {
     /// The message whose request is pending, and its conversation.
     message: Option<(Entity<Conversation>, usize)>,
     export_open: bool,
+    /// Shares the open workbook's revision with a connected profile.
+    share: Entity<super::share_menu::ShareMenu>,
     pending: Option<Prepared>,
     pending_uncertain: bool,
     feedback_receipt: Option<FeedbackReceipt>,
@@ -128,11 +149,29 @@ pub(super) struct Sheets {
     polling: bool,
     /// Counts explicit shelf reads, so a check that began before one is dropped.
     shelf_reads: u64,
+    /// When the whole shelf was last read: a change on a later page moves
+    /// nothing on the first, so the check reads it all again past
+    /// [`SHELF_WHOLE`].
+    shelf_whole_at: Option<std::time::Instant>,
     /// Whether `error` says the last shelf read failed, which a check that
     /// reads the shelf clears.
     shelf_failed: bool,
     error: Option<String>,
     notice: Option<String>,
+    /// What the list shows: its search, filters and sort.
+    list: super::listing::Filter,
+    /// The list's search field.
+    search: Entity<crate::desktop::name::NameField>,
+    /// The card grid's width, measured as it is drawn.
+    width: super::listing::Width,
+    /// Keeps the item the keyboard is on in sight.
+    reveal: super::listing::Reveal,
+    /// The workbook the archive question is about, and its title.
+    asking: Option<(String, String)>,
+    /// The workbook a link asked for before the shelf was first read.
+    linked: Option<Id>,
+    /// Pinned workbooks' first rows, by sheet and revision; `None` while read.
+    previews: std::collections::HashMap<(String, String), PreviewRead>,
     _input: Subscription,
     _inputs: Vec<Subscription>,
     _poll: gpui::Task<()>,
@@ -140,6 +179,9 @@ pub(super) struct Sheets {
 
 /// How often the shown shelf checks for new and changed workbooks.
 const SHELF_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// How often the shown shelf is read whole, whatever its first page says.
+const SHELF_WHOLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Whether the first shelf page Backbone lists, most recently changed
 /// first, shows the workbooks and revisions already on the shelf.
@@ -175,6 +217,30 @@ impl Sheets {
                 cx.notify();
             }
         });
+        let archived = cx.observe_global::<super::archive::Archived>(|sheets: &mut Self, cx| {
+            if sheets.shown && sheets.visible.get() && sheets.open.is_none() {
+                cx.notify();
+            }
+        });
+        let search = cx.new(|cx| crate::desktop::name::NameField::bare_filter(window, cx));
+        let searched = cx.subscribe_in(
+            &search,
+            window,
+            |sheets: &mut Self, _, event: &crate::desktop::name::NameEvent, window, cx| {
+                match event {
+                    crate::desktop::name::NameEvent::Changed(query) => {
+                        sheets.list.query = query.clone();
+                        cx.notify();
+                    }
+                    // Escape in the search gives the keys back to the list.
+                    crate::desktop::name::NameEvent::Cancel => {
+                        window.focus(&sheets.focus, cx);
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            },
+        );
         let poll = cx.spawn(async move |sheets, cx| {
             loop {
                 cx.background_executor().timer(SHELF_EVERY).await;
@@ -183,12 +249,14 @@ impl Sheets {
                 }
             }
         });
+        let share = cx.new(|_| super::share_menu::ShareMenu::new(source.0.clone()));
         let mut state = Self {
             focus: cx.focus_handle(),
             rows_scroll: UniformListScrollHandle::new(),
             columns_scroll: ScrollHandle::new(),
             source,
             client: None,
+            linked: None,
             catalog: Vec::new(),
             open: None,
             history: None,
@@ -201,6 +269,7 @@ impl Sheets {
             conversations: std::collections::HashMap::new(),
             message: None,
             export_open: false,
+            share,
             pending: None,
             pending_uncertain: false,
             feedback_receipt: None,
@@ -210,11 +279,18 @@ impl Sheets {
             busy: false,
             polling: false,
             shelf_reads: 0,
+            shelf_whole_at: None,
             shelf_failed: false,
             error: None,
             notice: None,
+            list: Default::default(),
+            search,
+            width: Default::default(),
+            reveal: Default::default(),
+            asking: None,
+            previews: Default::default(),
             _input: input,
-            _inputs: vec![opened, pinned],
+            _inputs: vec![opened, pinned, archived, searched],
             _poll: poll,
         };
         // Made in a hidden window, it reads the shelf once it shows.
@@ -236,6 +312,13 @@ impl Sheets {
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.shown = shown;
         if !shown {
+            // A Share menu left open does not reopen on return.
+            self.share.update(cx, |share, cx| {
+                share.dismiss(cx);
+            });
+            // A link waiting on the shelf's first read opens nothing later.
+            self.linked = None;
+            self.asking = None;
             self.clock = super::Clock::default();
             self.conversation
                 .update(cx, |conversation, _| conversation.rest());
@@ -248,8 +331,23 @@ impl Sheets {
         } else {
             key.modifiers.control
         };
-        if !self.focus.is_focused(window) || self.history.is_some() {
+        if !self.focus.is_focused(window) {
             return;
+        } else if key.key == "escape" && !key.modifiers.modified() {
+            // Up one level; on the shelf, the view itself is left, but
+            // never by a held key's repeats.
+            if event.is_held {
+                return;
+            }
+            if !self.escape(cx) {
+                cx.emit(super::Leave);
+            }
+        } else if self.history.is_some() {
+            return;
+        } else if self.open.is_none() {
+            if !self.list_key(key, window, cx) {
+                return;
+            }
         } else if command && key.key == "c" {
             self.copy(cx);
         } else if let Some((open, selection)) = self.open.as_ref().zip(self.selection) {
@@ -283,6 +381,60 @@ impl Sheets {
         window.prevent_default();
         cx.stop_propagation();
     }
+    /// Whether the pane may close this view: no feedback draft and no
+    /// feedback request still waiting for its answer. Says why when not.
+    pub fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
+        let message = if !self.conversation.read(cx).draft(cx).is_empty() {
+            "Send or clear the feedback draft before leaving Sheets."
+        } else if self.pending_uncertain {
+            "Retry the feedback whose delivery is unknown before leaving Sheets."
+        } else if self.pending.is_some() {
+            "Wait for the feedback to be sent before leaving Sheets."
+        } else {
+            return true;
+        };
+        self.fail(message, cx);
+        cx.notify();
+        false
+    }
+
+    /// Up one level: the archive question closes; in an open workbook the
+    /// export menu closes, then its revision history returns to the cells,
+    /// then the workbook to the list. Returns false on the list, where there
+    /// is no level to go up.
+    pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        // The archive question closes first, archiving nothing.
+        if self.asking.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if !self.is_open() {
+            return false;
+        }
+        if self.share.update(cx, |share, cx| share.dismiss(cx)) {
+            return true;
+        }
+        if self.export_open {
+            self.export_open = false;
+        } else if self.history.is_some() {
+            if !self.busy {
+                self.history = None;
+            }
+        } else {
+            self.back(cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Back from a workbook to the shelf, as its Back button goes.
+    pub fn back(&mut self, cx: &mut Context<Self>) {
+        self.export_open = false;
+        if self.clean(cx) {
+            self.catalog(cx);
+        }
+    }
+
     fn clean(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.conversation.read(cx).draft(cx).is_empty() {
             self.fail(
@@ -333,15 +485,20 @@ impl Sheets {
                     Ok((client, records)) => {
                         s.client = Some(client);
                         s.shelf_failed = false;
+                        s.shelf_whole_at = Some(std::time::Instant::now());
                         s.catalog = records;
                         s.open = None;
                         s.history = None;
                         s.history_cursors.clear();
                         s.history_cursor = None;
+                        if let Some(sheet) = s.linked.take() {
+                            s.open_linked(sheet, cx);
+                        }
                     }
                     Err(e) => {
                         s.error = Some(e.message().into());
                         s.shelf_failed = true;
+                        s.linked = None;
                     }
                 }
                 if s.shown && s.visible.get() {
@@ -351,9 +508,69 @@ impl Sheets {
         })
         .detach();
     }
+    /// Open workbook `sheet_id` at its newest revision, as a link to it
+    /// asks: once the shelf is first read, or now.
+    pub(super) fn open_sheet(&mut self, sheet_id: &str, cx: &mut Context<Self>) {
+        let Some(sheet) = Id::parse(sheet_id) else {
+            return;
+        };
+        if self.client.is_some() {
+            if self.busy {
+                // The read under way gives way to it when it finishes.
+                self.linked = Some(sheet);
+            } else {
+                self.open_linked(sheet, cx);
+            }
+        } else {
+            // The shelf's first read opens it; after a failed one, a new
+            // read starts here.
+            self.linked = Some(sheet);
+            if !self.busy {
+                self.catalog(cx);
+            }
+        }
+    }
+
+    /// Open the workbook a link chose while a read was under way, instead
+    /// of what that read brought; whether there was one.
+    fn follow_link(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(sheet) = self.linked.take() else {
+            return false;
+        };
+        self.open_linked(sheet, cx);
+        true
+    }
+
+    fn open_linked(&mut self, sheet: Id, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if !self.clean(cx) {
+            return;
+        }
+        self.begin(cx);
+        let work = cx
+            .background_executor()
+            .spawn(async move { client.record(&sheet, None) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                if s.follow_link(cx) {
+                    return;
+                }
+                match result {
+                    Ok(record) => s.open_record(record, None, 0, 0, cx),
+                    Err(e) => s.fail(e.message(), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
     /// While the shelf is shown and can be seen, read its first page and,
-    /// when that differs from the shelf, the whole shelf again, leaving the
-    /// rest of the pane as it is.
+    /// when that differs from the shelf or [`SHELF_WHOLE`] has passed, the
+    /// whole shelf again, leaving the rest of the pane as it is.
     fn poll(&mut self, cx: &mut Context<Self>) {
         if self.polling || !self.shelf_shown() {
             return;
@@ -363,10 +580,17 @@ impl Sheets {
         let (client, source) = (self.client.clone(), self.source.clone());
         let shelf = self.catalog.clone();
         let reads = self.shelf_reads;
+        let due = self
+            .shelf_whole_at
+            .is_none_or(|at| at.elapsed() >= SHELF_WHOLE);
         let first = cx.background_executor().spawn(async move {
             let client = client.unwrap_or_else(|| source.connect());
+            // Due for a whole read, the first page tells nothing more.
+            if due {
+                return Ok::<_, api::Error>((false, client));
+            }
             let first = client.list(None, None)?;
-            Ok::<_, api::Error>((same_shelf(&shelf, &first), client))
+            Ok((same_shelf(&shelf, &first), client))
         });
         cx.spawn(async move |this, cx| {
             let first = first.await;
@@ -403,6 +627,7 @@ impl Sheets {
                 // A failed shelf read says so until a read of it succeeds.
                 let mut changed = std::mem::take(&mut s.shelf_failed) && s.error.take().is_some();
                 if let Some(records) = records {
+                    s.shelf_whole_at = Some(std::time::Instant::now());
                     s.catalog = records;
                     changed = true;
                 }
@@ -432,6 +657,7 @@ impl Sheets {
         if !self.clean(cx) {
             return;
         }
+        self.asking = None;
         super::seen::mark_keys(&seen_keys(&record, self.source.identity()), cx);
         self.read_grid(record, tab, row, column, cx);
     }
@@ -491,6 +717,9 @@ impl Sheets {
             let result = work.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
+                if s.follow_link(cx) {
+                    return;
+                }
                 match result {
                     Ok(open) => {
                         // A draft must never acquire a different revision or page context.
@@ -544,6 +773,9 @@ impl Sheets {
             let result = work.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
+                if s.follow_link(cx) {
+                    return;
+                }
                 match result {
                     Ok(record) => s.read_grid(record, Some(tab), row, col, cx),
                     Err(e) => s.fail(e.message(), cx),
@@ -891,7 +1123,7 @@ impl Sheets {
             .child(if self.open.is_some() {
                 self.workbook(cx)
             } else {
-                self.catalog_body(cx)
+                self.catalog_body(window, cx)
             })
     }
 }

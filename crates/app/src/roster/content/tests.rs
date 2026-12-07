@@ -1,5 +1,8 @@
 use super::*;
-use agent_interface_roster::{profiles, views::ReportQuery};
+use agent_interface_roster::{
+    profiles,
+    views::{ReportContent, ReportQuery},
+};
 use agent_interface_test_support::unix_http;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -180,10 +183,8 @@ pub(crate) fn provider_with_tmux(
 }
 
 pub(crate) fn record(label: &str) -> Value {
-    let section = json!({"text":format!("sentinel-{label}"),"links":[]});
     json!({"id":7,"author_id":"b".repeat(32),"author_name":"worker","agent_name":"worker",
         "created_at":"2026-11-02T10:00:00Z","conversation_id":"7",
-        "report":{"status":"active","goal":section,"progress":section,"blockers":section,"next":section},
         "response":{"question":"Question","answer":format!("sentinel-{label}"),"action":"Action"}})
 }
 
@@ -204,50 +205,71 @@ fn roster(label: &str) -> Reply {
 }
 
 #[test]
+fn a_documents_page_that_repeats_its_cursor_is_refused() {
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply::ok(
+                "/api/documents?limit=100",
+                json!({"items":[document("a")],"has_more":true,"next_before_id":7}),
+            ),
+            // The same revision again: it would be listed twice.
+            Reply::ok(
+                "/api/documents?limit=100&before_id=7",
+                json!({"items":[document("a")],"has_more":false}),
+            ),
+        ],
+    );
+    let request = content::Request::Reports(ReportQuery::Documents(None, None), None);
+    assert!(
+        content::read(&connection, &request, &|| true)
+            .result
+            .is_err()
+    );
+    server.join().unwrap();
+}
+
+#[test]
 fn same_ids_keep_content_pagination_and_details_on_each_origin() {
     let feeds = [
         (
-            ReportQuery::Latest(None),
-            "/api/reports?limit=20&history=false",
-            "&cursor=next",
-        ),
-        (
-            ReportQuery::Recent(None),
-            "/api/reports?limit=20&history=true",
-            "&cursor=next",
-        ),
-        (
             ReportQuery::Responses(None),
-            "/api/responses?limit=20",
+            "/api/responses?limit=50",
             "&before_id=7",
         ),
         (
             ReportQuery::Documents(None, None),
-            "/api/documents?limit=20",
+            "/api/documents?limit=100",
             "&before_id=7",
         ),
     ];
     let replies = |label| {
         let mut replies = Vec::new();
         for (query, path, cursor) in &feeds {
-            let item = match query {
-                ReportQuery::Latest(_) | ReportQuery::Recent(_) => json!({"record":record(label)}),
-                ReportQuery::Responses(_) => record(label),
-                ReportQuery::Documents(..) => document(label),
+            let documents = matches!(query, ReportQuery::Documents(..));
+            let item = if documents {
+                document(label)
+            } else {
+                record(label)
             };
             replies.push(Reply::ok(
                 &format!("{path}&agent=worker"),
-                json!({"items":[item],"has_more":true,"next_cursor":"next","next_before_id":7}),
+                json!({"items":[item],"has_more":true,"next_before_id":7}),
             ));
-            replies.push(roster(label));
+            // Both lists read on through their pages before the roster. The
+            // next page holds an older revision, as a real one does.
+            let mut older = item.clone();
+            if documents {
+                older["id"] = json!(6);
+                older["document_id"] = json!("c".repeat(32));
+            }
             replies.push(Reply::ok(
                 &format!("{path}{cursor}&agent=worker"),
-                json!({"items":[item],"has_more":false}),
+                json!({"items":[older],"has_more":false}),
             ));
             replies.push(roster(label));
         }
         replies.extend([
-            Reply::ok("/api/reports/7", record(label)),
             Reply::ok("/api/responses/7", record(label)),
             Reply::ok("/api/documents/7", document(label)),
         ]);
@@ -270,22 +292,11 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
                     .then_some(format!("sentinel-{label}").as_str())
             );
             assert!(format!("{:?}", page.items).contains(&format!("sentinel-{label}")));
-            let request = content::Request::Reports(page.next.unwrap(), Some("worker".into()));
-            let content::Data::Reports(next) = content::read(connection, &request, &|| true)
-                .result
-                .unwrap()
-            else {
-                panic!()
-            };
-            assert!(next.next.is_none());
-            assert!(format!("{:?}", next.items).contains(&format!("sentinel-{label}")));
+            // Both pages, read as one list.
+            assert_eq!((page.items.len(), page.next.is_none()), (2, true));
         }
     }
-    for request in [
-        content::Request::Report(7),
-        content::Request::Response(7),
-        content::Request::Document(7),
-    ] {
+    for request in [content::Request::Response(7), content::Request::Document(7)] {
         for (connection, label) in [(&a, "a"), (&b, "b")] {
             let read = content::read(connection, &request, &|| true);
             assert_eq!(&read.identity, connection.identity());
@@ -297,17 +308,33 @@ fn same_ids_keep_content_pagination_and_details_on_each_origin() {
 }
 
 #[test]
+fn waiting_on_you_is_never_read_as_a_feed() {
+    // The provider answers nothing past the connection's own checks.
+    let (_dir, connection, server) = provider("a", Vec::new());
+    for agent in [None, Some("worker".to_owned())] {
+        let request = content::Request::Reports(ReportQuery::Waiting, agent);
+        assert_eq!(
+            content::read(&connection, &request, &|| true).result,
+            Err(content::Error::Content(
+                agent_interface_roster::views::UNREADABLE
+            ))
+        );
+    }
+    server.join().unwrap();
+}
+
+#[test]
 fn replacement_refusals_survive_optional_enrichment_and_document_fetch() {
     let (_dir, connection, server) = provider(
         "a",
         vec![
             Reply::ok(
-                "/api/reports?limit=20&history=true",
+                "/api/responses?limit=50",
                 json!({"items":[],"has_more":false}),
             ),
             Reply::refusal("/api/agents", "binding_mismatch"),
             Reply::ok(
-                "/api/documents?limit=20",
+                "/api/documents?limit=100",
                 json!({"items":[],"has_more":false}),
             ),
             Reply::refusal("/api/agents", "binding_required"),
@@ -320,7 +347,7 @@ fn replacement_refusals_survive_optional_enrichment_and_document_fetch() {
     );
     for (request, error) in [
         (
-            content::Request::Reports(ReportQuery::Recent(None), None),
+            content::Request::Reports(ReportQuery::Responses(None), None),
             profiles::Error::BindingMismatch,
         ),
         (
@@ -357,10 +384,10 @@ fn delayed_workers_cancel_old_generations_and_clear_pending_results() {
             Reply {
                 delay: Some((arrived, delayed)),
                 abandoned: true,
-                ..Reply::ok("/api/documents?limit=20", list.clone())
+                ..Reply::ok("/api/documents?limit=100", list.clone())
             },
             // The cancelled chain must not request roster enrichment.
-            Reply::ok("/api/documents?limit=20", list),
+            Reply::ok("/api/documents?limit=100", list),
             roster("a"),
             Reply::ok("/api/documents/7", document("a")),
         ],
@@ -519,12 +546,12 @@ fn the_documents_list_is_read_again_and_shows_a_new_document() {
         "a",
         vec![
             Reply::ok(
-                "/api/documents?limit=20",
+                "/api/documents?limit=100",
                 json!({"items":[document("a")],"has_more":false}),
             ),
             roster("a"),
             Reply::ok(
-                "/api/documents?limit=20",
+                "/api/documents?limit=100",
                 json!({"items":[added, document("a")],"has_more":false}),
             ),
             roster("a"),
@@ -576,12 +603,12 @@ fn a_documents_newest_revision_is_read_without_its_html() {
         ],
     );
     assert_eq!(
-        content::newest_document_revision(&connection, &document_id),
+        content::newest_document_head(&connection, &document_id).map(|h| h.map(|h| h.id)),
         Ok(Some(9))
     );
     // A document Backbone no longer has.
     assert_eq!(
-        content::newest_document_revision(&connection, &document_id),
+        content::newest_document_head(&connection, &document_id).map(|h| h.map(|h| h.id)),
         Ok(None)
     );
     server.join().unwrap();
@@ -603,19 +630,19 @@ fn document_history_surfaces_binding_refusal_and_forbidden() {
         ],
     );
     assert_eq!(
-        content::newest_document_revision(&connection, &document_id),
+        content::newest_document_head(&connection, &document_id).map(|h| h.map(|h| h.id)),
         Err(content::Error::Content(
             agent_interface_roster::views::UNAVAILABLE
         ))
     );
     assert_eq!(
-        content::newest_document_revision(&connection, &document_id),
+        content::newest_document_head(&connection, &document_id).map(|h| h.map(|h| h.id)),
         Err(content::Error::Connection(
             agent_interface_roster::profiles::Error::BindingMismatch
         ))
     );
     assert_eq!(
-        content::newest_document_revision(&connection, &document_id),
+        content::newest_document_head(&connection, &document_id).map(|h| h.map(|h| h.id)),
         Err(content::Error::Connection(
             agent_interface_roster::profiles::Error::BindingRequired
         ))
@@ -704,5 +731,154 @@ fn a_failed_document_read_retries_when_hidden_and_revealed() {
     assert!(source.is_explicit_satisfied());
     assert!(format!("{:?}", recovered.read.result).contains("sentinel-recovered"));
     drop(source);
+    server.join().unwrap();
+}
+
+#[test]
+fn a_later_page_too_large_ends_the_inbox_there_and_is_read_again() {
+    let mut first = record("a");
+    first["id"] = json!(9);
+    first["conversation_id"] = json!(9);
+    let mut long = record("b");
+    long["id"] = json!(8);
+    long["conversation_id"] = json!(8);
+    long["response"]["answer"] = json!("x".repeat(33 * 1024 * 1024));
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply::ok(
+                "/api/responses?limit=50",
+                json!({"items":[first],"has_more":true,"next_before_id":9}),
+            ),
+            Reply {
+                abandoned: true,
+                ..Reply::ok(
+                    "/api/responses?limit=50&before_id=9",
+                    json!({"items":[long],"has_more":false}),
+                )
+            },
+            roster("a"),
+            // Cut short, it is read whole again rather than reused.
+            Reply::ok(
+                "/api/responses?limit=50",
+                json!({"items":[first],"has_more":false}),
+            ),
+            roster("a"),
+        ],
+    );
+    let request = content::Request::Reports(ReportQuery::Responses(None), None);
+    let read = content::read(&connection, &request, &|| true)
+        .result
+        .unwrap();
+    let content::Data::Reports(page) = &read else {
+        panic!("{read:?}");
+    };
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.next, Some(ReportQuery::Responses(Some(9))));
+    let again = content::read_knowing(&connection, &request, Some(&read), &|| true);
+    let content::Data::Reports(page) = again.result.unwrap() else {
+        panic!("not a page");
+    };
+    assert_eq!(page.next, None);
+    server.join().unwrap();
+}
+
+#[test]
+fn an_unchanged_inbox_is_checked_by_its_newest_answer_alone() {
+    let page = |id: u64| {
+        let mut item = record("a");
+        item["id"] = json!(id);
+        item["conversation_id"] = json!(id);
+        json!({"items":[item],"has_more":false})
+    };
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply::ok("/api/responses?limit=50", page(7)),
+            roster("a"),
+            // The newest answer is the one already read: nothing more.
+            Reply::ok("/api/responses?limit=1", page(7)),
+            // A newer one: the inbox is read whole again.
+            Reply::ok("/api/responses?limit=1", page(9)),
+            Reply::ok("/api/responses?limit=50", page(9)),
+            roster("a"),
+        ],
+    );
+    let request = content::Request::Reports(ReportQuery::Responses(None), None);
+    assert!(request.reusable());
+    let first = content::read(&connection, &request, &|| true)
+        .result
+        .unwrap();
+    let again = content::read_knowing(&connection, &request, Some(&first), &|| true);
+    assert_eq!(again.result.unwrap(), first);
+    let newer = content::read_knowing(&connection, &request, Some(&first), &|| true);
+    assert!(format!("{:?}", newer.result.unwrap()).contains("id: 9"));
+    // An older page is never reused.
+    assert!(!content::Request::Reports(ReportQuery::Responses(Some(7)), None).reusable());
+    server.join().unwrap();
+}
+
+#[test]
+fn each_answer_learns_when_its_chain_began() {
+    let answer = |id: u64, chain: u64, at: &str, superseded_by: Option<u64>| {
+        let mut item = record("a");
+        item["id"] = json!(id);
+        item["conversation_id"] = json!(chain);
+        item["created_at"] = json!(at);
+        item["superseded_by"] = json!(superseded_by);
+        item
+    };
+    let (_dir, connection, server) = provider(
+        "a",
+        vec![
+            Reply::ok(
+                "/api/responses?limit=50",
+                json!({"items":[
+                    answer(9, 7, "2026-12-05T09:00:00Z", None),
+                    answer(8, 8, "2026-12-04T08:00:00Z", None),
+                    answer(6, 5, "2026-12-03T06:00:00Z", None),
+                    answer(5, 5, "2026-12-02T05:00:00Z", Some(6)),
+                    answer(4, 3, "2026-12-01T04:00:00Z", None),
+                ],"has_more":false}),
+            ),
+            // A correction whose first answer the page does not hold has it
+            // read alone, once.
+            Reply::ok(
+                "/api/responses/7",
+                answer(7, 7, "2026-11-30T07:00:00Z", Some(9)),
+            ),
+            // What answers for another chain is not that first answer.
+            Reply::ok(
+                "/api/responses/3",
+                answer(3, 2, "2026-11-29T03:00:00Z", Some(4)),
+            ),
+            roster("a"),
+        ],
+    );
+    let request = content::Request::Reports(ReportQuery::Responses(None), None);
+    let read = content::read(&connection, &request, &|| true)
+        .result
+        .unwrap();
+    let content::Data::Reports(page) = &read else {
+        panic!("{read:?}");
+    };
+    let began: Vec<Option<&str>> = page
+        .items
+        .iter()
+        .map(|item| match &item.content {
+            ReportContent::Response { began, .. } => began.as_deref(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        began,
+        [
+            Some("2026-11-30T07:00:00Z"),
+            Some("2026-12-04T08:00:00Z"),
+            Some("2026-12-02T05:00:00Z"),
+            Some("2026-12-02T05:00:00Z"),
+            None,
+        ]
+    );
     server.join().unwrap();
 }

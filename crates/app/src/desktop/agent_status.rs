@@ -94,6 +94,10 @@ pub(super) struct Status {
     pub held: Option<&'static str>,
     /// Its own restart while it is under way.
     pub restart: Option<agent_interface_roster::Restart>,
+    /// The CLI it runs in, as the service names it.
+    pub runtime: Option<String>,
+    /// How it is confined, when the service says.
+    pub mode: Option<agent_interface_roster::profiles::access::Mode>,
 }
 
 impl Status {
@@ -110,6 +114,8 @@ impl Status {
             sidebar_runs: None,
             held: None,
             restart: None,
+            runtime: None,
+            mode: None,
         }
     }
 
@@ -127,9 +133,12 @@ impl Status {
         status
     }
 
-    /// Whether the sidebar adds a dot to the idle ring.
-    pub fn idle_with_runs(&self) -> bool {
-        self.state == AgentState::Idle && !self.stale && self.sidebar_runs.is_some()
+    /// How many runs an idle or stale agent waits on, when it has any: the
+    /// sidebar shows it waiting on them, not idle or unknown.
+    pub fn waiting_on_runs(&self) -> Option<u64> {
+        (self.state == AgentState::Idle || self.stale)
+            .then_some(self.sidebar_runs?)
+            .map(|runs| runs.running.saturating_add(runs.queued))
     }
 
     pub fn rank(&self) -> u8 {
@@ -174,6 +183,9 @@ pub(super) struct Activity {
 struct Current {
     snapshot: Option<Snapshot>,
     statuses: HashMap<String, Rc<Status>>,
+    /// The registered names, sorted, once asked for; cleared when the
+    /// agents change.
+    names: Option<Rc<[String]>>,
     active: Option<Rc<HashMap<String, AgentState>>>,
     unknown: Rc<Status>,
     unavailable: Rc<Status>,
@@ -221,6 +233,7 @@ impl Default for Current {
         Self {
             snapshot: None,
             statuses: HashMap::new(),
+            names: None,
             active: None,
             unknown: Rc::new(Status::new(AgentState::Unknown)),
             unavailable: Rc::new(Status::new(AgentState::Unavailable)),
@@ -370,6 +383,8 @@ fn build_status(value: &str, details: Option<&agent_interface_roster::AgentDetai
     let mut status = Status::new(AgentState::from_runtime(value));
     if let Some(details) = details {
         status.since = details.state_since;
+        status.runtime = details.runtime.clone();
+        status.mode = details.mode;
         if status.state == AgentState::Unknown {
             status.online = details.online.unwrap_or(false);
         }
@@ -435,6 +450,19 @@ impl LiveAgents {
         Some(current.statuses.contains_key(name))
     }
 
+    /// The registered agents' names, sorted; none until a roster read
+    /// without an error.
+    pub fn names(&self) -> Option<Rc<[String]>> {
+        let mut current = self.0.current.borrow_mut();
+        current.snapshot.as_ref().filter(|s| s.error.is_none())?;
+        if current.names.is_none() {
+            let mut names: Vec<String> = current.statuses.keys().cloned().collect();
+            names.sort();
+            current.names = Some(names.into());
+        }
+        current.names.clone()
+    }
+
     pub fn get(&self, name: &str) -> Rc<Status> {
         let current = self.0.current.borrow();
         if name.is_empty() {
@@ -481,6 +509,69 @@ impl LiveAgents {
         let current = self.0.current.borrow();
         let snapshot = current.snapshot.as_ref().filter(|s| s.error.is_none())?;
         snapshot.details.get(name)?.registration_id.clone()
+    }
+
+    /// Whether the agent's clean browser is recorded open: none while no
+    /// current observation is read, so an unread or failed read never
+    /// reads as closed.
+    pub fn browser_open(&self, name: &str) -> Option<bool> {
+        let current = self.0.current.borrow();
+        let snapshot = current.snapshot.as_ref().filter(|s| s.error.is_none())?;
+        Some(
+            snapshot
+                .details
+                .get(name)
+                .and_then(|details| details.browser.as_ref())
+                .is_some_and(|browser| browser.open),
+        )
+    }
+
+    /// Every agent's clean browser on record, by agent; none while no
+    /// current observation is read.
+    pub fn browsers(&self) -> Option<Vec<(String, agent_interface_roster::AgentBrowserLink)>> {
+        let current = self.0.current.borrow();
+        let snapshot = current.snapshot.as_ref().filter(|s| s.error.is_none())?;
+        Some(
+            snapshot
+                .details
+                .iter()
+                .filter_map(|(name, details)| Some((name.clone(), details.browser.clone()?)))
+                .collect(),
+        )
+    }
+
+    /// Whether the agent, listed in the current observation, runs on the
+    /// connected machine as it records, or on no machine it names; false
+    /// while none is read and for an agent it does not list.
+    pub fn runs_here(&self, name: &str) -> bool {
+        let Some(local) = self
+            .0
+            .origin
+            .as_ref()
+            .map(|origin| origin.installation_id.as_str())
+        else {
+            return false;
+        };
+        let current = self.0.current.borrow();
+        current
+            .snapshot
+            .as_ref()
+            .filter(|s| s.error.is_none())
+            .and_then(|snapshot| snapshot.details.get(name))
+            .is_some_and(|details| {
+                details
+                    .machine
+                    .as_ref()
+                    .is_none_or(|machine| machine.id == local)
+            })
+    }
+
+    /// The profile this roster is read from.
+    pub fn profile_id(&self) -> Option<&str> {
+        self.0
+            .origin
+            .as_ref()
+            .map(|origin| origin.profile_id.as_str())
     }
 
     /// The connected local machine's full ID for this profile source.
@@ -794,6 +885,7 @@ impl LiveAgents {
         if agents_changed || error_changed {
             let mut active_dirty = false;
             if agents_changed {
+                current.names = None;
                 if let Some(old) = current.snapshot.as_ref() {
                     // Incrementally diff against the previous observation so a 1-agent
                     // update only rebuilds that agent's Rc<Status>.
@@ -926,6 +1018,8 @@ fn drawn_details_alike(
         registration_id: a_registration_id,
         machine: a_machine,
         online: a_online,
+        runtime: a_runtime,
+        mode: a_mode,
         model: a_model,
         model_source: a_model_source,
         reason: a_reason,
@@ -939,11 +1033,14 @@ fn drawn_details_alike(
         held_queue: a_held_queue,
         queued: a_queued,
         restart: a_restart,
+        browser: a_browser,
     } = a;
     let agent_interface_roster::AgentDetails {
         registration_id: b_registration_id,
         machine: b_machine,
         online: b_online,
+        runtime: b_runtime,
+        mode: b_mode,
         model: b_model,
         model_source: b_model_source,
         reason: b_reason,
@@ -957,10 +1054,13 @@ fn drawn_details_alike(
         held_queue: b_held_queue,
         queued: b_queued,
         restart: b_restart,
+        browser: b_browser,
     } = b;
     if !(a_registration_id == b_registration_id
         && a_machine == b_machine
         && a_online == b_online
+        && a_runtime == b_runtime
+        && a_mode == b_mode
         && a_model == b_model
         && a_model_source == b_model_source
         && a_reason == b_reason
@@ -971,7 +1071,8 @@ fn drawn_details_alike(
         && a_dir == b_dir
         && a_held_queue == b_held_queue
         && a_queued == b_queued
-        && a_restart == b_restart)
+        && a_restart == b_restart
+        && a_browser == b_browser)
     {
         return false;
     }
@@ -1509,6 +1610,44 @@ mod tests {
     }
 
     #[test]
+    fn a_clean_browser_reads_as_closed_only_from_a_read_roster() {
+        let here = |id: &str| {
+            LiveAgents(Rc::new(Source {
+                origin: Some(Identity {
+                    installation_id: id.into(),
+                    ..origin("p", "l")
+                }),
+                ..Source::default()
+            }))
+        };
+        let agents = here("5f2c9e0d1b7a4e38");
+        // Not read yet: neither open nor closed, and on no machine known.
+        assert_eq!(agents.browser_open("worker"), None);
+        assert_eq!(agents.browsers(), None);
+        assert!(!agents.runs_here("worker"));
+        let mut snapshot = Snapshot::default();
+        snapshot.update(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../roster/src/profiles/agent_browser/fixtures/agents-browser.json"
+        )));
+        agents.update(snapshot.clone());
+        assert_eq!(agents.browser_open("worker"), Some(true));
+        assert_eq!(agents.browser_open("reviewer"), Some(false));
+        assert_eq!(agents.browsers().map(|recorded| recorded.len()), Some(1));
+        assert!(agents.runs_here("worker"));
+        // An agent the roster no longer lists runs nowhere known.
+        assert!(!agents.runs_here("unknown"));
+        // Another machine's browser is on its own loopback.
+        let elsewhere = here("other");
+        elsewhere.update(snapshot.clone());
+        assert!(!elsewhere.runs_here("worker"));
+        // A read failed past the tolerance is not a closed browser.
+        snapshot.error = Some("unavailable");
+        agents.replace(snapshot);
+        assert_eq!(agents.browser_open("worker"), None);
+    }
+
+    #[test]
     fn sidebar_run_counts_follow_each_agents_background_work() {
         let agents = LiveAgents::default();
         let mut snapshot = Snapshot::default();
@@ -1523,7 +1662,7 @@ mod tests {
         agents.update(snapshot.clone());
         let worker = agents.get("worker");
         assert_eq!(worker.state, AgentState::Idle);
-        assert!(worker.idle_with_runs());
+        assert_eq!(worker.waiting_on_runs(), Some(7));
         assert_eq!(
             worker.sidebar_runs.map(|b| (b.running, b.queued)),
             Some((6, 1))
@@ -1531,7 +1670,8 @@ mod tests {
         assert_eq!(agents.get("other").sidebar_runs, None);
         let stale = agents.get("stale");
         assert!(stale.stale);
-        assert!(!stale.idle_with_runs());
+        // A stale agent with runs waits on them, rather than showing unknown.
+        assert_eq!(stale.waiting_on_runs(), Some(4));
         assert_eq!(stale.sidebar_runs.map(|b| b.running), Some(4));
         let offline = agents.get("offline");
         assert_eq!(offline.state, AgentState::Offline);
@@ -1553,7 +1693,7 @@ mod tests {
         let worker = agents.get("worker");
         assert_eq!(worker.state, AgentState::Idle);
         assert_eq!(worker.sidebar_runs, None);
-        assert!(!worker.idle_with_runs());
+        assert_eq!(worker.waiting_on_runs(), None);
     }
 
     #[test]
@@ -1567,7 +1707,7 @@ mod tests {
             Some("waits on build slot · 1 running, 1 queued")
         );
         assert_eq!(agents.get("worker").label, "needs you · permission");
-        assert!(!agents.get("worker").idle_with_runs());
+        assert_eq!(agents.get("worker").waiting_on_runs(), None);
         assert_eq!(agents.get("reviewer").line, None);
         assert_eq!(agents.background().as_deref(), Some("1 running · 1 queued"));
         snapshot.update(
@@ -2113,6 +2253,8 @@ mod tests {
                 name: "laptop".into(),
             }),
             online: Some(true),
+            runtime: Some("claude".into()),
+            mode: Some(agent_interface_roster::profiles::access::Mode::Sandboxed),
             model: Some("claude-opus".into()),
             model_source: Some("runtime".into()),
             reason: Some("waiting".into()),
@@ -2145,6 +2287,7 @@ mod tests {
                     reason: Some("ok".into()),
                 }),
             }),
+            browser: None,
         };
 
         let base_machine = || ProfileMachine {
@@ -2185,7 +2328,7 @@ mod tests {
 
         type Mutation<T> = (&'static str, fn(&mut T));
 
-        // Single-field mutations on AgentDetails (all 16 fields).
+        // Single-field mutations on AgentDetails (all 19 fields).
         let mutations: &[Mutation<AgentDetails>] = &[
             ("registration_id", |d| {
                 d.registration_id = Some("reg-2".into())
@@ -2197,6 +2340,17 @@ mod tests {
                 })
             }),
             ("online", |d| d.online = Some(false)),
+            ("browser", |d| {
+                d.browser = Some(agent_interface_roster::AgentBrowserLink {
+                    session: "worker".into(),
+                    open: true,
+                    window: false,
+                })
+            }),
+            ("runtime", |d| d.runtime = Some("codex".into())),
+            ("mode", |d| {
+                d.mode = Some(agent_interface_roster::profiles::access::Mode::Unsandboxed)
+            }),
             ("model", |d| d.model = Some("gpt".into())),
             ("model_source", |d| d.model_source = Some("config".into())),
             ("reason", |d| d.reason = Some("other".into())),

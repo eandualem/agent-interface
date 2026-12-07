@@ -244,6 +244,7 @@ fn connect_selected(
 fn verify_client(socket: &Path, client: &mut Child, source: &str) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(3);
     let pid = client.id().to_string();
+    let mut retry_delay = Duration::from_millis(1);
     loop {
         if client.try_wait()?.is_some() || Instant::now() >= deadline {
             return Err(io::Error::other("Control client did not attach"));
@@ -271,7 +272,12 @@ fn verify_client(socket: &Path, client: &mut Child, source: &str) -> io::Result<
                 };
             }
         }
-        std::thread::sleep(Duration::from_millis(5));
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::other("Control client did not attach"));
+        }
+        std::thread::sleep(retry_delay.min(remaining));
+        retry_delay = (retry_delay * 2).min(Duration::from_millis(5));
     }
 }
 

@@ -28,6 +28,7 @@ import time
 import tomllib
 
 from accepted_terms import accepted_terms
+from linux_smoke import terminate_processes
 
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = Path(os.environ.get("ONBOARDING_TEST_BINARY", str(ROOT / "target/debug/agent-interface"))).resolve()
@@ -80,10 +81,11 @@ with tempfile.TemporaryDirectory(prefix="onboarding-", dir="/tmp") as directory:
     root.chmod(0o700)
     env = {k: v for k, v in os.environ.items()
            if k not in ("TMUX", "LD_PRELOAD")
-           and not k.startswith(("BACKBONE_", "AGENT_INTERFACE_"))}
+           and not k.startswith(("BACKBONE_", "AGENT_INTERFACE_", "AGENT_BROWSER_"))}
     env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / "config"),
                XDG_DATA_HOME=str(root / "data"), XDG_STATE_HOME=str(root / "state"),
                XDG_CACHE_HOME=str(root / "cache"), TMUX_TMPDIR=str(root / "tmux"),
+               AGENT_BROWSER_SOCKET_DIR=str(root / "agent-browser"),
                LIBGL_ALWAYS_SOFTWARE="1", FAKE_BACKBONE_ROOT=str(root))
     (root / "tmux").mkdir(mode=0o700)
     settings = root / "config/agent-interface"
@@ -376,14 +378,6 @@ with tempfile.TemporaryDirectory(prefix="onboarding-", dir="/tmp") as directory:
                 print(f"Could not capture the failure: {error}", file=sys.stderr)
             raise
         finally:
-            if app is not None and app.poll() is None:
-                app.terminate()
-                app.wait(timeout=15)
-            if wm is not None:
-                wm.terminate()
-                wm.wait(timeout=15)
-            if server is not None:
-                server.terminate()
-                server.wait(timeout=15)
+            terminate_processes(app, wm, server, timeout=15)
             # The wrapper only reaches this run's private server.
             command(str(bin_dir / "tmux"), "kill-server", check=False)

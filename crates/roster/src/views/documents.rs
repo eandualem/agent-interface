@@ -47,6 +47,17 @@ pub struct DocumentMetadata {
     pub supersedes_id: Option<u64>,
     /// Direct correction, if any; refreshed only on request.
     pub superseded_by: Option<u64>,
+    /// What the document is about in one line, as its author wrote it;
+    /// absent when none was given, or from a service older than summaries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// Where it came from, when it was not made here.
+    #[serde(
+        default,
+        deserialize_with = "crate::origin::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub origin: Option<crate::origin::Origin>,
 }
 
 impl DocumentMetadata {
@@ -61,7 +72,7 @@ impl DocumentMetadata {
         self.content_bytes <= DOCUMENT_HTML_LIMIT
     }
 
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         valid_id(self.id)
             && crate::is_uuid(&self.document_id)
             && crate::is_uuid(&self.author_id)
@@ -107,13 +118,46 @@ impl PartialEq for DocumentRevision {
 
 impl Eq for DocumentRevision {}
 
+/// The most documents one page of the list carries.
+const PAGE: usize = 100;
+/// The most pages one read of the whole list follows.
+const PAGES: usize = 5;
+
+/// Read the list from its newest document, or from `before`: up to
+/// [`PAGES`] pages, so the person can search, filter and count the whole of
+/// what is read.
 pub(super) fn read_list(
     api: &Api<'_>,
     before: Option<u64>,
     author_id: Option<&str>,
     agent: Option<&str>,
 ) -> Result<ReportPage, &'static str> {
-    let mut path = "/api/documents?limit=20".to_owned();
+    let mut page = read_page(api, before, author_id, agent)?;
+    for _ in 1..PAGES {
+        let Some(ReportQuery::Documents(Some(next), _)) = page.next else {
+            break;
+        };
+        let more = read_page(api, Some(next), author_id, agent)?;
+        page.items.extend(more.items);
+        page.agents.extend(more.agents);
+        page.next = more.next;
+    }
+    if let Ok(agents) = super::library::agents(api) {
+        page.agents
+            .extend(agents.into_iter().map(|agent| agent.name));
+    }
+    page.agents.sort_unstable();
+    page.agents.dedup();
+    Ok(page)
+}
+
+fn read_page(
+    api: &Api<'_>,
+    before: Option<u64>,
+    author_id: Option<&str>,
+    agent: Option<&str>,
+) -> Result<ReportPage, &'static str> {
+    let mut path = format!("/api/documents?limit={PAGE}");
     if let Some(id) = before {
         if !valid_id(id) {
             return Err(UNREADABLE);
@@ -132,13 +176,17 @@ pub(super) fn read_list(
         path.push_str(&super::encode(agent));
     }
     let body = fetch(api, &path, super::VIEW_LIMIT, false, LIST_WAIT)?;
-    let mut page = decode_list(&body, author_id)?;
-    if let Ok(agents) = super::library::agents(api) {
-        page.agents
-            .extend(agents.into_iter().map(|agent| agent.name));
+    let page = decode_list(&body, author_id)?;
+    // A page after a cursor holds only revisions older than it: one that
+    // repeats the cursor or an earlier page would list a document twice.
+    if let Some(before) = before
+        && page.items.iter().any(|item| match &item.content {
+            ReportContent::Document(metadata) => metadata.id >= before,
+            _ => true,
+        })
+    {
+        return Err(UNREADABLE);
     }
-    page.agents.sort_unstable();
-    page.agents.dedup();
     Ok(page)
 }
 
@@ -151,7 +199,7 @@ fn decode_list(body: &[u8], author_id: Option<&str>) -> Result<ReportPage, &'sta
         next_before_id: Option<u64>,
     }
     let page: Page = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
-    if page.items.len() > 20 || page.items.iter().any(|item| !item.valid()) {
+    if page.items.len() > PAGE || page.items.iter().any(|item| !item.valid()) {
         return Err(UNREADABLE);
     }
     let next = if page.has_more {
@@ -221,6 +269,8 @@ pub struct DocumentHead {
 pub(super) struct Newest {
     pub revision_id: String,
     pub created_at: String,
+    #[serde(default)]
+    pub author_id: String,
     pub author_name: String,
     pub agent_name: Option<String>,
 }
@@ -228,6 +278,27 @@ pub(super) struct Newest {
 impl Newest {
     pub fn id(&self) -> Option<u64> {
         self.revision_id.parse().ok().filter(|id| valid_id(*id))
+    }
+
+    /// Document `document_id` at this revision, to open by a link titled
+    /// `title`: its size and digest are unknown until it is read, which
+    /// checks them.
+    pub fn into_metadata(self, document_id: &str, title: &str) -> Option<DocumentMetadata> {
+        Some(DocumentMetadata {
+            id: self.id()?,
+            document_id: document_id.to_owned(),
+            author_id: self.author_id,
+            author_name: self.author_name,
+            agent_name: self.agent_name,
+            title: title.to_owned(),
+            created_at: self.created_at,
+            content_bytes: 0,
+            content_sha256: String::new(),
+            supersedes_id: None,
+            superseded_by: None,
+            summary: None,
+            origin: None,
+        })
     }
 
     pub fn into_head(self) -> Option<DocumentHead> {
@@ -400,6 +471,8 @@ impl<'de> Deserialize<'de> for HtmlSlot {
 /// `serde_json::Value` (including `arbitrary_precision`, last-key-wins
 /// duplicates, and `KeyClassifier` first-key handling) while streaming the
 /// `"html"` string directly instead of inserting 32 MiB into a `Value` tree.
+/// One difference: an object led by serde_json's private raw value key is
+/// refused rather than unwrapped.
 struct DecodedRevision {
     metadata: serde_json::Map<String, serde_json::Value>,
     html: Option<HtmlSlot>,
@@ -434,12 +507,11 @@ impl<'de> Deserialize<'de> for DecodedRevision {
                             return Err(A::Error::custom("unexpected synthetic number"));
                         }
                         if key == SERDE_JSON_RAW_VALUE_TOKEN {
-                            let raw: String = map.next_value()?;
-                            if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
-                                return Err(A::Error::custom("trailing synthetic raw value entry"));
-                            }
-                            return serde_json::from_str::<DecodedRevision>(&raw)
-                                .map_err(A::Error::custom);
+                            // `Value` would parse this entry's string as the
+                            // whole object, in a fresh parser with its own depth
+                            // limit. The service never sends it, so it is
+                            // refused, as every RawValue read refuses it.
+                            return Err(A::Error::custom("unexpected synthetic raw value"));
                         }
                     }
                     if key == "html" {
@@ -545,6 +617,18 @@ mod tests {
     }
 
     #[test]
+    fn a_summary_is_read_when_given_and_absent_otherwise() {
+        let body = include_str!("fixtures/document-summary.json");
+        let read = decode(body.as_bytes(), 41).unwrap();
+        assert_eq!(
+            read.metadata.summary.as_deref(),
+            Some("How a message waits for an agent and what holds it.")
+        );
+        let without = decode(&serde_json::to_vec(&record("<p>ok</p>")).unwrap(), 7);
+        assert_eq!(without.map(|read| read.metadata.summary), Ok(None));
+    }
+
+    #[test]
     fn historical_body_is_exact_and_only_document_reads_accept_large_json() {
         let html = "\u{0001}".repeat(DOCUMENT_HTML_LIMIT);
         let value = record(&html);
@@ -627,12 +711,18 @@ mod tests {
         let mut large = record("ok");
         large.as_object_mut().unwrap().remove("html");
         large["content_bytes"] = serde_json::json!(DOCUMENT_HTML_LIMIT + 1);
+        large["summary"] = serde_json::json!("What it says, in one line.");
         let page = serde_json::json!({"items":[large],"has_more":false,"next_before_id":null});
         let decoded = decode_list(&serde_json::to_vec(&page).unwrap(), None).unwrap();
         let ReportContent::Document(metadata) = &decoded.items[0].content else {
             panic!("a document");
         };
         assert!(!metadata.openable());
+        // Its summary is listed with it.
+        assert_eq!(
+            metadata.summary.as_deref(),
+            Some("What it says, in one line.")
+        );
     }
 
     #[test]
@@ -893,8 +983,15 @@ mod tests {
             "$serde_json::private::RawValue": base_str
         })
         .to_string();
+        // The one intended difference from `Value`: a revision wrapped in the
+        // private raw value key is refused, and so is one nested inside it.
         assert!(legacy_decode(raw_first_single.as_bytes(), 7).is_ok());
-        check("reserved_raw_first_single", raw_first_single.as_bytes());
+        assert_eq!(decode(raw_first_single.as_bytes(), 7), Err(UNREADABLE));
+        let raw_nested = serde_json::json!({
+            "$serde_json::private::RawValue": raw_first_single
+        })
+        .to_string();
+        assert_eq!(decode(raw_nested.as_bytes(), 7), Err(UNREADABLE));
 
         let raw_first_with_rest =
             format!(r#"{{"$serde_json::private::RawValue":"{{}}",{base_inner}}}"#);

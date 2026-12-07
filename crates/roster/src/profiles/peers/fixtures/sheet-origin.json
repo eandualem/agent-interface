@@ -1,0 +1,51 @@
+{
+  "sheet_id": "019a8c3e00107c229d345e6f7a8b9c02",
+  "title": "Q3 tracker",
+  "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+  "author_name": "example-agent",
+  "created_at": "2026-11-21T12:25:00Z",
+  "current_revision_id": "019a8c3e00117a108b203c40d5e6f712",
+  "agent_name": "example-agent",
+  "revision_id": "019a8c3e00117a108b203c40d5e6f712",
+  "parent_revision_id": null,
+  "updated_at": "2026-11-21T12:25:00Z",
+  "editor_kind": "operator",
+  "editor_id": null,
+  "editor_name": "operator",
+  "calculation_engine": "ironcalc",
+  "calculation_version": "0.9.1",
+  "content_sha256": "5f0c1e1b9b7d4a3c2e8f6a9d0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c",
+  "tabs": [
+    {
+      "tab_id": "dd01fcfa08e254d49cdd3d91819966ed",
+      "name": "Opportunities",
+      "row_count": 5,
+      "column_count": 6,
+      "view": {
+        "header_row_id": "f07649606b1c53d489f4ff7f9f333993",
+        "sort": [],
+        "filters": []
+      }
+    },
+    {
+      "tab_id": "ae6e262b083c5562b8a279943bb70ec6",
+      "name": "Summary",
+      "row_count": 1,
+      "column_count": 1,
+      "view": {
+        "header_row_id": null,
+        "sort": [],
+        "filters": []
+      }
+    }
+  ],
+  "origin": {
+    "kind": "share",
+    "connection": {
+      "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+      "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+    },
+    "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d25",
+    "peer_name": null
+  }
+}

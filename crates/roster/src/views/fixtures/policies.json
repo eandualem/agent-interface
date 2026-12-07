@@ -1,0 +1,37 @@
+{
+  "items": [
+    {
+      "name": "review-practice",
+      "built_in": false,
+      "artifact_id": "019a7a3c5d107c2e9b1f3e8d2c4a6b70",
+      "status": "active",
+      "latest_revision_id": "12",
+      "scopes": [
+        "role:main",
+        "web"
+      ],
+      "scopes_built_in": false
+    },
+    {
+      "name": "working-with-requests",
+      "built_in": true,
+      "artifact_id": "019a7a3c5d107c2e9b1f3e8d2c4a6b71",
+      "status": "active",
+      "latest_revision_id": "7",
+      "scopes": [
+        "persistent"
+      ],
+      "scopes_built_in": true
+    },
+    {
+      "name": "unread-policy",
+      "built_in": false,
+      "artifact_id": null,
+      "status": "missing",
+      "latest_revision_id": null,
+      "scopes": [],
+      "scopes_built_in": true
+    }
+  ],
+  "total": 3
+}

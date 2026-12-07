@@ -291,6 +291,21 @@ fn feedback_bounds_fail_before_a_request() {
 }
 
 #[test]
+fn a_description_is_read_when_given_and_absent_otherwise() {
+    let record: Record =
+        serde_json::from_str(include_str!("../views/fixtures/sheet-description.json")).unwrap();
+    assert!(record.valid());
+    assert_eq!(
+        record.description.as_deref(),
+        Some("Every open opportunity, with its owner and next step.")
+    );
+    let fixtures: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/sheets-api.json")).unwrap();
+    let without: Record = serde_json::from_value(fixtures["metadata"].clone()).unwrap();
+    assert_eq!(without.description, None);
+}
+
+#[test]
 fn provider_endpoint_fixtures_decode_without_losing_revision_or_delivery_identity() {
     let fixtures: serde_json::Value =
         serde_json::from_str(include_str!("../../tests/fixtures/sheets-api.json")).unwrap();

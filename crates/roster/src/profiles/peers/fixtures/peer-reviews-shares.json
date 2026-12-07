@@ -1,0 +1,61 @@
+{
+  "items": [
+    {
+      "message": {
+        "connection": {
+          "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+          "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+        },
+        "message_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c60",
+        "direction": "outgoing",
+        "text": "Is the staging build ready?",
+        "submitted_at": "2026-11-21T12:00:00Z",
+        "expires_at": "2026-11-28T12:00:00Z",
+        "state": "pending_review",
+        "receipt": {
+          "kind": "missing"
+        },
+        "revision": 1,
+        "local_agent": "main"
+      },
+      "queued_at": "2026-11-21T12:00:00Z"
+    }
+  ],
+  "older": null,
+  "shares": [
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d20",
+      "direction": "incoming",
+      "kind": "document",
+      "title": "Release plan",
+      "size_bytes": 48213,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "pending_review",
+      "submitted_at": "2026-11-20T16:00:00Z",
+      "expires_at": "2026-11-27T15:00:00Z",
+      "review_arrival": "2026-11-21T12:02:00Z",
+      "kept_as": null
+    },
+    {
+      "connection": {
+        "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+        "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+      },
+      "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d21",
+      "direction": "incoming",
+      "kind": "sheet",
+      "title": "Q3 tracker",
+      "size_bytes": 131072,
+      "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+      "state": "pending_review",
+      "submitted_at": "2026-11-20T15:00:00Z",
+      "expires_at": "2026-11-27T14:00:00Z",
+      "review_arrival": "2026-11-21T12:03:00Z",
+      "kept_as": null
+    }
+  ]
+}

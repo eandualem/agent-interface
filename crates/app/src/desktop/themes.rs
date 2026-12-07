@@ -10,7 +10,7 @@ pub mod jsonc;
 pub mod vscode;
 
 use std::{
-    io::{self, Read, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -193,22 +193,13 @@ fn name_of(text: &str) -> Option<String> {
 
 /// Read a theme file, bounded, refusing anything but a regular file.
 fn read(path: &Path) -> io::Result<String> {
-    use std::os::unix::fs::OpenOptionsExt;
-    // Check the opened handle, as the settings reader does, so a pipe named
-    // like a theme cannot leave Settings waiting for a writer.
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("not a regular file"));
-    }
-    let mut text = String::new();
-    file.take(MAX_THEME_BYTES + 1).read_to_string(&mut text)?;
-    if text.len() as u64 > MAX_THEME_BYTES {
-        return Err(io::Error::other("the theme is larger than 256 KiB"));
-    }
-    Ok(text)
+    super::settings::read_regular_text(path, MAX_THEME_BYTES).map_err(|error| match error {
+        super::settings::RegularFileError::Io(error) => error,
+        super::settings::RegularFileError::NotRegular => io::Error::other("not a regular file"),
+        super::settings::RegularFileError::TooLarge => {
+            io::Error::other("the theme is larger than 256 KiB")
+        }
+    })
 }
 
 /// The JSON of theme `id`, or `None` for Dark and Light, which have none.
@@ -358,6 +349,27 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<(Table, bool
 
 type MergeError = (Vec<String>, String);
 
+/// Size tokens since removed. A theme written for an earlier version may
+/// still set them; they change nothing.
+const RETIRED_SIZES: [&str; 16] = [
+    "choice_button",
+    "minimap_height",
+    "minimap_width",
+    "plan_arrow",
+    "plan_column",
+    "plan_edge",
+    "plan_node_height",
+    "plan_node_width",
+    "plan_step",
+    "plan_tag",
+    "question_row",
+    "reader_label",
+    "record_age",
+    "record_who",
+    "reference_row",
+    "shelf_card",
+];
+
 /// Put `value` at `key` in `table`, which must already hold that token.
 fn merge(
     table: &mut Table,
@@ -377,6 +389,14 @@ fn merge(
             path,
             "is not a theme setting: font.mono applies on every system",
         );
+    }
+    // Tokens since removed, which themes written for earlier versions may
+    // still set ([`RETIRED_SIZES`]); they change nothing.
+    if matches!(
+        path.as_slice(),
+        [size, token] if size == "size" && RETIRED_SIZES.contains(&token.as_str())
+    ) {
+        return Ok(());
     }
     let Some(existing) = table.get_mut(key) else {
         return fail(path, "is not a theme setting");
@@ -558,6 +578,15 @@ mod tests {
         assert_eq!(design.text.row.size, 15.0);
         assert_eq!(design.text.row.weight, light.text.row.weight);
         assert_eq!(design.font.mono, "Iosevka");
+
+        // A removed token from an earlier version still loads.
+        assert!(resolve_text("mine", "{ \"size\": { \"minimap_width\": 20 } }").is_ok());
+        // Every size token removed since 0.4.2 still loads, so a theme
+        // written for it keeps working.
+        for token in RETIRED_SIZES {
+            let theme = format!("{{ \"size\": {{ \"{token}\": 20 }} }}");
+            assert!(resolve_text("mine", &theme).is_ok(), "{token}");
+        }
 
         let unknown = resolve_text(
             "mine",

@@ -1,0 +1,77 @@
+{
+  "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+  "revision_id": "019b0d4e000003017a108b203c40d5e6",
+  "node": {
+    "level": "direction",
+    "node_id": "019b0d4e000001317a108b203c40d5e6",
+    "state": "done",
+    "shown_as": "done",
+    "title": "First run",
+    "summary": "A new person reaches a working agent in five minutes.",
+    "why": [
+      "Setup was where most people gave up."
+    ],
+    "outline_note": "",
+    "waits_on": [],
+    "unblocks": [
+      {
+        "kind": "plan_node",
+        "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+        "node_id": "019b0d4e000001027a108b203c40d5e6",
+        "agent_name": "builder",
+        "level": "work",
+        "title": "Signed installer",
+        "state": "resolved"
+      }
+    ],
+    "links": [],
+    "references": [],
+    "work": [
+      {
+        "node_id": "019b0d4e000001327a108b203c40d5e6",
+        "state": "done",
+        "shown_as": "done",
+        "title": "Guided setup",
+        "summary": "Setup asks three questions and starts the first agent.",
+        "why": [],
+        "outline_note": "",
+        "waits_on": [],
+        "unblocks": [],
+        "links": [
+          {
+            "kind": "pull_request",
+            "repository": "example/app",
+            "number": 388,
+            "title": "Guided setup",
+            "state": "found"
+          }
+        ],
+        "references": [],
+        "progress": {
+          "done": 1,
+          "of": 1
+        },
+        "steps": [
+          {
+            "node_id": "019b0d4e000001337a108b203c40d5e6",
+            "state": "done",
+            "shown_as": "done",
+            "title": "Ask for the working folder",
+            "note": "",
+            "unblocks": [],
+            "links": []
+          },
+          {
+            "node_id": "019b0d4e000001347a108b203c40d5e6",
+            "state": "dropped",
+            "shown_as": "dropped",
+            "title": "Offer a tour",
+            "note": "Dropped: the first agent explains itself.",
+            "unblocks": [],
+            "links": []
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -25,6 +25,7 @@ fn githubs_token_comes_first_set_or_not() {
     let secret = |name: &str, set| Secret {
         name: name.into(),
         set,
+        problem: None,
     };
     let names = |shown: Vec<Secret>| -> Vec<(String, bool)> {
         shown.into_iter().map(|s| (s.name, s.set)).collect()
@@ -89,6 +90,7 @@ fn secret(name: &str, set: bool) -> Secret {
     Secret {
         name: name.into(),
         set,
+        problem: None,
     }
 }
 
@@ -179,11 +181,11 @@ fn a_profile_that_serves_another_now_isnt_told_to_start() {
         Error::BindingMismatch,
         Error::Unsupported,
     ] {
-        assert_eq!(unconnected(error), CHANGED);
+        assert_eq!(super::super::unconnected(error, UNREACHABLE), CHANGED);
     }
     for error in [Error::Unavailable, Error::NotReady, Error::Invalid] {
         assert_eq!(
-            unconnected(error),
+            super::super::unconnected(error, UNREACHABLE),
             "The profile can't be reached, so its secrets can't be shown."
         );
     }

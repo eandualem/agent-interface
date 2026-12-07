@@ -22,6 +22,7 @@ mod run;
 pub use run::tear_down_run;
 mod seed;
 mod serve;
+mod sheets;
 mod status;
 
 use serde_json::json;

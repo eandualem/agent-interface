@@ -55,6 +55,14 @@ pub enum Change {
     },
     /// The owner's presence, chosen here or elsewhere, from `presence`.
     Presence(Presence),
+    /// An agent's clean browser opened or closed, from
+    /// `agent.browser.changed`.
+    Browser {
+        /// The agent's name.
+        agent: String,
+        /// Its browser as it is now.
+        browser: crate::AgentBrowserLink,
+    },
 }
 
 impl Connection {
@@ -73,21 +81,34 @@ impl Connection {
         cancel: &crate::StreamCancel,
         changed: &mut dyn FnMut(Change),
     ) -> Result<(), Error> {
+        self.watch_frames(
+            "/api/stream?kinds=agent.state,agent.changed,agent.restart,agent.browser.changed,run.changed,presence,resync",
+            cancel,
+            &mut |kind, data| {
+                if let Some(change) = change(kind, data) {
+                    changed(change);
+                }
+            },
+        )
+    }
+
+    /// Follow this profile's push stream at `path` until `cancel` is stopped,
+    /// delivering each complete SSE frame's kind and data to `frame`.
+    pub(super) fn watch_frames(
+        &self,
+        path: &str,
+        cancel: &crate::StreamCancel,
+        frame: &mut dyn FnMut(&[u8], &[u8]),
+    ) -> Result<(), Error> {
         let mut frames = Frames::default();
         local::stream_with_cancel(
             self.socket.to_str().ok_or(Error::Invalid)?,
-            "/api/stream?kinds=agent.state,agent.changed,agent.restart,run.changed,presence,resync",
+            path,
             Some(&self.identity.profile_id),
             None,
             QUIET,
             cancel,
-            &mut |bytes| {
-                frames.push(bytes, &mut |kind, data| {
-                    if let Some(change) = change(kind, data) {
-                        changed(change);
-                    }
-                })
-            },
+            &mut |bytes| frames.push(bytes, frame),
         )
         .map_err(|status| match status {
             Some(404) => Error::Unsupported,
@@ -200,6 +221,12 @@ fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
         #[serde(default, deserialize_with = "lenient")]
         queued: Option<u64>,
     }
+    #[derive(Deserialize)]
+    struct BrowserChanged {
+        agent: String,
+        #[serde(flatten)]
+        browser: crate::AgentBrowserLink,
+    }
     Some(match kind {
         b"hello" | b"run.changed" | b"agent.restart" | b"resync" => Change::Read,
         b"agent.state" => {
@@ -222,6 +249,13 @@ fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
             })
         }
         b"presence" => Presence::read(data).map_or(Change::Read, Change::Presence),
+        b"agent.browser.changed" => serde_json::from_slice::<BrowserChanged>(data)
+            .ok()
+            .filter(|changed| !changed.browser.session.is_empty())
+            .map_or(Change::Read, |changed| Change::Browser {
+                agent: changed.agent,
+                browser: changed.browser,
+            }),
         _ => return None,
     })
 }
@@ -511,5 +545,44 @@ mod tests {
         let (out, ok) = collect_chunked(&over, 65536);
         assert!(!ok);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn an_agents_browser_change_is_applied_and_one_without_a_session_is_read() {
+        let events: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+            "agent_browser/fixtures/stream-agent-browser-changed.json"
+        ))
+        .unwrap();
+        let changes: Vec<Change> = events
+            .iter()
+            .filter_map(|event| {
+                change(
+                    event["event"].as_str().unwrap().as_bytes(),
+                    event["data"].to_string().as_bytes(),
+                )
+            })
+            .collect();
+        let link = |open| crate::AgentBrowserLink {
+            session: "web_reader".into(),
+            open,
+            window: false,
+        };
+        assert_eq!(
+            changes,
+            [
+                Change::Browser {
+                    agent: "web.reader".into(),
+                    browser: link(true),
+                },
+                Change::Browser {
+                    agent: "web.reader".into(),
+                    browser: link(false),
+                },
+            ]
+        );
+        assert_eq!(
+            change(b"agent.browser.changed", br#"{"agent":"a","open":true}"#),
+            Some(Change::Read)
+        );
     }
 }

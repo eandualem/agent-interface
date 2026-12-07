@@ -103,6 +103,7 @@ built-in settings that a theme file cannot override.
 | `ground` | Window, behind and between the panes |
 | `panel` | Panel, status row, Settings navigation |
 | `surface` | Panes and Settings pages |
+| `outgoing_surface`, `outgoing_border` | Outgoing message bubble fill and border in conversations |
 | `field` | Inputs, keycaps, popovers |
 | `hover` | Row and button hover |
 | `selected` | Selected row, menu highlight |
@@ -110,12 +111,13 @@ built-in settings that a theme file cannot override.
 | `edge` | Unfocused pane border |
 | `text`, `text_2` | Body and selected text; unselected rows and pane titles |
 | `muted` | Labels, meta, inactive icons |
-| `faint` | Quiet shapes (idle ring, thumbnails, chevrons, the ├ and └ guides under a coordinator in Team); disabled buttons and menu items, placeholder text in empty fields and choices, and gap labels in Interactions; one of the neutral shades an HTML Document's own colours are mapped onto |
+| `faint` | Quiet shapes (idle ring, chevrons, the ├ and └ guides under a coordinator in Team); disabled buttons and menu items, placeholder text in empty fields and choices, and gap labels in Interactions; one of the neutral shades an HTML Document's own colours are mapped onto |
 | `accent`, `accent_text`, `on_accent`, `accent_soft` | Selection, working and focus; as text; text on an accent fill; tint fills |
 | `focus`, `focus_halo` | Focused pane border and focus rings; glow around the focused pane |
 | `attention`, `attention_text`, `on_attention`, `attention_soft` | Needs you, destructive actions, errors |
 | `ok` | Saved light, connected |
 | `info`, `violet`, `green` | Inbound events and cache reads; cache writes; output tokens (Agent Backbone views) |
+| `code` | Inline code in a document |
 | `shadow` | Popover shadow |
 | `mark_from`, `mark_to`, `mark_edge`, `mark_glyph`, `mark_eye`, `mark_glow` | The app mark in the opening scene: its tile's gradient and hairline, the closed eye and mouth, the open eyes and the cursor eye's glow. The same in both themes, like the icon |
 | `pane_dim` | Opacity of unfocused panes' content |
@@ -143,11 +145,14 @@ on every system). Each `text` style is a `size` and a `weight`:
 | `row`, `row_selected` | Rows and menus; the selected row |
 | `status` | Status row, pane headers |
 | `meta` | Secondary details on rows |
-| `label` | Uppercase section labels (TABS, AGENTS) |
+| `label` | Uppercase section labels (AGENTS, CONNECTIONS) |
 | `key` | Keycaps and numbers, in `mono` |
 | `empty_title`, `body` | Empty and error states; explanatory text |
 | `figure` | The headline number in a view |
-| `card_title`, `step_key`, `step_mark` | A plan's title on its card; the status label above each step in an opened plan, such as DONE, NOW or NEXT; the `!` in a waiting step's mark |
+| `group_title` | A major section of a grouped list |
+| `doc_title`, `doc_heading`, `doc_body` | A document's title, section heading and text in a reading view |
+| `quote` | The question a person asked, atop an answer |
+| `card_title`, `step_key`, `step_mark` | An agent's name and current direction on its card in Plans; a small uppercase status label; the `!` in a waiting mark |
 | `scene_title`, `scene_line` | The app's name and the line beneath it in the opening scene, then every first-run screen's title and line |
 
 ### Spacing, radii and sizes (`space`, `radius`, `size`)

@@ -95,7 +95,9 @@ Development-only crates are separate: `test-support` provides disposable tmux
 fixtures, HTTP-over-Unix-socket stand-ins (`unix_http`), and trial environment
 guards (used as a dev-dependency by `tmux`, `roster`, and `app`), while `bench`
 runs measurements. `bench` also builds the stress test's libraries with `core`
-and writes them through `store`, so they pass the app's own schema checks.
+and writes them through `store`, so they pass the app's own schema checks. Its
+tests read the stress fixture's served records through `roster`, as a
+dev-dependency, so a served reply is checked against the app's own reader.
 
 Pane rearrangement lives in `app::desktop::pane_drag`; `core` moves an existing
 leaf within its tab and collapses its previous parent. While a pane is dragged
@@ -126,20 +128,48 @@ edit was not saved stays shown.
 
 ## Output, drawing and input
 
-A background reader decodes tmux control messages into pane output, command
-replies and layout events. A terminal worker owns the engine handles and feeds
-output into each pane's terminal state. It publishes owned `Screen` data for the
-UI thread to draw, so drawing does not borrow a live engine or wait for I/O.
+A background reader decodes tmux control messages (scanning `%output` chunks
+directly for escapes in `control::unescape_from`) into pane output, command
+replies and layout events, coalescing consecutive output for the same pane
+within the drain budget when no urgent input barrier is anchored to it. A
+terminal worker owns the engine
+handles, drains consecutive pane output events in bounded batches before
+copying screens, and feeds output into each pane's terminal state. For
+streaming output, `Terminal` tracks a lightweight VT ground state so
+`stream::write_until_wrap` feeds printable ground-state runs ahead of the right
+margin in one call and falls back to exact wrap checking at the margin, escapes,
+or non-ASCII bytes. The worker publishes owned `Screen` data for the UI thread to draw, so drawing
+does not borrow a live engine or wait for I/O. Published screens share
+immutable `Arc<RowData>` row buffers: `Terminal::read_screen` uses Ghostty's
+dirty-row flags to rebuild only changed rows (recycling displaced buffers and
+always refreshing cursor, mode, and history metadata, while history reads via
+`read_rows` bypass and invalidate the viewport row cache). The reader waits on
+the queue limit only when full, and the worker wakes it only while it is
+blocked.
 If copying a screen fails, the worker reports a connection failure and stops
 publishing updates. Partially copied frames never replace the last complete
-display. Embedded attachments retry the saved socket and session on the
-two-second window-refresh loop: at once, then half as often after each failure,
-up to every 30 seconds while shown and every two minutes while hidden. Showing
-the pane, or a change in its agent, starts again from two seconds. Retries never
-create a session. A hidden terminal keeps its connection but does not query its
-session's window list until it is shown. A stopped
+display.
+
+Embedded attachments split window-list maintenance from reconnection. Local
+shown panes run a two-second window-list task that queries `session_windows`
+only when tmux reports a change (or after disconnect) and skips the second UI
+visit when no listing runs. Healthy hidden panes run no recurring two-second
+timer at all, and hidden embedded `TerminalView`s skip GPUI repaints while
+their backend stays open. Reconnection runs in a separate task armed only when
+an attachment fails or disconnects in a retryable state (at most one UI visit
+per tick): at once, then half as often after each failure, up to every 30
+seconds while shown and every two minutes while hidden. Showing the pane, or a
+change in its agent or restart state, resets the backoff. Retries never create
+a session, and ended run views or non-transient remote refusals do not arm the
+reconnect task. On reader EOF (`Shared::close`) or worker termination, the
+backend emits an unconditional wake after releasing its lock so hidden views
+drain any waiting pre-hide update slot, receive their final frame, and emit
+`Disconnected` once without waiting for a draw or timer. Showing a hidden local pane discards any stale pre-hide update slot and
+requests a fresh worker copy without blocking the UI thread: ready panes
+refresh immediately on reveal, while a pane awaiting a deferred idle-resize
+capture updates once its capture finishes. A stopped
 Backbone agent's pane can ask Backbone to start or resume it (one authenticated
-local request, never retried), after which the same loop connects. An
+local request, never retried), after which the same reconnect path attaches. An
 agent's pane, local or on another machine of the bound profile, follows the
 agent's own restart from the roster list, and reads
 the agent's inspection once when a restart it saw leaves the list, to learn
@@ -172,7 +202,9 @@ command-line modes, keep their environment.
 Before attaching, the app reads the selected session’s layout and then its
 window list in separate tmux queries, so output from a user's hooks cannot mix
 into the window records. It checks the server and session identity on both
-replies and verifies the new control client after attachment.
+replies and verifies the new control client after attachment. Bounded tmux
+command captures drain stdout and stderr via event-driven OS polling (`poll` on
+Unix) instead of a sleep loop.
 
 On connection or recovery, the worker captures the pane's current state and
 only the history its local scrollback retains, then continues with subsequent
@@ -189,8 +221,11 @@ snapshot arrives or its final frame is drawn, and that pane is captured before
 other stale panes. A shown tile's reads answer from the rows it displays. Output arriving
 during the wait is held, up to 1 MB. A client that has exited answers no
 snapshot, so the held output is then drawn at the new size as the best final
-frame available; a pane whose engine copy is only a capture keeps its last
-frame.
+frame available. A pane that holds nothing, such as one whose engine copy is
+only a capture, keeps its last contents. Once another pane has been drawn at
+the new size, from its snapshot or from output it held, that pane is drawn at
+the new size beside it, so the other pane's frame is shown; otherwise the
+previous frame stays.
 In-flight recovery and disconnect handling still run while hidden. Recovery uses the state tmux
 can report; it cannot reconstruct every historical parser or input mode.
 tmux does not report a partly received UTF-8 character as pending, so when the
@@ -219,7 +254,11 @@ named buffers from an ordinary paste; older servers are rejected rather than
 falling back to captures in the reply stream.
 
 The UI handles application shortcuts first. Other keys and paste operations
-are encoded for the destination pane's reported input modes and sent as literal
+are prioritized ahead of queued output for other panes (while respecting any
+already-queued output for the same pane or any layout or geometry change),
+encoded on the
+worker using each `Terminal`'s reused Ghostty key encoder and event for the
+destination pane's reported input modes, and sent as literal
 bytes to that exact pane. Navigation does not redirect queued input to another
 pane. Input waits until a newly selected destination is ready. If an older tmux
 server cannot report bracketed-paste state, multiline paste is refused until the
@@ -522,7 +561,20 @@ Native appearance and shortcuts are saved separately in `settings.toml` under
 spacing and components are described in [Design](DESIGN.md). The settings reader
 accepts regular files up to 64 KiB, including symlinks to them; unreadable,
 oversized or invalid settings keep the defaults without waiting on a pipe.
-Saves replace the destination atomically and clean up only temporaries they
+A save writes where a settings symlink leads, so the link stays, and creates
+the target when it is missing; a target whose folder is missing, a target
+that is not a file, or a chain of links the system refuses to follow fails
+the save. A save that replaces a settings file the settings in memory were
+not read from, as a returning symlink target, a mended file or a link, or
+a folder on its path, pointed elsewhere gives, keeps it as `settings.toml.unloaded-…`; where no
+file was, it publishes without replacing one that appears meanwhile, then
+keeps that one; on a filesystem that cannot rename without replacing, it
+renames as any save does. A save that replaces a settings file it cannot
+read, or that is not valid TOML, keeps it as
+`settings.toml.unreadable-…` beside it, so the defaults never take the
+person's file: it links the file there, or, where linking is refused, swaps
+it with the new file in one step. Where neither works, and for a directory at
+that path, the save fails and leaves it alone. Saves replace the destination atomically and clean up only temporaries they
 created. Failure to start a save worker follows the normal save-error callback
 and releases its pending-write accounting.
 Application shutdown waits up to ten seconds for accepted layout writes and
@@ -546,13 +598,14 @@ that fails to read leaves Dark in use with the reason shown in Settings.
 
 Agent Backbone is reached only through a profile the service serves. The
 `roster::profiles` adapter reads `backbone profiles list --json` and
-`backbone profiles show --json`: one entry per profile, tagged `serving` or
-`failed`; an entry in a state the app does not know is not offered. A serving
-entry names the profile's API and tmux sockets. The owner-only socket is the
-credential, so no key is read or sent. The socket must be owned by the app's
-effective user with mode 0600, inside a directory owned by that user with mode
-0700, and the connected peer's UID must match before any HTTP is sent. This
-authenticates the OS account, not an individual process within that account.
+`backbone profiles show --json`: one entry per profile, tagged `serving`,
+`failed` or `inactive`; an entry in a state the app does not know is not
+offered. A serving entry names the profile's API and tmux sockets. The
+owner-only socket is the credential, so no key is read or sent. The socket
+must be owned by the app's effective user with mode 0600, inside a directory
+owned by that user with mode 0700, and the connected peer's UID must match
+before any HTTP is sent. This authenticates the OS account, not an individual
+process within that account.
 There is no TCP fallback. Every request for a profile carries
 `X-Backbone-Profile-ID`, and a request that changes a record may carry
 `X-Backbone-Request-ID`, so a repeat after a lost reply gets the first
@@ -564,7 +617,9 @@ A profile served under another protocol version is refused as unsupported.
 Conversation messages, redelivery, sheet feedback and Document publication
 send a UUIDv7 here. Adding the same document again within six days reuses the
 ID of a recent publication that Backbone took or did not answer, so a lost
-reply cannot publish it twice. When Backbone answers `409 request_conflict`,
+reply cannot publish it twice. While one pane is adding a document, adding
+the same one from another pane is refused, since its ID is kept only once
+the first reply is in. When Backbone answers `409 request_conflict`,
 the ID was already used for a different request and nothing changed: a
 conversation message shows as not sent and takes a new ID for its next send,
 and a document addition starts a new request. A failed entry keeps the service's
@@ -576,8 +631,9 @@ lowest Agent Backbone the app works with, by semantic-version precedence. An
 older service, including a pre-release of the minimum, is refused with both
 versions and a request to run `backbone upgrade`; a missing or unreadable
 version, or a service without `/health`, is refused the same way rather than
-treated as compatible. The minimum is 0.2.0, the first Agent Backbone release
-that speaks protocol 2.
+treated as compatible. The minimum is 0.3.0, the first Agent Backbone release
+that serves agent plans, the decision queue, shares kept as the owner's own and
+the GitHub identity read.
 
 Connecting then reads `GET /api/profile` and compares the profile, the machine and
 the service's `instance_id` with the entry just read. The instance changes at
@@ -616,14 +672,12 @@ polling and explicit Refresh still forces a fresh body read; an open workbook
 draws what it already has until refreshed. A pane's view source starts paused and reads
 first in the frame that places the pane, so a pane made in a hidden window
 reads nothing until it shows. A Reports pane's source also pauses while Sheets,
-Current plans or Interactions draws over its record feed. Current plans show
-its agent filter, so a pane that opens on them reads the feed once for the
-filter's choices, redrawing only if they change. The feed reads at once when a
+Plans or Interactions draws over its record feed. The feed reads at once when a
 feed section is chosen again. The choosers redraw only when a session or
 Team read changes what they list. A window hidden
 that way keeps its panes' Document and artifact pages. A pane the layout hides
 keeps its open Document's page hidden and lets its artifact pages go. Revealing a
-chooser refreshes session availability and Team data, preserving its filter and
+chooser refreshes session availability and Team data, preserving its text and
 selection while those reads finish. Agent Usage refreshes every 15 seconds, like
 the team-wide Usage view. Skill previews keep their 256 KiB limit.
 
@@ -645,7 +699,8 @@ read each ask the roster worker for a read at once. A read that was out when a c
 arrived applies that change again to what it read, so an older read never puts
 an older state back on screen. A service that does not know a kind ignores it.
 No cursor is kept, so a stream opened again starts with a read. `agent.place`
-is not followed, because the app shows no role or superior. A stream that
+is not followed on the roster stream because the sidebar roster does not show
+role or superior (Access reads them from the agents endpoint). A stream that
 breaks, or stays silent for 45 seconds against the
 service's 15-second heartbeat, is opened again two seconds later; a 404
 stops the worker. Without the stream, the roster is polled as before. While
@@ -716,8 +771,8 @@ When the read could not be made (a timeout or no connection), unlike a
 refusal, the AGENTS and CONNECTIONS headers say "not answering" and the agents
 row says how long ago the last good read was. A view's banner over its last
 data says the same. No global selected source supplies
-status to readers. Authored reports and historical events never update this model.
-`roster::views::content` reads only retained Reports, Responses and Documents
+status to readers. Authored records and historical events never update this model.
+`roster::views::content` reads only retained Responses and Documents
 through a captured connection, including pagination and roster enrichment.
 Document fetches keep their larger wire limit and digest validation. Transport
 failures remain typed and invalidate the whole read even during optional
@@ -836,11 +891,39 @@ remain separate from its current-state labels.
 Team-wide libraries (`roster::views::library`) are gathered from per-agent
 reads, the store, each agent's skill preview and its brief, for at most 32
 agents per refresh, merged by file path so no row names an agent. Skill paths and
-tag membership use indexed lookup. Policy text and metadata share immutable
+tag membership use indexed lookup. The policies themselves are the provider's
+catalog, `GET /api/policies`: every policy with its scope words (`all`,
+`persistent`, `role:NAME`, `swarm`, `swarm-member`, `swarm-role:NAME`, any
+other word a tag), listed once under each scope it names in the order the
+service composes a brief's layers, and apart when it has none. The amendments
+are listed after the catalog is bound, on a read of their own (`GET
+/api/amendments`, at most 4096 rows, refused as they are decoded past that):
+each is a source of kind `amendment` scoped `runtime:NAME` or `model:NAME` and
+keyed `{amendment:NAME}`, and a row not given to exactly one runtime or model
+is left out as a malformed row is. Only a refused binding or a cancellation
+there discards the library; any other failure, a duplicate name or a key
+another source already has leaves the policies listed and says why. An
+amendment's text is read only when it is opened (`GET /api/amendments/{name}`,
+asked only for a name of at most 64 characters a path holds as it is), off the
+UI thread and dropped if the reader has moved on. The briefs
+supply only the base brief, told by each source's `kind`: the rest of each
+brief is let go as it is read, and a brief that cannot be read, even every
+one, leaves the catalog listed with the base brief shown once one can be; the
+base and setup texts kept stay within the view's limits. A source without a
+file is keyed by its name if it is a policy, as the catalog keys it, and by
+its name in braces otherwise, so a policy named `base` never stands for the base
+brief nor one named like an amendment for that amendment. Tags holds a
+policy's name once per tag that gives it, within the same limits. A base or setup
+brief is a frame: `Source::frame` splits it at the service's `{shared_policy}`
+placeholder (policies follow a frame without one), and the reader draws the
+frame's own words with that place marked instead of the placeholder. An agent's own
+Policies section groups its sources by `kind` and by the widest scope that
+gives each, with the sizes the service reports; a source of a kind this version
+does not know is listed apart with its scope words as written. Tags reads the same scopes for
+what `all` and each tag bring. Policy metadata shares immutable
 allocations between groups. Expanded skill and policy groups are limited to 4,096
 rows and 16 MiB of display work; policy sources are bounded while decoding for
-both team and agent views, and each collected brief must fit the team's remaining
-budget. Excessive responses leave the last view stale. They poll
+both team and agent views, and a brief past that limit ends the read. Excessive responses leave the last view stale. They poll
 every 30 seconds, as do an agent view's Skills and Policies sections. An agent
 view reads only the part its shown section needs.
 The Activity timeline draws the last hour from `/api/agents/states`, the
@@ -855,19 +938,106 @@ A saved view records the agent section it opens on (`view_section`); a pane
 saved by an earlier version as one agent's policies opens on that agent's
 Policies section and is written in the new form with the next change.
 
-Reports use Backbone's existing read-only `/api/reports` and `/api/responses`
-feeds. The native pane keeps report history, latest owner blockers and retained
-answers distinct. Pagination follows each feed's cursor; Refresh starts at the
-newest page. An optional agent filter is sent to both feeds and retained across
-view changes and pagination; choosing another agent restarts at the newest page.
-The picker reads configured agents, with page authors as a fallback when the
-roster is unavailable. Each row opens the complete authored record, including
-its sections and links. An open record keeps its contents through background refreshes.
-An open Response is polled by ID so its correction metadata stays current even
-after newer publications move it off its former list page.
-Report tags explicitly identify the authored report status; the adjacent agent
-symbol comes from the shared live model. Authored status and blocker text do not
-change runtime state or grant approval.
+Waiting on You reads Agent Backbone's Decisions routes (`views/decisions.rs`
+in the roster crate, `desktop/views/decisions.rs` in the app):
+`GET /api/decisions` for the open queue, whole, and
+`GET /api/decisions?state=closed` for the history, a page at a time on the
+service's opaque `older` cursor. Every set the contract may grow decodes an
+unknown value to its stated reading (an unknown state is closed, an unknown
+block kind is drawn as one this version cannot show, and an unknown link kind
+shows its title and opens nothing), so a newer service never makes the queue
+unreadable. A document link reads only the document's metadata history for
+its newest revision and leaves the reader to read and check the HTML once; an
+issue or pull request link opens on GitHub only when its repository is a
+plain `owner/name`. Only the last link chosen opens, and only while Waiting
+on You still shows the list it was chosen from. Answers go in one
+`POST /api/decisions/answers` of at most 100 answers and 128 KiB, under a
+request ID. A server error other than 503 or 507, a lost connection or an
+unreadable reply leaves the outcome unknown: the submission is kept, its
+answers locked, and sent again as it was under the same ID, so it is taken
+once; any other refusal took nothing, though a retry refused leaves the
+earlier submission unconfirmed. The receipt is applied to the queue at once:
+a closed decision leaves it, and a refusal's decision, as it stands,
+replaces its card. Each answer names the revision its card was drawn with,
+so a wording read but not yet drawn holds it, and is judged on its own. Chosen options
+and notes live in the pane until they are sent; a decision that leaves the
+queue drops them, and one reworded since holds its answer until the person
+takes it again. The queue and each receipt are read up to 32 MiB, since the
+queue comes whole; the history reads 20 at a time. The queue is polled like the other feeds rather than followed on
+the stream's `decisions.changed`. The protocol fixtures under
+`crates/roster/src/views/fixtures` are Agent Backbone's, copied to test the
+decoding against.
+
+Answers come from Backbone's read-only `/api/responses` feed. The app reads no
+progress reports: Agent Backbone no longer keeps them, nor conversations about a
+report or a plan. Older Interactions records may still link to them (relation
+`from_report`, a record target of kind `report`, or a conversation target
+naming `report` or `plan`); such a link, like any link in a message that
+opens nothing, shows as a plain label rather than a control, its relation read
+as "From a progress report". A record target of kind
+`report` whose own kind is `response` still opens that answer. Waiting on You
+is a section of the pane, not a feed (`ReportQuery::Waiting`): a pane opens on
+it, and it reads the Decisions routes, even while another section such as
+Plans is shown over it. Pagination follows each feed's cursor; Refresh starts
+at the newest page. An optional agent filter is sent to the feed and retained
+across view changes and pagination; choosing another agent restarts at the
+newest page. The picker reads configured agents, with page authors as a
+fallback when the roster is unavailable. An open record keeps its contents
+through background refreshes. A Response open in the record reader, as from a
+link, is polled by ID so its correction metadata stays current even after newer
+publications move it off its former list page.
+
+Responses are an inbox (`desktop/views/inbox.rs`): the list and the open
+response side by side, read as up to ten pages of 50 from `/api/responses`
+(each page capped at 32 MiB, which 50 of the longest answers fit), so the
+list holds the newest 500 answers and **Older responses** reads on from
+`before_id`; a later page refused, too large or too slow ends the read
+there without failing it, and Older responses tries it again. A poll of the
+newest answers first reads the newest answer alone: while it is the one the
+last full read began with, that read is kept, since every answer and every
+correction is a new newest answer. The pane's polling worker keeps that
+read for its current request, and reads whole at least once a minute, on
+**Refresh** (shown only while nothing could be read), and after a read a
+later page cut short. A response is its correction
+chain, listed once at the answer no correction supersedes and keyed by its
+`conversation_id`, the chain's first answer (the answer itself when it names
+none), with the time that answer was
+published: the service has begun its numbering again within one profile, so
+the number alone could give a new response an old one's pin. A correction
+takes that time from the first answer among the answers read, or else from
+one read of that answer alone (16 such reads at most per read of the list;
+an answer the service refuses ends only its own read, one it does not answer
+ends them all);
+where it cannot be read, the chain the pane last read that answer to belong
+to is kept (up to 4,096 answers), and an answer never named so is keyed by
+the number alone, which holds no pin or archive: its reader offers neither
+until a read names the chain. Read state is the shared
+per-revision seen store, so a correction reads as unread; pins and the
+archive are app-local sets of those keys alone. Marks kept before answers
+were named by their time hold the number alone (`response_marks`): the first
+unfiltered read of the newest answers in a run gives each such mark to the
+answer of that number, unless a mark lies past the newest number, which
+shows the numbering began again; then the numbered marks of all three
+stores are dropped once and the log says so. Unlike Documents', which
+keep each pinned or archived document's metadata, they list only chains among
+the answers read: a pinned or archived answer older than the newest 500 shows
+after **Older responses**. The search folds each answer's text to lower case
+once, by ID, since authored text never changes.
+A page of responses decodes up to that 32 MiB, past the 4 MiB other feeds
+stop at, since each answer comes as text and as blocks. Text blocks
+(`blocks`) are drawn through the Markdown renderer's block types as plain
+text, selectable, the leading `lead` block a step larger. A plain answer,
+which the service serves as one paragraph of its own text, or an answer
+without blocks from an older service, draws its Markdown, as answers always
+have. A correction an older page names opens by its number in the record
+reader, whatever page or search holds it. `part_of` is shown by its
+title, and opens that plan node in Plans. The open
+response is the one chosen while its tab and search list it; one a refresh
+no longer brings, as when a correction moves it off an older page, stays as
+it was opened. A pane narrower than the list and the reader's minimum shows
+one at a time. A Response opened by a link from Waiting on You still opens
+in the record reader, with its conversation, and draws its blocks the same
+way.
 
 Every reader places one native conversation (`views/conversation.rs`) beside
 the authored content: a pill at the end of the reader's toolbar while
@@ -889,8 +1059,8 @@ is marked without automatic resubmission. That is the path for a record
 Backbone keeps no conversation for.
 
 Otherwise `roster::conversations` reads and writes the record's conversation (`/api/conversations/{kind}/{id}`). A record names its
-conversation: a document by its stable document ID, a report or answer by the
-root of its correction chain. Requests go only to the provider the record was
+conversation: a document by its stable document ID, an answer by the root of
+its correction chain. Requests go only to the provider the record was
 read from; after a connection change they are refused until it is reopened.
 Only the conversation shown in a visible pane polls, every 5 seconds while
 open and every 25 while closed, and re-reads the newest page; entries that page
@@ -961,12 +1131,13 @@ applying an update. Document revision navigation retains the same pane origin.
 
 Bound seen-state and discussion keys include the profile and machine IDs,
 so one profile's records are never marked seen by another's. The explicit
-constructor currently supports Reports,
-Responses, Documents, Usage, Activity and Skills and requires matching live-status
-ownership. Usage range changes and Activity refreshes share the bound content
-worker, including generation checks, hidden-pane cancellation and the original
-connection. General Agent, Policy and terminal navigation remain
-unavailable through this constructor.
+constructor supports Reports (Waiting on You, Responses, Plans, Documents,
+Sheets and Interactions), Usage, Activity, Skills, Policies, Team, Tags,
+Connections, Access and registration-pinned Agent views, requiring matching
+live-status ownership. Usage range changes and Activity refreshes share the
+bound content worker, including generation checks, hidden-pane cancellation and
+the original connection. Only name-only Agent cards and name-only terminal
+navigation remain unavailable through this constructor.
 
 Native bound Skills retain the rendered catalog row, stable artifact ID and
 verified connection when opened. Preview reads select an immutable provider
@@ -1006,10 +1177,11 @@ Durable Documents use Backbone's metadata-only `/api/documents` list and exact
 `/api/documents/{revision_id}` JSON reads. Backbone owns immutable revisions,
 stable document and author identities, publication authorization and retention;
 Interface owns native selection, filtering and rendering. The list is latest
-per document, not per author. Agent-name and stable-author filters persist across
-paging. The reader keeps the selected revision until an explicit navigation;
+per document, not per author. The list filters by agent itself, over its whole
+read; **More from** asks Backbone for one stable author's documents instead,
+until **All agents** returns to everyone's. The reader keeps the selected revision until an explicit navigation;
 checking for a correction does not replace its contents. Document lists poll
-like the report feeds; a body is read on an explicit request, on reveal if a
+like the answer feed; a body is read on an explicit request, on reveal if a
 prior read has not yet satisfied that revision, or on reveal of a parked older
 openable revision when a newer head exists (`NeedsExactValidation`) so its
 continued availability is verified via the exact revision endpoint.
@@ -1029,10 +1201,60 @@ revision, time and author names up to date without reading HTML. The history
 lists no title or size, so those stay as last read until the document is on a
 page read or opened; a size too large to open is not carried to a newer
 revision, whose own is checked when it is read. A document Backbone answers
-404 for loses its pin. Pinned items lead the first page, newest first; older
-pages show them in place.
+404 for loses its pin. The Documents list reads up to five pages of 100
+documents on each poll, so search, agent chips and sorting work on the whole
+set rather than one page. **Older documents** reads the next five pages from
+where the list ended, and **Newer documents** goes back. A page after a cursor
+that lists a revision not older than the cursor is refused, so no document is
+listed twice.
+
+Pictures (`desktop::views::pictures`) are what a pinned document's card
+shows: one PNG of the top of the page per document, in `pictures/` beside
+`pins.json`, listed in `pictures.json` by profile and `document_id` with the
+`content_sha256` of the revision pictured. The reader's web view reports when
+its page has loaded (`artifact_web::Notice::Loaded`, from Wry's page-load
+handler); 700 ms later, so the page's own scripts have drawn, the reader asks
+the page how far it is scrolled and, only while it is at its top, the view
+for a snapshot of its top (`Surface::picture`: WebKit's
+`takeSnapshotWithConfiguration` on macOS, `webkit_web_view_get_snapshot`
+scaled through Cairo on Linux), 600 points wide and 0.6 times as high. A view
+that is hidden or covered then is tried twice more; a page already scrolled
+keeps the picture it has. The file is written off the main thread, for the
+person only (folder `0700`, file `0600`), then the list, at once; only once
+the list is written is the folder swept against it, so a replaced picture,
+one past the cap of 64 or one left by an interrupted write is removed, and a
+list that could not be written still names files that are there. Past the
+cap the oldest picture goes, any unpinned document's before a pinned one's,
+the new one among them: a document that is not pinned puts out no pinned
+one's picture. None larger than 4 MiB is kept. A picture is a copy of what was on screen: it
+is never sent to Backbone, and a card whose document has a newer revision
+keeps it with a note saying so. The list reads a file name from the list only
+when it is a plain picture name, so an edited list cannot point elsewhere.
+
+The agents the person went to last (`desktop::recent_agents`) live in
+`recent-agents.json` beside `seen.json`: at most 64 pairs of profile ID and
+agent name, newest last, written through the same atomic background writer.
+Choosing an agent or swarm member in a new pane and going to an agent from the
+panel, its menu or Jump each move it to the end. The new pane's first screen
+reads it to pick which three quiet agents it lists; nothing reads it otherwise.
+
+Archives (`desktop::views::archive`) live in `archive.json` beside `pins.json`,
+keyed the same way, one set for documents and one for workbooks. An archived
+document's metadata is kept with it, so one older than the documents the list
+reads is still listed under Archived and can be restored. Archiving is
+only ever the person's act, never age; it changes nothing in Backbone and
+leaves the pin as it was, so a restored item returns where it was. The shared
+list model (`desktop::views::listing`) filters and sorts entries from both
+lists the same way: pinned cards are never filtered by the search, agent counts
+come from the unpinned table, and the archived view shows no cards.
+Each entry carries its author's one-line text, a document revision's `summary`
+or a workbook's `description`, with its whitespace collapsed; both are
+optional, absent from an older service, and kept with a pinned or archived
+document's metadata as last read. A card shows it under the title on up to two
+lines, a row in place of its quiet line (a document's publication note, a
+workbook's tab names), and the search matches it.
 An open HTML reader remains uncached so native child creation is replayed when
-overlays close; native report lists retain their usual rendering cache.
+overlays close; native record lists retain their usual rendering cache.
 
 Only exact-document reads allow a response of `6 × 32 MiB + 8192` bytes, covering
 JSON escaping of the bounded UTF-8 HTML. The native adapter validates the decoded
@@ -1396,8 +1618,10 @@ build-time advisory exception are described below.
   Unix socket after the peer identity check.
 - **`rustix` 1.1.6:** effective-UID access for that check. MIT OR Apache-2.0
   OR Apache-2.0 WITH LLVM-exception. The app also uses this pinned workspace
-  dependency for safe nonblocking pipes and owned discovery-process cleanup.
-  Test fixtures use it to check process liveness and probe private Unix sockets.
+  dependency for safe nonblocking pipes and owned discovery-process cleanup,
+  and `agent-interface-tmux` enables its `event` feature for `poll(2)` in
+  bounded command captures. Test fixtures use it to check process liveness and
+  probe private Unix sockets.
 - **`objc2-web-kit` 0.3.2:** MIT-licensed bindings, pinned exactly, used by the
   macOS bridge to configure WebKit peer connections and its
   ephemeral data store before document execution. The app calls a safe bridge
@@ -1455,7 +1679,7 @@ build-time advisory exception are described below.
   Each is MIT OR Apache-2.0.
 - **`pulldown-cmark` 0.13.6:** MIT-licensed CommonMark parser, pinned exactly
   with default features off, behind the one Markdown reader that skills,
-  policies, reports, answers, conversation messages, interaction messages and
+  policies, answers, conversation messages, interaction messages and
   plan step details use (`views/markdown.rs`).
   Authored messages treat a leading `---` as a rule rather than front matter.
   It adds tables,
@@ -1603,6 +1827,18 @@ checksum invalidates the cache, and range rejection or checksum failure starts a
 fresh transfer. Verification still precedes extraction and execution. WSL runtime
 installation and its sudo prompt occur after the archive is verified, so a long
 download does not consume the authorization window.
+
+The installer trusts GitHub for the app archive itself. The archive and its
+checksum come from the same GitHub release, and the installer
+checks no signature of its own over them, so it trusts the GitHub account,
+the release and the HTTPS connection for the app itself: the checksum detects
+corruption, not a replaced archive. The macOS `codesign --verify` check covers
+only the bundle's ad-hoc signature, which anyone can make. A person can check
+an archive's build provenance by hand with `gh attestation verify`, as
+`SECURITY.md` describes; the installer does not. Agent Backbone, by contrast,
+is trusted only through the release key's signature, as described below, but
+that check is made by the app binary just downloaded, with the key built into
+it: it is only as authentic as that app archive.
 
 The shell installer verifies the archive checksum and target, stages a
 per-user replacement, and preserves the data directories. Linux desktop and
@@ -1922,55 +2158,69 @@ feedback retains that client for exact retries; another profile cannot submit
 them. Binding refusals preserve drafts.
 
 `desktop::views::sheets` supplies a read-only native GPUI grid beside Documents and
-Responses in Reports & updates. Agents manage workbook creation, cell and structural
+Responses in the workspace views. Agents manage workbook creation, cell and structural
 edits, saved views and imports through Backbone. The native UI exposes inspection,
 selection, history, copying values, export and contextual feedback. Virtualized rows
 and bounded column pages limit rendering work. Labels retain canonical A1 coordinates
-under saved sort/filter views. The shelf reads up to 20 metadata pages, rejects
-cursor cycles, and orders unread revisions first, newest updates first within each
-group. It has no separate page controls. Grid navigation appears only when more
+under saved sort/filter views. The list reads up to 20 metadata pages, rejects
+cursor cycles, and lists the newest writing first unless a column is sorted. It has no separate page controls. Grid navigation appears only when more
 rows or columns exist. Copy uses selected cells or the displayed range; the label
 states its scope. Export uses an occluding deferred menu above the grid.
 No spreadsheet widget or formula engine is added. An explicitly bound Reports
-pane opens Sheets with the same verified connection. Shelf refreshes, navigation,
+pane opens Sheets with the same verified connection. List refreshes, navigation,
 exports and prepared feedback keep that original source and connection. While
-the shelf is shown and visible, it reads its first page every three seconds and
-reads the whole shelf again only when that page's workbooks or revisions differ
-from what it shows, since Backbone lists the most recently changed first. The
-check reads the whole shelf only if the shelf is still shown and visible. A pin
-for a workbook the shelf does not list is kept but not drawn, since a list read
+the list is shown and visible, it reads its first page every three seconds and
+reads the whole list again when that page's workbooks or revisions differ
+from what it shows, since Backbone lists the most recently changed first, and
+at least once a minute, so a change that moves nothing on the first page,
+such as an author's new name, still shows. The
+check reads the whole list only if the list is still shown and visible. Pinned
+workbooks preview their first tab's first rows from one bounded range read,
+kept until the workbook changes. A pin
+for a workbook the list does not list is kept but not drawn, since a list read
 that began before the workbook existed does not prove it is gone.
 Read markers and retained workbook conversations include the profile and machine IDs. Workspace routing supplies the verified connection when a profile workspace opens.
 
-`roster::plans::Client` and `roster::interactions::Client` retain a verified
-profile connection for all list, history and detail pages. Bound interaction
-snapshots retain that client for later detail reads. Every bound request names
-the profile. Binding refusal from optional state-history enrichment invalidates
-the whole snapshot, while a failed state-history read remains an optional error.
-Plan pagination captures its connection once per complete read.
-Native profile panes consume these clients through their retained connection.
+`roster::interactions::Client` retains a verified profile connection for all
+list, history and detail pages. Bound interaction snapshots retain that client
+for later detail reads. Every bound request names the profile. Binding refusal
+from optional state-history enrichment invalidates the whole snapshot, while a
+failed state-history read remains an optional error. Native profile panes
+consume these clients through their retained connection.
 
-`roster::plans` reads Backbone's `/api/current-plans` list over the same
-authenticated local transport as Sheets, on a worker, every 20 seconds while
-the Current plans section is open. It is read-only: it publishes, approves and
-changes nothing. A missing list is reported as unavailable, and a failed
-reread keeps the plans last read. Each refresh also reads the agents' runtime
-metadata; failure of either read preserves the last complete snapshot and shows
-the read-error notice in both the list and opened plan. Working states
-come from the shared live roster, independently of the plan refresh.
-Explicitly bound panes read plans and runtime metadata through the same captured
-connection. Plan frames reject another profile's deferred result, and discussions
-retain the connection, author, observed revision and step. Their draft keys include
-the profile and machine IDs. Refreshing or switching
-sections cannot redirect an existing discussion. Workspace selection supplies the connection without rewriting an existing pane.
-The section draws through the pane, like the record readers, so
-an opened plan's text can be selected and copied. Its selected step uses the shared
-conversation panel, addressed by the plan author's stable identity. Drafts are
-kept by provider, author, observed revision and step; changing steps or refreshing
-a plan cannot retarget them. Messages and retries retain that revision and item
-anchor. Plan refresh pauses while a draft or unresolved delivery exists, keeping
-its step reachable until the person finishes it. The panel requires stored conversation support and never falls back to
-unanchored feedback for plans.
+Plans reads Backbone's agent plans (`roster::views::agent_plans`) over the
+same authenticated local transport as Sheets, on a worker, every 20 seconds
+while the section is shown: `/api/agent-plans` for every agent's plan, without
+steps or finished directions, and, for the agent in focus, its plan whole from
+`/api/agent-plans/{author_id}`. A finished direction comes without its work,
+so the one in focus is read from `/api/agent-plans/{author_id}/nodes/{node_id}`,
+and **Older finished directions** follows `closed.older`. It is read-only: it
+publishes, approves and changes nothing. A refused profile binding refuses the
+whole read, whichever part it came from. A failed fleet read keeps the plans
+last read and says so; a failed read of the plan in focus, or of a finished
+direction's work, keeps what was read and says so too. Finished directions
+read with their work are kept by node, and older pages while the first page
+still ends where they began: a direction finished since moves the pages, which
+are then read again. The roster's agents name those without a plan, and say
+which agents run: what a plan has on now is Working only while the agent
+registered now under the plan's `agent_name` runs, and Current otherwise, so
+a retired agent's plan is never Working under a name another agent took.
+`plan_tree` draws the fleet and the zoom (an agent's plan, a direction, a work
+item) and `plan_words` holds the words for each state and the dependency tags,
+from each node's `shown_as` and whether its agent runs (`AtWork`). Focus and what the person unfolded are local
+to the frame; a refresh keeps them while the nodes they name exist. A link to a
+plan node, from a tag or from Waiting on You, focuses it once the plan holding
+it is read whole, since the fleet holds no steps. Plans read through the pane,
+like the record readers, so their text can be selected and copied; they have
+no conversation panel of their own. Plan frames reject another profile's
+deferred result, and a read asked for an earlier focus. A link to a node in a
+finished direction's work is found by reading those directions' work, and a
+document or response link chosen in Plans opens only while Plans are still
+where it was chosen. A direction open from older pages stays in focus when a
+newly finished direction moves the pages, until they are read again. The item
+the keyboard is on, or a link opened, is scrolled into sight, and a finished
+or dropped node shows nothing it waits on. The legend's marks stand still, so an idle Plans view does
+not redraw.
 
 `roster::interactions` reads the versioned interaction summary, logical-message
 history, standalone originals and paged delivery evidence over the authenticated
@@ -1983,7 +2233,7 @@ unknown. A reverse relation keeps its recorded source ID. Full-body retention is
 separate from the start of retained history.
 
 Explicitly bound interaction panes retain one verified connection for summary,
-state/history reads, detail navigation and linked reports or responses. Deferred
+state/history reads, detail navigation and linked responses. Deferred
 snapshots and link requests check the full origin. Interaction and referenced
 artifact discussions retain the same connection and profile-scoped draft keys;
 unavailable or refused bound reads are shown as such.
@@ -2032,12 +2282,14 @@ web renderer or third-party dependency is introduced.
 Sheets shows the same `desktop::views::conversation::Conversation` entity as the
 record readers, beside the grid, with its native text field, draft preservation,
 focus restoration, delivery states and thread. A record's conversation sends
-through `roster::feedback` and restores focus to its web surface on close. Sheets
-creates the conversation in owner-delivered mode: it supplies the workbook's
-author and the selected cells as the anchor, receives each send and retry as an
-event, handles the provider's feedback transaction and reports the outcome back.
-Feedback carries the immutable observed revision and stable
-selected cell identities. Navigation cannot move a draft to another revision.
+through `roster::conversations` (falling back to `roster::feedback` when
+Backbone keeps no conversation for the record) and restores focus to its web
+surface on close. Sheets creates the conversation in owner-delivered mode:
+it supplies the workbook's author and the selected cells as the anchor,
+receives each send and retry as an event, handles the provider's feedback
+transaction and reports the outcome back. Feedback carries the immutable
+observed revision and stable selected cell identities. Navigation cannot
+move a draft to another revision.
 
 A prepared feedback request retains exact bytes and its retry key after an uncertain
 response. The composer freezes while that request is unresolved and offers a retry of
@@ -2138,7 +2390,63 @@ with a revision note. After a local disconnect the thread reads "Stopped
 here, remote confirmation pending" until the peer acknowledges the revocation.
 If the relay refuses the revocation for good, the thread says so with the
 relay's code, because the peer may then never learn of the disconnect.
-History pagination uses the service cursor. When reads
+A connection the service ended with a `disconnect_reason` (today only
+`relay_forgot`, when the relay no longer knew it) shows the reason's note and
+an attention tag, and the thread shows its `relay_forgot` event. For
+`relay_forgot` the pane offers **Connect again…**, which opens the connect
+form with the peer's ID filled in; a code the app does not know shows its note
+with no action. A reason out of form reads as none, so it never makes the
+connection unreadable. The section marks the row **ended**, but the
+CONNECTIONS heading does not count it: the connection stays listed after the
+owners pair again, and the service tells the owner once.
+History pagination uses the service cursor.
+
+Shares of a Document or Sheet are read with the selected connection's history:
+the newest page of `profiles::peers::shares` (a service without the route
+answers 404, and the thread shows none). The thread merges them among messages
+and events by when each was shared. While older messages are not loaded, a
+share from before the oldest one shown is held back with them, except one
+waiting for review. The waiting count adds the overview's waiting shares to
+its waiting messages, and the per-connection count reads the shares the review
+queue's first page carries. Keep and Decline go through the share review
+route, and Delete through the share's own route, with the same request key and
+lost-reply retry as a message decision. A share decision counts as done once
+the connection's count reaches zero or the shown share left review; a
+deletion once the share is no longer listed. A share's title is the peer's
+text and is drawn as plain text.
+
+A kept share from the peer whose `kept_as` is empty, of a kind the client
+knows, offers keeping it as the owner's own through the share's keep-as route:
+a Document at once, or a Sheet owned by an agent chosen from `LiveAgents`'s
+registered names. The keep goes through the same request key and lost-reply
+retry, and counts as done once the shown share names what it became. The
+service's busy answer (it was calculating another Sheet), a 507 over the
+Document or Sheet limits and a bare 404 for an agent no longer registered are
+shown as refusals, so the next try goes under a new key; the roster also
+refuses a record of the other kind than asked. `LiveAgents` keeps the sorted
+names until the agents change, so the open chooser does not sort per frame. The kept Document's metadata
+and Sheet record carry `origin::Origin`, read leniently so an origin out of
+form reads as unknown; the reader's bar and the open Sheet's bar draw a known
+share origin as "From" and the connection's name at keep time, as plain text.
+Once a share names what it became, its card offers opening it: the Connections
+pane emits the Document or Sheet as a `decisions::Link`, its view pane passes
+it on as `ViewEvent::OpenLinkBeside`, and the browser splits the pane with
+`Beside::Opening`, which shows the workspace pane in the new pane and records
+the link as that pane's owed opening, kept while the split's save is
+deciding it, exactly as a new-pane chooser's opening is.
+
+`views::share_menu::ShareMenu` is the Share control in the Document reader's
+and the open Sheet's bar. It lists the connected profiles from the window's
+shared `peer_inbox::Inbox` for the reader's connection, taken when first
+drawn, so it starts no read or stream of its own, and it is drawn only once
+that overview was read. A choice sends the revision shown (a Document's
+revision ID, a Sheet's ID with the revision read) under a fresh request key;
+a lost reply keeps that key and body for Retry, so the service answers a
+retry with the share it already made. A refusal is shown as the service
+words it. The outcome is shown only while the reader shows the revision it
+sent. One share is in flight at a time. The Document's page is a native view
+drawn above GPUI, so `ViewPane` hides it while the menu's list is open, on
+top of what the window asks (`occlude_web`). When reads
 fail the pane retains the last snapshot and pauses changes. The separate sample
 preview uses in-memory records and decisions which expire when the person exits.
 They are held in the service's own record shapes, so the preview is drawn by
@@ -2163,18 +2471,59 @@ process and opens no connection, so without agent-browser it costs one failed
 directory read. A session named exactly as an agent on this machine belongs to
 that agent; other sessions are not shown.
 
+Agent Backbone also opens a clean browser for an agent and records it on the
+agent: the agents list carries a short `browser` link (its session, whether it
+is open, whether it shows a window), and `agent.browser.changed` events update
+it in the roster by agent name. An agent with a link on record gets its row
+from that record, never from session files, and the row shows only while the
+link is open and the agent runs on this machine, since the owner's DevTools
+endpoint is on that machine's loopback. Choosing it reads
+`GET /api/agents/{name}/browser` on the workspace's profile connection for the
+endpoint, page and start time, and watches it as a named browser is watched,
+below. The view's header says whether it is headless or has a window and
+since when, and its Close sends `DELETE` on the same route; a conflict means
+it was already closed, and an answer that arrives after another browser
+took its place is ignored. When a read roster says the browser is no longer
+open, the view stops watching and says so, and its pane keeps saying so
+until it is closed or the browser is opened anew; a roster not read yet, or
+whose last read failed, closes nothing. A choice made in an empty pane's
+chooser opens the view in that pane, and the endpoint's answer opens nothing
+once the workspace, its connection or the library changed, or the agent left
+this machine, while it was read. A workspace's Browser panes close when its
+profile changes or becomes unavailable. Agents with no link on record keep
+session-file discovery, though in a workspace with a profile the chooser
+lists no browser until its roster is read.
+
 The Browser view is a pane that stays in memory: the library saves it as an
 empty pane, so earlier readers can open the library and the view is not
 restored. While the view is shown, `agent_browser::stream` runs a Chrome
 screencast of the agent's tab. It finds the Chrome whose parent is the
-session's daemon, reads the DevTools port from the `DevToolsActivePort` file
-in that Chrome's `--user-data-dir`, and opens a WebSocket to
-`127.0.0.1:<port>/devtools/page/<target>`. A named browser Backbone runs is
-watched from the Access pane through the DevTools endpoint Backbone gives the
-owner while its Chrome runs on this machine: the view takes the port from it,
-and the tab of the holder's agent-browser session, else the first page in
-Chrome's target list. Backbone sizes and shows that browser's window, so its
-view sets no viewport and has no Open in Chrome. It sends six methods only:
+session's daemon, reads the DevTools port and browser id from the
+`DevToolsActivePort` file in that Chrome's `--user-data-dir`, and opens a
+WebSocket to `127.0.0.1:<port>/devtools/page/<target>`. Before each
+connection, and again once it opens and before anything is sent on it, it
+checks that the browser id in Chrome's `/json/version` is the one that file
+names, so a retry never watches another Chrome that took the port. A named
+browser Backbone runs, watched from the Access pane, and an agent's clean
+browser are watched through the browser endpoint Backbone gives the owner
+while that Chrome runs on this machine. Backbone's proxy serves only
+`ws://127.0.0.1:<port>/devtools/browser/<token>`, with no `/json/*` listing
+and no page endpoint, so `stream::endpoint` accepts only that shape (loopback,
+a token of letters, digits and hyphens, as Chrome's browser id is), and the
+Access pane and the agents panel open a view only on an endpoint
+`stream::watchable` accepts. It lists pages with `Target.getTargets`, and attaches to
+the page Backbone names, else the holder session's tab, else the first page,
+with `Target.attachToTarget` in flat mode; only targets of type `page` are
+considered. Chrome then sends the page's
+answers and events on the same connection marked with the attachment's
+session: every message to the page carries it, messages of other sessions
+are ignored, and the page's address and title are read with
+`Target.getTargetInfo` outside any session. Chrome refuses a request in a
+session it no longer holds without naming the session, so such a refusal is
+taken as the page's, and a refused listing as the page gone. The attachment
+ending, or the page closing, ends the connection, and the client tries again. Backbone sizes
+and shows these browsers' windows, so their views set no viewport and have no
+Open in Chrome. The client sends six page methods only:
 `Page.startScreencast`, `Page.screencastFrameAck` and `Page.stopScreencast`
 for the picture, and `Input.dispatchMouseEvent`, `Input.dispatchKeyEvent`
 and `Input.insertText` for what the person does in the view. No script,
@@ -2358,7 +2707,7 @@ across the client's connections until it hears one.
 
 ### Bound native Policies
 
-Bound native Policies retain shared catalog IDs with the displayed instruction layers. Shared bodies come from the exact immutable provider revision, and discussions retain that artifact, revision and connection. Base and swarm briefs remain provider-owned read-only previews without artifact discussion authority. Catalog binding refusals invalidate the whole library; missing IDs cannot fall back to preview text or local paths. Reader completion tickets cancel closed openings and reject results after reopening the same path.
+Bound native Policies list the provider's catalog and retain each policy's catalog ID with its row. Shared bodies come from the exact immutable provider revision, and discussions retain that artifact, revision and connection. The base brief and each amendment remain provider-owned read-only previews without artifact discussion authority. Catalog binding refusals invalidate the whole library; missing IDs cannot fall back to preview text or local paths. Reader completion tickets cancel closed openings and reject results after reopening the same path.
 
 ### Bound native Team and Tags
 
@@ -2571,8 +2920,23 @@ service ends a check after 30 seconds and the app waits up to 35; while one runs
 service refuses another check of the same CLI with 409 `conflict`, shown as "A check is
 already running." A result and its time stay only while the section is open; nothing is
 stored. A refusal shows the service's message; a lost connection or an unreadable answer
-shows a fixed sentence. GitHub needs no sign-in there: its row points to the
-`GITHUB_TOKEN` secret. Below the rows, Open shell opens a profile shell
+shows a fixed sentence. GitHub needs no sign-in there. Its row
+(`profile_management/github.rs`, on `roster::profiles::github_identity`) reads who
+agents act as through Agent Backbone's credential gate (`GET /api/github/identity`): the
+owner's choice (automatic, bot or personal), the mode it comes to, whether
+`GITHUB_TOKEN` is stored (never its value) and whether the GitHub App is ready. The
+owner changes it with `PUT /api/github/identity` `{"default": ...}`, whose reply is the
+whole read; anyone else sees it without the choice. While shown, the row follows
+`github.identity.changed` on its own stream worker (`kinds=github.identity.changed,resync`)
+and reads again on a profile-wide frame or a reopened stream; each change it sees or
+makes also re-reads the Secrets list, where the gate reports a mode's missing or refused
+credential as that secret's `problem` (`personal_token_missing`, `app_missing`,
+`rejected`), shown in Agent Backbone's words under its row. One agent is set apart in Access:
+the agents list carries `github` `{mode, source}` while the profile has a GitHub
+credential, and `PUT` / `DELETE /api/agents/{name}/github-identity` set or clear it,
+answering with the new `github`; the Access pane's three-second read shows changes made
+elsewhere. Every route and body is tested against Agent Backbone's fixtures, copied byte
+for byte. Below the rows, Open shell opens a profile shell
 (`POST /api/profile/shells`) for anything else, and shows the commands that set Git's
 name and email only when the shell's launch settings put `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
 `GH_CONFIG_DIR` and `GIT_CONFIG_GLOBAL` inside the profile's folder (the tmux socket's
@@ -2666,7 +3030,30 @@ navigation. Bound choices omit unregistered or malformed targets. Row keys inclu
 registration identity, so a refreshed same-name replacement disarms selection and
 cannot inherit a previously rendered number key or click target. The chooser
 exposes only the supported bound agent card; it never builds a
-name-only bound Agent view.
+name-only bound Agent view. Its prompt searches in the app, over what the
+chooser already holds: the fixed list of views, the Team read, the session
+list, the connections the sidebar reads, and the documents and sheets lists.
+Typing sends no request. A bound chooser reads the documents list through a
+view `Source` of its own (the Documents view's read, up to five pages) and
+the sheets shelf with `sheets::Client::list_all` on the background executor,
+each when shown and every 15 seconds after, both paused with the chooser;
+a failed read keeps the last list. A search of everything chooses its first
+row only once both have landed, as it waits for sessions, Team and roster,
+unless that row is the terminal or a view answering at its label's start:
+nothing a read brings can rank above it. Inside a group nothing is chosen
+until the group's read lands, since what it reads comes above the group's
+fixed rows. The first screen waits for no read but keeps a chosen agent or
+session while those reads are out, so a reveal keeps it. Keys pressed before
+the next frame act on the selection that frame would draw, and number keys
+reach only rows numbered on a first screen already drawn.
+Choosing a document or sheet emits a `Link` to it; the window stores it as
+the pane's `views::Opening`, as it stores a chosen section, with the pane's
+workspace and owner (its profile connection, or none). It opens only in that
+pane of that workspace and owner once the workspace pane exists, through
+`decisions::open_link`, the path a link in Waiting on You takes. Openings
+are dropped when another library opens, and once a layout or profile change
+leaves the pane gone, showing something else, moved or rebound, unless its
+save is still out.
 
 Profile first-agent setup uses setup schema 3's request model. Preparation
 captures a served profile's ID and immutable agent choices, each checked as the

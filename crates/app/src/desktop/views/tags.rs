@@ -33,7 +33,7 @@ pub(super) fn body(
 fn cards(library: &TagLibrary, cx: &mut Context<ViewPane>) -> AnyElement {
     let (t, c) = (tokens(), colors());
     let header =
-        ui::view_header("hash", "Tags").child("what each tag gives the agents that carry it");
+        super::header("hash", "Tags", cx).child("what each tag gives the agents that carry it");
     let code = |text: &'static str| mono(text).text_color(c.text_2);
     let intro = ui::text(
         div()
@@ -41,7 +41,6 @@ fn cards(library: &TagLibrary, cx: &mut Context<ViewPane>) -> AnyElement {
             .flex_shrink_0()
             .flex_wrap()
             .gap_x(px(t.space.s4))
-            .px(px(t.space.s16))
             .py(px(t.space.s12))
             .border_b(px(t.size.hairline))
             .border_color(c.line)
@@ -145,13 +144,13 @@ fn cards(library: &TagLibrary, cx: &mut Context<ViewPane>) -> AnyElement {
         .size_full()
         .flex()
         .flex_col()
-        .child(header)
-        .child(intro)
+        .child(ui::grouped_header(header))
+        .child(ui::grouped_strip(intro))
         .child(ui::grouped_page("tag-cards", rows))
-        .child(ui::view_footer(
+        .child(ui::grouped_strip(ui::view_footer(
             &[("click", "the agents carrying it")],
             "read-only",
-        ))
+        )))
         .into_any_element()
 }
 
@@ -169,9 +168,8 @@ fn carriers(
         .filter(|agent| tag == "all" || agent.tags.iter().any(|t| t == tag))
         .collect();
     let header =
-        ui::view_header("hash", "Tags").child(format!("carried by {}", agents(members.len())));
+        super::header("hash", "Tags", cx).child(format!("carried by {}", agents(members.len())));
     let bar = ui::view_toolbar()
-        .px(px(t.space.s10))
         .child(
             ui::back_button("tags-back", "Tags").on_click(cx.listener(|pane, _, _, cx| {
                 pane.close(cx);
@@ -194,9 +192,12 @@ fn carriers(
         .size_full()
         .flex()
         .flex_col()
-        .child(header)
-        .child(bar)
+        .child(ui::grouped_header(header))
+        .child(ui::grouped_strip(bar))
         .child(ui::grouped_page("tag-agents", column))
-        .child(ui::view_footer(&[("esc", "back")], "read-only"))
+        .child(ui::grouped_strip(ui::view_footer(
+            &[("esc", "back")],
+            "read-only",
+        )))
         .into_any_element()
 }

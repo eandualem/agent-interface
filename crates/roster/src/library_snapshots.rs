@@ -46,6 +46,10 @@ pub struct Entry {
     pub path: String,
     /// Captured stable identity, when the provider has observed readable content.
     pub artifact: Option<Artifact>,
+    /// Whom a policy is given to, each a scope word; none for a skill.
+    pub scopes: Vec<String>,
+    /// Whether a policy's text is the provider's own default.
+    pub built_in: bool,
 }
 
 /// A stable artifact and its original connection, captured during catalog read.
@@ -173,6 +177,10 @@ pub fn list(
         #[serde(default)]
         path: Option<String>,
         artifact_id: Option<String>,
+        #[serde(default)]
+        scopes: Vec<String>,
+        #[serde(default)]
+        built_in: bool,
     }
     let listing: Listing = read(connection, kind.route(), live)?;
     if listing.items.len() > 4096 {
@@ -204,6 +212,8 @@ pub fn list(
                 path: row.path.unwrap_or_else(|| row.name.clone()),
                 name: row.name,
                 artifact,
+                scopes: row.scopes,
+                built_in: row.built_in,
             })
         })
         .collect()
@@ -274,5 +284,37 @@ mod tests {
         assert_eq!(listed.err(), Some(super::Error::Cancelled));
         assert!(started.elapsed() < Duration::from_secs(10));
         fixture.join().unwrap();
+    }
+
+    /// The service's own catalog fixture, copied byte for byte from its
+    /// protocol crate: scopes and built-in text kept, and a policy that was
+    /// never readable listed without an identity.
+    #[test]
+    fn the_services_policy_catalog_keeps_scopes_and_built_in_text() {
+        use crate::transport::tests::{ok, serve_on, served_connection};
+        let (directory, connection, listener) = served_connection();
+        let body = include_str!("views/fixtures/policies.json");
+        let fixture = serve_on(listener, Some(directory), ok(body), Duration::ZERO);
+        let listed = super::list(&connection, super::Kind::Policy, &|| true).unwrap();
+        assert!(fixture.join().unwrap().starts_with("GET /api/policies "));
+        let read: Vec<(&str, Vec<&str>, bool, bool)> = listed
+            .iter()
+            .map(|entry| {
+                (
+                    entry.name.as_str(),
+                    entry.scopes.iter().map(String::as_str).collect(),
+                    entry.built_in,
+                    entry.artifact.is_some(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("review-practice", vec!["role:main", "web"], false, true),
+                ("working-with-requests", vec!["persistent"], true, true),
+                ("unread-policy", vec![], false, false),
+            ]
+        );
     }
 }

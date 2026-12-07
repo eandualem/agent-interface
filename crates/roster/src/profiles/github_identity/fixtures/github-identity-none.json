@@ -1,0 +1,8 @@
+{
+  "default_mode": null,
+  "default_choice": "auto",
+  "personal_token_stored": false,
+  "app_ready": false,
+  "can_change_default": false,
+  "set_default": "PUT /api/github/identity"
+}

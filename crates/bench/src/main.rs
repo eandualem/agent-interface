@@ -130,6 +130,9 @@ usage: agent-interface-bench stress run --root DIR [options]
   --show-agents       start the seeded library with the agents panel shown
   --agents N (0)      --swarms N (0)  --runs N (0)  synthetic roster workload
   --conversation-messages N (0)  --conversation-images N (0)  conversation workload
+  --sheets N (0)      Sheets served, a 10,000 x 256 workbook with two revisions
+                      first; --sheet-case NAME moves one bound below, at or
+                      above the app's limit (BENCHMARKING.md)
   --protocol 1|2      the Agent Backbone protocol the served profile speaks (2)
   --opencode PATH     turn shell panes into offline OpenCode sessions one at a
                       time, every --opencode-every S (10), while the guards

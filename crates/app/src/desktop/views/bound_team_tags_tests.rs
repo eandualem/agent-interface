@@ -12,8 +12,8 @@ fn tags(label: &str) -> Vec<Reply> {
         Reply::ok("/api/agents", agents(label)),
         Reply::ok("/api/skills", json!({"items":[]})),
         Reply::ok(
-            "/api/config",
-            json!({"agents.shared_policy":{"value":[label]}}),
+            "/api/policies",
+            json!({"items":[{"name":label,"scopes":["all"]}]}),
         ),
     ]
 }
@@ -91,7 +91,7 @@ fn native_team_data_and_enrichment_refusals_stay_on_bound_transport() {
         let mut replies = vec![Reply::ok("/api/agents", agents("must-discard"))];
         let path = if request == views::Request::Tags {
             replies.push(Reply::ok("/api/skills", json!({"items":[]})));
-            "/api/config"
+            "/api/policies"
         } else {
             "/api/swarms"
         };

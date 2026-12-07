@@ -68,6 +68,7 @@ impl Sample {
             state: state.into(),
             gates: api::Gates { incoming, outgoing },
             revocation_failure: None,
+            disconnect_reason: None,
         };
         let invitation =
             |n: u8, peer: &str, name: Option<&str>, direction, state: &str| api::Invitation {
@@ -278,6 +279,7 @@ impl Sample {
                     ),
                 ],
                 pending_reviews: 0,
+                pending_share_reviews: 0,
             },
             messages,
             events,
@@ -455,6 +457,7 @@ impl Sample {
                 outgoing: Policy::Review,
             },
             revocation_failure: None,
+            disconnect_reason: None,
         });
     }
 

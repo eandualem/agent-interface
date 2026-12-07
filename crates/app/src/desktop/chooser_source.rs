@@ -5,7 +5,7 @@ use std::{io, path::PathBuf, time::Duration};
 use agent_interface_core::View;
 use agent_interface_roster::{
     profiles::{self, Connection, runs},
-    views::{Member, Request},
+    views::{Member, ReportQuery, Request},
 };
 
 use super::views::source::Source;
@@ -51,6 +51,19 @@ impl Origin {
             return Ok(None);
         };
         Source::start(connection, Request::Members, Duration::from_secs(3), wake).map(Some)
+    }
+
+    /// The documents list, newest first, read again `every` while shown.
+    pub fn documents(
+        &self,
+        every: Duration,
+        wake: impl Fn() + Send + 'static,
+    ) -> io::Result<Option<Source>> {
+        let Some(connection) = self.connection() else {
+            return Ok(None);
+        };
+        let documents = Request::Reports(ReportQuery::Documents(None, None), None);
+        Source::start(connection, documents, every, wake).map(Some)
     }
 
     pub fn sessions(&self, wake: impl Fn() + Send + 'static) -> io::Result<Option<Sessions>> {
@@ -245,6 +258,12 @@ mod tests {
         let standalone = Origin::Standalone { socket: None };
         assert!(standalone.sessions(|| {}).unwrap().is_none());
         assert!(standalone.team(|| {}).unwrap().is_none());
+        assert!(
+            standalone
+                .documents(Duration::from_secs(1), || {})
+                .unwrap()
+                .is_none()
+        );
         assert!(!standalone.has_provider());
     }
 }

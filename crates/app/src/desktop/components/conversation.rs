@@ -4,7 +4,7 @@
 use gpui::{BoxShadow, Div, Rgba, SharedString, Stateful, div, point, prelude::*, px, relative};
 
 use super::super::design::{colors, tokens};
-use super::{AgentState, agent_symbol, icon, link, spinner, text};
+use super::{AgentState, agent_symbol, icon, link, rule, rule_strong, spinner, text};
 
 // One conversation beside every authored thing a person can talk about. The
 // pieces stay the same whatever the conversation is about; only the reference
@@ -103,7 +103,7 @@ pub fn conversation_pill(
             .border_color(if state.needs_you() && unread == 0 {
                 c.attention
             } else {
-                c.line_strong
+                rule_strong()
             })
             .cursor_pointer()
             .hover(|el| el.bg(colors().selected))
@@ -165,7 +165,7 @@ pub fn conversation_card() -> Div {
         .overflow_hidden()
         .rounded(px(t.radius.card))
         .border(px(t.size.hairline))
-        .border_color(c.line_strong)
+        .border_color(rule_strong())
         .bg(c.panel)
         .shadow(vec![BoxShadow {
             color: c.shadow.into(),
@@ -194,7 +194,7 @@ pub fn conversation_header(
         .pl(px(t.space.s12))
         .pr(px(t.space.s8))
         .border_b(px(t.size.hairline))
-        .border_color(c.line)
+        .border_color(rule())
         .child(conversation_avatar(
             agent,
             t.size.conversation_avatar,
@@ -281,7 +281,7 @@ pub fn thread_event(
 
 /// A published revision in a thread: its event line in a centred pill.
 pub fn thread_pill(event: Div) -> Div {
-    let (t, c) = (tokens(), colors());
+    let t = tokens();
     div()
         .flex()
         .flex_shrink_0()
@@ -294,7 +294,7 @@ pub fn thread_pill(event: Div) -> Div {
                 .px(px(t.space.s10))
                 .rounded_full()
                 .border(px(t.size.hairline))
-                .border_color(c.line),
+                .border_color(rule()),
         )
 }
 
@@ -534,7 +534,7 @@ pub fn composer_choice(
             .text_color(c.accent_text)
     })
     .when(!chosen, |el| {
-        el.border_color(c.line_strong)
+        el.border_color(rule_strong())
             .text_color(c.text_2)
             .hover(|el| el.bg(colors().selected))
     })
@@ -568,7 +568,7 @@ pub fn composer(
                 .rounded(px(t.radius.composer))
                 .border(px(t.size.hairline))
                 .map(|el| match (held, focused) {
-                    (true, _) => el.bg(c.surface).border_color(c.line),
+                    (true, _) => el.bg(c.surface).border_color(rule()),
                     (false, true) => el.bg(c.field).border_color(c.focus).shadow(vec![BoxShadow {
                         color: c.focus_halo.into(),
                         offset: point(px(0.0), px(0.0)),
@@ -576,7 +576,7 @@ pub fn composer(
                         spread_radius: px(t.size.focus_halo),
                         inset: false,
                     }]),
-                    (false, false) => el.bg(c.field).border_color(c.line_strong),
+                    (false, false) => el.bg(c.field).border_color(rule_strong()),
                 })
                 .children(above)
                 .child(div().px(px(t.space.s4)).pt(px(t.space.s4)).child(field))

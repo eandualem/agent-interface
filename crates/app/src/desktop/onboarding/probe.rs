@@ -538,21 +538,30 @@ mod tests {
 
     #[test]
     fn only_the_first_serving_profile_is_probed() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let entry = |id: &str| {
-            serde_json::json!({"state": "serving", "protocol_version": 2, "profile_id": id,
-                "display_name": id, "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
-                "machine": {"id": "5f2c9e0d1b7a4e38"}, "socket": root.join(format!("{id}.sock")),
-                "tmux_socket": root.join("tmux.sock"), "credential_reference": {"type": "socket"}})
+        let setup = |failed_first: bool, shown_id: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let entry = |id: &str| {
+                serde_json::json!({"state": "serving", "protocol_version": 2, "profile_id": id,
+                    "display_name": id, "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
+                    "machine": {"id": "5f2c9e0d1b7a4e38"}, "socket": root.join(format!("{id}.sock")),
+                    "tmux_socket": root.join("tmux.sock"), "credential_reference": {"type": "socket"}})
+            };
+            let failed = serde_json::json!({"state": "failed", "profile_id": "0a1b2c3d4e5e",
+                "code": "start_failed", "reason": "It did not start."});
+            let profiles = if failed_first {
+                vec![failed, entry("0a1b2c3d4e5f"), entry("0a1b2c3d4e60")]
+            } else {
+                vec![entry("0a1b2c3d4e5f"), entry("0a1b2c3d4e60"), failed]
+            };
+            let listed = serde_json::json!({"profiles": profiles});
+            let client = stub(&root, &listed.to_string(), &entry(shown_id).to_string());
+            (dir, root, client)
         };
-        let failed = serde_json::json!({"state": "failed", "profile_id": "0a1b2c3d4e5e",
-            "code": "start_failed", "reason": "It did not start."});
-        let listed =
-            serde_json::json!({"profiles": [failed, entry("0a1b2c3d4e5f"), entry("0a1b2c3d4e60")]});
-        let shown = entry("0a1b2c3d4e5f");
-        let client = stub(&root, &listed.to_string(), &shown.to_string());
-        // Its socket isn't there, so it doesn't answer, and the next is not asked.
+
+        // Without a profile filter, only the first serving profile is probed; its socket isn't
+        // there, so it doesn't answer, and the next is not asked.
+        let (_dir, root, client) = setup(true, "0a1b2c3d4e5f");
         assert_eq!(
             answers(Some(client), None),
             Backbone::Unreachable("The first serving profile is not answering")
@@ -561,27 +570,9 @@ mod tests {
             std::fs::read_to_string(root.join("calls")).unwrap(),
             "profiles list --json\nprofiles show --json -- 0a1b2c3d4e5f\n"
         );
-    }
 
-    #[test]
-    fn a_named_profile_is_the_one_probed() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let entry = |id: &str| {
-            serde_json::json!({"state": "serving", "protocol_version": 2, "profile_id": id,
-                "display_name": id, "instance_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d",
-                "machine": {"id": "5f2c9e0d1b7a4e38"}, "socket": root.join(format!("{id}.sock")),
-                "tmux_socket": root.join("tmux.sock"), "credential_reference": {"type": "socket"}})
-        };
-        let failed = serde_json::json!({"state": "failed", "profile_id": "0a1b2c3d4e5e",
-            "code": "start_failed", "reason": "It did not start."});
-        let listed =
-            serde_json::json!({"profiles": [entry("0a1b2c3d4e5f"), entry("0a1b2c3d4e60"), failed]});
-        let client = stub(
-            &root,
-            &listed.to_string(),
-            &entry("0a1b2c3d4e60").to_string(),
-        );
+        // When a profile is named, that profile is probed instead.
+        let (_dir, root, client) = setup(false, "0a1b2c3d4e60");
         assert_eq!(
             answers(Some(client.clone()), Some("0a1b2c3d4e60")),
             Backbone::Unreachable("The first serving profile is not answering")

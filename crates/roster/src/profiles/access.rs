@@ -21,6 +21,8 @@ pub enum Role {
     Coordinator,
     /// A main agent of a repository.
     Main,
+    /// Reviews a change it is given, outside any swarm.
+    Reviewer,
     /// A swarm's coordinator.
     SwarmCoordinator,
     /// A member of a swarm.
@@ -32,10 +34,11 @@ pub enum Role {
 
 impl Role {
     /// Every role an agent can be placed in, in the order a person picks one.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Orchestrator,
         Self::Coordinator,
         Self::Main,
+        Self::Reviewer,
         Self::SwarmCoordinator,
         Self::SwarmMember,
     ];
@@ -230,6 +233,10 @@ pub struct Agent {
     /// What it reaches on GitHub.
     #[serde(deserialize_with = "reach")]
     pub reach: Reach,
+    /// Who it acts as on GitHub; none while the profile has no GitHub
+    /// credential.
+    #[serde(deserialize_with = "crate::lenient_object")]
+    pub github: Option<super::github_identity::AgentGitHub>,
 }
 
 /// The agents whose access is recorded, and the running swarms.

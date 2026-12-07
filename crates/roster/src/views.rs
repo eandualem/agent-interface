@@ -15,8 +15,10 @@ use serde_json::value::RawValue;
 
 use crate::{valid_agent, within_depth};
 
+pub mod agent_plans;
 pub mod bound;
 pub mod content;
+pub mod decisions;
 mod documents;
 mod library;
 mod reports;
@@ -28,11 +30,11 @@ pub use documents::{
     DocumentRevision,
 };
 
-pub use reports::{ReportContent, ReportItem, ReportPage, ReportQuery, ReportSection};
+pub use reports::{ReportContent, ReportItem, ReportPage, ReportQuery};
 
 pub use library::{
-    Loadout, LocalSkill, PREVIEW_LIMIT, Place, PolicyLibrary, Reason, SkillLibrary, TagCard,
-    TagLibrary, tag_carriers,
+    AMENDMENT_UNREAD, Layer, Loadout, LocalSkill, PREVIEW_LIMIT, Place, PolicyGroup, PolicyLibrary,
+    Reason, Scope, SkillLibrary, TagCard, TagLibrary, amendment_text, tag_carriers,
 };
 
 const VIEW_LIMIT: usize = 4 * 1024 * 1024;
@@ -71,7 +73,7 @@ pub enum Request {
     Usage(Range),
     /// Recent deliveries and inbound events.
     Activity,
-    /// Authored progress reports or retained answers, one page at a time.
+    /// Retained answers or documents, one page at a time.
     Reports(ReportQuery, Option<String>),
     /// Refresh an open answer independently of its former list page.
     Response(u64),
@@ -79,10 +81,12 @@ pub enum Request {
     Document(u64),
     /// Every skill an agent can load, team-wide.
     Skills,
-    /// The layers a brief is built from, team-wide.
+    /// The policy catalog by scope, with the base brief from the agents' briefs.
     Policies,
     /// What each tag brings.
     Tags,
+    /// The open decisions, or a page of the answered ones.
+    Decisions(decisions::DecisionQuery),
 }
 
 /// What an agent's view reads besides its card.
@@ -152,6 +156,8 @@ pub enum Data {
     Tags(Box<TagLibrary>),
     /// See [`Agent`].
     Agent(Box<Agent>),
+    /// See [`decisions::DecisionPage`].
+    Decisions(decisions::DecisionPage),
 }
 
 /// One read chain on a verified connection. It records the first transport
@@ -1021,6 +1027,34 @@ pub struct Process {
     pub started_at: Option<String>,
 }
 
+/// What a source of a brief is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    /// The base brief.
+    Base,
+    /// What the first agent of a new profile is briefed with in its place.
+    Setup,
+    /// A policy.
+    #[default]
+    Policy,
+    /// A text for the launches of one runtime or one model.
+    Amendment,
+    /// A kind this version does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// How large a text is, as the service counts it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Size {
+    /// Its bytes.
+    pub bytes: u64,
+    /// About how many tokens it is.
+    pub tokens: u64,
+}
+
 /// One source of an agent's startup instructions.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -1028,18 +1062,65 @@ pub struct Source {
     /// Shared catalog identity attached by a bound library read, never a path lookup at open.
     #[serde(skip)]
     pub artifact_id: Option<String>,
-    /// The policy's name, or `base` or `swarm`.
+    /// Whether the library says it is Backbone's own text, not the owner's.
+    #[serde(skip)]
+    pub built_in: bool,
+    /// The policy's or amendment's name, or `base` or `setup`.
     pub name: std::sync::Arc<str>,
+    /// What it is.
+    pub kind: SourceKind,
     /// Its file, which also tells one source from another. A source the
     /// service keeps without a file carries its name here.
     #[serde(deserialize_with = "null_as_empty")]
     pub path: std::sync::Arc<str>,
-    /// Why the agent gets it: `base`, `global`, `tag:…` or `swarm`.
+    /// Why the agent gets it: `base` or `setup`; a policy's scope words that
+    /// match it, joined by `, `; an amendment's `runtime:NAME` or
+    /// `model:NAME`. In the library, every scope word of the policy.
     pub scope: std::sync::Arc<str>,
     /// Whether it is applied at the next start.
     pub applied: bool,
     /// The file's text, when Backbone could read it.
     pub text: Option<std::sync::Arc<str>>,
+    /// How large its text is; nothing for one that is not applied.
+    pub size: Size,
+}
+
+/// What a base or setup brief holds once to mark where the agent's policies
+/// go. A brief without it has them after its own words.
+pub const POLICY_PLACE: &str = "{shared_policy}";
+
+impl Source {
+    /// What keys a source without a file: a policy's name, as the catalog
+    /// keys it; any other source's name in braces, with its kind for an
+    /// amendment or an unknown kind. No policy name can hold a brace, so a
+    /// policy named `base` stays apart from the base brief, and one named
+    /// like an amendment stays apart from it.
+    fn key(&self) -> std::sync::Arc<str> {
+        match self.kind {
+            SourceKind::Policy => self.name.clone(),
+            SourceKind::Base | SourceKind::Setup => format!("{{{}}}", self.name).into(),
+            SourceKind::Amendment => format!("{{amendment:{}}}", self.name).into(),
+            SourceKind::Unknown => format!("{{other:{}}}", self.name).into(),
+        }
+    }
+
+    /// The file a source was read from; `None` when it has none and its path
+    /// is only its key.
+    pub fn file(&self) -> Option<&str> {
+        (self.path != self.key()).then_some(&*self.path)
+    }
+
+    /// A base or setup brief's own words before and after the place the
+    /// agent's policies take; a brief that marks no place has them after it.
+    /// `None` for a policy or an amendment, and for a brief whose text was
+    /// not read.
+    pub fn frame(&self) -> Option<(&str, &str)> {
+        if !matches!(self.kind, SourceKind::Base | SourceKind::Setup) {
+            return None;
+        }
+        let text = self.text.as_deref()?;
+        Some(text.split_once(POLICY_PLACE).unwrap_or((text, "")))
+    }
 }
 
 /// The instructions one agent receives at its next start, in order.
@@ -1059,6 +1140,8 @@ pub struct Instructions {
     pub sources: Vec<Source>,
     /// Backbone's notes about this preview.
     pub notices: Vec<String>,
+    /// How large the whole brief is.
+    pub size: Size,
 }
 
 impl Instructions {
@@ -1108,7 +1191,7 @@ fn policy_sources<'de, D: serde::Deserializer<'de>>(
                     return Ok(sources);
                 };
                 if source.path.is_empty() {
-                    source.path = source.name.clone();
+                    source.path = source.key();
                 }
                 let count = source.scope.split(", ").count();
                 let size = source.name.len()
@@ -1197,7 +1280,12 @@ pub(crate) fn encode(value: &str) -> String {
 }
 
 fn document(body: &[u8]) -> Result<Document<'_>, &'static str> {
-    if body.len() > VIEW_LIMIT || !within_depth(body) {
+    document_up_to(body, VIEW_LIMIT)
+}
+
+/// [`document`] for a feed whose pages may be larger, up to `limit` bytes.
+fn document_up_to(body: &[u8], limit: usize) -> Result<Document<'_>, &'static str> {
+    if body.len() > limit || !within_depth(body) {
         return Err(UNREADABLE);
     }
     serde_json::from_slice(body).map_err(|_| UNREADABLE)
@@ -1213,6 +1301,48 @@ fn items<T: DeserializeOwned>(document: &Document<'_>) -> Result<Vec<T>, &'stati
         .into_iter()
         .filter_map(|item| serde_json::from_str(item.get()).ok())
         .collect())
+}
+
+/// [`items`], refusing a list of more than 4096 rows as it is read, before
+/// any row past them is kept.
+fn bounded_items<T: DeserializeOwned>(document: &Document<'_>) -> Result<Vec<T>, &'static str> {
+    struct Rows<T>(std::marker::PhantomData<T>);
+    impl<'de, T: DeserializeOwned> serde::de::Visitor<'de> for Rows<T> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("at most 4096 rows")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut sequence: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut items = Vec::new();
+            let mut rows = 0;
+            while let Some(raw) = sequence.next_element::<&RawValue>()? {
+                if rows == 4096 {
+                    return Err(serde::de::Error::custom(POLICY_LIMIT));
+                }
+                rows += 1;
+                if let Ok(item) = serde_json::from_str(raw.get()) {
+                    items.push(item);
+                }
+            }
+            Ok(items)
+        }
+    }
+    let raw = document.get("items").ok_or(UNREADABLE)?;
+    let mut rows = serde_json::Deserializer::from_str(raw.get());
+    serde::Deserializer::deserialize_seq(&mut rows, Rows(std::marker::PhantomData)).map_err(
+        |error| {
+            if error.to_string().starts_with(POLICY_LIMIT) {
+                POLICY_LIMIT
+            } else {
+                UNREADABLE
+            }
+        },
+    )
 }
 
 fn list<T: DeserializeOwned>(document: &Document<'_>, name: &str) -> Vec<T> {
@@ -1326,6 +1456,37 @@ mod tests {
     }
 
     #[test]
+    fn a_brief_frame_is_split_where_its_policies_go() {
+        use super::{Source, SourceKind};
+        let brief = |kind, text: Option<&str>| Source {
+            kind,
+            text: text.map(Into::into),
+            ..Source::default()
+        };
+        let frame = |kind, text| {
+            brief(kind, Some(text))
+                .frame()
+                .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        };
+        let words = |a: &str, b: &str| Some((a.to_owned(), b.to_owned()));
+        // A frame that is only the place has no words of its own.
+        assert_eq!(
+            frame(SourceKind::Base, "{shared_policy}\n"),
+            words("", "\n")
+        );
+        assert_eq!(
+            frame(SourceKind::Setup, "Top\n{shared_policy}\nEnd"),
+            words("Top\n", "\nEnd")
+        );
+        // Without the place the policies follow the brief.
+        assert_eq!(frame(SourceKind::Base, "Brief."), words("Brief.", ""));
+        // A policy that quotes the placeholder is not a frame.
+        assert_eq!(frame(SourceKind::Policy, "Use {shared_policy}."), None);
+        assert_eq!(frame(SourceKind::Amendment, "{shared_policy}"), None);
+        assert_eq!(brief(SourceKind::Base, None).frame(), None);
+    }
+
+    #[test]
     fn expanded_groups_are_bounded_before_rendering() {
         assert!(super::bounded_groups([(2, 1024)].into_iter()));
         assert!(!super::bounded_groups([(4097, 1)].into_iter()));
@@ -1371,14 +1532,94 @@ mod tests {
     #[test]
     fn policies_decode() {
         let brief = Instructions::decode(
-            br##"{"name":"worker","runtime":"claude","mode":"system","enabled":true,
-            "sources":[{"name":"base","path":"/t/base.md","scope":"base","applied":true,"text":"# Base"},
-            {"name":"review","path":"/t/review.md","scope":"tag:review","applied":true,"text":null}],
-            "content":"...","notices":["note"]}"##,
+            br##"{"name":"worker","runtime":"claude","enabled":true,
+            "sources":[{"name":"setup","kind":"setup","path":null,"scope":"setup","applied":true,"text":"# Setup","size":{"bytes":7,"tokens":2}},
+            {"name":"later","kind":"handoff","path":null,"scope":"swarm:alpha","applied":true,"text":null,"size":{"bytes":0,"tokens":0}}],
+            "content":"...","notices":["note"],"size":{"bytes":7,"tokens":2}}"##,
         )
         .unwrap();
-        assert_eq!(brief.sources[1].scope.as_ref(), "tag:review");
+        assert_eq!(brief.sources[0].kind, SourceKind::Setup);
+        assert_eq!(brief.sources[0].size.tokens, 2);
+        // A kind this version does not know is read as unknown, not refused.
+        assert_eq!(brief.sources[1].kind, SourceKind::Unknown);
+        assert_eq!(brief.sources[1].scope.as_ref(), "swarm:alpha");
         assert_eq!(brief.sources[1].text, None);
+    }
+
+    #[test]
+    fn a_policy_named_base_stays_apart_from_the_base_brief() {
+        let brief = Instructions::decode(
+            br##"{"name":"worker","sources":[
+            {"name":"base","kind":"base","path":null,"scope":"base","applied":true,"text":"Hi"},
+            {"name":"base","kind":"policy","path":null,"scope":"all","applied":true,"text":"Rule"},
+            {"name":"rules","kind":"policy","path":"/t/rules.md","scope":"all","applied":true,"text":"R"},
+            {"name":"base","kind":"amendment","path":null,"scope":"runtime:claude","applied":true,"text":"A"},
+            {"name":"base","kind":"handoff","path":null,"scope":"","applied":true,"text":"H"}]}"##,
+        )
+        .unwrap();
+        let paths: Vec<&str> = brief.sources.iter().map(|source| &*source.path).collect();
+        assert_eq!(
+            paths,
+            [
+                "{base}",
+                "base",
+                "/t/rules.md",
+                "{amendment:base}",
+                "{other:base}"
+            ]
+        );
+        let files: Vec<Option<&str>> = brief.sources.iter().map(Source::file).collect();
+        assert_eq!(files, [None, None, Some("/t/rules.md"), None, None]);
+    }
+
+    /// The service's own fixture, copied byte for byte from its protocol crate.
+    #[test]
+    fn the_services_brief_reads_each_source_kind_and_size() {
+        let brief =
+            Instructions::decode(include_bytes!("views/fixtures/instructions.json")).unwrap();
+        let read: Vec<(&str, SourceKind, &str, bool, u64)> = brief
+            .sources
+            .iter()
+            .map(|source| {
+                (
+                    &*source.name,
+                    source.kind,
+                    &*source.scope,
+                    source.applied,
+                    source.size.tokens,
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("base", SourceKind::Base, "base", true, 8),
+                (
+                    "review-practice",
+                    SourceKind::Policy,
+                    "role:main, web",
+                    true,
+                    10
+                ),
+                (
+                    "claude-relayed",
+                    SourceKind::Amendment,
+                    "runtime:claude",
+                    true,
+                    13
+                ),
+                (
+                    "gemini-tools",
+                    SourceKind::Amendment,
+                    "model:gemini-example",
+                    false,
+                    0
+                ),
+            ]
+        );
+        assert_eq!(brief.sources[3].text, None);
+        assert_eq!((brief.size.bytes, brief.size.tokens), (122, 31));
+        assert_eq!(brief.notices.len(), 1);
     }
 
     #[test]

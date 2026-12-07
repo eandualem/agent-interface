@@ -13,7 +13,10 @@ use agent_interface_roster::views::{
 };
 use gpui::{AnyElement, Context, SharedString, Task, div, prelude::*, px};
 
-use super::{ViewEvent, ViewPane, artifact_web::Surface};
+use super::{
+    ViewEvent, ViewPane,
+    artifact_web::{Notice, Surface},
+};
 use crate::desktop::{
     components as ui,
     design::{colors, tokens},
@@ -62,6 +65,8 @@ pub(super) struct State {
     /// Revisions read as too large to open, by ID, with the metadata they
     /// were read with. Kept while the pane lives, so none is read again.
     too_large: std::collections::HashMap<u64, DocumentMetadata>,
+    /// The picture being taken of the open page for its card.
+    picturing: Option<Task<()>>,
 }
 
 /// The work making a revision's page. Dropping it stops the work, Git
@@ -91,6 +96,7 @@ impl State {
         self.pending_reveal_validation = false;
         self.newest = None;
         self.watching = None;
+        self.picturing = None;
     }
 
     /// Load `metadata`, and say whether its page has yet to be made. A
@@ -127,6 +133,91 @@ impl State {
         let (key, page) = self.served.as_ref()?;
         (self.loaded.as_ref().map(revision).as_ref() == Some(key)).then_some(page)
     }
+}
+
+/// How long a loaded page is left to draw itself before its picture is
+/// taken, and how long until another try when it was hidden or covered.
+const PICTURE_AFTER: Duration = Duration::from_millis(700);
+
+/// How many times a page's picture is tried.
+const PICTURE_TRIES: usize = 3;
+
+/// Take a picture of revision `id`'s page, now loaded, for its document's
+/// card. A page loaded again starts over.
+fn picture(pane: &mut ViewPane, id: u64, cx: &mut Context<ViewPane>) {
+    // The revision as read, never the list entry it was opened from: a
+    // revision stepped to carries its neighbour's digest until read.
+    let Some(metadata) = pane
+        .documents
+        .loaded
+        .as_ref()
+        .filter(|metadata| metadata.id == id)
+        .cloned()
+    else {
+        return;
+    };
+    let Some(origin) = pane
+        .connection
+        .as_ref()
+        .map(|connection| super::seen::origin_key(connection.identity()))
+    else {
+        return;
+    };
+    pane.documents.picturing = Some(cx.spawn(async move |pane, cx| {
+        for _ in 0..PICTURE_TRIES {
+            cx.background_executor().timer(PICTURE_AFTER).await;
+            // Scrolled already: the card keeps the picture of the top it has.
+            let Ok(asked) = pane.update(cx, |pane, _| pane.documents.surface.borrow().scrolled())
+            else {
+                return;
+            };
+            let Some(asked) = asked else {
+                continue;
+            };
+            if asked.await.unwrap_or(true) {
+                return;
+            }
+            let Ok(shot) = pane.update(cx, |pane, _| {
+                let open = pane.documents.page().is_some()
+                    && pane
+                        .documents
+                        .loaded
+                        .as_ref()
+                        .is_some_and(|open| revision(open) == revision(&metadata));
+                open.then(|| pane.documents.surface.borrow().picture())
+            }) else {
+                return;
+            };
+            // Another revision is open now: its own load pictures it.
+            let Some(shot) = shot else {
+                return;
+            };
+            // Hidden or covered now: try once it may be back.
+            let Some(shot) = shot else {
+                continue;
+            };
+            let Ok(Some(png)) = shot.await else {
+                tracing::warn!(
+                    event = "picture_failed",
+                    "Could not picture a document's page"
+                );
+                return;
+            };
+            // Kept apart from the reader: leaving the page now must not
+            // stop the lists hearing of the picture, or the replaced ones
+            // being let go.
+            let kept = cx
+                .background_executor()
+                .spawn(async move { super::pictures::keep(&origin, &metadata, &png) });
+            cx.spawn(async move |cx| {
+                if let Some(gone) = kept.await {
+                    cx.update(|cx| super::pictures::taken(gone, cx));
+                }
+            })
+            .detach();
+            return;
+        }
+    }));
 }
 
 /// How long a Document waits for Git before it is served as stored.
@@ -673,7 +764,7 @@ fn show_pins(pane: &mut ViewPane, shown: Vec<DocumentMetadata>, cx: &mut Context
     }
 }
 
-fn open(pane: &mut ViewPane, metadata: DocumentMetadata, cx: &mut Context<ViewPane>) {
+pub(super) fn open(pane: &mut ViewPane, metadata: DocumentMetadata, cx: &mut Context<ViewPane>) {
     let item = item(metadata);
     if let Some(connection) = &pane.connection {
         super::seen::mark(&item, connection.identity(), cx);
@@ -726,6 +817,10 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
     let selected_meta = selected(pane).expect("selected document reader");
     let metadata = pane.documents.loaded.as_ref().unwrap_or(selected_meta);
     let id = metadata.id;
+    if let Some(share) = &pane.share {
+        let shown = super::share_menu::Shown::Document { revision_id: id };
+        share.update(cx, |share, cx| share.show(Some(shown), cx));
+    }
     let next = next_revision(metadata, pane.documents.newest);
     let author_id = metadata.author_id.clone();
     let toolbar = ui::view_toolbar()
@@ -769,6 +864,8 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
             ),
         ))
         .child(div().flex_1())
+        .children(super::share_menu::origin_line(metadata.origin.as_ref()))
+        .children(pane.share.clone())
         .child(
             ui::chip(
                 "document-author",
@@ -779,6 +876,10 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                 pane.documents.clear();
                 pane.reports.open = None;
                 pane.reports.agent = None;
+                // The list then shows one author: no agent chip narrows it.
+                pane.reports.list.agent = None;
+                pane.reports.list.cursor = None;
+                pane.reports.list.archived = false;
                 pane.reports.query = ReportQuery::Documents(None, Some(author_id.clone()));
                 pane.reports.previous.clear();
                 pane.refetch(true, cx);
@@ -806,7 +907,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
             .pr(px(t.space.s10))
             .bg(c.accent_soft)
             .border_b(px(t.size.hairline))
-            .border_color(c.line)
+            .border_color(ui::rule())
             .child(ui::icon("history", t.size.icon, c.accent_text))
             .child(
                 ui::text(div().flex_1().min_w_0().text_color(c.text), &t.text.body)
@@ -849,9 +950,12 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                 if let Err(error) =
                     surface
                         .borrow_mut()
-                        .paint(bounds, window, cx, &html, &theme, move || {
-                            let _ = focus_entity.update(&mut *async_cx.borrow_mut(), |_, cx| {
-                                cx.emit(ViewEvent::Focus)
+                        .paint(bounds, window, cx, &html, &theme, move |notice| {
+                            let _ = focus_entity.update(&mut *async_cx.borrow_mut(), |pane, cx| {
+                                match notice {
+                                    Notice::Focus => cx.emit(ViewEvent::Focus),
+                                    Notice::Loaded => picture(pane, id, cx),
+                                }
                             });
                         })
                 {
@@ -894,7 +998,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
                     .h(px(t.size.pane_header))
                     .px(px(t.space.s16))
                     .border_b(px(t.size.hairline))
-                    .border_color(c.line)
+                    .border_color(ui::rule())
                     .text_color(c.muted),
                 &t.text.meta,
             )
@@ -939,6 +1043,8 @@ mod tests {
                 content_sha256: format!("{id:0>64}"),
                 supersedes_id: None,
                 superseded_by: None,
+                summary: None,
+                origin: None,
             },
             html: Arc::new(html.to_owned()),
         }
@@ -1066,18 +1172,11 @@ mod tests {
         state.serving = Some(serving(&one));
         assert!(!state.load(&one.metadata));
         assert!(state.finish(revision(&one.metadata), Arc::new("first".into())));
+        // A poll or a pane shown again keeps the page, both while serving and once finished.
+        assert!(!state.load(&one.metadata));
+        state.serving = None;
         assert!(!state.load(&one.metadata));
         assert_eq!(state.page().map(|page| page.as_str()), Some("first"));
-    }
-
-    #[test]
-    fn refresh_makes_the_same_revision_page_again() {
-        let mut state = State::default();
-        let one = document(1, "<p>one</p>");
-        assert!(state.load(&one.metadata));
-        assert!(state.finish(revision(&one.metadata), Arc::new("first".into())));
-        // A poll or a pane shown again keeps the page.
-        assert!(!state.load(&one.metadata));
         // Refresh clears first, so the page is made again.
         state.clear();
         assert!(state.load(&one.metadata));

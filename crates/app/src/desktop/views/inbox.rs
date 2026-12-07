@@ -1,0 +1,1638 @@
+//! Responses as an inbox: the answers to the person's questions in a list on
+//! the left, the one chosen open beside it. Each response is its correction
+//! chain, shown at its newest answer and kept by its first: pins and the
+//! archive are this app's own and follow the chain, and a correction is read
+//! again. Nothing leaves the list but by the person's hand.
+
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+};
+
+use agent_interface_roster::views::{ReportContent, ReportItem, ReportPage, decisions::Block};
+use gpui::{
+    AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+};
+
+use super::{
+    ViewPane,
+    archive::{self, Kind},
+    listing, markdown, pins, response_marks, seen,
+};
+use crate::desktop::{
+    components as ui,
+    design::{TextStyle, colors, tokens},
+};
+
+/// Which responses the list shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Tab {
+    /// Pinned and unread, and those opened this visit.
+    #[default]
+    Unread,
+    /// Every response not archived.
+    All,
+    /// The archived ones.
+    Archived,
+}
+
+/// The inbox's place: which list, which response is open, and what Undo
+/// brings back.
+#[derive(Default)]
+pub(super) struct State {
+    pub(super) tab: Tab,
+    /// The open response, by its chain's first answer.
+    selected: Option<String>,
+    /// That response as it was opened, shown while a refresh no longer
+    /// brings it, as when a correction moves it off an older page.
+    opened: Option<ReportItem>,
+    /// The open response's question shown whole.
+    full: bool,
+    /// Responses opened since the inbox was entered: Unread keeps them.
+    visit: HashSet<String>,
+    /// The find field over the list is shown.
+    pub(super) finding: bool,
+    /// The response archived last and its question, while Undo is offered.
+    undo: Option<(String, String)>,
+    undo_serial: u64,
+    /// Keeps the row the keyboard reached, or the search, in sight.
+    reveal: listing::Reveal,
+    /// The width the list and reader share, to show one at a time when
+    /// both do not fit.
+    width: listing::Width,
+    /// Each answer's question and text in lower case, by its ID, for the
+    /// search: authored text never changes, so it is folded once.
+    folded: RefCell<HashMap<u64, String>>,
+    /// When each answer's chain began, by the answer's number, with the
+    /// time the answer was published, as a read last learned it: a later
+    /// read that cannot learn it again still names the same chain.
+    chains: HashMap<u64, (String, String)>,
+}
+
+/// The most answers whose chain is remembered beyond the page read.
+const CHAINS: usize = 4096;
+
+impl State {
+    /// Entered again: Unread lists only what is unread now.
+    pub(super) fn enter(&mut self) {
+        self.visit.clear();
+        self.undo = None;
+        self.close();
+        self.folded.get_mut().clear();
+    }
+
+    /// Another page of responses, or another agent's: nothing open, and
+    /// what was archived on the last one is no longer offered back.
+    pub(super) fn leave_page(&mut self) {
+        self.undo = None;
+        self.close();
+    }
+
+    /// Nothing open: for another agent, another page or another tab.
+    pub(super) fn close(&mut self) {
+        self.selected = None;
+        self.opened = None;
+        self.full = false;
+    }
+
+    /// As a read arrives: an answer whose chain this read could not name
+    /// keeps the name an earlier read learned, and what this read learned
+    /// is kept for the next. An answer is the same one only by its number
+    /// and the time it was published.
+    pub(super) fn keep_chains(&mut self, page: &mut ReportPage) {
+        for item in &mut page.items {
+            let ReportContent::Response { began, .. } = &mut item.content else {
+                continue;
+            };
+            match began {
+                Some(time) => {
+                    self.chains
+                        .insert(item.id, (item.created_at.clone(), time.clone()));
+                }
+                None => {
+                    *began = self
+                        .chains
+                        .get(&item.id)
+                        .filter(|(published, _)| *published == item.created_at)
+                        .map(|(_, time)| time.clone());
+                }
+            }
+        }
+        if self.chains.len() > CHAINS {
+            let held: HashSet<u64> = page.items.iter().map(|item| item.id).collect();
+            self.chains.retain(|id, _| held.contains(id));
+        }
+    }
+}
+
+/// One response as the list draws it.
+struct Entry<'a> {
+    key: String,
+    item: &'a ReportItem,
+    question: &'a str,
+    unread: bool,
+    pinned: bool,
+    archived: bool,
+}
+
+/// A response chain's key: the number of its first answer and, where a
+/// read learned it, when that answer was published. The number alone does
+/// not name a chain: the service has begun its numbering again within one
+/// profile, and a pin or an archive kept for the old number is not the new
+/// response's. So a key of the number alone tells the list's rows apart
+/// and nothing more: no pin or archive is read or kept under it
+/// ([`named`]).
+fn chain(item: &ReportItem) -> String {
+    let first = item
+        .conversation_id
+        .clone()
+        .unwrap_or_else(|| item.id.to_string());
+    match &item.content {
+        ReportContent::Response {
+            began: Some(began), ..
+        } => format!("{first}@{began}"),
+        _ => first,
+    }
+}
+
+/// Whether `key` names a chain by its first answer's number and time, so
+/// a pin or an archive can be kept for it.
+fn named(key: &str) -> bool {
+    key.contains('@')
+}
+
+/// Each response once, at its newest answer, as the page has it.
+fn entries<'a>(pane: &ViewPane, page: &'a ReportPage) -> Vec<Entry<'a>> {
+    let mut keys = HashSet::new();
+    let newest: Vec<(&ReportItem, String, &str)> = page
+        .items
+        .iter()
+        .filter_map(|item| match &item.content {
+            ReportContent::Response {
+                question,
+                superseded_by: None,
+                ..
+            } => Some((item, chain(item), question.as_str())),
+            _ => None,
+        })
+        .filter(|(_, key, _)| keys.insert(key.clone()))
+        .collect();
+    let Some(origin) = origin(pane) else {
+        return newest
+            .into_iter()
+            .map(|(item, key, question)| Entry {
+                key,
+                item,
+                question,
+                unread: true,
+                pinned: false,
+                archived: false,
+            })
+            .collect();
+    };
+    let read: Vec<bool> = seen::lookup(&origin, |seen| {
+        newest.iter().map(|(item, ..)| seen.item(item).0).collect()
+    });
+    let pinned: Vec<bool> = pins::lookup(&origin, |pins| {
+        newest
+            .iter()
+            .map(|(_, key, _)| named(key) && pins.response(key))
+            .collect()
+    });
+    let archived: Vec<bool> = archive::lookup(&origin, |archive| {
+        newest
+            .iter()
+            .map(|(_, key, _)| named(key) && archive.has(Kind::Response, key))
+            .collect()
+    });
+    newest
+        .into_iter()
+        .enumerate()
+        .map(|(at, (item, key, question))| Entry {
+            key,
+            item,
+            question,
+            unread: !read[at],
+            pinned: pinned[at],
+            archived: archived[at],
+        })
+        .collect()
+}
+
+/// The key the pane's Backbone keeps app-local marks under.
+fn origin(pane: &ViewPane) -> Option<String> {
+    pane.connection
+        .as_ref()
+        .map(|connection| seen::origin_key(connection.identity()))
+}
+
+/// The find text as it is matched: trimmed, in lower case.
+fn folded_query(query: &str) -> String {
+    query.trim().to_lowercase()
+}
+
+/// Whether `item` matches the find text, already folded, in its question,
+/// answer or author.
+fn found(state: &State, item: &ReportItem, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let ReportContent::Response {
+        question, answer, ..
+    } = &item.content
+    else {
+        return false;
+    };
+    let mut folded = state.folded.borrow_mut();
+    let text = folded
+        .entry(item.id)
+        .or_insert_with(|| format!("{question}\u{0}{answer}").to_lowercase());
+    text.contains(query) || item.author.to_lowercase().contains(query)
+}
+
+/// The groups the list shows, each with its label, in order.
+fn groups<'e, 'a>(state: &State, entries: &'e [Entry<'a>], query: &str) -> Groups<'e, 'a> {
+    let query = folded_query(query);
+    let shown = entries
+        .iter()
+        .filter(|entry| found(state, entry.item, &query));
+    if state.tab == Tab::Archived {
+        return vec![(None, shown.filter(|entry| entry.archived).collect())];
+    }
+    let (pinned, rest): (Vec<&Entry>, Vec<&Entry>) = shown
+        .filter(|entry| !entry.archived)
+        .partition(|entry| entry.pinned);
+    let rest: Vec<&Entry> = match state.tab {
+        Tab::Unread => rest
+            .into_iter()
+            .filter(|entry| entry.unread || state.visit.contains(&entry.key))
+            .collect(),
+        _ => rest,
+    };
+    if pinned.is_empty() {
+        return vec![(None, rest)];
+    }
+    let label = match state.tab {
+        Tab::Unread => "UNREAD",
+        _ => "EVERYTHING ELSE",
+    };
+    vec![(Some("PINNED"), pinned), (Some(label), rest)]
+}
+
+/// The groups the list shows, each with its label, in order.
+type Groups<'e, 'a> = Vec<(Option<&'static str>, Vec<&'e Entry<'a>>)>;
+
+/// The keys `groups` shows, top to bottom.
+fn keys(groups: &Groups<'_, '_>) -> Vec<String> {
+    groups
+        .iter()
+        .flat_map(|(_, group)| group.iter().map(|entry| entry.key.clone()))
+        .collect()
+}
+
+/// The keys the list shows, top to bottom.
+fn order(state: &State, entries: &[Entry<'_>], query: &str) -> Vec<String> {
+    keys(&groups(state, entries, query))
+}
+
+/// The open response the reader shows, its keys act on: the one chosen
+/// while the list shows it, or, when a refresh no longer brings it at all,
+/// as it was opened, while its tab and search would still list it.
+/// `marks` says whether a response is pinned, and whether archived. One the
+/// list leaves out, as on another tab or past a search, is not open.
+fn current<'a>(
+    state: &'a State,
+    entries: &'a [Entry<'a>],
+    order: &[String],
+    query: &str,
+    marks: impl Fn(&str) -> (bool, bool),
+) -> Option<(&'a str, &'a ReportItem)> {
+    let key = state.selected.as_deref()?;
+    if order.iter().any(|k| k == key) {
+        return entries
+            .iter()
+            .find(|entry| entry.key == key)
+            .map(|entry| (key, entry.item));
+    }
+    if entries.iter().any(|entry| entry.key == key) {
+        return None;
+    }
+    state
+        .opened
+        .as_ref()
+        .filter(|item| chain(item) == key)
+        .filter(|item| found(state, item, &folded_query(query)))
+        .filter(|_| {
+            // Opened, so read: on Unread while pinned or opened unread.
+            let (pinned, archived) = marks(key);
+            match state.tab {
+                Tab::Archived => archived,
+                Tab::Unread => !archived && (pinned || state.visit.contains(key)),
+                _ => !archived,
+            }
+        })
+        .map(|item| (key, item))
+}
+
+/// Whether `key` names a pinned response, and whether an archived one, for
+/// `pane`'s Backbone.
+fn marks_in(pane: &ViewPane) -> impl Fn(&str) -> (bool, bool) + '_ {
+    move |key| marks(pane, key)
+}
+
+/// What the keys act on: the list's order and the open response, with its
+/// question and marks.
+struct Place {
+    order: Vec<String>,
+    open: Option<Open>,
+}
+
+struct Open {
+    key: String,
+    question: String,
+    pinned: bool,
+    archived: bool,
+}
+
+/// The inbox as shown now, read without copying the page.
+fn place(pane: &ViewPane) -> Option<Place> {
+    let Some(super::Data::Reports(page)) = &pane.data else {
+        return None;
+    };
+    let entries = entries(pane, page);
+    let state = &pane.reports.inbox;
+    let query = &pane.reports.list.query;
+    let order = order(state, &entries, query);
+    let open = current(state, &entries, &order, query, marks_in(pane)).map(|(key, item)| {
+        let (pinned, archived) = marks(pane, key);
+        Open {
+            key: key.to_owned(),
+            question: item.title().to_owned(),
+            pinned,
+            archived,
+        }
+    });
+    Some(Place { order, open })
+}
+
+/// Whether the response `key` names is pinned, and whether archived:
+/// neither while its chain is not [`named`].
+fn marks(pane: &ViewPane, key: &str) -> (bool, bool) {
+    let Some(origin) = origin(pane).filter(|_| named(key)) else {
+        return (false, false);
+    };
+    (
+        pins::lookup(&origin, |pins| pins.response(key)),
+        archive::lookup(&origin, |archive| archive.has(Kind::Response, key)),
+    )
+}
+
+/// The newest answer in the chain `key` names, as `page` has it.
+fn newest<'a>(page: &'a ReportPage, key: &str) -> Option<&'a ReportItem> {
+    page.items.iter().find(|item| {
+        matches!(
+            item.content,
+            ReportContent::Response {
+                superseded_by: None,
+                ..
+            }
+        ) && chain(item) == key
+    })
+}
+
+/// Open the response `key` names in the reader, marking it read. One
+/// opened while unread stays on Unread for this visit.
+/// One the page does not hold leaves nothing open.
+fn select(pane: &mut ViewPane, key: Option<String>, cx: &mut Context<ViewPane>) {
+    pane.reports.inbox.close();
+    if let (Some(key), Some(super::Data::Reports(page))) = (key, &pane.data)
+        && let Some(item) = newest(page, &key)
+    {
+        let item = item.clone();
+        pane.reports.inbox.selected = Some(key);
+        open(pane, item, cx);
+    }
+    cx.notify();
+}
+
+/// Keep `item` as the open response, and mark it read: unread, it stays on
+/// Unread for this visit.
+fn open(pane: &mut ViewPane, item: ReportItem, cx: &mut Context<ViewPane>) {
+    if let Some(connection) = &pane.connection {
+        let read = seen::lookup(&seen::origin_key(connection.identity()), |seen| {
+            seen.item(&item).0
+        });
+        if !read {
+            pane.reports.inbox.visit.insert(chain(&item));
+        }
+        seen::mark(&item, connection.identity(), cx);
+    }
+    pane.reports.inbox.opened = Some(item);
+}
+
+/// The open response under the key its chain has now, when a read named
+/// the chain since it was opened: it stays open, and on Unread.
+fn follow_chain(pane: &mut ViewPane) {
+    let Some(super::Data::Reports(page)) = &pane.data else {
+        return;
+    };
+    let inbox = &pane.reports.inbox;
+    let (Some(key), Some(opened)) = (&inbox.selected, &inbox.opened) else {
+        return;
+    };
+    if named(key) || chain(opened) != *key {
+        return;
+    }
+    let Some(now) = page
+        .items
+        .iter()
+        .find(|item| item.id == opened.id && item.created_at == opened.created_at)
+        .filter(|item| named(&chain(item)))
+        .cloned()
+    else {
+        return;
+    };
+    let inbox = &mut pane.reports.inbox;
+    let (was, key) = (inbox.selected.take(), chain(&now));
+    if was.is_some_and(|was| inbox.visit.remove(&was)) {
+        inbox.visit.insert(key.clone());
+    }
+    inbox.selected = Some(key);
+    inbox.opened = Some(now);
+}
+
+/// After each read, `read` when it brought the page: a correction to the
+/// open response, read while it is shown, is kept as the one open and
+/// marked read; one the list no longer shows, as archived or unpinned in
+/// another pane, is no longer open.
+pub(super) fn refreshed(pane: &mut ViewPane, read: bool, cx: &mut Context<ViewPane>) {
+    // Marks kept by number alone go to the responses this read names.
+    if read
+        && let Some(super::Data::Reports(page)) = &pane.data
+        && let Some(origin) = origin(pane)
+    {
+        let newest = pane.reports.agent.is_none()
+            && pane.reports.query == agent_interface_roster::views::ReportQuery::Responses(None);
+        response_marks::settle(&origin, newest, &page.items, cx);
+    }
+    follow_chain(pane);
+    // The search keeps folded text only for the answers the pane holds.
+    if let Some(super::Data::Reports(page)) = &pane.data {
+        let held: HashSet<u64> = page
+            .items
+            .iter()
+            .chain(&pane.reports.inbox.opened)
+            .map(|item| item.id)
+            .collect();
+        pane.reports
+            .inbox
+            .folded
+            .get_mut()
+            .retain(|id, _| held.contains(id));
+    }
+    let Some(place) = place(pane) else {
+        return;
+    };
+    // A correction the tab or the search leaves out closes it.
+    let Some(shown) = place.open else {
+        pane.reports.inbox.close();
+        return;
+    };
+    let Some(super::Data::Reports(page)) = &pane.data else {
+        return;
+    };
+    let Some(item) = newest(page, &shown.key) else {
+        return;
+    };
+    if pane.reports.inbox.opened.as_ref().map(|opened| opened.id) != Some(item.id) {
+        let item = item.clone();
+        open(pane, item, cx);
+    }
+}
+
+/// Whether the pane is too narrow for the list and the reader side by side.
+fn narrow(state: &State) -> bool {
+    let (t, width) = (tokens(), state.width.get());
+    width > 0.0 && width < t.size.inbox_list + t.size.inbox_reader
+}
+
+/// After the search changed: a response it leaves out is no longer open.
+pub(super) fn searched(pane: &mut ViewPane) {
+    if pane.reports.inbox.selected.is_some()
+        && place(pane).is_some_and(|place| place.open.is_none())
+    {
+        pane.reports.inbox.close();
+    }
+}
+
+/// The key beside `key` in `order` once it leaves: the next, or else the one
+/// before.
+fn beside(order: &[String], key: &str) -> Option<String> {
+    let at = order.iter().position(|k| k == key)?;
+    order
+        .get(at + 1)
+        .or_else(|| at.checked_sub(1).and_then(|before| order.get(before)))
+        .cloned()
+}
+
+/// How long Undo is offered after an archive.
+const UNDO_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Archive the open response, open the one beside it and offer Undo.
+fn archive_open(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    let Some(connection) = pane.connection.clone() else {
+        return;
+    };
+    let Some(Place {
+        order,
+        open: Some(open),
+    }) = place(pane)
+    else {
+        return;
+    };
+    if open.archived || !named(&open.key) {
+        return;
+    }
+    let next = beside(&order, &open.key);
+    archive::set(connection.identity(), Kind::Response, &open.key, true, cx);
+    if open.pinned {
+        pins::toggle_response(connection.identity(), &open.key, cx);
+    }
+    select(pane, next, cx);
+    let inbox = &mut pane.reports.inbox;
+    inbox.undo = Some((open.key, open.question));
+    inbox.undo_serial += 1;
+    let serial = inbox.undo_serial;
+    cx.spawn(async move |pane, cx| {
+        cx.background_executor().timer(UNDO_FOR).await;
+        let _ = pane.update(cx, |pane, cx| {
+            let inbox = &mut pane.reports.inbox;
+            if inbox.undo_serial == serial && inbox.undo.take().is_some() {
+                cx.notify();
+            }
+        });
+    })
+    .detach();
+}
+
+/// Bring back the response archived last, and open it.
+fn undo(pane: &mut ViewPane, cx: &mut Context<ViewPane>) -> bool {
+    let Some(connection) = pane.connection.clone() else {
+        return false;
+    };
+    let Some((key, _)) = pane.reports.inbox.undo.take() else {
+        return false;
+    };
+    // Restored since, here or in another pane: nothing to undo.
+    if !marks(pane, &key).1 {
+        cx.notify();
+        return false;
+    }
+    archive::set(connection.identity(), Kind::Response, &key, false, cx);
+    // Unread lists it this visit, read or not, since its pin went with it.
+    pane.reports.inbox.visit.insert(key.clone());
+    // Archived lists it no longer; it opens where it is listed.
+    if pane.reports.inbox.tab == Tab::Archived {
+        pane.reports.inbox.tab = Tab::All;
+    }
+    select(pane, Some(key), cx);
+    true
+}
+
+/// Restore the open archived response, and open the next archived one.
+fn restore_open(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    let Some(connection) = pane.connection.clone() else {
+        return;
+    };
+    let Some(Place {
+        order,
+        open: Some(open),
+    }) = place(pane)
+    else {
+        return;
+    };
+    if !open.archived {
+        return;
+    }
+    let next = beside(&order, &open.key);
+    archive::set(connection.identity(), Kind::Response, &open.key, false, cx);
+    select(pane, next, cx);
+}
+
+/// Pin or unpin the open response.
+fn pin_open(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
+    let Some(connection) = pane.connection.clone() else {
+        return;
+    };
+    if let Some(Place {
+        open: Some(open), ..
+    }) = place(pane)
+        && !open.archived
+        && named(&open.key)
+    {
+        pins::toggle_response(connection.identity(), &open.key, cx);
+        // Unpinned, a read response leaves Unread, and is no longer open.
+        if place(pane).is_some_and(|place| place.open.is_none()) {
+            pane.reports.inbox.close();
+        }
+        cx.notify();
+    }
+}
+
+/// The inbox's keys: arrows move through the list, E archives, P pins or
+/// unpins, Command-Z (Control-Z) brings back the last archived, `/` finds.
+pub(super) fn key(
+    pane: &mut ViewPane,
+    key: &gpui::Keystroke,
+    window: &mut Window,
+    cx: &mut Context<ViewPane>,
+) -> bool {
+    let command = crate::desktop::shortcuts::command_modifier(key.modifiers);
+    if command && key.key == "z" && !key.modifiers.shift {
+        return undo(pane, cx);
+    }
+    if key.modifiers.modified() {
+        return false;
+    }
+    match key.key.as_str() {
+        "up" | "down" => {
+            let Some(place) = place(pane) else {
+                return false;
+            };
+            let order = place.order;
+            let at = place
+                .open
+                .and_then(|open| order.iter().position(|k| *k == open.key));
+            let next = match (at, key.key.as_str()) {
+                (None, "down") => order.first(),
+                (None, _) => order.last(),
+                (Some(at), "down") => order.get(at + 1),
+                (Some(at), _) => at.checked_sub(1).and_then(|at| order.get(at)),
+            };
+            if let Some(next) = next.cloned() {
+                pane.reports.inbox.reveal.request();
+                select(pane, Some(next), cx);
+            }
+            true
+        }
+        "e" => {
+            archive_open(pane, cx);
+            true
+        }
+        "p" => {
+            pin_open(pane, cx);
+            true
+        }
+        "/" => {
+            find(pane, window, cx);
+            true
+        }
+        // Alone in a narrow pane, the reader goes back to the list.
+        "escape"
+            if narrow(&pane.reports.inbox)
+                && place(pane).is_some_and(|place| place.open.is_some()) =>
+        {
+            select(pane, None, cx);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Show the find field over the list and type in it.
+fn find(pane: &mut ViewPane, window: &mut Window, cx: &mut Context<ViewPane>) {
+    // In a narrow pane the field is over the list, not the reader.
+    if narrow(&pane.reports.inbox) {
+        select(pane, None, cx);
+    }
+    pane.reports.inbox.finding = true;
+    pane.reports.inbox.reveal.request_search();
+    if let Some(field) = &pane.find {
+        let focus = field.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    }
+    cx.notify();
+}
+
+/// The inbox: the list beside the open response, or, in a pane too narrow
+/// for both, the one or the other.
+pub(super) fn body(
+    pane: &ViewPane,
+    page: &ReportPage,
+    window: &Window,
+    cx: &mut Context<ViewPane>,
+) -> AnyElement {
+    let t = tokens();
+    let state = &pane.reports.inbox;
+    let entries = entries(pane, page);
+    let query = &pane.reports.list.query;
+    let groups = groups(state, &entries, query);
+    let order = keys(&groups);
+    let open = current(state, &entries, &order, query, marks_in(pane));
+    let narrow = narrow(state);
+    let back = narrow && open.is_some();
+    // The list and the reader share the views' centred column, so the list
+    // starts under the bar's tabs however wide the pane is.
+    let mut split = div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .max_w(px(t.size.list_width))
+        .mx_auto()
+        .px(px(t.space.s24))
+        .flex()
+        .child(listing::measure(&state.width, &cx.entity()));
+    split = match (narrow, open) {
+        (true, Some((key, item))) => split.child(reader(pane, page, key, item, true, cx)),
+        (true, None) => split.child(list(pane, page, &entries, &groups, true, window, cx)),
+        (false, open) => split
+            .child(list(pane, page, &entries, &groups, false, window, cx))
+            .child(match open {
+                Some((key, item)) => reader(pane, page, key, item, false, cx).into_any_element(),
+                None => empty_reader(pane, &entries).into_any_element(),
+            }),
+    };
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(super::reports::controls(pane, &page.agents, false, cx))
+        .child(listing::over_bottom(split, undo_note(pane, cx)))
+        .child(
+            ui::column_footer(
+                &[
+                    ("↑↓", "move"),
+                    ("E", "archive"),
+                    ("P", "pin or unpin"),
+                    (
+                        if cfg!(target_os = "macos") {
+                            "⌘Z"
+                        } else {
+                            "Ctrl-Z"
+                        },
+                        "undo",
+                    ),
+                    (
+                        "esc",
+                        if back {
+                            "back to the list"
+                        } else {
+                            "sessions and all views"
+                        },
+                    ),
+                ],
+                "The list and the open response scroll separately",
+            )
+            .min_h(px(t.size.chip)),
+        )
+        .into_any_element()
+}
+
+/// The note offering Undo, while the response it names stays archived.
+fn undo_note(pane: &ViewPane, cx: &mut Context<ViewPane>) -> Option<gpui::Stateful<Div>> {
+    let (key, question) = pane.reports.inbox.undo.clone()?;
+    marks(pane, &key).1.then(|| {
+        listing::archived_note(
+            &line(&question),
+            div()
+                .id("response-undo")
+                .on_click(cx.listener(|pane, _, _, cx| {
+                    undo(pane, cx);
+                })),
+        )
+    })
+}
+
+/// The list: its tabs and find, then its groups, each response a row. Alone
+/// in a narrow pane it takes the whole width.
+fn list(
+    pane: &ViewPane,
+    page: &ReportPage,
+    entries: &[Entry<'_>],
+    groups: &Groups<'_, '_>,
+    alone: bool,
+    window: &Window,
+    cx: &mut Context<ViewPane>,
+) -> gpui::Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    let state = &pane.reports.inbox;
+    let unread = entries
+        .iter()
+        .filter(|entry| entry.unread && !entry.archived)
+        .count();
+    let tab = |id: &'static str, label: &'static str, which: Tab, count: Option<usize>| {
+        ui::choice_pill(id, label, state.tab == which)
+            .gap(px(t.space.s6))
+            .children(
+                count
+                    .filter(|count| *count > 0)
+                    .map(|count| div().text_color(c.accent_text).child(count.to_string())),
+            )
+            .on_click(cx.listener(move |pane, _, _, cx| {
+                if pane.reports.inbox.tab != which {
+                    pane.reports.inbox.tab = which;
+                    pane.reports.inbox.close();
+                }
+                cx.notify();
+            }))
+    };
+    let mut head = div()
+        .flex()
+        .items_center()
+        .gap(px(t.space.s8))
+        .pr(px(t.space.s12))
+        .child(
+            ui::pill_group()
+                .child(tab("responses-unread", "Unread", Tab::Unread, Some(unread)))
+                .child(tab("responses-all", "All", Tab::All, None))
+                .child(tab("responses-archived", "Archived", Tab::Archived, None)),
+        )
+        .child(div().flex_1())
+        .child(
+            ui::icon_button("responses-find", "search").on_click(cx.listener(
+                |pane, _, window, cx| {
+                    if pane.reports.inbox.finding && pane.reports.list.query.is_empty() {
+                        pane.reports.inbox.finding = false;
+                        cx.notify();
+                    } else {
+                        find(pane, window, cx);
+                    }
+                },
+            )),
+        );
+    head = div()
+        .flex()
+        .flex_col()
+        .gap(px(t.space.s8))
+        .pl(px(t.space.s10))
+        .child(head);
+    if (state.finding || !pane.reports.list.query.is_empty())
+        && let Some(field) = &pane.find
+    {
+        let focused = field.read(cx).focus.is_focused(window);
+        head = head.child(listing::search(
+            field,
+            "Find a response",
+            focused,
+            &state.reveal,
+            cx,
+        ));
+    }
+    let mut rows = div()
+        .flex()
+        .flex_col()
+        .gap(px(t.size.hairline))
+        .pr(px(t.space.s8));
+    let count: usize = groups.iter().map(|(_, group)| group.len()).sum();
+    for (label, group) in groups {
+        if let Some(label) = label
+            && !group.is_empty()
+        {
+            rows = rows.child(
+                ui::reader_label(*label)
+                    .px(px(t.space.s10))
+                    .pt(px(t.space.s10))
+                    .pb(px(t.space.s4)),
+            );
+        }
+        for entry in group {
+            rows = rows.child(row(pane, entry, cx));
+        }
+    }
+    let note = match state.tab {
+        Tab::Unread => {
+            let read = entries
+                .iter()
+                .filter(|entry| !entry.unread && !entry.archived && !entry.pinned)
+                .count();
+            format!(
+                "Unread and pinned only. {read} read {} under All; nothing is ever removed.",
+                if read == 1 {
+                    "response is"
+                } else {
+                    "responses are"
+                }
+            )
+        }
+        Tab::All => "Every response that is not archived, newest first.".to_owned(),
+        Tab::Archived if count == 0 => "Nothing is archived.".to_owned(),
+        Tab::Archived => "Archived responses stay here until you restore them.".to_owned(),
+    };
+    rows = rows.child(ui::group_note(note).px(px(t.space.s10)).pt(px(t.space.s14)));
+    if let Some(next) = page.next.clone() {
+        rows = rows.child(div().flex().justify_center().pt(px(t.space.s8)).child(
+            ui::chip("responses-older", "Older responses", false).on_click(cx.listener(
+                move |pane, _, _, cx| {
+                    pane.reports.previous.push(pane.reports.query.clone());
+                    pane.reports.query = next.clone();
+                    pane.reports.inbox.leave_page();
+                    pane.reports.inbox.reveal.to_top();
+                    pane.refetch(true, cx);
+                },
+            )),
+        ));
+    }
+    if !pane.reports.previous.is_empty() {
+        rows = rows.child(div().flex().justify_center().pt(px(t.space.s8)).child(
+            ui::chip("responses-newer", "Newer responses", false).on_click(cx.listener(
+                |pane, _, _, cx| {
+                    if let Some(query) = pane.reports.previous.pop() {
+                        pane.reports.query = query;
+                        pane.reports.inbox.leave_page();
+                        pane.reports.inbox.reveal.to_top();
+                        pane.refetch(true, cx);
+                    }
+                },
+            )),
+        ));
+    }
+    div()
+        .id("responses-list")
+        .when(alone, |el| el.flex_1().min_w_0())
+        .when(!alone, |el| {
+            el.w(px(t.size.inbox_list))
+                .flex_shrink_0()
+                .border_r(px(t.size.hairline))
+                .border_color(ui::rule())
+        })
+        .h_full()
+        .flex()
+        .flex_col()
+        .gap(px(t.space.s8))
+        // A row's ground overhangs the column's edge by its own inset, so
+        // its dot and question start on that edge.
+        .ml(px(-t.space.s10))
+        .pt(px(t.space.s10))
+        .pb(px(t.space.s12))
+        .overflow_y_scroll()
+        .track_scroll(state.reveal.handle())
+        .child(head)
+        .child(rows)
+}
+
+/// How long ago a response was written, in the lists' words; its time as
+/// served when that does not read as one.
+fn asked(created_at: &str) -> String {
+    match agent_interface_roster::views::epoch_seconds(created_at) {
+        Some(at) if at > 0.0 => listing::age(at),
+        _ => created_at.to_owned(),
+    }
+}
+
+/// One response in the list: a dot while unread, its question, who answered
+/// and when.
+fn row(pane: &ViewPane, entry: &Entry<'_>, cx: &mut Context<ViewPane>) -> gpui::Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    let state = &pane.reports.inbox;
+    let selected = state.selected.as_deref() == Some(entry.key.as_str());
+    let mut meta = format!("{} · {}", entry.item.author, asked(&entry.item.created_at));
+    if selected {
+        meta.push_str(" · reading now");
+    }
+    let key = entry.key.clone();
+    ui::text(
+        div()
+            .id(SharedString::from(format!("response-{}", entry.key)))
+            .relative()
+            .w_full()
+            .flex()
+            .gap(px(t.space.s10))
+            .px(px(t.space.s10))
+            .py(px(t.space.s8))
+            .rounded(px(t.radius.row))
+            .cursor_pointer()
+            .when(selected, |el| el.bg(c.selected).child(state.reveal.mark()))
+            .when(!selected, |el| el.hover(|el| el.bg(colors().hover))),
+        &t.text.row,
+    )
+    .child(
+        div()
+            .flex_shrink_0()
+            .w(px(t.space.s6))
+            .pt(px(t.space.s6))
+            .child(
+                div()
+                    .size(px(t.space.s6))
+                    .rounded_full()
+                    .when(entry.unread, |el| el.bg(c.accent)),
+            ),
+    )
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s2))
+            .child(
+                // Read or not, a question reads the same: the dot alone says
+                // which is unread.
+                div()
+                    .text_color(c.text)
+                    .font_weight(t.text.row_selected.weight())
+                    // A question cut at two lines ends in an ellipsis.
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .child(line(entry.question)),
+            )
+            .child(ui::text(div().text_color(c.muted), &t.text.meta).child(meta)),
+    )
+    .on_click(cx.listener(move |pane, _, _, cx| {
+        select(pane, Some(key.clone()), cx);
+    }))
+}
+
+/// The reader with nothing open.
+fn empty_reader(pane: &ViewPane, entries: &[Entry<'_>]) -> Div {
+    let (t, c) = (tokens(), colors());
+    let state = &pane.reports.inbox;
+    let caught_up =
+        state.tab == Tab::Unread && !entries.iter().any(|entry| entry.unread && !entry.archived);
+    let (title, body) = if caught_up {
+        (
+            "You are caught up",
+            "New answers appear here the moment an agent finishes one.",
+        )
+    } else {
+        ("Nothing is open", "Pick a response on the left to read it.")
+    };
+    div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(t.space.s6))
+        .px(px(t.space.s16))
+        .child(ui::text(div().text_color(c.text), &t.text.empty_title).child(title))
+        .child(
+            ui::text(
+                div()
+                    .max_w(px(t.size.empty_width))
+                    .text_center()
+                    .text_color(c.muted),
+                &t.text.row,
+            )
+            .child(body),
+        )
+}
+
+/// How an answer's own text reads: body text a little more open than a
+/// record's, and tables with a quiet header.
+fn look<'a>(style: &'a TextStyle, color: gpui::Rgba, line_height: f32) -> markdown::Look<'a> {
+    let t = tokens();
+    markdown::Look {
+        style,
+        color,
+        line_height,
+        gap: t.space.s8,
+        compact: false,
+        quiet_head: true,
+    }
+}
+
+/// An answer: its text blocks, the first a step larger when it leads, or,
+/// from a service older than blocks, its Markdown. All of it selectable.
+pub(super) fn answer<V: super::selection::Selectable>(
+    view: &V,
+    answer: &str,
+    blocks: &[Block],
+    cx: &mut Context<V>,
+) -> Div {
+    let (t, c) = (tokens(), colors());
+    // The body a step quieter than its headings and its opening.
+    let body = look(&t.text.doc_body, c.text_2, 1.6);
+    if plain(answer, blocks) {
+        return div().w_full().child(markdown::render_in(
+            &markdown::authored(answer),
+            &body,
+            view,
+            cx,
+        ));
+    }
+    let (lead, rest) = markdown::text_blocks(blocks);
+    let style = TextStyle {
+        size: t.size.inbox_lead,
+        weight: t.text.doc_body.weight,
+    };
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(t.space.s14))
+        .children(lead.map(|lead| {
+            markdown::render_in(
+                &markdown::paragraph(&lead),
+                &look(&style, c.text, 1.55),
+                view,
+                cx,
+            )
+        }))
+        .child(markdown::render_in(&rest, &body, view, cx))
+}
+
+/// The open response: who answered, the question, the answer, the plan it
+/// belongs to and what follows. Alone in a narrow pane it offers the way
+/// back to the list.
+fn reader(
+    pane: &ViewPane,
+    page: &ReportPage,
+    key: &str,
+    item: &ReportItem,
+    alone: bool,
+    cx: &mut Context<ViewPane>,
+) -> gpui::Stateful<Div> {
+    let (t, c) = (tokens(), colors());
+    let id = SharedString::from(format!("response-reader-{}", item.id));
+    let ReportContent::Response {
+        question,
+        answer,
+        action,
+        blocks,
+        part_of,
+        ..
+    } = &item.content
+    else {
+        return div().id(id);
+    };
+    let (pinned, archived) = marks(pane, key);
+    let mut meta = div()
+        .flex()
+        .items_center()
+        .gap(px(t.space.s4))
+        .min_h(px(t.size.row));
+    if alone {
+        meta = meta.child(
+            ui::icon_button("response-back", "chevron-left")
+                .on_click(cx.listener(|pane, _, _, cx| select(pane, None, cx))),
+        );
+    }
+    meta = meta
+        .child(
+            ui::text(div().text_color(c.muted), &t.text.status).child(format!(
+                "Answered by {} · {}",
+                item.author,
+                asked(&item.created_at)
+            )),
+        )
+        .child(div().flex_1());
+    if archived {
+        meta = meta
+            .child(
+                ui::text(div().pr(px(t.space.s6)).text_color(c.muted), &t.text.status)
+                    .child("Archived"),
+            )
+            .child(
+                ui::button("response-restore", "Restore", ui::Button::Secondary)
+                    .on_click(cx.listener(|pane, _, _, cx| restore_open(pane, cx))),
+            );
+    } else if !named(key) {
+        // Its chain is not named, so no pin or archive can be kept for it.
+        meta = meta.child(
+            ui::text(div().text_color(c.muted), &t.text.status)
+                .child("Its first answer could not be read: no pin or archive yet"),
+        );
+    } else {
+        // Pinned, the pin itself is in the accent: no ground behind it, and
+        // the word says so, as Archived does.
+        let pin = if pinned {
+            ui::icon_button_in("response-pin", "pin", c.accent_text)
+        } else {
+            ui::icon_button("response-pin", "pin")
+        };
+        meta = meta
+            .when(pinned, |meta| {
+                meta.child(
+                    ui::text(div().pr(px(t.space.s6)).text_color(c.muted), &t.text.status)
+                        .child("Pinned"),
+                )
+            })
+            .child(pin.on_click(cx.listener(|pane, _, _, cx| pin_open(pane, cx))))
+            .child(
+                ui::icon_button("response-archive", "archive")
+                    .on_click(cx.listener(|pane, _, _, cx| archive_open(pane, cx))),
+            );
+    }
+    // A long question is clamped to three lines until asked for whole;
+    // whole, it can be selected.
+    let long = question.chars().count() > 240 || question.lines().count() > 3;
+    let full = pane.reports.inbox.full;
+    let question_look = look(&t.text.doc_body, c.text, 1.55);
+    let mut asked = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(t.space.s6))
+        .px(px(t.space.s14))
+        .py(px(t.space.s12))
+        .rounded(px(t.radius.popover))
+        .bg(c.field)
+        .border(px(t.size.hairline))
+        .border_color(ui::rule_strong())
+        .child(ui::reader_label("YOU ASKED"))
+        .child(if long && !full {
+            ui::text(
+                div()
+                    .text_color(c.text)
+                    .line_height(gpui::relative(question_look.line_height))
+                    .line_clamp(3),
+                &t.text.doc_body,
+            )
+            .child(question.clone())
+            .into_any_element()
+        } else {
+            markdown::render_in(&markdown::paragraph(question), &question_look, pane, cx)
+                .into_any_element()
+        });
+    if long {
+        asked = asked.child(
+            ui::text(
+                div()
+                    .id("response-question-whole")
+                    .cursor_pointer()
+                    .text_color(c.muted)
+                    .hover(|el| el.text_color(colors().text)),
+                &t.text.status,
+            )
+            .child(if full { "Show less" } else { "Show all of it" })
+            .on_click(cx.listener(|pane, _, _, cx| {
+                pane.reports.inbox.full = !pane.reports.inbox.full;
+                cx.notify();
+            })),
+        );
+    }
+    let mut column = div()
+        .w_full()
+        .max_w(px(t.size.decision_prose))
+        .flex()
+        .flex_col()
+        .gap(px(t.space.s14))
+        .child(meta)
+        .children(
+            corrected(page, key)
+                .then(|| correction_of(page, key, item))
+                .flatten()
+                .map(|to| correction_note(item, to, cx)),
+        )
+        .child(asked)
+        .child(self::answer(pane, answer, blocks, cx));
+    // The plan item it belongs to, which opens in Plans.
+    if let Some(link) = part_of {
+        let line = |tone: gpui::Rgba| {
+            ui::text(
+                div()
+                    .id(SharedString::from(format!("response-part-of-{}", item.id)))
+                    // As wide as its words, so only they open the item.
+                    .self_start()
+                    .max_w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(t.space.s6))
+                    .mt(px(t.space.s6))
+                    .text_color(tone),
+                &t.text.status,
+            )
+            .child(ui::icon("link-2", t.size.icon - 2.0, tone))
+            .child(div().min_w_0().child(format!("Part of {}", link.title)))
+        };
+        use agent_interface_roster::views::decisions::{LinkState, Target};
+        // Only a plan item opens: Plans is where its failures show.
+        let plan_item = matches!(link.target, Target::PlanNode { .. });
+        column = column.child(if link.state == LinkState::Missing || !plan_item {
+            line(c.muted)
+        } else {
+            let link = link.clone();
+            line(c.info)
+                .cursor_pointer()
+                .hover(|el| el.text_color(colors().text))
+                .on_click(cx.listener(move |pane, _, window, cx| {
+                    super::decisions::open_link(pane, &link, window, cx);
+                }))
+        });
+    }
+    if !action.trim().is_empty() {
+        let body = look(&t.text.doc_body, c.text_2, 1.6);
+        column = column.child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(t.space.s6))
+                .child(ui::reader_label("WHAT FOLLOWS"))
+                .child(ui::callout(
+                    ui::Callout::Follows,
+                    None,
+                    markdown::render_in(&markdown::authored(action), &body, pane, cx),
+                )),
+        );
+    }
+    // Keyed by the response, so another one opens at its top.
+    div()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .overflow_y_scroll()
+        .flex()
+        .items_start()
+        .pt(px(t.space.s14))
+        .pr(px(t.space.s16))
+        .pb(px(t.space.s28))
+        .pl(px(if alone { t.space.s16 } else { t.space.s28 }))
+        .child(column)
+}
+
+/// Whether the response `key` names was corrected on a page that does not
+/// hold the correction, as an older page does. Given the page drawn: the
+/// pane's data is out while it draws.
+fn corrected(page: &ReportPage, key: &str) -> bool {
+    newest(page, key).is_none()
+        && page.items.iter().any(|item| {
+            chain(item) == key
+                && matches!(
+                    item.content,
+                    ReportContent::Response {
+                        superseded_by: Some(_),
+                        ..
+                    }
+                )
+        })
+}
+
+/// The correction of the answer shown for `key`: its own, or the one its
+/// chain names on this page.
+fn correction_of(page: &ReportPage, key: &str, item: &ReportItem) -> Option<u64> {
+    let of = |item: &ReportItem| match item.content {
+        ReportContent::Response { superseded_by, .. } => superseded_by,
+        _ => None,
+    };
+    of(item).or_else(|| {
+        page.items
+            .iter()
+            .filter(|other| chain(other) == key)
+            .find_map(of)
+    })
+}
+
+/// The note over a corrected answer, with the way to the correction: read
+/// by its number, whatever page or search it is on.
+fn correction_note(item: &ReportItem, to: u64, cx: &mut Context<ViewPane>) -> Div {
+    let item = item.clone();
+    let (t, c) = (tokens(), colors());
+    ui::callout(
+        ui::Callout::Attention,
+        Some("Corrected since"),
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s6))
+            .child("Its author has published a correction to this answer.")
+            .child(
+                ui::text(
+                    div()
+                        .id("response-correction")
+                        .cursor_pointer()
+                        .text_color(c.accent_text),
+                    &t.text.meta,
+                )
+                .child("Read the correction")
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    // The reader opens on this answer and turns to the
+                    // correction once it is read.
+                    pane.reports.open = Some(item.clone());
+                    pane.reports.opening = Some((item.id, to));
+                    pane.refetch(true, cx);
+                })),
+            ),
+    )
+}
+
+/// Whether an answer was written as plain text: from a service older than
+/// blocks, or served as the one paragraph of its own text, as every plain
+/// answer is. Plain answers were written as Markdown, and drawn as it.
+fn plain(answer: &str, blocks: &[Block]) -> bool {
+    match blocks {
+        [] => true,
+        [Block::Paragraph { text }] => text.trim() == answer.trim(),
+        _ => false,
+    }
+}
+
+/// Text without line breaks, on one line.
+fn line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plain_answer_served_as_one_paragraph_is_still_drawn_as_markdown() {
+        let paragraph = |text: &str| Block::Paragraph { text: text.into() };
+        let answer = "See [the guide](https://example.com).";
+        assert!(plain(answer, &[]));
+        assert!(plain(answer, &[paragraph(answer)]));
+        // Blocks of its own, even one paragraph that is not the answer's text.
+        assert!(!plain(answer, &[paragraph("Another text.")]));
+        assert!(!plain(answer, &[paragraph(answer), paragraph("More.")]));
+        assert!(!plain(
+            answer,
+            &[Block::Lead {
+                text: answer.into()
+            }]
+        ));
+    }
+
+    fn response(id: u64, chain: u64, superseded_by: Option<u64>) -> ReportItem {
+        ReportItem {
+            id,
+            author: "builder".into(),
+            author_id: Some("id-builder".into()),
+            registered: true,
+            created_at: "2026-12-01T10:00:00Z".into(),
+            conversation_id: Some(chain.to_string()),
+            content: ReportContent::Response {
+                question: format!("Question {chain}"),
+                answer: "An answer.".into(),
+                action: String::new(),
+                superseded_by,
+                blocks: Vec::new(),
+                part_of: None,
+                began: None,
+            },
+        }
+    }
+
+    #[test]
+    fn a_response_number_used_again_is_another_chain() {
+        let began = |mut item: ReportItem, time: &str| {
+            if let ReportContent::Response { began, .. } = &mut item.content {
+                *began = Some(time.into());
+            }
+            item
+        };
+        let first = began(response(1, 1, Some(5)), "2026-11-20T10:00:00Z");
+        let correction = began(response(5, 1, None), "2026-11-20T10:00:00Z");
+        let again = began(response(1, 1, None), "2026-12-05T09:00:00Z");
+        // A correction keeps its chain's pin and archive; the same number
+        // begun again has neither.
+        assert_eq!(chain(&first), chain(&correction));
+        assert_ne!(chain(&first), chain(&again));
+        assert_eq!(chain(&again), "1@2026-12-05T09:00:00Z");
+        // A first answer that could not be read leaves the number alone.
+        assert_eq!(chain(&response(5, 1, None)), "1");
+    }
+
+    #[test]
+    fn a_chain_once_named_stays_named_when_a_read_cannot_name_it() {
+        let began = |item: &ReportItem| match &item.content {
+            ReportContent::Response { began, .. } => began.clone(),
+            _ => None,
+        };
+        let page = |items: Vec<ReportItem>| ReportPage {
+            items,
+            next: None,
+            agents: Vec::new(),
+            runtimes: Default::default(),
+        };
+        let named_read = {
+            let mut item = response(5, 1, None);
+            if let ReportContent::Response { began, .. } = &mut item.content {
+                *began = Some("2026-11-20T10:00:00Z".into());
+            }
+            item
+        };
+        let mut state = State::default();
+        let mut first = page(vec![named_read]);
+        state.keep_chains(&mut first);
+        // A later read whose first-answer lookup failed keeps the name.
+        let mut later = page(vec![response(5, 1, None)]);
+        state.keep_chains(&mut later);
+        assert_eq!(
+            began(&later.items[0]).as_deref(),
+            Some("2026-11-20T10:00:00Z")
+        );
+        assert!(named(&chain(&later.items[0])));
+        // The same number published at another time is another answer: it
+        // is not given the old chain.
+        let mut other = response(5, 1, None);
+        other.created_at = "2026-12-05T09:00:00Z".into();
+        let mut again = page(vec![other]);
+        state.keep_chains(&mut again);
+        assert_eq!(began(&again.items[0]), None);
+        assert!(!named(&chain(&again.items[0])));
+    }
+
+    fn entry<'a>(item: &'a ReportItem, unread: bool, pinned: bool, archived: bool) -> Entry<'a> {
+        Entry {
+            key: chain(item),
+            item,
+            question: "Question",
+            unread,
+            pinned,
+            archived,
+        }
+    }
+
+    #[test]
+    fn unread_keeps_pins_and_what_was_opened() {
+        let items: Vec<_> = (1..=5).map(|n| response(n, n, None)).collect();
+        let entries = vec![
+            entry(&items[0], true, false, false),
+            entry(&items[1], false, true, false),
+            entry(&items[2], false, false, false),
+            entry(&items[3], true, false, true),
+            entry(&items[4], false, false, false),
+        ];
+        let mut state = State::default();
+        state.visit.insert("5".into());
+        assert_eq!(order(&state, &entries, ""), ["2", "1", "5"]);
+        let pinned_groups = groups(&state, &entries, "");
+        assert_eq!(pinned_groups[0].0, Some("PINNED"));
+        assert_eq!(pinned_groups[1].0, Some("UNREAD"));
+        state.tab = Tab::All;
+        assert_eq!(order(&state, &entries, ""), ["2", "1", "3", "5"]);
+        state.tab = Tab::Archived;
+        assert_eq!(order(&state, &entries, ""), ["4"]);
+
+        let unpinned = vec![
+            entry(&items[0], true, false, false),
+            entry(&items[1], true, false, false),
+        ];
+        let unpinned_groups = groups(&State::default(), &unpinned, "");
+        assert_eq!(unpinned_groups.len(), 1);
+        assert_eq!(unpinned_groups[0].0, None);
+    }
+
+    #[test]
+    fn the_open_response_is_one_the_list_shows_or_one_gone_from_the_page() {
+        let items: Vec<_> = (1..=2).map(|n| response(n, n, None)).collect();
+        let entries = vec![
+            entry(&items[0], false, false, false),
+            entry(&items[1], false, false, true),
+        ];
+        let mut state = State {
+            tab: Tab::All,
+            ..State::default()
+        };
+        let order = order(&state, &entries, "");
+        state.selected = Some("1".into());
+        let open = |state: &State, query, archived: bool| {
+            current(state, &entries, &order, query, |_| (false, archived))
+                .map(|(key, _)| key.to_owned())
+        };
+        assert_eq!(open(&state, "", false).as_deref(), Some("1"));
+        // Archived, so not on All: nothing is open there.
+        state.selected = Some("2".into());
+        assert_eq!(open(&state, "", true), None);
+        // Gone from the page since it was opened: shown as it was, while
+        // its tab and the search would still list it.
+        state.selected = Some("7".into());
+        state.opened = Some(response(7, 7, None));
+        assert_eq!(open(&state, "", false).as_deref(), Some("7"));
+        assert_eq!(open(&state, "nothing like it", false), None);
+        assert_eq!(open(&state, "", true), None);
+        state.tab = Tab::Archived;
+        assert_eq!(open(&state, "", false), None);
+        // On Unread, only while pinned or opened unread this visit.
+        state.tab = Tab::Unread;
+        assert_eq!(open(&state, "", false), None);
+        let pinned = current(&state, &entries, &order, "", |_| (true, false));
+        assert_eq!(pinned.map(|(key, _)| key), Some("7"));
+        state.visit.insert("7".into());
+        assert_eq!(open(&state, "", false).as_deref(), Some("7"));
+    }
+
+    #[test]
+    fn archiving_opens_the_next_or_else_the_one_before() {
+        let order = ["a".to_owned(), "b".to_owned(), "c".to_owned()];
+        assert_eq!(beside(&order, "a").as_deref(), Some("b"));
+        assert_eq!(beside(&order, "c").as_deref(), Some("b"));
+        assert_eq!(beside(&["a".to_owned()], "a"), None);
+    }
+
+    #[test]
+    fn a_corrected_response_is_its_chain_once() {
+        // The newest answer first, as the feed gives them.
+        let items = [response(9, 3, None), response(3, 3, Some(9))];
+        let newest: Vec<_> = items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item.content,
+                    ReportContent::Response {
+                        superseded_by: None,
+                        ..
+                    }
+                )
+            })
+            .map(chain)
+            .collect();
+        assert_eq!(newest, ["3"]);
+    }
+}

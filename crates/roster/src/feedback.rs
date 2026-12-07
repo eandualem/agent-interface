@@ -22,7 +22,6 @@ pub enum Outcome {
 /// Reference included with the user's text. Never includes the authored HTML or prose.
 pub fn reference(item: &ReportItem) -> String {
     let (label, path) = match &item.content {
-        ReportContent::Progress { .. } => ("report", "reports"),
         ReportContent::Response { .. } => ("response", "responses"),
         ReportContent::Document(_) => ("document revision", "documents"),
     };
@@ -120,7 +119,6 @@ fn send_using(connection: &Connection, item: &ReportItem, text: &str) -> Outcome
         return refused("This record has an invalid reference.");
     }
     let path = match &item.content {
-        ReportContent::Progress { .. } => format!("/api/reports/{}", item.id),
         ReportContent::Response { .. } => format!("/api/responses/{}", item.id),
         ReportContent::Document(_) => format!("/api/documents/{}", item.id),
     };
@@ -216,14 +214,21 @@ mod tests {
             content_sha256: "0".repeat(64),
             supersedes_id: None,
             superseded_by: None,
+            summary: None,
+            origin: None,
         });
         assert_eq!(bounds(&document).1, crate::views::DOCUMENT_WAIT);
-        let progress = ReportContent::Progress {
-            status: "active".into(),
-            sections: Vec::new(),
+        let response = ReportContent::Response {
+            question: String::new(),
+            answer: String::new(),
+            action: String::new(),
+            superseded_by: None,
+            blocks: Vec::new(),
+            part_of: None,
+            began: None,
         };
         assert_eq!(
-            bounds(&progress),
+            bounds(&response),
             (4 * 1024 * 1024, std::time::Duration::from_secs(15))
         );
     }

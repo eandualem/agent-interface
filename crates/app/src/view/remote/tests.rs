@@ -288,12 +288,18 @@ fn refused_inputs_do_not_dirty_or_wake_while_accepted_scroll_and_write_failure_s
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     // 1. Watch-only refused input produces PermissionDenied and zero wakes.
+    //    The program tracks the mouse, yet the watcher's mouse stays local.
     {
         let (_dir, profile, server) = fixture("watch", |mut stream| {
-            stream
-                .get_mut()
-                .write_all(b"{\"type\":\"repaint_end\"}\n")
-                .unwrap();
+            let lines = (0..40).map(|i| format!("line-{i}\r\n")).collect::<String>();
+            let b64 = base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                format!("{lines}\x1b[?1000h"),
+            );
+            let frame = format!(
+                "{{\"type\":\"output\",\"data_b64\":\"{b64}\"}}\n{{\"type\":\"repaint_end\"}}\n"
+            );
+            stream.get_mut().write_all(frame.as_bytes()).unwrap();
             let _ = stream
                 .get_mut()
                 .set_read_timeout(Some(Duration::from_secs(5)));
@@ -313,11 +319,40 @@ fn refused_inputs_do_not_dirty_or_wake_while_accepted_scroll_and_write_failure_s
             })
         });
         tx.send(Work::Wire(stream.read())).unwrap();
+        tx.send(Work::Wire(stream.read())).unwrap();
         let deadline = Instant::now() + WAIT;
         while wakes.load(Ordering::Relaxed) == 0 && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(1));
         }
-        assert!(state.lock().unwrap().latest.take().is_some());
+        let shown = state.lock().unwrap().latest.take().unwrap();
+        assert!(!shown.screens[0].1.mouse_input());
+        assert!(shown.screens[0].1.cursor_in_viewport());
+        // Clicks are taken and sent nowhere; the wheel scrolls the history.
+        let wakes_before_scroll = wakes.load(Ordering::Relaxed);
+        let pointer = agent_interface_term::input::Pointer::default();
+        for kept in [
+            Input::Click(pointer, agent_interface_term::input::Button::Left),
+            Input::Wheel(pointer, -10),
+        ] {
+            let (rtx, rrx) = mpsc::channel();
+            tx.send(Work::Input(kept, rtx)).unwrap();
+            rrx.recv().unwrap().unwrap();
+        }
+        let deadline = Instant::now() + WAIT;
+        let scrolled = loop {
+            if let Some(update) = state.lock().unwrap().latest.take() {
+                break update;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(1));
+        };
+        assert!(!scrolled.screens[0].1.cursor_in_viewport());
+        assert!(!scrolled.screens[0].1.mouse_input());
+        // The frame is stored before its wake: count that wake first.
+        while wakes.load(Ordering::Relaxed) == wakes_before_scroll && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(wakes.load(Ordering::Relaxed) > wakes_before_scroll);
         let wakes_before = wakes.load(Ordering::Relaxed);
         for _ in 0..50 {
             let (rtx, rrx) = mpsc::channel();
@@ -424,4 +459,83 @@ fn refused_inputs_do_not_dirty_or_wake_while_accepted_scroll_and_write_failure_s
         drop(tx);
         let _ = worker.join();
     }
+}
+
+#[test]
+fn hidden_remote_with_full_slot_wakes_on_end_and_delivers_final_frame() {
+    let (send_end, end_now) = mpsc::channel();
+    let (_dir, profile, server) = fixture("type", move |mut stream| {
+        let initial = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            "STALE_REMOTE_SLOT_A\r\n",
+        );
+        stream
+            .get_mut()
+            .write_all(
+                format!(
+                    "{{\"type\":\"output\",\"data_b64\":\"{initial}\"}}\n{{\"type\":\"repaint_end\"}}\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        assert_eq!(command(&mut stream), json!({"type":"pause"}));
+        end_now.recv_timeout(WAIT).unwrap();
+        let final_b64 = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            "REMOTE_FINAL_MARKER\r\n",
+        );
+        stream
+            .get_mut()
+            .write_all(
+                format!(
+                    "{{\"type\":\"output\",\"data_b64\":\"{final_b64}\"}}\n{{\"type\":\"ended\",\"reason\":\"process_exited\"}}\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+    });
+    let (stream, writer, close) = profile.connect().unwrap().open_terminal("worker").unwrap();
+    let (wake, woken) = mpsc::channel();
+    let remote = Remote::start(stream, writer, close, move || {
+        let _ = wake.send(());
+    })
+    .unwrap();
+
+    // Wait for Slot A to fill and intentionally leave it untaken while hiding.
+    woken.recv_timeout(WAIT).unwrap();
+    assert!(remote.state.lock().unwrap().latest.is_some());
+    while woken.try_recv().is_ok() {}
+
+    remote.set_visible(false);
+    send_end.send(()).unwrap();
+
+    // Even with Slot A untaken and the view hidden, end must wake unconditionally
+    // and replace Slot A with the final frame.
+    let mut final_screen: Option<Screen> = None;
+    let deadline = Instant::now() + WAIT;
+    loop {
+        woken
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("hidden remote end did not wake consumer");
+        if remote.closed() {
+            if let Some(update) = remote.take_update() {
+                final_screen = update.screens.into_iter().next().map(|(_, s)| s);
+            }
+            if remote.is_finished() {
+                break;
+            }
+        }
+    }
+    let screen = final_screen.expect("remote final frame must be taken before Disconnected");
+    let text: String = (0..screen.rows())
+        .map(|row| {
+            (0..screen.cols())
+                .filter_map(|col| screen.cell(row, col).map(|(t, _)| t))
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("REMOTE_FINAL_MARKER"), "{text}");
+    assert_eq!(remote.failure().as_deref(), Some(PROCESS_EXITED));
+    server.join().unwrap();
 }

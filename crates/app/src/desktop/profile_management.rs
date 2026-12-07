@@ -10,7 +10,7 @@ use crate::profiles::{
     journal,
 };
 use agent_interface_roster::profiles::{
-    Connection, Item, Profile, State,
+    Connection, Error as ProfileError, Item, Profile, State,
     operations::{Action, Status},
     runtime_catalog::Authentication,
 };
@@ -26,12 +26,54 @@ use std::{
 mod accounts;
 mod choices;
 pub(super) mod flow;
+pub(in crate::desktop) mod github;
 mod machines;
 mod secrets;
 mod setup;
 mod sign_in;
 
 const PAGE_SIZE: usize = 16;
+
+/// Connect to `profile` and run `load` on a background worker, delivering the
+/// result to `apply` on the UI thread and notifying `V`.
+fn connect_and_load<V, T>(
+    profile: Profile,
+    load: impl FnOnce(&Connection) -> T + Send + 'static,
+    apply: impl FnOnce(&mut V, Result<(Connection, T), ProfileError>) + 'static,
+    cx: &mut Context<V>,
+) where
+    V: 'static,
+    T: Send + 'static,
+{
+    let work = cx.background_executor().spawn(async move {
+        let connection = profile.connect()?;
+        let data = load(&connection);
+        Ok::<_, ProfileError>((connection, data))
+    });
+    cx.spawn(async move |this, cx| {
+        let read = work.await;
+        let _ = this.update(cx, |section, cx| {
+            apply(section, read);
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+/// Why the profile couldn't be connected to: its socket serves another
+/// profile now, which starting it won't change, or it isn't running.
+fn unconnected(error: ProfileError, unreachable: &'static str) -> String {
+    match error {
+        ProfileError::BindingRequired
+        | ProfileError::BindingMismatch
+        | ProfileError::Unsupported => secrets::CHANGED.into(),
+        ProfileError::Outdated(_) | ProfileError::VersionUnknown => {
+            crate::desktop::profile_picker::message(&crate::profiles::Error::Profile(error))
+                .to_string()
+        }
+        _ => unreachable.into(),
+    }
+}
 
 /// Each CLI's sign-in, one request each. An unanswered read can't be told from
 /// a signed-out CLI, so it's reported as unavailable. Runs on an I/O worker.
@@ -119,6 +161,8 @@ pub(super) struct Management {
     machines: Option<gpui::Entity<machines::Section>>,
     /// The CLI sign-ins of a profile on the Rust service.
     logins: Option<(gpui::Entity<accounts::Section>, gpui::Subscription)>,
+    /// Who the profile's agents act as on GitHub.
+    github: Option<(gpui::Entity<github::Section>, gpui::Subscription)>,
     controller: Option<Arc<Controller>>,
     page: Page,
     ticket: Ticket,
@@ -150,6 +194,7 @@ impl Management {
             secrets: None,
             machines: None,
             logins: None,
+            github: None,
             controller: None,
             page: Page::Loading,
             ticket: Ticket::default(),
@@ -248,6 +293,15 @@ impl Management {
         self.sign_in = Some((pane, subscription));
         let machines = profile.clone();
         self.machines = Some(cx.new(|cx| machines::Section::new(machines, cx)));
+        let github = profile.clone();
+        let github = cx.new(|cx| github::Section::new(github, cx));
+        // The gate reports a mode's missing credential on its secret.
+        let subscription = cx.subscribe(&github, |pane, _, _: &github::IdentityChanged, cx| {
+            if let Some(secrets) = &pane.secrets {
+                secrets.update(cx, |section, cx| section.refresh(cx));
+            }
+        });
+        self.github = Some((github, subscription));
         let profile = profile.clone();
         self.secrets = Some(cx.new(|cx| secrets::Section::new(profile, cx)));
     }
@@ -874,6 +928,9 @@ impl Render for Management {
                 }
                 if let Some((section, _)) = &self.logins {
                     body = body.child(section.clone());
+                }
+                if let Some((section, _)) = &self.github {
+                    body = body.child(ui::group_card().child(section.clone()));
                 }
                 if let Some((pane, _)) = &self.sign_in {
                     body = body.child(pane.clone());

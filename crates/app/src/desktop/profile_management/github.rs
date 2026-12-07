@@ -1,0 +1,438 @@
+//! The GitHub row of a profile's Sign-in section: who agents act as on
+//! GitHub through Backbone's credential gate, unless an agent is set apart
+//! in Access. Bot mode is the profile's GitHub App; personal mode is the
+//! owner's own account, with `GITHUB_TOKEN`. The owner picks Automatic, Bot
+//! or You; Backbone keeps the choice, judges who may change it, and never
+//! serves the token. The row follows `github.identity.changed` while it is
+//! shown, so a change made elsewhere shows here too.
+
+use std::time::Duration;
+
+use super::ui;
+use crate::desktop::design::{colors, tokens};
+use agent_interface_roster::{
+    StreamCancel,
+    profiles::{
+        Connection, Error, Profile,
+        access::Failure,
+        github_identity::{Changed, Choice, Identity, Mode},
+    },
+};
+use futures::StreamExt;
+use gpui::{Context, EventEmitter, SharedString, Task, Window, div, prelude::*, px};
+
+/// What the row says of personal mode, before the owner chooses it and
+/// while it is chosen.
+pub(in crate::desktop) const PERSONAL: [&str; 4] = [
+    "What agents write on GitHub appears as yours.",
+    "They read what your token reads.",
+    "GitHub can't narrow your token to each agent; only Agent Backbone's own checks bound it.",
+    "Searches and notifications don't work for them.",
+];
+/// What bot mode is.
+const BOT: &str = "Agents act as the profile's GitHub App, its bot. GitHub narrows its tokens to each agent's repositories.";
+/// What Automatic comes to.
+const AUTO: &str =
+    "Automatic: the bot when the GitHub App is set up, else you when your token is stored.";
+/// With neither credential.
+const NEITHER: &str = "No GitHub credential yet: paste a token in the GitHub row under Secrets below, or set up the profile's GitHub App.";
+const UNREACHABLE: &str =
+    "The profile can't be reached, so who agents act as on GitHub can't be shown.";
+/// A service from before agents could act as the owner's account.
+const OLDER: &str = "This profile's Agent Backbone doesn't let you choose who agents act as on GitHub. Update it to choose.";
+const UNREADABLE: &str = "Couldn't read who agents act as on GitHub.";
+
+/// The profile's default changed, or what it comes to: the secrets' problems
+/// may have changed with it.
+pub(super) struct IdentityChanged;
+
+#[derive(Debug, PartialEq)]
+enum Read {
+    Loading,
+    /// Why there is nothing to show.
+    Unavailable(String),
+    Shown(Identity),
+}
+
+pub(super) struct Section {
+    connection: Option<Connection>,
+    read: Read,
+    /// A choice is being sent.
+    busy: bool,
+    /// Why the last choice or read did not come through.
+    note: Option<String>,
+    /// How many reads and choices have started, so that only the latest is
+    /// shown.
+    reads: u64,
+    /// A change was announced while a choice was being sent: read once it
+    /// is answered.
+    again: bool,
+    stream: Option<Stream>,
+}
+impl EventEmitter<IdentityChanged> for Section {}
+
+/// The worker that follows `github.identity.changed`, stopped with the row.
+struct Stream {
+    live: StreamCancel,
+    _changes: Task<()>,
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.live.stop();
+    }
+}
+
+impl Section {
+    /// Connect to the profile and read who agents act as, on an I/O worker.
+    pub(super) fn new(profile: Profile, cx: &mut Context<Self>) -> Self {
+        let work = cx.background_executor().spawn(async move {
+            let connection = profile.connect()?;
+            let read = connection.github_identity();
+            Ok::<_, Error>((connection, read))
+        });
+        cx.spawn(async move |this, cx| {
+            let opened = work.await;
+            let _ = this.update(cx, |section, cx| {
+                match opened {
+                    // Only a row that was read follows changes: a service
+                    // without the route has nothing to announce.
+                    Ok((connection, Ok(identity))) => {
+                        section.read = Read::Shown(identity);
+                        section.stream = Some(Stream::start(connection.clone(), cx));
+                        section.connection = Some(connection);
+                    }
+                    Ok((_, Err(error))) => section.read = Read::Unavailable(unread(error)),
+                    Err(error) => {
+                        section.read = Read::Unavailable(super::unconnected(error, UNREACHABLE));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        Self {
+            connection: None,
+            read: Read::Loading,
+            busy: false,
+            note: None,
+            reads: 0,
+            again: false,
+            stream: None,
+        }
+    }
+
+    /// Read again, and say so to the page once read. While a choice is
+    /// being sent, read once it is answered, so an older read never
+    /// replaces its reply.
+    fn reread(&mut self, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        if self.busy {
+            self.again = true;
+            return;
+        }
+        self.reads += 1;
+        let read = self.reads;
+        let work = cx
+            .background_executor()
+            .spawn(async move { connection.github_identity() });
+        cx.spawn(async move |this, cx| {
+            let found = work.await;
+            let _ = this.update(cx, |section, cx| {
+                if section.busy || read != section.reads {
+                    return;
+                }
+                section.note = None;
+                match found {
+                    Ok(identity) => {
+                        section.read = Read::Shown(identity);
+                        cx.emit(IdentityChanged);
+                    }
+                    // What was shown may no longer hold, so it is not kept.
+                    Err(error) => section.read = Read::Unavailable(unread(error)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Choose who agents act as, then show what Backbone holds now.
+    fn choose(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.note = None;
+        // A read under way is older than the reply.
+        self.reads += 1;
+        let chose = self.reads;
+        let work = cx
+            .background_executor()
+            .spawn(async move { connection.set_github_default(choice) });
+        cx.spawn(async move |this, cx| {
+            let chosen = work.await;
+            let _ = this.update(cx, |section, cx| {
+                section.busy = false;
+                if chose == section.reads {
+                    match chosen {
+                        Ok(identity) => {
+                            section.read = Read::Shown(identity);
+                            cx.emit(IdentityChanged);
+                        }
+                        Err(failure) => section.note = Some(failed(failure)),
+                    }
+                }
+                // A change announced meanwhile may be newer than the reply.
+                if std::mem::take(&mut section.again) {
+                    section.reread(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+impl Stream {
+    /// Follow `github.identity.changed` on an I/O worker of its own while
+    /// the row lives; a change of the profile's default, or a stream that
+    /// opened again, reads the row again. An agent's own mode is not shown
+    /// here, but the secrets' problems follow it, so it tells the page.
+    fn start(connection: Connection, cx: &mut Context<Section>) -> Self {
+        let live = StreamCancel::new();
+        let (sender, mut changes) = futures::channel::mpsc::unbounded();
+        let following = live.clone();
+        let started = std::thread::Builder::new()
+            .name("github identity stream".into())
+            .spawn(move || {
+                while following.is_live() {
+                    let ended =
+                        connection.watch_github_identity_with_cancel(&following, &mut |change| {
+                            let _ = sender.unbounded_send(change);
+                        });
+                    if ended == Err(Error::Unsupported) {
+                        break;
+                    }
+                    if following.is_live() {
+                        std::thread::park_timeout(Duration::from_secs(2));
+                    }
+                }
+            });
+        if let Err(error) = started {
+            tracing::debug!(event = "github_identity_stream", %error, "GitHub identity stream did not start");
+        }
+        let task = cx.spawn(async move |this, cx| {
+            while let Some(change) = changes.next().await {
+                let applied = this.update(cx, |section, cx| match change {
+                    Changed::Agent(_) => cx.emit(IdentityChanged),
+                    Changed::Read | Changed::Profile => section.reread(cx),
+                });
+                if applied.is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            live,
+            _changes: task,
+        }
+    }
+}
+
+/// Why who agents act as couldn't be read: a service from before the choice
+/// existed, or a sentence of the app's.
+fn unread(error: Error) -> String {
+    match error {
+        Error::Refused(404) => OLDER.into(),
+        Error::BindingRequired | Error::BindingMismatch => super::secrets::CHANGED.into(),
+        Error::Invalid => UNREADABLE.into(),
+        _ => UNREACHABLE.into(),
+    }
+}
+
+/// Why a choice or a read did not come through: Backbone's own words when it
+/// gave them, else a sentence of the app's.
+fn failed(failure: Failure) -> String {
+    match failure {
+        Failure::Refused { message, .. } => message,
+        Failure::Connection(Error::BindingRequired | Error::BindingMismatch) => {
+            super::secrets::CHANGED.into()
+        }
+        Failure::Connection(Error::Refused(status)) => {
+            format!("Agent Backbone did not make the change (HTTP {status}).")
+        }
+        Failure::Connection(Error::Unavailable) => {
+            "Agent Backbone did not answer, so the change may not have been made.".into()
+        }
+        Failure::Connection(Error::Invalid) => UNREADABLE.into(),
+        Failure::Connection(_) => "Couldn't reach the profile's service.".into(),
+    }
+}
+
+/// What the row says agents act as, and what is missing for it, in order.
+fn said(identity: &Identity) -> Vec<(String, bool)> {
+    let mut lines = Vec::new();
+    if identity.default_choice == Choice::Auto {
+        lines.push((AUTO.to_owned(), false));
+    }
+    match identity.default_mode {
+        Some(Mode::Bot) => {
+            lines.push((BOT.to_owned(), false));
+            if !identity.app_ready {
+                lines.push((
+                    "The GitHub App isn't ready, so agents acting as the bot are refused until it is."
+                        .to_owned(),
+                    true,
+                ));
+            }
+        }
+        Some(Mode::Personal) => {
+            lines.push((
+                "Agents act as you, with your GITHUB_TOKEN.".to_owned(),
+                false,
+            ));
+            lines.extend(PERSONAL.iter().map(|line| ((*line).to_owned(), false)));
+            if !identity.personal_token_stored {
+                lines.push((
+                    "No GITHUB_TOKEN is stored, so agents acting as you are refused until you set it under Secrets below."
+                        .to_owned(),
+                    true,
+                ));
+            }
+        }
+        Some(Mode::Unknown) => lines.push((
+            "Agents act on GitHub in a way this version doesn't know.".to_owned(),
+            false,
+        )),
+        None => lines.push((NEITHER.to_owned(), false)),
+    }
+    // What You means, before the owner chooses it.
+    if identity.can_change_default && identity.default_mode != Some(Mode::Personal) {
+        lines.push((format!("With You: {}", PERSONAL.join(" ")), false));
+    }
+    lines.push((
+        format!(
+            "Your token: {}. GitHub App: {}.",
+            if identity.personal_token_stored {
+                "stored"
+            } else {
+                "not stored"
+            },
+            if identity.app_ready {
+                "ready"
+            } else {
+                "not set up"
+            },
+        ),
+        false,
+    ));
+    lines.push((
+        if identity.can_change_default {
+            "To set one agent apart, open it in Access."
+        } else {
+            "Only the profile's owner changes this."
+        }
+        .to_owned(),
+        false,
+    ));
+    lines
+}
+
+impl Render for Section {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (t, c) = (tokens(), colors());
+        // A warning carries the warning mark, not only its colour.
+        let line = |text: String, attention: bool| {
+            ui::text(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(t.space.s8))
+                    .text_color(if attention { c.attention_text } else { c.muted }),
+                &t.text.meta,
+            )
+            .when(attention, |el| {
+                el.child(
+                    ui::icon("triangle-alert", t.size.icon - 1.0, c.attention_text)
+                        .mt(px(t.space.s4)),
+                )
+            })
+            .child(div().flex_1().min_w_0().child(text))
+        };
+        let mut lines = div().flex().flex_col();
+        let mut head = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(t.space.s8))
+            .child(div().text_color(c.text).child("GitHub"));
+        match &self.read {
+            Read::Loading => {
+                lines = lines.child(line("Reading who agents act as on GitHub…".into(), false))
+            }
+            Read::Unavailable(why) => lines = lines.child(line(why.clone(), false)),
+            Read::Shown(identity) => {
+                if identity.can_change_default && self.connection.is_some() {
+                    let segment = |choice: Choice, label: &'static str| {
+                        let on = identity.default_choice == choice;
+                        ui::segment(
+                            SharedString::from(format!("github-identity-{label}")),
+                            label,
+                            on,
+                        )
+                        .on_click(cx.listener(move |section, _, _, cx| {
+                            if !on {
+                                section.choose(choice, cx);
+                            }
+                        }))
+                    };
+                    let choices = ui::segments()
+                        .child(segment(Choice::Auto, "Automatic"))
+                        .child(segment(Choice::Bot, "Bot"))
+                        .child(segment(Choice::Personal, "You"));
+                    head = head.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(t.space.s8))
+                            .child(
+                                ui::text(div().text_color(c.muted), &t.text.meta)
+                                    .whitespace_nowrap()
+                                    .child("Agents act as"),
+                            )
+                            .child(if self.busy {
+                                choices.opacity(c.pane_dim)
+                            } else {
+                                choices
+                            }),
+                    );
+                }
+                for (text, attention) in said(identity) {
+                    lines = lines.child(line(text, attention));
+                }
+            }
+        }
+        if let Some(note) = &self.note {
+            lines = lines.child(line(note.clone(), true));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(t.space.s8))
+            .py(px(t.space.s8))
+            .px(px(t.space.s14))
+            .child(head)
+            .child(lines)
+    }
+}
+
+#[cfg(test)]
+mod tests;

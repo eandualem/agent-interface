@@ -213,6 +213,10 @@ pub struct Record {
     pub sheet_id: Id,
     /// Human-readable title.
     pub title: String,
+    /// What the workbook holds in one line, as its author wrote it; absent
+    /// when none was given, or from a service older than descriptions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// Stable registered owner.
     pub author_id: String,
     /// Historical author name.
@@ -243,9 +247,16 @@ pub struct Record {
     pub tabs: Vec<Tab>,
     /// Provider's snapshot digest.
     pub content_sha256: String,
+    /// Where it came from, when it was not made here.
+    #[serde(
+        default,
+        deserialize_with = "crate::origin::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub origin: Option<crate::origin::Origin>,
 }
 impl Record {
-    pub(super) fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         let mut ids = HashSet::new();
         self.title.chars().count() <= 240
             && !self.title.trim().is_empty()

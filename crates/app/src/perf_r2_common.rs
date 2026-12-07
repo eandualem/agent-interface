@@ -462,7 +462,7 @@ fn serve_one(
         ("GET", "/health") => (
             200,
             "application/json",
-            br#"{"status":"ok","version":"0.2.0"}"#.to_vec(),
+            br#"{"status":"ok","version":"0.3.0"}"#.to_vec(),
         ),
         ("GET", "/api/profile") => (
             200,

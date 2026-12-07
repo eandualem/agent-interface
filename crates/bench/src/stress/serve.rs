@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::host::monotonic_ns;
+use super::sheets::{self, Sheets};
 use crate::document;
 use crate::payload::Rng;
 
@@ -109,6 +110,7 @@ pub struct Workload {
     pub runs: usize,
     pub conversation_messages: usize,
     pub conversation_images: usize,
+    pub sheets: sheets::Spec,
 }
 
 /// One HTTP reply produced by [`Served::respond_reply`].
@@ -129,6 +131,7 @@ pub struct Served {
     roles: Vec<&'static str>,
     pub seed: u64,
     poll_tick: AtomicU64,
+    pub sheets: Sheets,
 }
 
 /// A 32-digit hexadecimal identity derived from `n`.
@@ -187,6 +190,7 @@ impl Served {
                 "--conversation-images: at most {OWNER_IMAGES} for each owner message, every other one of --conversation-messages"
             ));
         }
+        workload.sheets.check()?;
         let workers = thread::available_parallelism().map_or(4, usize::from);
         let ids: Vec<u64> = (1..=count).collect();
         let mut revisions = Vec::new();
@@ -232,6 +236,7 @@ impl Served {
             roles,
             seed,
             poll_tick: AtomicU64::new(0),
+            sheets: Sheets::new(workload.sheets),
         })
     }
 
@@ -313,7 +318,7 @@ const ROUTES: &[Route] = &[
     Route {
         method: "GET",
         pattern: "/health",
-        handler: |_, _, _| (200, json!({"status": "ok", "version": "0.2.0"})),
+        handler: |_, _, _| (200, json!({"status": "ok", "version": "0.3.0"})),
     },
     Route {
         method: "GET",
@@ -329,6 +334,36 @@ const ROUTES: &[Route] = &[
         method: "GET",
         pattern: "/api/documents/*/revisions",
         handler: document_history,
+    },
+    Route {
+        method: "GET",
+        pattern: "/api/sheets",
+        handler: |served, _, query| served.sheets.list(query.get("limit"), query.get("cursor")),
+    },
+    Route {
+        method: "GET",
+        pattern: "/api/sheets/*",
+        handler: |served, segments, query| {
+            served.sheets.detail(segments[2], query.get("revision_id"))
+        },
+    },
+    Route {
+        method: "GET",
+        pattern: "/api/sheets/*/revisions",
+        handler: |served, segments, query| {
+            served
+                .sheets
+                .history(segments[2], query.get("limit"), query.get("cursor"))
+        },
+    },
+    Route {
+        method: "GET",
+        pattern: "/api/sheets/*/tabs/*/range",
+        handler: |served, segments, query| {
+            served.sheets.range(segments[2], segments[4], &|name| {
+                query.get(name).map(str::to_owned)
+            })
+        },
     },
     Route {
         method: "GET",
@@ -387,14 +422,14 @@ const ROUTES: &[Route] = &[
     },
 ];
 
-/// A page of revisions, newest first: at most `limit` (20 at most) before
-/// `before_id`.
+/// A page of revisions, newest first: at most `limit` (100 at most, as
+/// Agent Backbone allows) before `before_id`.
 fn document_list(served: &Served, _: &[&str], query: &Query) -> (u16, Value) {
     let limit = query
         .get("limit")
         .and_then(|limit| limit.parse::<usize>().ok())
         .unwrap_or(20)
-        .clamp(1, 20);
+        .clamp(1, 100);
     let before = query.get("before_id").and_then(|id| id.parse::<u64>().ok());
     let mut older = served
         .revisions
@@ -1250,6 +1285,7 @@ mod tests {
             runs: 120,
             conversation_messages: 60,
             conversation_images: 12,
+            sheets: sheets::Spec::default(),
         };
         // Every swarm needs six agents of its own.
         for swarms in [41, usize::MAX] {
@@ -1260,6 +1296,7 @@ mod tests {
                 runs: 0,
                 conversation_messages: 0,
                 conversation_images: 0,
+                sheets: sheets::Spec::default(),
             };
             assert!(
                 Served::with_workload(profile.clone(), 1, 24_000, 7, crowded, &|| Ok(())).is_err()
@@ -1274,6 +1311,7 @@ mod tests {
                 runs: 0,
                 conversation_messages: 3,
                 conversation_images: images,
+                sheets: sheets::Spec::default(),
             };
             assert_eq!(
                 Served::with_workload(profile.clone(), 1, 24_000, 7, pictured, &|| Ok(())).is_ok(),

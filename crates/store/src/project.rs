@@ -265,6 +265,18 @@ pub(crate) fn apply(raw: &str, model: &Layout) -> Result<String, String> {
             let mut item = projection.object(&tab.id, &["tree"])?;
             item.insert("name".into(), value(tab.name.clone()));
             item.insert("focus".into(), value(tab.focus.clone()));
+            // Unpinned is the default: write the flag only when it changes what
+            // is stored, so a `pinned` of another form a library kept stays as
+            // it is while it means the same.
+            let stored = match item.get("pinned") {
+                Some(Field::Raw(raw)) => serde_json::from_str(raw.get())
+                    .ok()
+                    .is_some_and(|stored: Value| crate::schema::pins(&stored)),
+                _ => false,
+            };
+            if tab.pinned != stored {
+                item.insert("pinned".into(), value(tab.pinned));
+            }
             item.insert("tree".into(), projection.node(&tab.tree, 0)?);
             tabs.push(Field::Object(item));
         }

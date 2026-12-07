@@ -234,4 +234,75 @@ mod tests {
             serde_json::json!({"nullable": null, "tag": "kept"})
         );
     }
+
+    #[test]
+    fn a_pinned_tab_is_saved_and_read_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = Connection::open(directory.path().join("layouts.db")).unwrap();
+        database.execute_batch(r#"CREATE TABLE terminal_layout(id INTEGER PRIMARY KEY, value TEXT);
+            INSERT INTO terminal_layout VALUES(1, '{"version":2,"selected":"000000000001","focus":false,"workspaces":[{"id":"000000000001","name":"Workspace","selected":"000000000002","tabs":[{"id":"000000000002","name":"Tab","focus":"000000000003","tree":{"id":"000000000003","agent":null,"cwd":"/tmp"}}]}]}');"#).unwrap();
+        let mut writer = Store::open_existing_writable(directory.path()).unwrap();
+        let mut base = writer.load().unwrap();
+        assert!(!base.model().workspaces[0].tabs[0].pinned);
+        assert!(!base.raw_json().contains("pinned"));
+        let mut local = base.model().clone();
+        local.workspaces[0].tabs[0].pinned = true;
+        assert!(!writer.save(&mut base, &local).unwrap().conflict);
+        let stored = writer.load().unwrap();
+        assert!(stored.model().workspaces[0].tabs[0].pinned);
+        assert!(stored.raw_json().contains(r#""pinned":true"#));
+        // A pinned tab merged below an unpinned one reads back first.
+        let raw = r#"{"version":2,"selected":"000000000001","focus":false,"workspaces":[{"id":"000000000001","name":"Workspace","selected":"000000000002","tabs":[{"id":"000000000002","name":"A","focus":"000000000003","tree":{"id":"000000000003","agent":null,"cwd":"/tmp"}},{"id":"000000000004","name":"B","pinned":true,"focus":"000000000005","tree":{"id":"000000000005","agent":null,"cwd":"/tmp"}}]}]}"#;
+        let document =
+            crate::Document::parse(raw.into(), &directory.path().join("layouts.db")).unwrap();
+        let names: Vec<_> = document.model().workspaces[0]
+            .tabs
+            .iter()
+            .map(|tab| tab.name.as_str())
+            .collect();
+        assert_eq!(names, ["B", "A"]);
+        // A `pinned` of another form, which 0.4.2 read and kept as its
+        // own, still loads, unpinned.
+        let other = raw.replace(r#""pinned":true"#, r#""pinned":null"#);
+        let document = crate::Document::parse(other, &directory.path().join("layouts.db")).unwrap();
+        assert!(
+            document.model().workspaces[0]
+                .tabs
+                .iter()
+                .all(|tab| !tab.pinned)
+        );
+        // `1` pins, as the layout merge counts it the same as `true`.
+        let one = raw.replace(r#""pinned":true"#, r#""pinned":1"#);
+        let document = crate::Document::parse(one, &directory.path().join("layouts.db")).unwrap();
+        assert!(document.model().workspaces[0].tabs[0].pinned);
+    }
+
+    #[test]
+    fn a_pinned_of_another_form_is_kept_until_the_pin_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = Connection::open(directory.path().join("layouts.db")).unwrap();
+        database.execute_batch(r#"CREATE TABLE terminal_layout(id INTEGER PRIMARY KEY, value TEXT);
+            INSERT INTO terminal_layout VALUES(1, '{"version":2,"selected":"000000000001","focus":false,"workspaces":[{"id":"000000000001","name":"Workspace","selected":"000000000002","tabs":[{"id":"000000000002","name":"Tab","pinned":{"source":"custom"},"focus":"000000000003","tree":{"id":"000000000003","agent":null,"cwd":"/tmp"}}]}]}');"#).unwrap();
+        let mut writer = Store::open_existing_writable(directory.path()).unwrap();
+        let mut base = writer.load().unwrap();
+        assert!(!base.model().workspaces[0].tabs[0].pinned);
+        // An unrelated edit keeps it as it was.
+        let mut local = base.model().clone();
+        local.workspaces[0].name = "Renamed".into();
+        assert!(!writer.save(&mut base, &local).unwrap().conflict);
+        let stored = writer.load().unwrap();
+        assert!(
+            stored
+                .raw_json()
+                .contains(r#""pinned":{"source":"custom"}"#)
+        );
+        // Pinning replaces it.
+        let mut base = stored;
+        let mut local = base.model().clone();
+        local.workspaces[0].tabs[0].pinned = true;
+        assert!(!writer.save(&mut base, &local).unwrap().conflict);
+        let stored = writer.load().unwrap();
+        assert!(stored.model().workspaces[0].tabs[0].pinned);
+        assert!(stored.raw_json().contains(r#""pinned":true"#));
+    }
 }

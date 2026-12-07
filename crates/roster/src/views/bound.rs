@@ -61,6 +61,13 @@ pub fn read(connection: &Connection, request: &Request, live: &dyn Fn() -> bool)
                 return Err(Error::Cancelled);
             }
             bound?;
+            // The amendments after the catalog, on a read of their own: only
+            // a refused binding or a cancellation there discards the policies.
+            let amended = library.bind_amendments(connection, live);
+            if !live() {
+                return Err(Error::Cancelled);
+            }
+            amended?;
         }
         Ok(data)
     });

@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use rustix::event::{PollFd, PollFlags, Timespec};
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 const TIMEOUT: Duration = Duration::from_secs(3);
@@ -299,20 +300,61 @@ pub(crate) fn capture_limited(
         let mut out = Vec::new();
         let mut err = Vec::new();
         let mut remaining = limit;
+        let mut out_eof = false;
+        let mut err_eof = false;
+        let mut exit_backoff = Duration::from_micros(200);
         loop {
-            drain(&mut stdout, &mut out, deadline, &mut remaining)?;
-            drain(&mut stderr, &mut err, deadline, &mut remaining)?;
+            if !out_eof {
+                out_eof = drain(&mut stdout, &mut out, deadline, &mut remaining)?;
+            }
+            if !err_eof {
+                err_eof = drain(&mut stderr, &mut err, deadline, &mut remaining)?;
+            }
             if let Some(status) = child.try_wait()? {
                 // Include bytes written between the last drain and process exit.
-                drain(&mut stdout, &mut out, deadline, &mut remaining)?;
-                drain(&mut stderr, &mut err, deadline, &mut remaining)?;
+                if !out_eof {
+                    let _ = drain(&mut stdout, &mut out, deadline, &mut remaining)?;
+                }
+                if !err_eof {
+                    let _ = drain(&mut stderr, &mut err, deadline, &mut remaining)?;
+                }
                 return Ok(Output {
                     status,
                     stdout: out,
                     stderr: err,
                 });
             }
-            std::thread::sleep(Duration::from_millis(5));
+            let wait = deadline.saturating_duration_since(Instant::now());
+            if wait.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "session query timed out",
+                ));
+            }
+            if out_eof && err_eof {
+                // Both streams hit EOF before the child's exit status became visible.
+                std::thread::sleep(exit_backoff.min(wait));
+                exit_backoff = (exit_backoff * 2).min(Duration::from_millis(5));
+                continue;
+            }
+            // Cap each poll slice at 50 ms so try_wait promptly observes a child
+            // exit even if a descendant keeps stdout or stderr open without writing.
+            let capped = wait.min(Duration::from_millis(50));
+            let ts = Timespec::try_from(capped).map_err(io::Error::other)?;
+            let mut fds = [
+                PollFd::new(&stdout, PollFlags::IN),
+                PollFd::new(&stderr, PollFlags::IN),
+            ];
+            let active: &mut [PollFd<'_>] = match (out_eof, err_eof) {
+                (false, false) => &mut fds[..],
+                (false, true) => &mut fds[..1],
+                (true, false) => &mut fds[1..],
+                (true, true) => unreachable!(),
+            };
+            match rustix::event::poll(active, Some(&ts)) {
+                Ok(_) | Err(rustix::io::Errno::INTR) => {}
+                Err(error) => return Err(io::Error::from(error)),
+            }
         }
     })();
     if result.is_err() {
@@ -340,7 +382,7 @@ fn drain(
     bytes: &mut Vec<u8>,
     deadline: Instant,
     remaining: &mut usize,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     let mut buffer = [0; 8192];
     loop {
         if Instant::now() >= deadline {
@@ -350,14 +392,14 @@ fn drain(
             ));
         }
         match stream.read(&mut buffer) {
-            Ok(0) => return Ok(()),
+            Ok(0) => return Ok(true),
             Ok(count) => {
                 *remaining = remaining.checked_sub(count).ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidData, "session list too large")
                 })?;
                 bytes.extend_from_slice(&buffer[..count]);
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }
@@ -588,6 +630,52 @@ mod tests {
         command.arg("60");
         assert_eq!(
             capture(command, Duration::from_millis(20))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
+
+    #[test]
+    fn capture_limited_handles_partial_reads_early_eof_limits_and_timeouts() {
+        // Partial writes arriving across multiple poll wakeups on both streams.
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            "printf part1; printf err1 >&2; sleep 0.01; printf part2; printf err2 >&2",
+        ]);
+        let result = capture_limited(command, TIMEOUT, 64).unwrap();
+        assert!(result.status.success());
+        assert_eq!(result.stdout, b"part1part2");
+        assert_eq!(result.stderr, b"err1err2");
+
+        // Exact limit succeeds; limit + 1 fails with InvalidData.
+        let mut exact = Command::new("/bin/sh");
+        exact.args(["-c", "printf 12345; printf 67890 >&2"]);
+        let result = capture_limited(exact, TIMEOUT, 10).unwrap();
+        assert!(result.status.success());
+        assert_eq!(result.stdout, b"12345");
+        assert_eq!(result.stderr, b"67890");
+
+        let mut over = Command::new("/bin/sh");
+        over.args(["-c", "printf 123456; printf 78901 >&2"]);
+        assert_eq!(
+            capture_limited(over, TIMEOUT, 10).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        // Child closes both pipes early (both EOF) before exiting: must not
+        // busy-spin and must still reap cleanly or time out at the deadline.
+        let mut early_eof = Command::new("/bin/sh");
+        early_eof.args(["-c", "printf done; exec >/dev/null 2>&1; sleep 0.01"]);
+        let result = capture_limited(early_eof, TIMEOUT, 64).unwrap();
+        assert!(result.status.success());
+        assert_eq!(result.stdout, b"done");
+
+        let mut early_eof_timeout = Command::new("/bin/sh");
+        early_eof_timeout.args(["-c", "exec >/dev/null 2>&1; exec /bin/sleep 60"]);
+        assert_eq!(
+            capture_limited(early_eof_timeout, Duration::from_millis(30), 64)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::TimedOut

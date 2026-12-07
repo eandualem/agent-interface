@@ -73,6 +73,8 @@ icons!(
     "database",
     "cloud",
     "shield",
+    "shield-check",
+    "shield-x",
     "lock",
     "mail",
     "message-square",
@@ -114,6 +116,7 @@ icons!(
     "layout-grid",
     "align-left",
     "send",
+    "share-2",
     "file-text",
     "pin",
     "refresh-cw",
@@ -121,6 +124,8 @@ icons!(
     "corner-down-right",
     "sheet",
     "image-plus",
+    "archive",
+    "pin-off",
 );
 
 /// Icons a workspace can show, in the order the picker offers them.

@@ -5,6 +5,7 @@ use super::*;
 use crate::desktop::peer_inbox::{Inbox, Selection, Summary, Updated, failure};
 use crate::desktop::views::clock::Local;
 use agent_interface_roster::profiles::{AddError, Connection, Error, peers as api};
+use agent_interface_roster::views::decisions::{Link, LinkState, Target};
 use api::{Direction, EventKind, Policy};
 use std::{cell::Cell, collections::HashSet, rc::Rc, sync::Arc};
 
@@ -15,6 +16,23 @@ pub(super) enum Change {
     Gates(String, Vec<(Direction, Policy, String)>),
     Review(Box<api::Message>, DecisionKind),
     Disconnect(String),
+    Share(Box<api::Share>, ShareAction),
+    /// Make a kept share the owner's own: a Document, or a Sheet owned by
+    /// the agent named.
+    KeepAs(Box<api::Share>, Option<String>),
+}
+
+/// What Agent Backbone says when it was calculating another Sheet; the
+/// next try goes under a new request key.
+pub(super) const KEEP_BUSY: &str =
+    "Agent Backbone was calculating another sheet. Keep it again in a moment.";
+
+/// What the owner does with a share from the peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ShareAction {
+    Keep,
+    Decline,
+    Delete,
 }
 
 #[derive(Clone)]
@@ -33,6 +51,9 @@ impl Change {
                 g == &current.generation
             }
             (Self::Review(m, _), Some(Selection::Peer(current))) => &m.connection == current,
+            (Self::Share(share, _) | Self::KeepAs(share, _), Some(Selection::Peer(current))) => {
+                &share.connection == current
+            }
             _ => false,
         }
     }
@@ -54,6 +75,11 @@ impl Change {
                 .iter()
                 .any(|p| p.connection == m.connection)
                 .then(|| Selection::Peer(m.connection.clone())),
+            Self::Share(share, _) | Self::KeepAs(share, _) => overview
+                .connections
+                .iter()
+                .any(|p| p.connection == share.connection)
+                .then(|| Selection::Peer(share.connection.clone())),
         }
     }
 
@@ -99,6 +125,42 @@ impl Change {
                 }
                 true
             }
+            Self::Share(share, action) => {
+                let shown = (snapshot.selection.as_ref()
+                    == Some(&Selection::Peer(share.connection.clone())))
+                .then_some(snapshot.shares.as_ref())
+                .flatten()
+                .map(|page| page.items.iter().find(|s| s.share_id == share.share_id));
+                match action {
+                    // A decision is the owner's while the share waits and
+                    // its connection is up: the service reviews none after.
+                    ShareAction::Keep | ShareAction::Decline => {
+                        if !snapshot.connected(&share.connection)
+                            || snapshot.summary.count(&share.connection.generation) == 0
+                        {
+                            return false;
+                        }
+                        match shown {
+                            Some(item) => {
+                                item.is_some_and(|s| s.state == api::ShareState::PendingReview)
+                            }
+                            None => true,
+                        }
+                    }
+                    // A deletion is done once the share is no longer listed.
+                    ShareAction::Delete => shown.is_none_or(|item| item.is_some()),
+                }
+            }
+            // A keep is done once the share names what it became; it needs
+            // no connection, since the content is already here.
+            Self::KeepAs(share, _) => {
+                let shown = (snapshot.selection.as_ref()
+                    == Some(&Selection::Peer(share.connection.clone())))
+                .then_some(snapshot.shares.as_ref())
+                .flatten()
+                .map(|page| page.items.iter().find(|s| s.share_id == share.share_id));
+                shown.is_none_or(|item| item.is_some_and(|s| s.kept_as.is_none()))
+            }
         }
     }
 
@@ -127,6 +189,26 @@ impl Change {
             }
             Self::Disconnect(g) => format!("Disconnect from {}", by_generation(g)),
             Self::Gates(g, _) => format!("Gate change for {}", by_generation(g)),
+            Self::Share(share, _) | Self::KeepAs(share, _) => {
+                let name = connections
+                    .iter()
+                    .find(|p| p.connection == share.connection)
+                    .map_or_else(
+                        || known_as(None, &share.connection.peer_id),
+                        |p| known_as(p.display_name.as_deref(), &p.connection.peer_id),
+                    );
+                let what = share_noun(share.kind);
+                let at = rules::clock(&share.submitted_at);
+                match self {
+                    Self::Share(_, ShareAction::Delete) => {
+                        format!("Deleting the {what} {name} shared at {at}")
+                    }
+                    Self::KeepAs(..) => {
+                        format!("Keeping the {what} {name} shared at {at} as your own")
+                    }
+                    _ => format!("Decision on the {what} {name} shared at {at}"),
+                }
+            }
             Self::Review(m, _) => {
                 let name = connections
                     .iter()
@@ -170,7 +252,69 @@ impl Change {
                     .review_peer_message(message, action, key)
                     .map(drop)?)
             }
+            Self::Share(share, action) => {
+                let (generation, id) = (&share.connection.generation, &share.share_id);
+                match action {
+                    ShareAction::Keep => connection
+                        .review_peer_share(generation, id, api::Verdict::Keep, key)
+                        .map(drop),
+                    ShareAction::Decline => connection
+                        .review_peer_share(generation, id, api::Verdict::Decline, key)
+                        .map(drop),
+                    ShareAction::Delete => connection.delete_peer_share(generation, id, key),
+                }
+            }
+            Self::KeepAs(share, owner) => {
+                let (generation, id) = (&share.connection.generation, &share.share_id);
+                match connection.keep_peer_share_as(generation, id, owner.as_deref(), key) {
+                    Ok(_) => Ok(()),
+                    Err(api::KeepError::Refused(reason)) => Err(AddError::Refused(reason)),
+                    Err(api::KeepError::Busy) => Err(AddError::Refused(KEEP_BUSY.into())),
+                    Err(api::KeepError::Connection(error)) => Err(AddError::Connection(error)),
+                }
+            }
         }
+    }
+}
+
+/// Whether `share` can become the owner's own: from the peer, kept, a
+/// Document or Sheet, and not kept so yet.
+pub(super) fn keepable(share: &api::Share) -> bool {
+    share.direction == Direction::Incoming
+        && share.state == api::ShareState::Kept
+        && share.kept_as.is_none()
+        && share.kind != api::ShareKind::Unknown
+}
+
+/// Where a share from the peer that the owner made their own now lives, as a
+/// link the workspace pane opens; none while it is still only kept under its
+/// connection, or kept as a kind this client does not know.
+pub(super) fn kept_link(share: &api::Share) -> Option<Link> {
+    if share.direction != Direction::Incoming || share.state != api::ShareState::Kept {
+        return None;
+    }
+    let target = match share.kept_as.as_ref()? {
+        api::KeptAs::Document { document_id } => Target::Document {
+            document_id: document_id.clone(),
+        },
+        api::KeptAs::Sheet { sheet_id } => Target::Sheet {
+            sheet_id: sheet_id.clone(),
+        },
+        api::KeptAs::Unknown => return None,
+    };
+    Some(Link {
+        target,
+        title: share.title.clone(),
+        state: LinkState::default(),
+    })
+}
+
+/// What a share holds, in a sentence.
+pub(super) fn share_noun(kind: api::ShareKind) -> &'static str {
+    match kind {
+        api::ShareKind::Document => "document",
+        api::ShareKind::Sheet => "sheet",
+        api::ShareKind::Unknown => "share",
     }
 }
 
@@ -179,15 +323,65 @@ pub(super) enum Form {
     Decline(api::Message),
     Revise(api::Message),
     Disconnect(String),
+    /// Confirm declining or deleting a share from the peer.
+    Share(api::Share, ShareAction),
+    /// Choose the agent that owns a kept Sheet.
+    KeepSheet(api::Share),
 }
 
 struct Snapshot {
     summary: Arc<Summary>,
     selection: Option<Selection>,
     history: Option<api::History>,
+    /// The newest shares of the selected connection; none from a service
+    /// without shares.
+    shares: Option<api::SharePage>,
 }
 
 impl Snapshot {
+    /// Whether the shown shares still offer `asked` on `share`: a decline
+    /// while it waits for review, a deletion once it ended.
+    /// Whether `connection` is up, as the overview read says.
+    fn connected(&self, connection: &api::Generation) -> bool {
+        self.summary
+            .overview
+            .connections
+            .iter()
+            .any(|p| &p.connection == connection && p.state == "connected")
+    }
+
+    fn offers(&self, share: &api::Share, asked: ShareAction) -> bool {
+        // Keep and Decline wait on a connection that is up; Delete does not.
+        if asked != ShareAction::Delete && !self.connected(&share.connection) {
+            return false;
+        }
+        self.shares.as_ref().is_some_and(|page| {
+            page.items.iter().any(|item| {
+                item.share_id == share.share_id
+                    && item.connection == share.connection
+                    && item.direction == Direction::Incoming
+                    && match asked {
+                        ShareAction::Delete => item.state.ended(),
+                        _ => item.state == api::ShareState::PendingReview,
+                    }
+            })
+        })
+    }
+
+    /// Whether the shown shares still offer keeping `share` as a Sheet,
+    /// which the agent chooser is for: the same share of the same
+    /// connection, from the peer, kept, not kept as anything yet.
+    fn keeps(&self, share: &api::Share) -> bool {
+        self.shares.as_ref().is_some_and(|page| {
+            page.items.iter().any(|item| {
+                item.share_id == share.share_id
+                    && item.connection == share.connection
+                    && item.kind == api::ShareKind::Sheet
+                    && keepable(item)
+            })
+        })
+    }
+
     fn read(
         c: &Connection,
         summary: Arc<Summary>,
@@ -216,10 +410,20 @@ impl Snapshot {
             }
             _ => None,
         };
+        let shares = match &selection {
+            Some(Selection::Peer(id)) => match c.peer_shares(&id.generation, None) {
+                Ok(page) => Some(page),
+                // A service from before shares has no route for them.
+                Err(Error::Refused(404)) => None,
+                Err(error) => return Err(error),
+            },
+            _ => None,
+        };
         Ok(Self {
             summary,
             selection,
             history,
+            shares,
         })
     }
 }
@@ -234,14 +438,6 @@ fn prepend(newer: &mut api::History, older: &mut api::History) {
     let events: HashSet<_> = newer.events.iter().map(|e| e.id).collect();
     older.events.retain(|e| !events.contains(&e.id));
     older.events.append(&mut newer.events);
-}
-
-/// A connection's name, or "Unnamed profile" with its short fingerprint.
-fn known_as(name: Option<&str>, peer_id: &str) -> String {
-    match rules::display_name(name) {
-        "Unnamed profile" => format!("Unnamed profile {}", rules::fingerprint(peer_id)),
-        name => name.to_owned(),
-    }
 }
 
 /// What `selected` stands for in `overview` now: an accepted request is its
@@ -326,17 +522,30 @@ fn gate_choices(
 /// Whether a lost decision is offered again on its message's card: the
 /// message is a waiting one in the thread shown.
 fn on_card(action: &Change, shown: &Snapshot, selected: Option<&Selection>) -> bool {
-    let Change::Review(m, _) = action else {
-        return false;
-    };
-    action.belongs_to(selected)
-        && shown.selection.as_ref() == selected
-        && shown.history.as_ref().is_some_and(|history| {
-            history
-                .items
-                .iter()
-                .any(|item| item.message_id == m.message_id && item.state == "pending_review")
-        })
+    let on_thread = action.belongs_to(selected) && shown.selection.as_ref() == selected;
+    match action {
+        Change::Review(m, _) => {
+            on_thread
+                && shown.history.as_ref().is_some_and(|history| {
+                    history.items.iter().any(|item| {
+                        item.message_id == m.message_id && item.state == "pending_review"
+                    })
+                })
+        }
+        // Only a share the thread draws carries its own lost bar.
+        Change::Share(share, _) | Change::KeepAs(share, _) => {
+            let (Some(history), Some(page)) = (&shown.history, &shown.shares) else {
+                return false;
+            };
+            let oldest = oldest_shown(history);
+            on_thread
+                && page
+                    .items
+                    .iter()
+                    .any(|item| item.share_id == share.share_id && in_thread(item, oldest))
+        }
+        _ => false,
+    }
 }
 
 struct PendingRetry {
@@ -387,6 +596,12 @@ pub(super) struct Live {
 }
 
 impl Live {
+    /// An action still sending, or one whose answer was lost and waits for
+    /// its exact retry: closing the pane would lose it.
+    pub(super) fn holds_action(&self) -> bool {
+        self.sending || self.retry.is_some()
+    }
+
     pub(super) fn new(
         connection: Connection,
         visible: Rc<Cell<bool>>,
@@ -466,6 +681,15 @@ impl Pane {
         self.show_form(Form::Connect, window, cx);
     }
 
+    /// Open the connect popover with `peer_id` filled in, for a connection
+    /// that ended and can only be requested again.
+    fn connect_again(&mut self, peer_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // As the pane's other Connect controls: a preview stays a preview.
+        self.show_form(Form::Connect, window, cx);
+        self.input
+            .update(cx, |field, cx| field.set_value(peer_id, cx));
+    }
+
     pub(in crate::desktop) fn needs_review(&self, cx: &gpui::App) -> bool {
         self.live
             .inbox
@@ -515,6 +739,10 @@ impl Pane {
                             };
                             if matches!(&live.form, Some(Form::Disconnect(id)) if !connected(id))
                                 || matches!(&live.form, Some(Form::Decline(m) | Form::Revise(m)) if !connected(&m.connection.generation))
+                                // A share's confirmation goes once its share
+                                // no longer offers that choice.
+                                || matches!(&live.form, Some(Form::Share(share, asked)) if !snapshot.offers(share, *asked))
+                                || matches!(&live.form, Some(Form::KeepSheet(share)) if !snapshot.keeps(share))
                             {
                                 live.form = None;
                             }
@@ -611,6 +839,8 @@ impl Pane {
                 },
             ),
             Change::Disconnect(generation) => sample.disconnect(&generation),
+            // The preview holds no shares.
+            Change::Share(..) | Change::KeepAs(..) => {}
         }
         self.live.form = None;
         self.live.selected = resolve(&sample.overview, self.live.selected.take());
@@ -625,13 +855,16 @@ impl Pane {
 
     /// A decision on `message` whose reply was lost: why, and whether it can
     /// be sent again now.
+    /// `message` is a message's or a share's ID.
     pub(super) fn lost_decision(&self, message: &str) -> Option<(String, bool)> {
         let pending = self.live.retry.as_ref()?;
-        let Change::Review(m, _) = &pending.action else {
-            return None;
+        let id = match &pending.action {
+            Change::Review(m, _) => &m.message_id,
+            Change::Share(share, _) | Change::KeepAs(share, _) => &share.share_id,
+            _ => return None,
         };
         let error = pending.error.clone()?;
-        (m.message_id == message).then_some((error, self.live.stream_ok && !self.live.sending))
+        (id == message).then_some((error, self.live.stream_ok && !self.live.sending))
     }
 
     pub(super) fn send_live(&mut self, cx: &mut Context<Self>) {
@@ -744,7 +977,9 @@ impl Pane {
     /// pane's ＋ or chooser for a request or a disconnect.
     pub(super) fn decide(&mut self, action: Change, window: &mut Window, cx: &mut Context<Self>) {
         let stays = match &action {
-            Change::Review(..) => self.thread_focus.clone(),
+            Change::Review(..) | Change::Share(..) | Change::KeepAs(..) => {
+                self.thread_focus.clone()
+            }
             _ => self.entry.clone(),
         };
         self.keep_focus(&stays, window, cx);
@@ -802,10 +1037,15 @@ impl Pane {
         // A confirmation takes focus on its Cancel; Escape there cancels.
         match &form {
             Form::Decline(m) => self.decline_opener = Some(m.message_id.clone()),
+            Form::Share(share, _) => self.decline_opener = Some(share.share_id.clone()),
+            Form::KeepSheet(share) => self.keep_opener = Some(share.share_id.clone()),
             Form::Revise(m) => self.revise_opener = Some(m.message_id.clone()),
             _ => {}
         }
-        if matches!(&form, Form::Disconnect(_) | Form::Decline(_)) {
+        if matches!(
+            &form,
+            Form::Disconnect(_) | Form::Decline(_) | Form::Share(..) | Form::KeepSheet(_)
+        ) {
             window.focus(&self.confirm_focus, cx);
         }
         if matches!(&form, Form::Connect | Form::Revise(_)) {
@@ -858,8 +1098,13 @@ impl Pane {
                 )
         };
         let (label, prompt, action) = match form {
-            // These are drawn in the connect panel and in their message's card.
-            Form::Connect | Form::Revise(_) | Form::Decline(_) => return div(),
+            // These are drawn in the connect panel and in their message's or
+            // share's card.
+            Form::Connect
+            | Form::Revise(_)
+            | Form::Decline(_)
+            | Form::Share(..)
+            | Form::KeepSheet(_) => return div(),
             Form::Disconnect(id) => (
                 "Disconnect",
                 "Disconnect? Delivery stops here at once; the other profile confirms when it next connects.".to_owned(),
@@ -1709,8 +1954,9 @@ impl Pane {
                 let connected = peer.state == "connected";
                 let state = if connected {
                     ui::tag("Connected", ui::Tone::Done)
-                } else if peer.state == "revocation_pending" && peer.revocation_failure.is_some() {
-                    // Only a disconnect the relay refused is a refusal.
+                } else if link_failed(peer) {
+                    // Only a disconnect the relay refused, or an ending the
+                    // service explains, asks for attention.
                     ui::tag(link_status(peer), ui::Tone::Attention)
                 } else {
                     ui::tag(link_status(peer), ui::Tone::Quiet)
@@ -1727,12 +1973,12 @@ impl Pane {
                 // An open form stays usable while only a read is in flight: the
                 // service checks each change, and the next read reconciles it.
                 // The preview's records never wait on Agent Backbone.
-                let held = connected
-                    && (self.preview.is_some()
-                        || self.live.stream_ok
-                            && !self.live.sending
-                            && self.live.status.is_none()
-                            && self.live.retry.is_none());
+                let settled = self.preview.is_some()
+                    || self.live.stream_ok
+                        && !self.live.sending
+                        && self.live.status.is_none()
+                        && self.live.retry.is_none();
+                let held = connected && settled;
                 if held && matches!(self.live.form, Some(Form::Disconnect(_))) {
                     column = column.child(
                         div()
@@ -1751,6 +1997,21 @@ impl Pane {
                 let mut body = body.children(note.map(|note| {
                     ui::text(div().text_color(c.attention_text), &t.text.meta).child(note)
                 }));
+                // Nothing reconnects by itself: offer a new request to the
+                // same profile, which the person still sends.
+                if relay_forgot(peer) && settled {
+                    rows += 1;
+                    let peer_id = id.peer_id.clone();
+                    let again = self.live_button(
+                        "connect-again",
+                        "Connect again…",
+                        ui::Button::Secondary,
+                        cx,
+                        move |pane, window, cx| pane.connect_again(&peer_id, window, cx),
+                    );
+                    let again = self.in_view(again, None, &self.thread_scroll, window, cx);
+                    body = body.child(div().flex().child(again));
+                }
                 let Some(history) = &snapshot.history else {
                     return column.child(body);
                 };
@@ -1772,11 +2033,8 @@ impl Pane {
                 }
                 let now = Local::now();
                 let mut day: Option<Local> = None;
-                for item in thread(history) {
-                    let at = match item {
-                        ThreadItem::Event(e) => &e.at,
-                        ThreadItem::Message(m) => &m.submitted_at,
-                    };
+                for item in with_shares(thread(history), history, snapshot.shares.as_ref()) {
+                    let at = item.at();
                     let line = match item {
                         ThreadItem::Event(e) => match event_line(e, history) {
                             Some(line) => line,
@@ -1793,9 +2051,20 @@ impl Pane {
                         ThreadItem::Message(m) => {
                             self.message_card(name, m, actions && connected, held, window, cx)
                         }
+                        // A kept share stays, and can be deleted, after the
+                        // connection stops; only a connected one is reviewed.
+                        ThreadItem::Share(share) => {
+                            self.share_card(name, share, actions, settled, connected, window, cx)
+                        }
                     };
-                    let waits =
-                        matches!(item, ThreadItem::Message(m) if m.state == "pending_review");
+                    let waits = match item {
+                        ThreadItem::Message(m) => m.state == "pending_review",
+                        ThreadItem::Share(share) => {
+                            share.direction == Direction::Incoming
+                                && share.state == api::ShareState::PendingReview
+                        }
+                        ThreadItem::Event(_) => false,
+                    };
                     if let Some(at) = epoch(at).and_then(Local::at)
                         && let Some(now) = &now
                         && !day.is_some_and(|d| d.same_day(&at))
@@ -1859,6 +2128,7 @@ impl Pane {
             )),
             selection,
             history,
+            shares: None,
         }
     }
 
@@ -2082,7 +2352,7 @@ impl Pane {
             ));
             view = view.child(banner);
         }
-        let waiting = s.summary.overview.pending_reviews;
+        let waiting = s.summary.reviews();
         let requests = s.summary.requests();
         let count = [
             (requests, "request", "requests"),
@@ -2220,6 +2490,18 @@ pub(in crate::desktop) fn peer_mark(name: Option<&str>, size: f32) -> Div {
 enum ThreadItem<'a> {
     Event(&'a api::Event),
     Message(&'a api::Message),
+    Share(&'a api::Share),
+}
+
+impl ThreadItem<'_> {
+    /// When it happened, as the service stamped it.
+    fn at(&self) -> &str {
+        match self {
+            Self::Event(e) => &e.at,
+            Self::Message(m) => &m.submitted_at,
+            Self::Share(share) => &share.submitted_at,
+        }
+    }
 }
 
 /// A thread's messages and the events this app knows, oldest first. An
@@ -2253,6 +2535,55 @@ fn thread(history: &api::History) -> Vec<ThreadItem<'_>> {
     }
     items.extend(events.map(|(_, e)| ThreadItem::Event(e)));
     items
+}
+
+/// The thread with the connection's `shares` among its items by when each
+/// was shared. While older messages are not loaded, a share from before the
+/// oldest one shown waits with them, unless it waits for the person.
+/// When older history is still to load, the time of the oldest message
+/// shown, before which only waiting shares are drawn.
+fn oldest_shown(history: &api::History) -> Option<f64> {
+    history
+        .older
+        .as_ref()
+        .and_then(|_| history.items.first())
+        .and_then(|m| epoch(&m.submitted_at))
+}
+
+/// Whether the thread draws `share`: a waiting one always, any other once
+/// the history shown reaches back to it.
+fn in_thread(share: &api::Share, oldest: Option<f64>) -> bool {
+    share.state == api::ShareState::PendingReview
+        || oldest.is_none_or(|oldest| epoch(&share.submitted_at).unwrap_or(f64::MAX) >= oldest)
+}
+
+fn with_shares<'a>(
+    items: Vec<ThreadItem<'a>>,
+    history: &api::History,
+    shares: Option<&'a api::SharePage>,
+) -> Vec<ThreadItem<'a>> {
+    let Some(shares) = shares else {
+        return items;
+    };
+    let oldest = oldest_shown(history);
+    let mut shares: Vec<(f64, &api::Share)> = shares
+        .items
+        .iter()
+        .filter(|share| in_thread(share, oldest))
+        .map(|share| (epoch(&share.submitted_at).unwrap_or(f64::MAX), share))
+        .collect();
+    shares.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut shares = shares.into_iter().peekable();
+    let mut merged = Vec::with_capacity(items.len() + shares.len());
+    for item in items {
+        let at = epoch(item.at()).unwrap_or(f64::MIN);
+        while let Some((_, share)) = shares.next_if(|&(shared, _)| shared < at) {
+            merged.push(ThreadItem::Share(share));
+        }
+        merged.push(item);
+    }
+    merged.extend(shares.map(|(_, share)| ThreadItem::Share(share)));
+    merged
 }
 
 /// Whether the thread's last shown event already says what the connection's
@@ -2297,6 +2628,11 @@ fn event_line(e: &api::Event, history: &api::History) -> Option<Div> {
         EventKind::DisconnectRequested => {
             ("link-2-off", "You disconnected".to_owned(), String::new())
         }
+        EventKind::RelayForgot => (
+            "unplug",
+            "The relay forgot this connection".to_owned(),
+            String::new(),
+        ),
         EventKind::Disconnected => ("link-2-off", "Disconnected".to_owned(), String::new()),
         EventKind::Unknown => return None,
     };
@@ -2342,19 +2678,58 @@ fn link_status(peer: &api::Peer) -> String {
     match (peer.state.as_str(), &peer.revocation_failure) {
         ("revocation_pending", Some(_)) => "Stopped here, relay refused the disconnect".into(),
         ("revocation_pending", None) => "Stopped here, remote confirmation pending".into(),
+        ("disconnected", _) if relay_forgot(peer) => "Ended, the relay forgot it".into(),
+        // A reason this app does not know: its words match the section's.
+        ("disconnected", _) if peer.disconnect_reason.is_some() => "Ended".into(),
         (s, _) => s.replace('_', " "),
     }
 }
 
-// The full reason, shown below the header where it can wrap.
+/// Whether the connection ended because the relay no longer knew it, so
+/// only a new connection request connects again.
+pub(super) fn relay_forgot(peer: &api::Peer) -> bool {
+    peer.state == "disconnected"
+        && peer
+            .disconnect_reason
+            .as_ref()
+            .is_some_and(|reason| reason.code == api::DisconnectCode::RelayForgot)
+}
+
+/// Whether the connection ended in a way the owner should notice: the relay
+/// refused its disconnect, or the service explains why it ended.
+fn link_failed(peer: &api::Peer) -> bool {
+    match peer.state.as_str() {
+        "revocation_pending" => peer.revocation_failure.is_some(),
+        "disconnected" => peer.disconnect_reason.is_some(),
+        _ => false,
+    }
+}
+
+// The full reason, shown below the header where it can wrap: the relay's
+// refusal of a disconnect, or the service's own sentence for why the
+// connection ended, whatever its code.
 fn revocation_note(peer: &api::Peer) -> Option<String> {
-    let failure = peer.revocation_failure.as_ref()?;
-    (peer.state == "revocation_pending").then(|| {
-        format!(
-            "The relay refused the disconnect ({}), so the other side may not learn of it.",
-            failure.code
-        )
-    })
+    match peer.state.as_str() {
+        "revocation_pending" => peer.revocation_failure.as_ref().map(|failure| {
+            format!(
+                "The relay refused the disconnect ({}), so the other side may not learn of it.",
+                failure.code
+            )
+        }),
+        "disconnected" => {
+            let reason = peer.disconnect_reason.as_ref()?;
+            let note = reason.note.trim();
+            if !note.is_empty() {
+                Some(note.to_owned())
+            } else {
+                relay_forgot(peer).then(|| {
+                    "The relay no longer knows this connection, so nothing more can pass on it."
+                        .to_owned()
+                })
+            }
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -2414,6 +2789,7 @@ mod tests {
             summary: Arc::new(Summary::from_overview(api::Overview {
                 local_id: "peer_local".into(),
                 pending_reviews: 0,
+                pending_share_reviews: 0,
                 invitations: vec![],
                 connections: vec![api::Peer {
                     connection: api::Generation {
@@ -2427,10 +2803,12 @@ mod tests {
                         outgoing: Policy::Review,
                     },
                     revocation_failure: None,
+                    disconnect_reason: None,
                 }],
             })),
             selection: None,
             history: None,
+            shares: None,
         };
         let change = Change::Gates(generation, changes);
         assert!(change.still_pending(&refused));
@@ -2497,10 +2875,77 @@ mod tests {
         assert_eq!(
             revocation_note(&refused).as_deref(),
             Some(
-                "The relay refused the disconnect (generation_mismatch), so the other side may not learn of it."
+                "The relay refused the disconnect (generation_expired), so the other side may not learn of it."
             )
         );
         assert_eq!(revocation_note(&peer("disconnect_requested")), None);
+        assert!(link_failed(&refused));
+        assert!(!link_failed(&peer("disconnect_requested")));
+        assert!(!link_failed(&peer("disconnect_confirmed")));
+        assert!(!relay_forgot(&peer("disconnect_confirmed")));
+    }
+
+    fn relay_forgot_fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../roster/src/profiles/peers/fixtures/peer-connection-relay-forgot.json"
+        )))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_connection_the_relay_forgot_says_so_with_the_services_note() {
+        let pane = relay_forgot_fixture();
+        let forgot: api::Peer = serde_json::from_value(pane["connection"].clone()).unwrap();
+        assert!(relay_forgot(&forgot));
+        assert!(link_failed(&forgot));
+        assert_eq!(link_status(&forgot), "Ended, the relay forgot it");
+        assert_eq!(
+            revocation_note(&forgot).as_deref(),
+            Some(
+                "The relay no longer knows this connection, so nothing more can pass on it; to connect again, send a new connection request."
+            )
+        );
+        // A blank note still says what happened.
+        let mut blank = forgot.clone();
+        blank.disconnect_reason.as_mut().unwrap().note = "  ".into();
+        assert_eq!(
+            revocation_note(&blank).as_deref(),
+            Some("The relay no longer knows this connection, so nothing more can pass on it.")
+        );
+        // A code this app does not know: its note is shown, with no action.
+        let mut later = forgot.clone();
+        later.disconnect_reason = Some(api::DisconnectReason {
+            code: api::DisconnectCode::Unknown,
+            note: " The relay moved; pair again. ".into(),
+        });
+        assert!(!relay_forgot(&later));
+        assert!(link_failed(&later));
+        assert_eq!(link_status(&later), "Ended");
+        assert_eq!(
+            revocation_note(&later).as_deref(),
+            Some("The relay moved; pair again.")
+        );
+        blank.disconnect_reason.as_mut().unwrap().code = api::DisconnectCode::Unknown;
+        assert_eq!(revocation_note(&blank), None);
+        // The reason belongs to the ended connection only.
+        let mut connected = forgot.clone();
+        connected.state = "connected".into();
+        assert!(!relay_forgot(&connected));
+        assert!(!link_failed(&connected));
+        assert_eq!(revocation_note(&connected), None);
+    }
+
+    #[test]
+    fn the_relay_forgetting_a_connection_shows_in_its_thread_before_it_ends() {
+        let pane = relay_forgot_fixture();
+        let forgot: api::Peer = serde_json::from_value(pane["connection"].clone()).unwrap();
+        let history: api::History = serde_json::from_value(pane["history"].clone()).unwrap();
+        let order = order(&history);
+        let at = |line: &str| order.iter().position(|l| l == line).unwrap();
+        assert!(at("event 2") < at("event 3"));
+        // The thread's last event says it ended, so no closing line repeats it.
+        assert!(ends_disconnected(&history, &forgot));
     }
 
     fn events_fixture() -> api::History {
@@ -2517,6 +2962,7 @@ mod tests {
             .map(|item| match item {
                 ThreadItem::Event(e) => format!("event {}", e.id),
                 ThreadItem::Message(m) => format!("message {}", &m.message_id[30..]),
+                ThreadItem::Share(share) => format!("share {}", share.share_id),
             })
             .collect()
     }
@@ -2559,6 +3005,7 @@ mod tests {
                 outgoing: Policy::Review,
             },
             revocation_failure: None,
+            disconnect_reason: None,
         };
         assert!(ends_disconnected(&history, &peer));
         let mut later = history.events[0].clone();
@@ -2609,6 +3056,7 @@ mod tests {
             summary: Arc::new(Summary::from_overview(api::Overview {
                 local_id: "peer_local".into(),
                 pending_reviews: 0,
+                pending_share_reviews: 0,
                 invitations: vec![],
                 connections: vec![],
             })),
@@ -2618,6 +3066,7 @@ mod tests {
                 older: None,
                 events: vec![],
             }),
+            shares: None,
         };
         let lost = Change::Review(Box::new(waiting.clone()), DecisionKind::Pass);
         assert!(on_card(&lost, &shown(history.items.clone()), Some(&peer)));
@@ -2647,6 +3096,7 @@ mod tests {
             summary: Arc::new(Summary::from_overview(api::Overview {
                 local_id: "peer_local".into(),
                 pending_reviews: 0,
+                pending_share_reviews: 0,
                 invitations: vec![api::Invitation {
                     request_id: "req_1".into(),
                     direction: Direction::Incoming,
@@ -2665,12 +3115,336 @@ mod tests {
                         outgoing: Policy::Unknown,
                     },
                     revocation_failure: None,
+                    disconnect_reason: None,
                 }],
             })),
             selection: Some(Selection::Peer(generation)),
             history: None,
+            shares: None,
         };
         assert!(!Change::Answer("req_1".into(), true).still_pending(&accepted));
         assert!(!Change::Disconnect("gen_1".into()).still_pending(&accepted));
+    }
+
+    fn share_page() -> api::SharePage {
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../roster/src/profiles/peers/fixtures/peer-shares.json"
+        )))
+        .unwrap()
+    }
+
+    fn history_fixture() -> api::History {
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../roster/src/profiles/peers/fixtures/peer-history.json"
+        )))
+        .unwrap()
+    }
+
+    fn share<'a>(page: &'a api::SharePage, id: &str) -> &'a api::Share {
+        page.items
+            .iter()
+            .find(|s| s.share_id.ends_with(id))
+            .expect("a share in the fixture")
+    }
+
+    /// A snapshot showing `shares` on their connection, with `waiting`
+    /// reviews counted on it.
+    fn showing(shares: Option<api::SharePage>, waiting: usize) -> Snapshot {
+        showing_on(shares, waiting, "connected")
+    }
+
+    /// As [`showing`], with the shares' connection in `state`.
+    fn showing_on(shares: Option<api::SharePage>, waiting: usize, state: &str) -> Snapshot {
+        let generation = share_page().items[0].connection.clone();
+        let fixture: api::Overview = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../roster/src/profiles/peers/fixtures/peer-overview.json"
+        )))
+        .unwrap();
+        let mut peer = fixture.connections[0].clone();
+        peer.connection = generation.clone();
+        peer.state = state.into();
+        Snapshot {
+            summary: Arc::new(Summary::with_counts(
+                api::Overview {
+                    local_id: "peer_local".into(),
+                    pending_reviews: 0,
+                    pending_share_reviews: waiting,
+                    invitations: vec![],
+                    connections: vec![peer],
+                },
+                [(generation.generation.clone(), waiting)].into(),
+            )),
+            selection: Some(Selection::Peer(generation)),
+            history: None,
+            shares,
+        }
+    }
+
+    #[test]
+    fn shares_sit_among_messages_by_when_they_were_shared() {
+        let mut history = history_fixture();
+        let page = share_page();
+        let order = |history: &api::History, page: Option<&api::SharePage>| {
+            with_shares(thread(history), history, page)
+                .into_iter()
+                .map(|item| match item {
+                    ThreadItem::Event(e) => format!("event {}", e.id),
+                    ThreadItem::Message(m) => format!("message {}", &m.message_id[30..]),
+                    ThreadItem::Share(share) => format!("share {}", &share.share_id[30..]),
+                })
+                .collect::<Vec<_>>()
+        };
+        // Older messages are not loaded: shares from before the oldest shown
+        // wait with them, except the one waiting for the person. A share at
+        // a message's own time follows it.
+        assert!(history.older.is_some());
+        let expected = [
+            "share 0d",
+            "message 60",
+            "share 0c",
+            "message 61",
+            "message 62",
+            "message 63",
+            "share 0b",
+            "share 0a",
+            "share 09",
+            "share 08",
+            "share 07",
+            "share 06",
+            "share 05",
+            "share 04",
+            "share 03",
+            "share 02",
+            "share 01",
+        ];
+        assert_eq!(order(&history, Some(&page)), expected);
+        // The whole history is loaded: every share is shown.
+        history.older = None;
+        let all = order(&history, Some(&page));
+        assert_eq!(all.len(), history.items.len() + page.items.len());
+        assert_eq!(all[..2], ["share 14", "share 13"]);
+        // A share with an unreadable time goes last rather than vanishing.
+        let mut odd = page.clone();
+        odd.items[19].submitted_at = "not a time".into();
+        assert_eq!(
+            order(&history, Some(&odd)).last().map(String::as_str),
+            Some("share 14")
+        );
+        // A service without shares leaves the thread as it was.
+        assert_eq!(order(&history, None).len(), history.items.len());
+    }
+
+    #[test]
+    fn a_share_confirmation_stays_while_its_choice_is_offered() {
+        let page = share_page();
+        let snapshot = showing(Some(page.clone()), 1);
+        let waiting = share(&page, "4d0d");
+        let kept = share(&page, "4d0e");
+        assert!(snapshot.offers(waiting, ShareAction::Decline));
+        assert!(!snapshot.offers(waiting, ShareAction::Delete));
+        assert!(snapshot.offers(kept, ShareAction::Delete));
+        assert!(!snapshot.offers(kept, ShareAction::Decline));
+        // The owner's own shares offer neither.
+        let outgoing = share(&page, "4d04");
+        assert!(!snapshot.offers(outgoing, ShareAction::Delete));
+        // Gone from the list, or no shares read: the confirmation goes.
+        let mut gone = page.clone();
+        gone.items.retain(|s| s.share_id != kept.share_id);
+        assert!(!showing(Some(gone), 1).offers(kept, ShareAction::Delete));
+        assert!(!showing(None, 1).offers(waiting, ShareAction::Decline));
+        // Once the connection stops, the waiting share is no longer reviewed,
+        // and a kept one can still be deleted.
+        let stopped = showing_on(Some(page.clone()), 1, "revocation_pending");
+        assert!(!stopped.offers(waiting, ShareAction::Decline));
+        assert!(!stopped.offers(waiting, ShareAction::Keep));
+        assert!(stopped.offers(kept, ShareAction::Delete));
+    }
+
+    #[test]
+    fn a_share_decision_waits_until_the_service_shows_its_outcome() {
+        let page = share_page();
+        let waiting = share(&page, "4d0d").clone();
+        let keep = Change::Share(Box::new(waiting.clone()), ShareAction::Keep);
+        assert!(keep.still_pending(&showing(Some(page.clone()), 1)));
+        // A stopped connection reviews nothing: no retry waits on it.
+        assert!(!keep.still_pending(&showing_on(Some(page.clone()), 1, "disconnected")));
+        // Not shown: the count alone says it still waits.
+        assert!(keep.still_pending(&showing(None, 1)));
+        // Nothing waits on the connection any more.
+        assert!(!keep.still_pending(&showing(Some(page.clone()), 0)));
+        // Shown as kept.
+        let mut decided = page.clone();
+        decided
+            .items
+            .iter_mut()
+            .find(|s| s.share_id == waiting.share_id)
+            .unwrap()
+            .state = api::ShareState::Kept;
+        assert!(!keep.still_pending(&showing(Some(decided), 1)));
+
+        let kept = share(&page, "4d0e").clone();
+        let delete = Change::Share(Box::new(kept.clone()), ShareAction::Delete);
+        assert!(delete.still_pending(&showing(Some(page.clone()), 0)));
+        assert!(delete.still_pending(&showing(None, 0)));
+        let mut deleted = page.clone();
+        deleted.items.retain(|s| s.share_id != kept.share_id);
+        assert!(!delete.still_pending(&showing(Some(deleted.clone()), 0)));
+
+        // A lost decision is offered on the share's card only when the
+        // thread draws that card; otherwise the pane's own band offers it.
+        let peer = Selection::Peer(kept.connection.clone());
+        let threaded = |shares: Option<api::SharePage>, older: bool| {
+            let mut history = history_fixture();
+            if !older {
+                history.older = None;
+            }
+            Snapshot {
+                history: Some(history),
+                ..showing(shares, 0)
+            }
+        };
+        assert!(on_card(
+            &delete,
+            &threaded(Some(page.clone()), false),
+            Some(&peer)
+        ));
+        // Older messages not loaded: the kept share is not drawn yet.
+        assert!(!on_card(
+            &delete,
+            &threaded(Some(page.clone()), true),
+            Some(&peer)
+        ));
+        // A waiting share is drawn either way.
+        assert!(on_card(
+            &keep,
+            &threaded(Some(page.clone()), true),
+            Some(&peer)
+        ));
+        assert!(!on_card(
+            &delete,
+            &threaded(Some(deleted), false),
+            Some(&peer)
+        ));
+        assert!(!on_card(&delete, &threaded(None, false), Some(&peer)));
+        // No thread read: nothing is drawn.
+        assert!(!on_card(&delete, &showing(Some(page), 0), Some(&peer)));
+    }
+
+    fn kept_as_page() -> api::SharePage {
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../roster/src/profiles/peers/fixtures/peer-shares-kept-as.json"
+        )))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_a_kept_share_from_the_peer_can_become_the_owners_own() {
+        let page = share_page();
+        // Kept and not kept as anything yet: a Document, and a Sheet.
+        let kept = share(&page, "4d0e");
+        assert!(keepable(kept));
+        let mut sheet = kept.clone();
+        sheet.kind = api::ShareKind::Sheet;
+        assert!(keepable(&sheet));
+        // Waiting, declined, or the owner's own: not yet, or never.
+        assert!(!keepable(share(&page, "4d0d")));
+        assert!(!keepable(share(&page, "4d0f")));
+        assert!(!keepable(share(&page, "4d04")));
+        // A kind this client does not know is left alone.
+        let mut unknown = kept.clone();
+        unknown.kind = api::ShareKind::Unknown;
+        assert!(!keepable(&unknown));
+        // Already kept as a Document or Sheet: it offers no second keep.
+        let made = kept_as_page();
+        assert!(!keepable(share(&made, "4d24")));
+        assert!(!keepable(share(&made, "4d25")));
+
+        // The sheet chooser stays only while the shown share offers a
+        // keep as a Sheet: the same share, of the same connection.
+        let mut sheets = page.clone();
+        for item in &mut sheets.items {
+            item.kind = api::ShareKind::Sheet;
+        }
+        let kept_sheet = share(&sheets, "4d0e");
+        let snapshot = showing(Some(sheets.clone()), 0);
+        assert!(snapshot.keeps(kept_sheet));
+        assert!(!snapshot.keeps(share(&sheets, "4d0d")));
+        assert!(!showing(Some(page.clone()), 0).keeps(kept));
+        assert!(!showing(None, 0).keeps(kept_sheet));
+        let mut elsewhere = kept_sheet.clone();
+        elsewhere.connection.generation = "another".into();
+        assert!(!snapshot.keeps(&elsewhere));
+        let mut gone = sheets.clone();
+        gone.items.retain(|s| s.share_id != kept.share_id);
+        assert!(!showing(Some(gone), 0).keeps(kept_sheet));
+    }
+
+    #[test]
+    fn a_share_made_the_owners_own_opens_where_it_now_lives() {
+        let made = kept_as_page();
+        let document = kept_link(share(&made, "4d24")).unwrap();
+        assert_eq!(
+            document.target,
+            Target::Document {
+                document_id: "019a8c3d6e207d4fab523a7c9d1e2f34".into()
+            }
+        );
+        assert_eq!(document.title, "Release plan");
+        let sheet = kept_link(share(&made, "4d25")).unwrap();
+        assert_eq!(
+            sheet.target,
+            Target::Sheet {
+                sheet_id: "019a8c3e00107c229d345e6f7a8b9c02".into()
+            }
+        );
+        assert_eq!(sheet.title, "Q3 tracker");
+        // Kept only under its connection, or kept as a kind this client
+        // does not know: nothing to open.
+        let page = share_page();
+        assert!(kept_link(share(&page, "4d0e")).is_none());
+        let mut unknown = share(&made, "4d24").clone();
+        unknown.kept_as = Some(api::KeptAs::Unknown);
+        assert!(kept_link(&unknown).is_none());
+        // Only a share from the peer that is still kept opens.
+        let mut outgoing = share(&made, "4d24").clone();
+        outgoing.direction = Direction::Outgoing;
+        assert!(kept_link(&outgoing).is_none());
+        let mut ended = share(&made, "4d25").clone();
+        ended.state = api::ShareState::Declined;
+        assert!(kept_link(&ended).is_none());
+    }
+
+    #[test]
+    fn a_keep_waits_until_the_share_names_what_it_became() {
+        let page = share_page();
+        let kept = share(&page, "4d0e").clone();
+        let keep = Change::KeepAs(Box::new(kept.clone()), None);
+        assert!(keep.still_pending(&showing(Some(page.clone()), 0)));
+        // It needs no connection: the content is already here.
+        assert!(keep.still_pending(&showing_on(Some(page.clone()), 0, "disconnected")));
+        // Not shown: it is taken to wait.
+        assert!(keep.still_pending(&showing(None, 0)));
+        // Shown as kept as a Document, or gone: done.
+        let mut made = page.clone();
+        made.items
+            .iter_mut()
+            .find(|s| s.share_id == kept.share_id)
+            .unwrap()
+            .kept_as = Some(api::KeptAs::Document {
+            document_id: "doc".into(),
+        });
+        assert!(!keep.still_pending(&showing(Some(made), 0)));
+        let mut gone = page.clone();
+        gone.items.retain(|s| s.share_id != kept.share_id);
+        assert!(!keep.still_pending(&showing(Some(gone), 0)));
+
+        let sheet = Change::KeepAs(Box::new(kept.clone()), Some("planner".into()));
+        let said = sheet.description(Some(&showing(None, 0).summary.overview));
+        assert!(said.starts_with("Keeping the document "), "{said}");
+        assert!(said.ends_with(" as your own"), "{said}");
     }
 }

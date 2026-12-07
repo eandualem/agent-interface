@@ -7,7 +7,7 @@
 **The native desktop for your agent team.**
 
 Run Claude Code, Codex, OpenCode and Antigravity agents in real terminals, see at a glance
-which one needs you, and read their reports and documents beside the work.
+which one needs you, and read their answers and documents beside the work.
 
 [![Release](https://img.shields.io/github/v/release/eandualem/agent-interface)](https://github.com/eandualem/agent-interface/releases)
 [![CI](https://github.com/eandualem/agent-interface/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/eandualem/agent-interface/actions/workflows/ci.yml)
@@ -40,9 +40,9 @@ with that team.
   already use.
 - **The team beside the work.** Open Team, Activity, Usage, Skills, Policies and
   Tags views in a pane, next to the agents they describe.
-- **Reports, answers and documents.** **Reports & updates** collects progress
-  reports, saved answers and Documents. Reply to the author from the record you
-  are reading.
+- **Your workspace.** The workspace views gather what waits on you, answers to
+  your questions, plans, Documents and Sheets. Reply to the author from the
+  record you are reading.
 - **Workspaces that come back.** Tabs and split panes are saved in workspaces.
   Jump (⌘K) finds tabs, panes, agents and commands.
 
@@ -52,7 +52,7 @@ Without Agent Backbone, Agent Interface is still a native workspace for tmux.
 flowchart LR
   you([You]) --> app[Agent Interface]
   app -- terminals --> tmux[tmux]
-  app -- "team, reports, documents" --> backbone[Agent Backbone]
+  app -- "team, answers, documents" --> backbone[Agent Backbone]
   backbone -- "messages and state" --> agents["Agents: Claude Code, Codex, OpenCode, Antigravity"]
   tmux --- agents
 ```
@@ -90,9 +90,9 @@ downloads, Windows 11 / WSL setup, updates and removal.
 2. Split the pane with **⌘D**, or **⌘⇧D** to split below (Ctrl+Shift+D and
    Ctrl+Shift+E on Linux).
 3. In a workspace with an Agent Backbone profile (see
-   [Connect Agent Backbone](docs/INSTALL.md#connect-agent-backbone)), choose a
-   view such as **Reports & updates**, or **Team** under **Skills, usage, team…**,
-   in an empty pane.
+   [Connect Agent Backbone](docs/INSTALL.md#connect-agent-backbone)), type a
+   view's name, such as **Plans** or **Team**, in an empty pane, or pick it
+   from the list there.
 4. In a workspace with a profile, once an agent's session is in a tab, click the
    agent in the sidebar to go there.
 
@@ -100,7 +100,7 @@ The [user guide](docs/GUIDE.md) covers every view, shortcut and setting.
 
 ## Documentation
 
-- [User guide](docs/GUIDE.md): workspaces, sessions, agent views, reports, shortcuts and libraries.
+- [User guide](docs/GUIDE.md): workspaces, sessions, agent views, answers and documents, shortcuts and libraries.
 - [Installation](docs/INSTALL.md): packages, prerequisites, Agent Backbone connection, updates and removal.
 - [Architecture](ARCHITECTURE.md): processes, crate boundaries, data flow and dependencies.
 - [Security](SECURITY.md): the security model, how the app is tested, open security work and how to report a vulnerability.
@@ -125,3 +125,5 @@ Agent Interface began as a Rust reimplementation of
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
+
+The Agent Backbone protocol contracts and fixtures under `crates/roster` are copied from Agent Backbone's `backbone-protocol` crate, MIT licensed, Copyright (c) 2026 the Agent Interface team.

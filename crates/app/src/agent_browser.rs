@@ -18,6 +18,8 @@ use std::{
 
 pub mod stream;
 
+pub use stream::watchable;
+
 /// One running agent-browser session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Session {
@@ -151,16 +153,21 @@ fn window_in(processes: &str, daemon: u32, person: Option<&Path>) -> Window {
     }
 }
 
-/// The DevTools port of the Chrome that the daemon `daemon` started, from
-/// the `DevToolsActivePort` file Chrome writes in its own profile.
-pub fn devtools_port(daemon: u32) -> Option<u16> {
-    port_in(&profile_in(&processes(), daemon)?)
+/// The DevTools port and browser id of the Chrome that the daemon `daemon`
+/// started, from the `DevToolsActivePort` file Chrome writes in its own
+/// profile.
+pub fn devtools(daemon: u32) -> Option<(u16, String)> {
+    active_in(&profile_in(&processes(), daemon)?)
 }
 
-/// The port in the `DevToolsActivePort` file of the Chrome profile `profile`.
-fn port_in(profile: &Path) -> Option<u16> {
+/// The port and browser id in the `DevToolsActivePort` file of the Chrome
+/// profile `profile`: a port, then `/devtools/browser/<id>`.
+fn active_in(profile: &Path) -> Option<(u16, String)> {
     let written = fs::read_to_string(profile.join("DevToolsActivePort")).ok()?;
-    written.lines().next()?.trim().parse().ok()
+    let mut lines = written.lines();
+    let port = lines.next()?.trim().parse().ok()?;
+    let id = lines.next()?.trim().strip_prefix("/devtools/browser/")?;
+    (!id.is_empty()).then(|| (port, id.to_owned()))
 }
 
 /// The profile folder of the daemon's Chrome, from its `--user-data-dir`.
@@ -533,13 +540,14 @@ mod tests {
     #[test]
     fn the_devtools_port_is_read_from_the_profile() {
         let profile = tempfile::tempdir().unwrap();
-        assert_eq!(port_in(profile.path()), None);
-        fs::write(
-            profile.path().join("DevToolsActivePort"),
-            "53746\n/devtools/browser/abc\n",
-        )
-        .unwrap();
-        assert_eq!(port_in(profile.path()), Some(53746));
+        assert_eq!(active_in(profile.path()), None);
+        let write =
+            |text: &str| fs::write(profile.path().join("DevToolsActivePort"), text).unwrap();
+        write("53746\n/devtools/browser/abc\n");
+        assert_eq!(active_in(profile.path()), Some((53746, "abc".into())));
+        // Without the browser id the file is not one Chrome finished writing.
+        write("53746\n");
+        assert_eq!(active_in(profile.path()), None);
     }
 
     #[test]

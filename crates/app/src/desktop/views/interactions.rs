@@ -63,19 +63,13 @@ impl Source {
         api::Client::new(self.connection().clone()).detail(id)
     }
 
-    /// The progress report or answer a message links to, as a one-record page.
-    pub fn report(
+    /// The answer a message links to, as a one-record page.
+    pub fn answer(
         &self,
         id: u64,
-        response: bool,
     ) -> Result<agent_interface_roster::views::ReportPage, &'static str> {
         use agent_interface_roster::views::{self, content};
-        let request = if response {
-            content::Request::Response(id)
-        } else {
-            content::Request::Report(id)
-        };
-        content::read(self.connection(), &request, &|| true)
+        content::read(self.connection(), &content::Request::Response(id), &|| true)
             .result
             .and_then(|data| match data {
                 content::Data::Reports(page) => Ok(page),
@@ -85,7 +79,8 @@ impl Source {
                 | content::Data::Policies(_)
                 | content::Data::Skills(_)
                 | content::Data::Usage(_)
-                | content::Data::Activity(_) => Err(content::Error::Content(views::UNREADABLE)),
+                | content::Data::Activity(_)
+                | content::Data::Decisions(_) => Err(content::Error::Content(views::UNREADABLE)),
             })
             .map_err(|error| match error {
                 content::Error::Content(message) => message,
@@ -129,6 +124,8 @@ pub(super) struct Interactions {
     origin: Rc<Cell<gpui::Point<gpui::Pixels>>>,
     expanded: HashSet<String>,
     back: Vec<(String, Option<Interaction>)>,
+    /// The agent was opened from another view, which backing out returns to.
+    return_on_back: bool,
     scroll: ScrollHandle,
     reveal: bool,
     width: Rc<Cell<f32>>,
@@ -148,14 +145,18 @@ pub(super) struct Interactions {
     subscriptions: Vec<Subscription>,
 }
 
-/// A report or answer the selected message links to, asked to be opened.
-pub(super) struct Report {
+/// An answer the selected message links to, asked to be opened.
+pub(super) struct Answer {
     pub id: u64,
-    pub response: bool,
     pub request: u64,
     pub anchor: String,
 }
-impl gpui::EventEmitter<Report> for Interactions {}
+impl gpui::EventEmitter<Answer> for Interactions {}
+
+/// Backing out of the agent opened from another view goes back to that view.
+pub struct Returned;
+
+impl gpui::EventEmitter<Returned> for Interactions {}
 
 impl Selectable for Interactions {
     fn selection(&self) -> &RefCell<Selection> {
@@ -280,6 +281,7 @@ impl Interactions {
             origin: Rc::new(Cell::new(gpui::point(gpui::px(0.), gpui::px(0.)))),
             expanded: HashSet::new(),
             back: vec![],
+            return_on_back: false,
             scroll: ScrollHandle::new(),
             reveal: false,
             width: Rc::new(Cell::new(0.)),
@@ -319,6 +321,8 @@ impl Interactions {
         let returning = shown && !self.shown;
         self.shown = shown;
         if !shown {
+            // Left another way, it no longer goes back by itself.
+            self.return_on_back = false;
             // Selected again, it is drawn afresh and asks again.
             self.clock = super::Clock::default();
         }
@@ -345,15 +349,14 @@ impl Interactions {
         }
     }
 
-    fn open_report(&mut self, id: u64, response: bool, cx: &mut Context<Self>) {
+    fn open_answer(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(selected) = &self.selected else {
             return;
         };
         self.link_generation += 1;
         self.link_error = None;
-        cx.emit(Report {
+        cx.emit(Answer {
             id,
-            response,
             request: self.link_generation,
             anchor: selected.id.clone(),
         });
@@ -377,6 +380,14 @@ impl Interactions {
 
     pub fn is_open(&self) -> bool {
         self.agent.is_some()
+    }
+
+    /// Whether one of its conversations has a draft or a message not yet
+    /// delivered.
+    pub(super) fn unfinished(&self, cx: &gpui::App) -> bool {
+        self.conversations
+            .values()
+            .any(|conversation| conversation.read(cx).unfinished(cx))
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -412,10 +423,14 @@ impl Interactions {
         } else {
             self.window
         };
-        let frozen = self
-            .snapshot
-            .as_ref()
-            .map(|snapshot| (self.window, message_ids(snapshot)));
+        let frozen = self.snapshot.as_ref().map(|snapshot| {
+            (
+                self.window,
+                snapshot_message_ids(snapshot)
+                    .map(str::to_owned)
+                    .collect::<HashSet<_>>(),
+            )
+        });
         let source = self.source.clone();
         let worker = cx.background_executor().spawn(async move {
             let read = |period: TimeWindow| {
@@ -595,7 +610,8 @@ impl Interactions {
         }
     }
 
-    fn open_agent(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(super) fn open_agent(&mut self, id: String, cx: &mut Context<Self>) {
+        self.return_on_back = false;
         self.detail_generation += 1;
         self.detail_dirty = None;
         self.detail_error = None;
@@ -608,6 +624,13 @@ impl Interactions {
         self.scroll = ScrollHandle::new();
         self.close_conversation(cx);
         self.changed(cx);
+    }
+
+    /// Open agent `id`, opened from another view: backing out of it goes back
+    /// to that view, by [`Returned`].
+    pub(super) fn open_agent_returning(&mut self, id: String, cx: &mut Context<Self>) {
+        self.open_agent(id, cx);
+        self.return_on_back = true;
     }
 
     fn close_conversation(&mut self, cx: &mut Context<Self>) {
@@ -647,6 +670,9 @@ impl Interactions {
         self.direction = Direction::Both;
         self.peer = None;
         self.changed(cx);
+        if self.agent.is_none() && std::mem::take(&mut self.return_on_back) {
+            cx.emit(Returned);
+        }
     }
 
     fn discussion_open(&self, cx: &gpui::App) -> bool {
@@ -925,6 +951,12 @@ impl Interactions {
             return false;
         }
         match key.key.as_str() {
+            // At the top, Escape is the pane's: it leaves the view.
+            "escape"
+                if self.agent.is_none() && !(self.narrow_reader(cx) && self.selected.is_some()) =>
+            {
+                return false;
+            }
             "escape" => self.go_back(cx),
             "p" => self.pivot(cx),
             "up" | "down" | "[" | "]" => {
@@ -987,10 +1019,6 @@ fn snapshot_message_ids(snapshot: &Snapshot) -> Box<dyn Iterator<Item = &str> + 
                 .flat_map(|agent| agent.ticks.iter().map(|tick| tick.interaction_id.as_str())),
         )
     }
-}
-
-fn message_ids(snapshot: &Snapshot) -> HashSet<String> {
-    snapshot_message_ids(snapshot).map(str::to_owned).collect()
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 
 use crate::{Error, Terminal};
 use libghostty_vt::{
-    key::{Action, Encoder, Event, Key, Mods},
+    key::{Action, Key, Mods},
     mouse, paste,
     terminal::{Mode, ScrollViewport},
 };
@@ -142,6 +142,7 @@ impl Terminal {
     /// retained history are clamped by the engine.
     pub fn restore_scrolled_row(&mut self, row: usize) {
         self.engine.scroll_viewport(ScrollViewport::Row(row));
+        self.cached_valid = false;
     }
 
     fn encode_mouse(
@@ -215,8 +216,9 @@ impl Terminal {
     /// Encode input on this terminal's owning thread. This sends nothing and
     /// never reads another pane's modes or the system clipboard.
     pub fn encode_input(&mut self, input: &Input) -> Result<Vec<u8>, Error> {
-        if matches!(input, Input::Key(_) | Input::Paste(_)) {
+        if matches!(input, Input::Key(_) | Input::Paste(_)) && self.scrolled_row()?.is_some() {
             self.engine.scroll_viewport(ScrollViewport::Bottom);
+            self.cached_valid = false;
         }
         match input {
             Input::Wheel(pointer, rows) => {
@@ -236,6 +238,7 @@ impl Terminal {
                 };
                 if local {
                     self.engine.scroll_viewport(ScrollViewport::Delta(*rows));
+                    self.cached_valid = false;
                     return Ok(Vec::new());
                 }
                 let button = if *rows < 0 {
@@ -323,32 +326,20 @@ impl Terminal {
                     Scroll::Top => ScrollViewport::Top,
                     Scroll::Bottom => ScrollViewport::Bottom,
                 });
+                self.cached_valid = false;
                 Ok(Vec::new())
             }
             Input::Key(key) => {
-                let mut encoder = Encoder::new().map_err(Error)?;
-                encoder.set_options_from_terminal(&self.engine);
-                let mut event = Event::new().map_err(Error)?;
+                self.key_encoder.set_options_from_terminal(&self.engine);
                 let mut mods = Mods::empty();
                 mods.set(Mods::SHIFT, key.shift);
                 mods.set(Mods::CTRL, key.control);
                 mods.set(Mods::ALT, key.alt);
-                event
-                    .set_action(if key.repeat {
-                        Action::Repeat
-                    } else {
-                        Action::Press
-                    })
-                    .set_key(logical_key(&key.key))
-                    .set_mods(mods);
                 let character = if key.key == "space" {
                     Some(' ')
                 } else {
                     single(&key.key)
                 };
-                if let Some(character) = character {
-                    event.set_unshifted_codepoint(character);
-                }
                 let text = key
                     .text
                     .clone()
@@ -366,9 +357,20 @@ impl Terminal {
                             .chars()
                             .any(|ch| ch.is_control() || ('\u{f700}'..='\u{f8ff}').contains(&ch))
                     });
-                event.set_utf8(text);
+                self.key_event
+                    .set_action(if key.repeat {
+                        Action::Repeat
+                    } else {
+                        Action::Press
+                    })
+                    .set_key(logical_key(&key.key))
+                    .set_mods(mods)
+                    .set_unshifted_codepoint(character.unwrap_or('\0'))
+                    .set_utf8(text);
                 let mut encoded = Vec::with_capacity(32);
-                encoder.encode_to_vec(&event, &mut encoded).map_err(Error)?;
+                self.key_encoder
+                    .encode_to_vec(&self.key_event, &mut encoded)
+                    .map_err(Error)?;
                 // The engine disambiguates a few legacy control keys using
                 // CSI-u even without an extended protocol. Literal tmux input
                 // must retain the traditional shell bytes in that case.
@@ -541,6 +543,88 @@ fn logical_key(name: &str) -> Key {
             Key::Unidentified
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn encode_key_fresh_oracle(terminal: &Terminal, key: &KeyPress) -> Vec<u8> {
+    use libghostty_vt::key::{Encoder, Event};
+
+    let mut encoder = Encoder::new().unwrap();
+    encoder.set_options_from_terminal(&terminal.engine);
+    let mut event = Event::new().unwrap();
+    let mut mods = Mods::empty();
+    mods.set(Mods::SHIFT, key.shift);
+    mods.set(Mods::CTRL, key.control);
+    mods.set(Mods::ALT, key.alt);
+    event
+        .set_action(if key.repeat {
+            Action::Repeat
+        } else {
+            Action::Press
+        })
+        .set_key(logical_key(&key.key))
+        .set_mods(mods);
+    let character = if key.key == "space" {
+        Some(' ')
+    } else {
+        single(&key.key)
+    };
+    if let Some(character) = character {
+        event.set_unshifted_codepoint(character);
+    }
+    let text = key
+        .text
+        .clone()
+        .or_else(|| {
+            character.map(|ch| {
+                if key.shift {
+                    ch.to_uppercase().collect()
+                } else {
+                    ch.to_string()
+                }
+            })
+        })
+        .filter(|text| {
+            !text
+                .chars()
+                .any(|ch| ch.is_control() || ('\u{f700}'..='\u{f8ff}').contains(&ch))
+        });
+    event.set_utf8(text);
+    let mut encoded = Vec::with_capacity(32);
+    encoder.encode_to_vec(&event, &mut encoded).unwrap();
+    if terminal.engine.kitty_keyboard_flags().unwrap().is_empty()
+        && key.control
+        && !key.shift
+        && !key.alt
+        && encoded.starts_with(b"\x1b[")
+        && encoded.ends_with(b"u")
+        && let Some(ch) = character.map(|ch| ch.to_ascii_uppercase())
+    {
+        let byte = match ch {
+            '@'..='_' => Some(ch as u8 & 0x1f),
+            ' ' | '2' => Some(0),
+            '?' => Some(0x7f),
+            _ => None,
+        };
+        if let Some(byte) = byte {
+            return vec![byte];
+        }
+    }
+    if terminal.extended_keys_csi_u
+        && let Some(sequence) = encoded
+            .strip_prefix(b"\x1b[27;")
+            .and_then(|s| s.strip_suffix(b"~"))
+        && let Some(separator) = sequence.iter().position(|&byte| byte == b';')
+    {
+        let (mods, code) = sequence.split_at(separator);
+        let mut csi = b"\x1b[".to_vec();
+        csi.extend_from_slice(&code[1..]);
+        csi.push(b';');
+        csi.extend_from_slice(mods);
+        csi.push(b'u');
+        return csi;
+    }
+    encoded
 }
 
 #[cfg(test)]
@@ -891,5 +975,175 @@ mod tests {
                 .unwrap(),
             b"plain"
         );
+    }
+
+    #[test]
+    fn reused_key_encoder_matches_fresh_encoder_without_leaking_state() {
+        use libghostty_vt::key::{Encoder, Event};
+
+        fn fresh_encode(terminal: &Terminal, key: &KeyPress) -> Vec<u8> {
+            let mut encoder = Encoder::new().unwrap();
+            encoder.set_options_from_terminal(&terminal.engine);
+            let mut event = Event::new().unwrap();
+            let mut mods = Mods::empty();
+            mods.set(Mods::SHIFT, key.shift);
+            mods.set(Mods::CTRL, key.control);
+            mods.set(Mods::ALT, key.alt);
+            event
+                .set_action(if key.repeat {
+                    Action::Repeat
+                } else {
+                    Action::Press
+                })
+                .set_key(logical_key(&key.key))
+                .set_mods(mods);
+            let character = if key.key == "space" {
+                Some(' ')
+            } else {
+                single(&key.key)
+            };
+            if let Some(character) = character {
+                event.set_unshifted_codepoint(character);
+            }
+            let text = key
+                .text
+                .clone()
+                .or_else(|| {
+                    character.map(|ch| {
+                        if key.shift {
+                            ch.to_uppercase().collect()
+                        } else {
+                            ch.to_string()
+                        }
+                    })
+                })
+                .filter(|text| {
+                    !text
+                        .chars()
+                        .any(|ch| ch.is_control() || ('\u{f700}'..='\u{f8ff}').contains(&ch))
+                });
+            event.set_utf8(text);
+            let mut encoded = Vec::with_capacity(32);
+            encoder.encode_to_vec(&event, &mut encoded).unwrap();
+            if terminal.engine.kitty_keyboard_flags().unwrap().is_empty()
+                && key.control
+                && !key.shift
+                && !key.alt
+                && encoded.starts_with(b"\x1b[")
+                && encoded.ends_with(b"u")
+                && let Some(ch) = character.map(|ch| ch.to_ascii_uppercase())
+            {
+                let byte = match ch {
+                    '@'..='_' => Some(ch as u8 & 0x1f),
+                    ' ' | '2' => Some(0),
+                    '?' => Some(0x7f),
+                    _ => None,
+                };
+                if let Some(byte) = byte {
+                    return vec![byte];
+                }
+            }
+            if terminal.extended_keys_csi_u
+                && let Some(sequence) = encoded
+                    .strip_prefix(b"\x1b[27;")
+                    .and_then(|s| s.strip_suffix(b"~"))
+                && let Some(separator) = sequence.iter().position(|&byte| byte == b';')
+            {
+                let (mods, code) = sequence.split_at(separator);
+                let mut csi = b"\x1b[".to_vec();
+                csi.extend_from_slice(&code[1..]);
+                csi.push(b';');
+                csi.extend_from_slice(mods);
+                csi.push(b'u');
+                return csi;
+            }
+            encoded
+        }
+
+        let sequence = [
+            KeyPress {
+                key: "a".into(),
+                text: Some("a".into()),
+                ..Default::default()
+            },
+            KeyPress {
+                key: "enter".into(),
+                ..Default::default()
+            },
+            KeyPress {
+                key: "a".into(),
+                text: Some("A".into()),
+                shift: true,
+                ..Default::default()
+            },
+            KeyPress {
+                key: "up".into(),
+                ..Default::default()
+            },
+            KeyPress {
+                key: "1".into(),
+                text: Some("!".into()),
+                shift: true,
+                ..Default::default()
+            },
+            KeyPress {
+                key: "enter".into(),
+                shift: true,
+                ..Default::default()
+            },
+            KeyPress {
+                key: "c".into(),
+                control: true,
+                ..Default::default()
+            },
+            KeyPress {
+                key: "x".into(),
+                alt: true,
+                ..Default::default()
+            },
+            KeyPress {
+                key: "space".into(),
+                control: true,
+                ..Default::default()
+            },
+            KeyPress {
+                key: "down".into(),
+                repeat: true,
+                ..Default::default()
+            },
+            KeyPress {
+                key: "backspace".into(),
+                ..Default::default()
+            },
+            KeyPress {
+                key: "tab".into(),
+                shift: true,
+                ..Default::default()
+            },
+            KeyPress {
+                key: "escape".into(),
+                ..Default::default()
+            },
+        ];
+
+        // Test across legacy, DECCKM application cursor, modifyOtherKeys, and Kitty modes.
+        for (label, setup, csi_u) in [
+            ("legacy", &b""[..], false),
+            ("decckm", b"\x1b[?1h", false),
+            ("modify_other_keys", b"\x1b[>4;2m", true),
+            ("kitty_disambiguate", b"\x1b[>1u", false),
+            ("kitty_report_all", b"\x1b[>31u", false),
+        ] {
+            let mut terminal = Terminal::new(80, 24, 0).unwrap();
+            terminal.set_extended_keys_csi_u(csi_u);
+            if !setup.is_empty() {
+                terminal.write(setup);
+            }
+            for (i, press) in sequence.iter().enumerate() {
+                let expected = fresh_encode(&terminal, press);
+                let actual = terminal.encode_input(&Input::Key(press.clone())).unwrap();
+                assert_eq!(actual, expected, "{label} step {i} ({press:?})");
+            }
+        }
     }
 }

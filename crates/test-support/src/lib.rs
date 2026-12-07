@@ -41,6 +41,10 @@ use tempfile::TempDir;
 pub struct TmuxServer {
     socket_name: String,
     tmpdir: TempDir,
+    /// A shared lock on the private directory while the server is ours, so
+    /// a sweep in any process, whatever PID namespace it sees, leaves it.
+    /// The tmux server does not inherit it, so it ends with this process.
+    _owned: std::fs::File,
 }
 
 impl TmuxServer {
@@ -136,6 +140,8 @@ impl TmuxServer {
             .prefix(TMPDIR_PREFIX)
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir_in("/tmp")?;
+        let owned = std::fs::File::open(tmpdir.path())?;
+        owned.lock_shared()?;
         let socket_name = format!(
             "{SOCKET_PREFIX}{}-{}",
             std::process::id(),
@@ -147,6 +153,7 @@ impl TmuxServer {
         let server = Self {
             socket_name,
             tmpdir,
+            _owned: owned,
         };
         // Dropping a server takes the lock too, so a `start` that panics
         // must not drop the server while the lock is held.
@@ -344,8 +351,9 @@ fn stop(tmpdir: &Path, socket_name: &str) {
     }
 }
 
-/// Sweep only private fixture directories in this PID namespace. A directory
-/// without a socket may still be starting. A reused creator PID also keeps it.
+/// Sweep only private fixture directories no live fixture holds locked. A
+/// directory without a socket may still be starting. A reused creator PID
+/// also keeps it.
 fn remove_stale(root: &Path) {
     let uid = rustix::process::getuid().as_raw();
     let private = |path: &Path| {
@@ -1023,7 +1031,7 @@ mod tests {
         let (pid, tmpdir) = started.split_once(' ').unwrap();
         // Only the interrupted child can remove its directory during the check.
         let sweep_lock = std::fs::File::open(tmpdir).unwrap();
-        sweep_lock.lock().unwrap();
+        sweep_lock.lock_shared().unwrap();
         Command::new("kill")
             .args(["-INT", &process.id().to_string()])
             .status()
@@ -1169,6 +1177,16 @@ mod tests {
     }
 
     #[test]
+    fn a_live_server_keeps_its_directory_locked_against_sweeps() {
+        let server = TmuxServer::start().unwrap();
+        let tmpdir = server.address().0.to_owned();
+        let sweep = std::fs::File::open(&tmpdir).unwrap();
+        assert!(sweep.try_lock().is_err());
+        drop(server);
+        assert!(!tmpdir.exists());
+    }
+
+    #[test]
     fn a_server_ref_refuses_names_it_did_not_make() {
         let server = TmuxServer::start().unwrap();
         let (tmpdir, _) = server.address();
@@ -1196,7 +1214,12 @@ mod tests {
             .unwrap()
             .keep();
         let name = format!("{SOCKET_PREFIX}{}-0", ended.id());
+        // Held while tmux starts, as a fixture holds it: tmux must not
+        // inherit it, or this directory could never be swept.
+        let starting = std::fs::File::open(&tmpdir).unwrap();
+        starting.lock_shared().unwrap();
         output(command(&tmpdir, &name), &START).unwrap();
+        drop(starting);
         let pid = run(&tmpdir, &name, &["display-message", "-p", "#{pid}"]).unwrap();
         let live = tempfile::Builder::new()
             .prefix(TMPDIR_PREFIX)
@@ -1205,6 +1228,17 @@ mod tests {
             .unwrap();
         let live_name = format!("{SOCKET_PREFIX}{}-999999", std::process::id());
         output(command(live.path(), &live_name), &START).unwrap();
+        // A creator this process can't see, as from another PID namespace,
+        // whose directory lock says it is still there.
+        let foreign = tempfile::Builder::new()
+            .prefix(TMPDIR_PREFIX)
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(root.path())
+            .unwrap();
+        let foreign_name = format!("{SOCKET_PREFIX}{}-1", ended.id());
+        output(command(foreign.path(), &foreign_name), &START).unwrap();
+        let owned = std::fs::File::open(foreign.path()).unwrap();
+        owned.lock_shared().unwrap();
 
         // Ordinary-shell startup keeps its viewer lock next to the socket.
         let sockets = tmpdir.join(format!("tmux-{}", rustix::process::getuid().as_raw()));
@@ -1212,10 +1246,13 @@ mod tests {
         remove_stale(root.path());
 
         let kept = run(live.path(), &live_name, &["has-session"]).is_ok();
+        let foreign_kept = run(foreign.path(), &foreign_name, &["has-session"]).is_ok();
         stop(live.path(), &live_name);
+        stop(foreign.path(), &foreign_name);
         assert!(!tmpdir.exists());
         assert!(!process_exists(pid.trim()));
         assert!(kept, "the sweep stopped a live process's server");
+        assert!(foreign_kept, "the sweep stopped a locked fixture's server");
     }
 
     fn process_exists(pid: &str) -> bool {

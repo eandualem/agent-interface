@@ -16,13 +16,11 @@
 use super::{
     Connection, Error,
     access::{Failure, Role},
-    stream::Frames,
     successful,
 };
 use crate::{RESPONSE_LIMIT, transport::local, views::encode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
-use std::time::Duration;
 
 /// Where a browser stands, the first of these that holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
@@ -379,10 +377,6 @@ pub enum Change {
     },
 }
 
-/// The stream writes a comment every 15 seconds while nothing else happens,
-/// so three missed ones mean a broken stream.
-const QUIET: Duration = Duration::from_secs(45);
-
 impl Connection {
     /// Read the browsers, those on the machine `machine` (by ID) when given.
     /// Runs on an I/O worker.
@@ -479,27 +473,15 @@ impl Connection {
         cancel: &crate::StreamCancel,
         changed: &mut dyn FnMut(Change),
     ) -> Result<(), Error> {
-        let mut frames = Frames::default();
-        local::stream_with_cancel(
-            self.socket.to_str().ok_or(Error::Invalid)?,
+        self.watch_frames(
             "/api/stream?kinds=browser.changed,resync",
-            Some(&self.identity.profile_id),
-            None,
-            QUIET,
             cancel,
-            &mut |bytes| {
-                frames.push(bytes, &mut |kind, data| {
-                    if let Some(change) = change(kind, data) {
-                        changed(change);
-                    }
-                })
+            &mut |kind, data| {
+                if let Some(change) = change(kind, data) {
+                    changed(change);
+                }
             },
         )
-        .map_err(|status| match status {
-            Some(404) => Error::Unsupported,
-            Some(status) => Error::Refused(status),
-            None => Error::Unavailable,
-        })
     }
 
     fn browser_change(
@@ -602,6 +584,7 @@ fn change(kind: &[u8], data: &[u8]) -> Option<Change> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::stream::Frames;
     use super::*;
 
     #[test]

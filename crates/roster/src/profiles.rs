@@ -9,7 +9,9 @@ use std::{
 };
 
 pub mod access;
+pub mod agent_browser;
 pub mod browsers;
+pub mod github_identity;
 pub mod operations;
 
 use serde::Deserialize;
@@ -75,9 +77,10 @@ pub enum Error {
 }
 
 /// The lowest Agent Backbone version this app works with, compared with the
-/// `version` the service reports from `GET /health`: 0.2.0, the first
-/// release that speaks protocol 2.
-pub const MINIMUM_BACKBONE: semver::Version = semver::Version::new(0, 2, 0);
+/// `version` the service reports from `GET /health`: 0.3.0, the first
+/// release that serves agent plans, the decision queue, shares kept as the
+/// owner's own and the GitHub identity read this app relies on.
+pub const MINIMUM_BACKBONE: semver::Version = semver::Version::new(0, 3, 0);
 
 /// A version a service reported, kept as its text so [`Error`] stays `Copy`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -715,13 +718,7 @@ impl Connection {
                 return Err(Error::Unavailable);
             }
         };
-        if response.body.len() > limit {
-            return Err(Error::Invalid);
-        }
-        if let Some(error) = binding_refusal(&response) {
-            return Err(error);
-        }
-        Ok(response)
+        check_response(response, limit)
     }
 
     /// Change a record on this binding with `method`, under `request_id` when
@@ -774,13 +771,7 @@ impl Connection {
             wait,
         )
         .map_err(|_| Error::Unavailable)?;
-        if response.body.len() > limit {
-            return Err(Error::Invalid);
-        }
-        if let Some(error) = binding_refusal(&response) {
-            return Err(error);
-        }
-        Ok(response)
+        check_response(response, limit)
     }
 
     fn write_within(
@@ -814,14 +805,20 @@ impl Connection {
             timeout,
         )
         .map_err(|_| Error::Unavailable)?;
-        if response.body.len() > limit {
-            return Err(Error::Invalid);
-        }
-        if let Some(error) = binding_refusal(&response) {
-            return Err(error);
-        }
-        Ok(response)
+        check_response(response, limit)
     }
+}
+
+/// Refuse a response over `limit` bytes or one the binding refused; otherwise
+/// pass it through.
+fn check_response(response: local::Response, limit: usize) -> Result<local::Response, Error> {
+    if response.body.len() > limit {
+        return Err(Error::Invalid);
+    }
+    if let Some(error) = binding_refusal(&response) {
+        return Err(error);
+    }
+    Ok(response)
 }
 
 /// What the name of a pane's shell starts with, before its pane's ID.

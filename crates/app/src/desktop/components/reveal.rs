@@ -38,7 +38,25 @@ impl Reveal {
     /// move lands on the control, it scrolls the least distance that shows
     /// the control.
     pub fn within(&self, focus: &FocusHandle, scroll: &ScrollHandle) -> Canvas<()> {
-        let (pending, focus, scroll) = (self.0.clone(), focus.clone(), scroll.clone());
+        self.layer(focus, vec![scroll.clone()])
+    }
+
+    /// As [`Reveal::within`], for a control inside the scrolling element
+    /// `inner` tracks, which itself sits inside the one `outer` tracks: the
+    /// inner element scrolls the control into its view first, then the
+    /// outer one scrolls it into the window's.
+    pub fn within_nested(
+        &self,
+        focus: &FocusHandle,
+        inner: &ScrollHandle,
+        outer: &ScrollHandle,
+    ) -> Canvas<()> {
+        self.layer(focus, vec![inner.clone(), outer.clone()])
+    }
+
+    /// The layer for a control inside `scrolls`, innermost first.
+    fn layer(&self, focus: &FocusHandle, scrolls: Vec<ScrollHandle>) -> Canvas<()> {
+        let (pending, focus) = (self.0.clone(), focus.clone());
         canvas(
             move |bounds, window, _| {
                 if !pending
@@ -49,15 +67,24 @@ impl Reveal {
                     return;
                 }
                 pending.take();
-                let offset = scroll.offset();
                 // A little room around the control keeps its border and
                 // focus ring, outside the layer's box, in view too.
                 let shown = bounds.dilate(px(tokens().space.s4));
-                let y = shown_offset(scroll.bounds(), shown, offset.y, scroll.max_offset().y);
-                if y != offset.y {
-                    scroll.set_offset(point(offset.x, y));
-                    // The scrolling element has placed its children for this
-                    // frame already; the next one draws them moved.
+                let views: Vec<_> = scrolls
+                    .iter()
+                    .map(|scroll| (scroll.bounds(), scroll.offset().y, scroll.max_offset().y))
+                    .collect();
+                let mut moved = false;
+                for (scroll, y) in scrolls.iter().zip(nested_offsets(shown, &views)) {
+                    let offset = scroll.offset();
+                    if y != offset.y {
+                        scroll.set_offset(point(offset.x, y));
+                        moved = true;
+                    }
+                }
+                if moved {
+                    // The scrolling elements have placed their children for
+                    // this frame already; the next one draws them moved.
                     window.request_animation_frame();
                 }
             },
@@ -68,6 +95,24 @@ impl Reveal {
         .left_0()
         .size_full()
     }
+}
+
+/// The offsets that show `item` through nested scrolling elements, each
+/// given as its viewport, offset and maximum, innermost first: each element
+/// scrolls the least distance that shows the item where the elements inside
+/// it have moved it.
+fn nested_offsets(
+    mut item: Bounds<Pixels>,
+    views: &[(Bounds<Pixels>, Pixels, Pixels)],
+) -> Vec<Pixels> {
+    views
+        .iter()
+        .map(|&(viewport, offset, max)| {
+            let y = shown_offset(viewport, item, offset, max);
+            item.origin.y += y - offset;
+            y
+        })
+        .collect()
 }
 
 /// The vertical scroll offset that shows `item` in `viewport`, from the
@@ -134,6 +179,33 @@ mod tests {
         assert_eq!(
             shown_offset(viewport, rows(1200.0, 20.0), offset, max),
             px(-1000.0)
+        );
+    }
+
+    #[test]
+    fn a_control_in_a_list_inside_a_thread_comes_into_both_views() {
+        // A 300 px thread at y 100, at its bottom (offset -500 of 500), and
+        // inside it a 200 px list at y 380, at its top, that runs on below
+        // the thread's bottom edge.
+        let thread = (rows(100.0, 300.0), px(-500.0), px(500.0));
+        let list = (rows(380.0, 200.0), px(0.0), px(400.0));
+        // The list's first row is in the list's view, so the list stays;
+        // it is below the thread's, but the thread is at its end already.
+        assert_eq!(
+            nested_offsets(rows(390.0, 30.0), &[list, thread]),
+            vec![px(0.0), px(-500.0)]
+        );
+        // With room left in the thread, the thread brings the row up.
+        let thread = (rows(100.0, 300.0), px(-200.0), px(500.0));
+        assert_eq!(
+            nested_offsets(rows(390.0, 30.0), &[list, thread]),
+            vec![px(0.0), px(-220.0)]
+        );
+        // A row below the list's view: the list scrolls it to the list's
+        // bottom (580), then the thread scrolls that into its own view.
+        assert_eq!(
+            nested_offsets(rows(600.0, 30.0), &[list, thread]),
+            vec![px(-50.0), px(-380.0)]
         );
     }
 }

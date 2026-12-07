@@ -17,7 +17,7 @@ pub mod interactions;
 pub mod joining;
 pub mod library_snapshots;
 pub mod lifecycle;
-pub mod plans;
+pub mod origin;
 pub mod pro;
 pub mod profiles;
 pub mod sheets;
@@ -53,6 +53,12 @@ pub struct AgentDetails {
     pub machine: Option<Machine>,
     /// Whether the provider observes an online agent, including unknown states.
     pub online: Option<bool>,
+    /// The CLI it runs in, as the service names it, such as `codex`.
+    #[serde(deserialize_with = "lenient")]
+    pub runtime: Option<String>,
+    /// How it is confined, when the service says.
+    #[serde(deserialize_with = "lenient")]
+    pub mode: Option<profiles::access::Mode>,
     /// The model reported by the service and where that value came from.
     pub model: Option<String>,
     /// Whether the runtime reported the model or the service used its configuration.
@@ -80,6 +86,23 @@ pub struct AgentDetails {
     pub queued: u64,
     /// Its own restart while it has not finished; absent otherwise.
     pub restart: Option<Restart>,
+    /// Its clean browser, in short, while it has one; absent from an older
+    /// service.
+    pub browser: Option<AgentBrowserLink>,
+}
+
+/// An agent's clean browser, in short, as its record carries it and the
+/// stream's `agent.browser.changed` pushes it.
+/// [`profiles::Connection::agent_browser`] reads the whole of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct AgentBrowserLink {
+    /// The agent-browser session it is driven in, as the service names it.
+    pub session: String,
+    /// Whether it is open.
+    pub open: bool,
+    /// Whether it shows a window.
+    #[serde(default)]
+    pub window: bool,
 }
 
 /// An agent's own restart. The list carries it only while it is under way,
@@ -408,6 +431,14 @@ impl Snapshot {
             self.presence = Some(presence.clone());
             return true;
         }
+        if let Change::Browser { agent, browser } = change {
+            // The event names no registration: the agent of that name now.
+            let Some(details) = self.details.get_mut(agent) else {
+                return false;
+            };
+            details.browser = Some(browser.clone());
+            return true;
+        }
         let (Change::State {
             agent,
             registration_id,
@@ -460,7 +491,7 @@ impl Snapshot {
                     details.queued = *queued;
                 }
             }
-            Change::Read | Change::Presence(_) => {}
+            Change::Read | Change::Presence(_) | Change::Browser { .. } => {}
         }
         true
     }
@@ -506,6 +537,8 @@ fn decode(response: &[u8]) -> Option<Decoded> {
                     .and_then(object::<Machine>)
                     .filter(Machine::valid),
                 online: field("online").and_then(|value| serde_json::from_str(value).ok()),
+                runtime: field("runtime").and_then(|value| serde_json::from_str(value).ok()),
+                mode: field("mode").and_then(|value| serde_json::from_str(value).ok()),
                 model: field("model").and_then(|value| serde_json::from_str(value).ok()),
                 model_source: field("model_source")
                     .and_then(|value| serde_json::from_str(value).ok()),
@@ -525,6 +558,9 @@ fn decode(response: &[u8]) -> Option<Decoded> {
                     .and_then(|value| serde_json::from_str(value).ok())
                     .unwrap_or(0),
                 restart: field("restart").and_then(object),
+                browser: field("browser")
+                    .and_then(object::<AgentBrowserLink>)
+                    .filter(|browser| !browser.session.is_empty()),
             },
         );
         states.insert(name, state);
@@ -866,6 +902,8 @@ mod tests {
         let mut snapshot = Snapshot::default();
         snapshot.update(include_bytes!("profiles/runs/fixtures/agents.json"));
         let worker = &snapshot.details["worker"];
+        assert_eq!(worker.runtime.as_deref(), Some("codex"));
+        assert_eq!(worker.mode, Some(profiles::access::Mode::Sandboxed));
         assert_eq!(worker.model.as_deref(), Some("gpt-example"));
         assert_eq!(worker.model_source.as_deref(), Some("observed"));
         assert_eq!(
@@ -1013,12 +1051,23 @@ mod tests {
         snapshot.update(
             br#"{"items":[{"name":"worker",
             "configured":{"$serde_json::private::Number":"0"},
-            "state":{"$serde_json::private::RawValue":"\"busy\""}}]}"#,
+            "state":{"$serde_json::private::Number":"1"}}]}"#,
         );
         assert_eq!(
             snapshot.states,
             BTreeMap::from([("worker".into(), "unknown".into())])
         );
+        assert!(snapshot.error.is_none());
+        // serde_json rejects a raw value marker anywhere in the body, so the
+        // whole response is unreadable rather than read as a state.
+        let readable = snapshot.clone();
+        snapshot.update(
+            br#"{"items":[{"name":"worker",
+            "state":{"$serde_json::private::RawValue":"\"busy\""}}]}"#,
+        );
+        assert_eq!(snapshot.states, readable.states);
+        assert_eq!(snapshot.error, Some(UNAVAILABLE));
+        snapshot.update(br#"{"items":[{"name":"worker"}]}"#);
         assert!(snapshot.error.is_none());
         let nested = format!(
             "{{\"items\":[],\"extra\":{}{}}}",
@@ -1028,6 +1077,36 @@ mod tests {
         snapshot.update(nested.as_bytes());
         assert_eq!(snapshot.states["worker"], "unknown");
         assert_eq!(snapshot.error, Some(UNAVAILABLE));
+    }
+
+    #[test]
+    fn an_agents_clean_browser_is_read_from_its_record_and_follows_the_stream() {
+        use profiles::Change;
+        let mut snapshot = Snapshot::default();
+        snapshot.update(include_bytes!(
+            "profiles/agent_browser/fixtures/agents-browser.json"
+        ));
+        let link = |open| AgentBrowserLink {
+            session: "worker".into(),
+            open,
+            window: false,
+        };
+        assert_eq!(snapshot.details["worker"].browser, Some(link(true)));
+        // An agent with no browser carries none.
+        assert_eq!(snapshot.details["reviewer"].browser, None);
+        assert!(snapshot.apply(&Change::Browser {
+            agent: "worker".into(),
+            browser: link(false),
+        }));
+        assert_eq!(snapshot.details["worker"].browser, Some(link(false)));
+        // A change for an agent not listed asks for a read.
+        assert!(!snapshot.apply(&Change::Browser {
+            agent: "gone".into(),
+            browser: link(true),
+        }));
+        // A browser without a session is not read.
+        snapshot.update(br#"{"items":[{"name":"worker","browser":{"session":"","open":true}}]}"#);
+        assert_eq!(snapshot.details["worker"].browser, None);
     }
 
     #[test]

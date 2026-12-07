@@ -25,6 +25,7 @@ from linux_smoke import (
     run_command,
     send_json,
     start_unix_server,
+    terminate_processes,
     wait_for as wait_until,
     write_library,
 )
@@ -105,7 +106,8 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                     author_name="fixture", agent_name=None, title="Renderer fixture",
                     created_at="2026-01-01T00:00:00Z", content_bytes=len(html.encode()),
                     content_sha256=hashlib.sha256(html.encode()).hexdigest(),
-                    supersedes_id=None, superseded_by=None)
+                    supersedes_id=None, superseded_by=None,
+                    summary="LISTEDSUMMARY of the renderer fixture.")
     requests = []
 
     class Provider(http.server.BaseHTTPRequestHandler):
@@ -115,7 +117,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             status = 200
             if path == '/health':
                 # The version check the app makes before each connection.
-                body = dict(status='ok', version='0.2.0')
+                body = dict(status='ok', version='0.3.0')
             elif path == '/api/profile':
                 body = served
             elif path == '/api/documents/1':
@@ -236,6 +238,8 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
             # cannot mistake the sidebar/breadcrumb for the Documents section.
             click('Documents')
             wait_for(lambda: any(p.startswith('/api/documents?') for p in requests), 'document list request')
+            # The author's summary is listed after the title.
+            wait_for(lambda: find('LISTEDSUMMARY'), 'listed document summary')
             native_xids = all_app_windows()
             click('Renderer')
             wait_for(lambda: find('DOCUMENTREADY'), 'rendered HTML')
@@ -393,12 +397,7 @@ try { new WebSocket('TARGET/socket'.replace('http:', 'ws:')); } catch (_) {}
                     command('import', '-window', window, str(OUTPUT / 'current.png'))
                 except subprocess.SubprocessError:
                     pass
-            if app and app.poll() is None:
-                app.terminate()
-                app.wait(timeout=15)
-            if wm and wm.poll() is None:
-                wm.terminate()
-                wm.wait(timeout=15)
+            terminate_processes(app, wm, timeout=15)
             server.shutdown()
             server.server_close()
             trap.shutdown()

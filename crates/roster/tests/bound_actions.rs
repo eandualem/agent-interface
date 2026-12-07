@@ -171,7 +171,7 @@ fn entry(label: &str) -> Value {
     json!({"id":7,"kind":"message","text":format!("sentinel-{label}"),"created_at":"2026-11-02T10:00:00Z","author":{"type":"owner"}})
 }
 fn page(label: &str) -> Value {
-    json!({"kind":"report","artifact_id":"7","responsible":{"agent_id":"worker-id","name":"worker","status":"active"},
+    json!({"kind":"response","artifact_id":"7","responsible":{"agent_id":"worker-id","name":"worker","status":"active"},
         "total":1,"unread":1,"entries":[entry(label)],"older":"older"})
 }
 fn accepted(label: &str) -> Value {
@@ -192,14 +192,18 @@ fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_b
     assert_eq!(body.get("request_id"), None);
     let sent = |reply: Value| Step {
         request_id: Some("019a8f3e7c2b7d4e9a1f2b3c4d5e6f71"),
-        ..Step::post("/api/conversations/report/7/messages", body.clone(), reply)
+        ..Step::post(
+            "/api/conversations/response/7/messages",
+            body.clone(),
+            reply,
+        )
     };
     let (arrived, reading) = mpsc::channel();
     let (release, delayed) = mpsc::channel();
     let (_dir_a, a, server_a) = provider(
         "a",
         vec![
-            Step::get("/api/conversations/report/7?limit=50", page("a")),
+            Step::get("/api/conversations/response/7?limit=50", page("a")),
             Step {
                 reply: None,
                 delay: Some((arrived, delayed)),
@@ -207,14 +211,14 @@ fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_b
             },
             sent(accepted("a")),
             Step::post(
-                "/api/conversations/report/7/read",
+                "/api/conversations/response/7/read",
                 json!({"read_through":7}),
                 json!({"read_through":7,"total":1,"unread":0}),
             ),
             Step {
                 request_id: Some("019a8f3e7c2b7d4e9a1f2b3c4d5e6f72"),
                 ..Step::post(
-                    "/api/conversations/report/7/messages/7/redeliver",
+                    "/api/conversations/response/7/messages/7/redeliver",
                     json!({}),
                     json!({"result":"already_pending"}),
                 )
@@ -227,7 +231,7 @@ fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_b
                 ..sent(json!({}))
             },
             Step::get(
-                "/api/conversations/report/7?limit=50&before=older",
+                "/api/conversations/response/7?limit=50&before=older",
                 page("a"),
             ),
             Step {
@@ -240,20 +244,20 @@ fn conversations_keep_delayed_sends_retries_pagination_and_markers_on_original_b
     let (_dir_b, b, server_b) = provider(
         "b",
         vec![
-            Step::get("/api/conversations/report/7?limit=50", page("b")),
+            Step::get("/api/conversations/response/7?limit=50", page("b")),
             sent(accepted("b")),
             Step::get(
-                "/api/conversations/report/7?limit=50&before=older",
+                "/api/conversations/response/7?limit=50&before=older",
                 page("b"),
             ),
         ],
     );
     assert!(matches!(
-        Client::new(a.clone(), b.identity(), Kind::Report, "7".into()),
+        Client::new(a.clone(), b.identity(), Kind::Response, "7".into()),
         Err(conversations::Error::Connection(Error::BindingMismatch))
     ));
-    let client_a = Client::new(a.clone(), a.identity(), Kind::Report, "7".into()).unwrap();
-    let client_b = Client::new(b.clone(), b.identity(), Kind::Report, "7".into()).unwrap();
+    let client_a = Client::new(a.clone(), a.identity(), Kind::Response, "7".into()).unwrap();
+    let client_b = Client::new(b.clone(), b.identity(), Kind::Response, "7".into()).unwrap();
     let first = client_a.show(&Page::Newest).unwrap();
     assert!(format!("{:?}", first.entries).contains("sentinel-a"));
     let pending = client_a.clone();
@@ -369,6 +373,9 @@ fn item() -> ReportItem {
             answer: "Answer".into(),
             action: "Action".into(),
             superseded_by: None,
+            blocks: Vec::new(),
+            part_of: None,
+            began: None,
         },
     }
 }
@@ -433,72 +440,6 @@ fn feedback_pins_author_verification_and_submission_and_preserves_unknown_delive
     );
     assert_eq!(client_a.identity(), a.identity());
     assert_eq!(client_b.identity(), b.identity());
-    server_a.join().unwrap();
-    server_b.join().unwrap();
-}
-
-fn plan_page(label: &str, next: Option<&str>) -> Value {
-    json!({"items":[{"author_id":"11111111111111111111111111111111","agent_name":label,"record":null}],"next_after_author_id":next})
-}
-
-#[test]
-fn plans_keep_delayed_pages_on_the_original_binding() {
-    use agent_interface_roster::plans;
-    let (arrived, reading) = mpsc::channel();
-    let (release, delayed) = mpsc::channel();
-    let (_dir_a, a, server_a) = provider(
-        "a",
-        vec![
-            Step {
-                delay: Some((arrived, delayed)),
-                ..Step::get(
-                    "/api/current-plans?limit=50",
-                    plan_page("a", Some("11111111111111111111111111111111")),
-                )
-            },
-            Step::get(
-                "/api/current-plans?limit=50&after_author_id=11111111111111111111111111111111",
-                plan_page("a", None),
-            ),
-            Step::get(
-                "/api/current-plans?limit=50",
-                plan_page("a", Some("11111111111111111111111111111111")),
-            ),
-            Step {
-                reply: Some((409, json!({"detail":{"code":"binding_mismatch"}}))),
-                replace: true,
-                ..Step::get(
-                    "/api/current-plans?limit=50&after_author_id=11111111111111111111111111111111",
-                    json!({}),
-                )
-            },
-        ],
-    );
-    let (_dir_b, b, server_b) = provider(
-        "b",
-        vec![Step::get(
-            "/api/current-plans?limit=50",
-            plan_page("b", None),
-        )],
-    );
-    let a = plans::Client::new(a);
-    let b = plans::Client::new(b);
-    assert_ne!(a.identity(), b.identity());
-    let worker = thread::spawn({
-        let a = a.clone();
-        move || a.list_all()
-    });
-    reading.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!(b.list_all().unwrap().items[0].agent_name, "b");
-    release.send(()).unwrap();
-    let pages = worker.join().unwrap().unwrap();
-    assert_eq!(pages.items.len(), 2);
-    assert!(pages.items.iter().all(|entry| entry.agent_name == "a"));
-    assert_eq!(
-        a.list_all(),
-        Err(plans::Error::Connection(Error::BindingMismatch))
-    );
-    assert_eq!(a.list(Some("bad cursor")), Err(plans::Error::Unreadable));
     server_a.join().unwrap();
     server_b.join().unwrap();
 }

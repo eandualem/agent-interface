@@ -1,0 +1,22 @@
+{
+  "connection": {
+    "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+    "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+  },
+  "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d1e",
+  "direction": "incoming",
+  "kind": "document",
+  "title": "Release plan",
+  "size_bytes": 47,
+  "content_sha256": "99f3d396719fb01388c79178e60f8e50374d58e95f1d60a09a8e684d53c79d49",
+  "state": "kept",
+  "submitted_at": "2026-11-20T18:00:00Z",
+  "expires_at": "2026-11-27T17:00:00Z",
+  "ended_at": "2026-11-20T18:05:00Z",
+  "content": {
+    "document": {
+      "html": "<h1>Release plan</h1>\n<p>Ship on Thursday.</p>\n"
+    }
+  },
+  "kept_as": null
+}

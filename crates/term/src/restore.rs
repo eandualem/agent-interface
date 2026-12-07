@@ -214,8 +214,13 @@ impl Terminal {
                 out.put(set);
             }
         }
-        out.put(&restore.pending);
         out.flush();
+        // The restore body writes only complete sequences (and no ESC k), so
+        // the engine is back in ground state before any pending bytes arrive.
+        terminal.vt_ground = crate::VtGround::Ground;
+        if !restore.pending.is_empty() {
+            terminal.write_tracked(&restore.pending);
+        }
         terminal.bracketed_paste_known = modes.bracketed_paste.is_some()
             || terminal.engine.mode(Mode::BRACKETED_PASTE).map_err(Error)?;
         Ok(terminal)
@@ -1020,5 +1025,45 @@ mod tests {
             };
             assert_eq!(emit(&style, Color::Palette(255)), expected);
         }
+    }
+
+    #[test]
+    fn restored_terminal_tracks_ground_state_with_and_without_pending_bytes() {
+        let base = Restore {
+            width: 80,
+            height: 24,
+            rows: vec![Row {
+                segments: vec![Segment {
+                    text: "prompt$ ".into(),
+                    ..Segment::default()
+                }],
+            }],
+            cursor: (8, 0),
+            cursor_visible: true,
+            scroll_region: (0, 23),
+            modes: Modes {
+                wrap: true,
+                ..Modes::default()
+            },
+            ..Restore::default()
+        };
+        let empty_pending = Terminal::restored(&base, 100).unwrap();
+        assert!(
+            empty_pending.in_ground(),
+            "restored terminal with empty pending must start in ground state"
+        );
+
+        let mut with_csi = base;
+        with_csi.pending = b"\x1b[".to_vec();
+        let mut pending_term = Terminal::restored(&with_csi, 100).unwrap();
+        assert!(
+            !pending_term.in_ground(),
+            "restored terminal with partial CSI pending must not report ground state"
+        );
+        pending_term.write_tracked(b"m");
+        assert!(
+            pending_term.in_ground(),
+            "completing the pending CSI sequence via write_tracked must return to ground state"
+        );
     }
 }

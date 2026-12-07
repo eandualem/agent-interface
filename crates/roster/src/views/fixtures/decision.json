@@ -1,0 +1,133 @@
+{
+  "decision_id": "019b0d4e000004017a108b203c40d5e6",
+  "revision": 2,
+  "state": "open",
+  "asked_by": {
+    "author_id": "019b0d4e000000117a108b203c40d5e6",
+    "author_name": "orchestrator",
+    "agent_name": "orchestrator"
+  },
+  "concerns": {
+    "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+    "author_name": "builder",
+    "agent_name": "builder"
+  },
+  "deliver_to": [
+    {
+      "author_id": "019b0d4e000000117a108b203c40d5e6",
+      "author_name": "orchestrator",
+      "agent_name": "orchestrator"
+    },
+    {
+      "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+      "author_name": "builder",
+      "agent_name": "builder"
+    }
+  ],
+  "priority": "urgent",
+  "about": "the app's release",
+  "asked_at": "2026-12-05T16:00:00Z",
+  "revised_at": "2026-12-05T16:20:00Z",
+  "question": "Resume the paused builds tonight?",
+  "outline": "Two builds are paused since the disk warning. Resuming tonight frees the release; waiting keeps the disk margin.",
+  "options": [
+    {
+      "option_id": "019b0d4e000004117a108b203c40d5e6",
+      "label": "Resume tonight",
+      "recommended": true
+    },
+    {
+      "option_id": "019b0d4e000004127a108b203c40d5e6",
+      "label": "Wait for the cleanup",
+      "recommended": false
+    }
+  ],
+  "note_accepted": true,
+  "details": [
+    {
+      "kind": "heading",
+      "text": "What is happening"
+    },
+    {
+      "kind": "paragraph",
+      "text": "Two release builds are paused since the disk warning on the build machine. The cleanup that frees the disk is planned for tomorrow morning."
+    },
+    {
+      "kind": "heading",
+      "text": "Why it matters"
+    },
+    {
+      "kind": "list",
+      "ordered": false,
+      "items": [
+        "The signed installer waits on these builds.",
+        "Resuming now leaves about 6 GB free while they run."
+      ]
+    },
+    {
+      "kind": "option",
+      "option_id": "019b0d4e000004117a108b203c40d5e6",
+      "title": "Resume tonight",
+      "text": "The installer can be signed tomorrow. If the disk fills, both builds fail and start again after the cleanup."
+    },
+    {
+      "kind": "option",
+      "option_id": "019b0d4e000004127a108b203c40d5e6",
+      "title": "Wait for the cleanup",
+      "text": "Nothing can fail for want of disk. The installer moves by one day."
+    }
+  ],
+  "holds_up": [
+    {
+      "kind": "plan_node",
+      "author_id": "019a7b201f007a528b136c4d2e9f0a17",
+      "node_id": "019b0d4e000001027a108b203c40d5e6",
+      "title": "Signed installer",
+      "state": "found"
+    }
+  ],
+  "context": [
+    {
+      "kind": "document",
+      "document_id": "019a7b2c5d107c3e9a412f6b8c0d1e23",
+      "title": "How the queue works",
+      "state": "found"
+    },
+    {
+      "kind": "response",
+      "conversation_id": 7,
+      "title": "Is the change ready to use?",
+      "state": "found"
+    },
+    {
+      "kind": "issue",
+      "repository": "example/app",
+      "number": 412,
+      "title": "Build machine runs out of disk",
+      "state": "unchecked"
+    }
+  ],
+  "work": [
+    {
+      "kind": "pull_request",
+      "repository": "example/app",
+      "number": 431,
+      "title": "Sign the macOS installer",
+      "state": "unchecked"
+    }
+  ],
+  "answer": null,
+  "timeline": [
+    {
+      "at": "2026-12-05T16:00:00Z",
+      "kind": "posted"
+    },
+    {
+      "at": "2026-12-05T16:20:00Z",
+      "kind": "revised",
+      "revision": 2
+    }
+  ],
+  "supersedes_id": null,
+  "superseded_by": null
+}
