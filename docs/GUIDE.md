@@ -701,8 +701,7 @@ can't be shared, the connection stopped, or four shares already wait to
 leave. If Agent Backbone stops answering mid-way, the bar says it isn't known
 whether the share went, with **Retry**, which sends the same request again
 and never makes a second share. **Share** shows only where the profile has
-Connections; with no profile connected its menu says so, and an Agent
-Backbone from before sharing says it can't share yet. Escape closes the menu.
+Connections; with no profile connected its menu says so. Escape closes the menu.
 
 When Connections can't be read, the pane
 says why, with **Retry** and **Preview with sample data**, which shows example
