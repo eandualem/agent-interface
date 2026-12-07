@@ -103,7 +103,7 @@ with tempfile.TemporaryDirectory(prefix="responses-smoke-") as directory:
             path, _, query = self.path.partition("?")
             status = 200
             if path == "/health":
-                body = dict(status="ok", version="0.2.0")
+                body = dict(status="ok", version="0.3.0")
             elif path == "/api/profile":
                 body = served
             elif path == "/api/responses":

@@ -144,7 +144,7 @@ with tempfile.TemporaryDirectory(prefix="agents-smoke-", dir="/tmp") as director
                 return
             if path == "/health":
                 # The version check the app makes before each connection.
-                body = dict(status="ok", version="0.2.0")
+                body = dict(status="ok", version="0.3.0")
             elif path == "/api/profile":
                 body = served
             elif path == "/api/agents":

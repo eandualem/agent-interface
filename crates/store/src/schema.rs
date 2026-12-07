@@ -374,10 +374,7 @@ fn read_layout(value: &Value, navigation: bool) -> Result<Layout> {
             if !leaves.contains(&focus) {
                 return Err(format!("{at}.focus: expected an existing leaf identity"));
             }
-            // Read leniently: a library 0.4.2 kept may carry its own
-            // `pinned` of another form, which must not stop the library
-            // loading. Only `true` pins.
-            let pinned = matches!(tab.get("pinned"), Some(Value::Bool(true)));
+            let pinned = tab.get("pinned").is_some_and(pins);
             tabs.push(Tab {
                 id,
                 name,
@@ -441,6 +438,18 @@ fn read_layout(value: &Value, navigation: bool) -> Result<Layout> {
 }
 
 /// A native icon name: 1 to 40 lowercase ASCII letters, digits and hyphens.
+/// Whether a tab's stored `pinned` pins it. Read leniently: a library 0.4.2
+/// kept may carry its own `pinned` of another form, which must not stop the
+/// library loading. `true` pins, and so does `1`, which the layout merge
+/// counts as the same value.
+pub(crate) fn pins(value: &Value) -> bool {
+    match value {
+        Value::Bool(value) => *value,
+        Value::Number(number) => number.as_f64() == Some(1.0),
+        _ => false,
+    }
+}
+
 fn is_symbol(value: &str) -> bool {
     (1..=40).contains(&value.len())
         && value

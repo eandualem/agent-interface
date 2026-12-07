@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix="interactions-smoke-", dir="/tmp") as di
             path = self.path.split("?", 1)[0]
             if path == "/health":
                 # The version check the app makes before each connection.
-                body = dict(status="ok", version="0.2.0")
+                body = dict(status="ok", version="0.3.0")
             elif path == "/api/profile":
                 body = served
             else:
