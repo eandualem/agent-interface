@@ -349,6 +349,27 @@ fn overlay(text: &str, id: &str, chain: &mut Vec<String>) -> Result<(Table, bool
 
 type MergeError = (Vec<String>, String);
 
+/// Size tokens since removed. A theme written for an earlier version may
+/// still set them; they change nothing.
+const RETIRED_SIZES: [&str; 16] = [
+    "choice_button",
+    "minimap_height",
+    "minimap_width",
+    "plan_arrow",
+    "plan_column",
+    "plan_edge",
+    "plan_node_height",
+    "plan_node_width",
+    "plan_step",
+    "plan_tag",
+    "question_row",
+    "reader_label",
+    "record_age",
+    "record_who",
+    "reference_row",
+    "shelf_card",
+];
+
 /// Put `value` at `key` in `table`, which must already hold that token.
 fn merge(
     table: &mut Table,
@@ -370,10 +391,10 @@ fn merge(
         );
     }
     // Tokens since removed, which themes written for earlier versions may
-    // still set; they change nothing.
+    // still set ([`RETIRED_SIZES`]); they change nothing.
     if matches!(
         path.as_slice(),
-        [size, token] if size == "size" && (token == "minimap_width" || token == "minimap_height")
+        [size, token] if size == "size" && RETIRED_SIZES.contains(&token.as_str())
     ) {
         return Ok(());
     }
@@ -560,6 +581,12 @@ mod tests {
 
         // A removed token from an earlier version still loads.
         assert!(resolve_text("mine", "{ \"size\": { \"minimap_width\": 20 } }").is_ok());
+        // Every size token removed since 0.4.2 still loads, so a theme
+        // written for it keeps working.
+        for token in RETIRED_SIZES {
+            let theme = format!("{{ \"size\": {{ \"{token}\": 20 }} }}");
+            assert!(resolve_text("mine", &theme).is_ok(), "{token}");
+        }
 
         let unknown = resolve_text(
             "mine",

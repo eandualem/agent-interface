@@ -26,7 +26,7 @@ use gpui::{Context, EventEmitter, SharedString, Task, Window, div, prelude::*, p
 pub(in crate::desktop) const PERSONAL: [&str; 4] = [
     "What agents write on GitHub appears as yours.",
     "They read what your token reads.",
-    "GitHub can't narrow your token to each agent; only Backbone's own checks bound it.",
+    "GitHub can't narrow your token to each agent; only Agent Backbone's own checks bound it.",
     "Searches and notifications don't work for them.",
 ];
 /// What bot mode is.

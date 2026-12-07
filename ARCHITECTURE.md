@@ -631,8 +631,9 @@ lowest Agent Backbone the app works with, by semantic-version precedence. An
 older service, including a pre-release of the minimum, is refused with both
 versions and a request to run `backbone upgrade`; a missing or unreadable
 version, or a service without `/health`, is refused the same way rather than
-treated as compatible. The minimum is 0.2.0, the first Agent Backbone release
-that speaks protocol 2.
+treated as compatible. The minimum is 0.3.0, the first Agent Backbone release
+that serves agent plans, the decision queue, shares kept as the owner's own and
+the GitHub identity read.
 
 Connecting then reads `GET /api/profile` and compares the profile, the machine and
 the service's `instance_id` with the entry just read. The instance changes at
@@ -2921,7 +2922,7 @@ already running." A result and its time stay only while the section is open; not
 stored. A refusal shows the service's message; a lost connection or an unreadable answer
 shows a fixed sentence. GitHub needs no sign-in there. Its row
 (`profile_management/github.rs`, on `roster::profiles::github_identity`) reads who
-agents act as through Backbone's credential gate (`GET /api/github/identity`): the
+agents act as through Agent Backbone's credential gate (`GET /api/github/identity`): the
 owner's choice (automatic, bot or personal), the mode it comes to, whether
 `GITHUB_TOKEN` is stored (never its value) and whether the GitHub App is ready. The
 owner changes it with `PUT /api/github/identity` `{"default": ...}`, whose reply is the
@@ -2930,7 +2931,7 @@ whole read; anyone else sees it without the choice. While shown, the row follows
 and reads again on a profile-wide frame or a reopened stream; each change it sees or
 makes also re-reads the Secrets list, where the gate reports a mode's missing or refused
 credential as that secret's `problem` (`personal_token_missing`, `app_missing`,
-`rejected`), shown in Backbone's words under its row. One agent is set apart in Access:
+`rejected`), shown in Agent Backbone's words under its row. One agent is set apart in Access:
 the agents list carries `github` `{mode, source}` while the profile has a GitHub
 credential, and `PUT` / `DELETE /api/agents/{name}/github-identity` set or clear it,
 answering with the new `github`; the Access pane's three-second read shows changes made

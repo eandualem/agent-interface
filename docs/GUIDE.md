@@ -31,9 +31,7 @@ starts its first agent, the orchestrator, in Claude Code, Codex or
 Antigravity CLI. Under **More options**, the **Orchestrator** switch gives it
 the orchestrator's role: the agent that speaks for the profile and may reach
 beyond its own repository. It starts on; turn it off to start an ordinary
-agent instead. Existing profiles are not changed. An Agent Backbone too old to
-take this choice says so; run `backbone upgrade`, or turn the choice off and
-start again.
+agent instead. Existing profiles are not changed.
 
 The first time the app opens, a short opening scene plays; any key, a click or
 **Skip** (bottom left) goes straight to setup, and **Interface size** stays at
@@ -259,7 +257,7 @@ are functional data with their own lifecycles. Operation errors remain visible.
 pane after saving. Closing the last pane closes its tab; a pinned tab keeps its
 last pane. **Close Tab**
 (Command-Shift-W on macOS, Ctrl+Alt+Shift+W on Linux) removes the whole selected
-tab and detaches its clients. Closing the last tab leaves the
+tab and detaches its clients; a pinned tab is not closed until you unpin it. Closing the last tab leaves the
 window open. Use the window close control or **Close Window** in the application
 menu to close the whole window. Ordinary shells keep running; external sessions
 retain their own tmux lifetime policy. In a profile's workspace, closing a pane or
@@ -641,12 +639,12 @@ and the row opens it again.
 ### An agent's clean browser
 
 Agent Backbone can open a clean browser for an agent, with nothing of yours
-in it. While Backbone records it open and the agent runs on this computer,
+in it. While Agent Backbone records it open and the agent runs on this computer,
 the agent's **Browser** row and an empty pane's chooser show that browser
 instead of any agent-browser session. Its view's header says whether it is
 **Headless** or has a **Window**, and since when it has been open. You can
 watch and use the page as above, but the view doesn't resize it and has no
-**Open in Chrome**. **Close** asks Backbone to close the browser; if it can't, the
+**Open in Chrome**. **Close** asks Agent Backbone to close the browser; if it can't, the
 header says **Couldn't close it**, and pointing at that gives the reason. When the browser closes, from the view or elsewhere, the view says
 **The agent's browser was closed.** and the row goes.
 
@@ -701,8 +699,7 @@ can't be shared, the connection stopped, or four shares already wait to
 leave. If Agent Backbone stops answering mid-way, the bar says it isn't known
 whether the share went, with **Retry**, which sends the same request again
 and never makes a second share. **Share** shows only where the profile has
-Connections; with no profile connected its menu says so, and an Agent
-Backbone from before sharing says it can't share yet. Escape closes the menu.
+Connections; with no profile connected its menu says so. Escape closes the menu.
 
 When Connections can't be read, the pane
 says why, with **Retry** and **Preview with sample data**, which shows example

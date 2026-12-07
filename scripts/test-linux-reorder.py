@@ -45,10 +45,11 @@ def tab(id, name, leaf):
 with tempfile.TemporaryDirectory(prefix="agent-interface-reorder-") as directory:
     root = Path(directory)
     env = {key: value for key, value in os.environ.items()
-           if key != "TMUX" and not key.startswith(("BACKBONE_", "AGENT_INTERFACE_"))}
+           if key != "TMUX" and not key.startswith(("BACKBONE_", "AGENT_INTERFACE_", "AGENT_BROWSER_"))}
     env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / "config"),
                XDG_DATA_HOME=str(root / "data"), XDG_STATE_HOME=str(root / "state"),
-               TMUX_TMPDIR=str(root / "tmux"), LIBGL_ALWAYS_SOFTWARE="1")
+               TMUX_TMPDIR=str(root / "tmux"),
+               AGENT_BROWSER_SOCKET_DIR=str(root / "agent-browser"), LIBGL_ALWAYS_SOFTWARE="1")
     (root / "tmux").mkdir(mode=0o700)
     settings = root / "config/agent-interface"
     settings.mkdir(parents=True)

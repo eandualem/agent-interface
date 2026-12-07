@@ -374,11 +374,7 @@ fn read_layout(value: &Value, navigation: bool) -> Result<Layout> {
             if !leaves.contains(&focus) {
                 return Err(format!("{at}.focus: expected an existing leaf identity"));
             }
-            let pinned = match tab.get("pinned") {
-                None => false,
-                Some(Value::Bool(value)) => *value,
-                _ => return Err(format!("{at}.pinned: expected a boolean")),
-            };
+            let pinned = tab.get("pinned").is_some_and(pins);
             tabs.push(Tab {
                 id,
                 name,
@@ -439,6 +435,18 @@ fn read_layout(value: &Value, navigation: bool) -> Result<Layout> {
     // The legacy flag seeds only the selected tab, never every tab in the window.
     model.set_focus_mode(focus);
     Ok(model)
+}
+
+/// Whether a tab's stored `pinned` pins it. Read leniently: a library 0.4.2
+/// kept may carry its own `pinned` of another form, which must not stop the
+/// library loading. `true` pins, and so does `1`, which the layout merge
+/// counts as the same value.
+pub(crate) fn pins(value: &Value) -> bool {
+    match value {
+        Value::Bool(value) => *value,
+        Value::Number(number) => number.as_f64() == Some(1.0),
+        _ => false,
+    }
 }
 
 /// A native icon name: 1 to 40 lowercase ASCII letters, digits and hyphens.

@@ -217,7 +217,7 @@ fn next_request(listener: &UnixListener) -> (std::os::unix::net::UnixStream, Str
 
 #[test]
 fn connect_goes_on_for_the_minimum_or_a_newer_backbone() {
-    for version in ["0.2.0", "0.2.1", "1.0.0"] {
+    for version in ["0.3.0", "0.3.1", "1.0.0"] {
         let (directory, listener, socket) = crate::transport::tests::local_listener();
         let (profile, identity) = profile_at(directory.path(), &socket);
         let server = serve_replies(
@@ -242,8 +242,10 @@ fn connect_refuses_an_older_or_unreadable_backbone_before_its_handshake() {
         (200, health("0.0.9"), Some("0.0.9")),
         // Protocol 1 builds report 0.1.0.
         (200, health("0.1.0"), Some("0.1.0")),
+        // The release before the minimum, which lacks routes this app reads.
+        (200, health("0.2.2"), Some("0.2.2")),
         // A pre-release of the minimum is older than it.
-        (200, health("0.2.0-rc.1"), Some("0.2.0-rc.1")),
+        (200, health("0.3.0-rc.1"), Some("0.3.0-rc.1")),
         (200, json!({"status": "ok"}), None),
         (200, json!({"version": 1}), None),
         (200, json!(["0.1.0"]), None),

@@ -125,3 +125,5 @@ Agent Interface began as a Rust reimplementation of
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
+
+The Agent Backbone protocol contracts and fixtures under `crates/roster` are copied from Agent Backbone's `backbone-protocol` crate, MIT licensed, Copyright (c) 2026 the Agent Interface team.

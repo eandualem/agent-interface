@@ -196,7 +196,7 @@ with tempfile.TemporaryDirectory(prefix="access-smoke-", dir="/tmp") as director
             path, _, query = self.path.partition("?")
             if path == "/health":
                 # The version check the app makes before each connection.
-                return self.reply(200, dict(status="ok", version="0.2.0"))
+                return self.reply(200, dict(status="ok", version="0.3.0"))
             if path == "/api/profile":
                 return self.reply(200, served)
             if path == "/api/agents":

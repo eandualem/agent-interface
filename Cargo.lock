@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-app"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "agent-interface-core",
  "agent-interface-install",
@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-bench"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "agent-interface-core",
  "agent-interface-roster",
@@ -190,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-core"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "caseless",
  "serde_json",
@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-install"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "backbone-release",
  "flate2",
@@ -213,14 +213,14 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-native-fs"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "agent-interface-roster"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "agent-interface-test-support",
  "base64 0.23.1",
@@ -239,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-store"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "agent-interface-core",
  "rusqlite",
@@ -252,7 +252,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-term"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "libc",
  "libghostty-vt",
@@ -265,7 +265,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-test-support"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "rustix",
  "signal-hook",
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-tmux"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "agent-interface-test-support",
  "libc",
@@ -290,7 +290,7 @@ dependencies = [
 
 [[package]]
 name = "agent-interface-webview-host"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "glib",
  "raw-window-handle",
