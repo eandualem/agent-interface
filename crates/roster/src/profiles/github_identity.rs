@@ -1,0 +1,180 @@
+//! Who agents act as on GitHub through Backbone's credential gate:
+//! `GET` and `PUT /api/github/identity` for the profile's default, an
+//! agent's `github` field in `GET /api/agents`, `PUT` and
+//! `DELETE /api/agents/{name}/github-identity` for one agent set apart from
+//! the default, and `github.identity.changed` on the push stream.
+//!
+//! In bot mode an agent acts as the profile's GitHub App, whose tokens GitHub
+//! narrows to the agent's repositories. In personal mode it acts as the
+//! owner's own account, with `GITHUB_TOKEN`. Backbone judges who may change
+//! either and refuses with a message written for the person; the token is
+//! never served.
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{Connection, Error, access::Failure, successful};
+use crate::{RESPONSE_LIMIT, views::encode};
+
+const IDENTITY: &str = "/api/github/identity";
+
+/// Who an agent's requests act as on GitHub.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// The profile's GitHub App, with tokens GitHub narrows to the agent.
+    Bot,
+    /// The owner's own account, with the profile's `GITHUB_TOKEN`.
+    Personal,
+    /// A mode this version does not know; never sent.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The profile's choice of default: a mode, or automatic, which is bot when
+/// the App is set up, else personal when the token is stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Choice {
+    /// Chosen by the profile's credentials.
+    Auto,
+    /// Bot mode.
+    Bot,
+    /// Personal mode.
+    Personal,
+    /// A choice this version does not know; never sent.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Where an agent's mode comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    /// The profile's default.
+    Default,
+    /// The agent's own, set apart from the default.
+    Override,
+    /// A source this version does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The profile's default, and what it has to act with.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Identity {
+    /// The mode agents take when none was set apart, even when its
+    /// credential is missing; none only for automatic with neither
+    /// credential.
+    #[serde(deserialize_with = "crate::lenient")]
+    pub default_mode: Option<Mode>,
+    /// The owner's choice.
+    pub default_choice: Choice,
+    /// Whether `GITHUB_TOKEN` is set; never what it is.
+    pub personal_token_stored: bool,
+    /// Whether the profile's GitHub App is set up and GitHub has not refused
+    /// it.
+    pub app_ready: bool,
+    /// Whether the caller may change the default: the owner alone.
+    pub can_change_default: bool,
+}
+
+/// Who one agent acts as on GitHub. Backbone leaves it out while the
+/// profile has no GitHub credential.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct AgentGitHub {
+    /// Its mode, even when that mode's credential is missing.
+    pub mode: Mode,
+    /// Whether it is the profile's default or the agent's own.
+    pub source: Source,
+}
+
+/// What one `github.identity.changed` frame, or the stream itself, asks to
+/// read again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Changed {
+    /// The stream opened, or events were missed: read everything.
+    Read,
+    /// The profile's default, or what it comes to, changed.
+    Profile,
+    /// This agent's own mode was set or cleared.
+    Agent(String),
+}
+
+impl Connection {
+    /// The profile's default and its credentials. Runs on an I/O worker.
+    pub fn github_identity(&self) -> Result<Identity, Error> {
+        let response = self.response(IDENTITY, None, RESPONSE_LIMIT)?;
+        successful(&response)?;
+        serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)
+    }
+
+    /// Set the profile's default, the owner's alone, and read it back as
+    /// Backbone holds it now. Runs on an I/O worker.
+    pub fn set_github_default(&self, choice: Choice) -> Result<Identity, Failure> {
+        if choice == Choice::Unknown {
+            return Err(Error::Invalid.into());
+        }
+        let response = self.send_change("PUT", IDENTITY, Some(json!({ "default": choice })))?;
+        Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
+    }
+
+    /// Set the agent `name` apart from the profile's default with `mode`, or
+    /// return it to the default with none, and say what it acts as now.
+    /// Runs on an I/O worker.
+    pub fn set_agent_github(&self, name: &str, mode: Option<Mode>) -> Result<AgentGitHub, Failure> {
+        if !crate::valid_agent(name) || mode == Some(Mode::Unknown) {
+            return Err(Error::Invalid.into());
+        }
+        let path = format!("/api/agents/{}/github-identity", encode(name));
+        let response = match mode {
+            Some(mode) => self.send_change("PUT", &path, Some(json!({ "mode": mode })))?,
+            None => self.send_change("DELETE", &path, None)?,
+        };
+        Ok(serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?)
+    }
+
+    /// Follow `github.identity.changed` on the push stream until `cancel` is
+    /// stopped, calling `changed` with each. No cursor is kept: a stream
+    /// that is opened again starts with [`Changed::Read`].
+    ///
+    /// A service without the stream is `Unsupported`. A stream that ends
+    /// while live is an error. Blocks its caller, which is an I/O worker of
+    /// its own, waking directly on `cancel` without idle polling.
+    pub fn watch_github_identity_with_cancel(
+        &self,
+        cancel: &crate::StreamCancel,
+        changed: &mut dyn FnMut(Changed),
+    ) -> Result<(), Error> {
+        self.watch_frames(
+            "/api/stream?kinds=github.identity.changed,resync",
+            cancel,
+            &mut |kind, data| {
+                if let Some(change) = change(kind, data) {
+                    changed(change);
+                }
+            },
+        )
+    }
+}
+
+/// What a frame asks to read again; a frame of another kind asks nothing.
+fn change(kind: &[u8], data: &[u8]) -> Option<Changed> {
+    #[derive(Deserialize)]
+    struct Frame {
+        #[serde(default, deserialize_with = "crate::lenient")]
+        agent: Option<String>,
+    }
+    Some(match kind {
+        b"hello" | b"resync" => Changed::Read,
+        b"github.identity.changed" => match serde_json::from_slice::<Frame>(data) {
+            Ok(Frame { agent: Some(agent) }) => Changed::Agent(agent),
+            Ok(Frame { agent: None }) => Changed::Profile,
+            Err(_) => Changed::Read,
+        },
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests;

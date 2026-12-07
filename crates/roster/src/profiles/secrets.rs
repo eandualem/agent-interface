@@ -22,6 +22,21 @@ pub struct Secret {
     pub name: String,
     /// Whether it has a value.
     pub set: bool,
+    /// Why what reads it cannot use it, when Backbone reports a reason.
+    #[serde(default, deserialize_with = "crate::lenient_object")]
+    pub problem: Option<Problem>,
+}
+
+/// Why a secret cannot be used, as Backbone reports it on that secret, such
+/// as a token GitHub refused, or none stored while an agent acts as the
+/// owner's account.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Problem {
+    /// Its stable reason, such as `personal_token_missing`; one this version
+    /// does not know is kept as written.
+    pub code: String,
+    /// A sentence for the person.
+    pub message: String,
 }
 
 /// The service's answer to a `PUT` or a `DELETE`.

@@ -64,6 +64,9 @@ pub(super) struct Section {
     applied: bool,
     /// Why the list couldn't be read again after the last change.
     refresh: Option<String>,
+    /// How many reads of the list after opening have started, so that an
+    /// older one never replaces a newer.
+    reads: u64,
 }
 
 impl Section {
@@ -92,7 +95,39 @@ impl Section {
             note: None,
             applied: false,
             refresh: None,
+            reads: 0,
         }
+    }
+
+    /// Read the list again, as after who agents act as on GitHub changed,
+    /// unless a change is under way, which reads it again itself.
+    pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        self.reads += 1;
+        let read = self.reads;
+        let work = cx
+            .background_executor()
+            .spawn(async move { connection.secrets() });
+        cx.spawn(async move |this, cx| {
+            let list = work.await;
+            let _ = this.update(cx, |section, cx| {
+                // A change sent meanwhile reads the list after itself.
+                if section.busy || read != section.reads {
+                    return;
+                }
+                match list {
+                    Ok(secrets) => section.list = List::Shown(secrets),
+                    Err(error) => section.refresh = Some(unread(error)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Type a value for `name`, or for a new secret when there is none.
@@ -183,6 +218,7 @@ impl Section {
             return;
         };
         self.busy = true;
+        self.reads += 1;
         self.removing = None;
         self.note = None;
         self.applied = false;
@@ -222,6 +258,7 @@ fn ordered(secrets: &[Secret]) -> Vec<Secret> {
     let mut shown = vec![Secret {
         name: GITHUB.into(),
         set: github.is_some_and(|secret| secret.set),
+        problem: github.and_then(|secret| secret.problem.clone()),
     }];
     shown.extend(
         secrets
@@ -265,11 +302,17 @@ fn completed(
         return (shown, Some(error));
     };
     if let Ok(change) = changed {
+        // The reply says nothing of a problem, and the change may have
+        // ended it, so none is shown until a read says so.
         match rows.iter_mut().find(|row| row.name == change.name) {
-            Some(row) => row.set = change.set,
+            Some(row) => {
+                row.set = change.set;
+                row.problem = None;
+            }
             None => rows.push(Secret {
                 name: change.name.clone(),
                 set: change.set,
+                problem: None,
             }),
         }
     }
@@ -350,6 +393,24 @@ fn restart_notice() -> gpui::Div {
         );
     }
     notice
+}
+
+/// Why what reads a secret cannot use it, in Backbone's words, under its
+/// row.
+fn problem_line(message: &str) -> gpui::Div {
+    let (t, c) = (tokens(), colors());
+    ui::text(
+        div()
+            .flex()
+            .items_start()
+            .gap(px(t.space.s8))
+            .px(px(t.space.s14))
+            .pb(px(t.space.s8))
+            .text_color(c.attention_text),
+        &t.text.meta,
+    )
+    .child(ui::icon("triangle-alert", t.size.icon - 1.0, c.attention_text).mt(px(t.space.s4)))
+    .child(div().flex_1().min_w_0().child(message.to_owned()))
 }
 
 impl Render for Section {
@@ -481,6 +542,12 @@ impl Render for Section {
                         el.border_t(px(t.size.hairline)).border_color(c.line)
                     })
                     .child(row)
+                    .children(
+                        secret
+                            .problem
+                            .as_ref()
+                            .map(|problem| problem_line(&problem.message)),
+                    )
                     .when(editing.as_ref() == Some(&Some(name.clone())), |el| {
                         el.children(self.edit.as_ref().map(|edit| value_row(edit, cx)))
                     }),

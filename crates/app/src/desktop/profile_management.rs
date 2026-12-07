@@ -26,6 +26,7 @@ use std::{
 mod accounts;
 mod choices;
 pub(super) mod flow;
+mod github;
 mod machines;
 mod secrets;
 mod setup;
@@ -160,6 +161,8 @@ pub(super) struct Management {
     machines: Option<gpui::Entity<machines::Section>>,
     /// The CLI sign-ins of a profile on the Rust service.
     logins: Option<(gpui::Entity<accounts::Section>, gpui::Subscription)>,
+    /// Who the profile's agents act as on GitHub.
+    github: Option<(gpui::Entity<github::Section>, gpui::Subscription)>,
     controller: Option<Arc<Controller>>,
     page: Page,
     ticket: Ticket,
@@ -191,6 +194,7 @@ impl Management {
             secrets: None,
             machines: None,
             logins: None,
+            github: None,
             controller: None,
             page: Page::Loading,
             ticket: Ticket::default(),
@@ -289,6 +293,15 @@ impl Management {
         self.sign_in = Some((pane, subscription));
         let machines = profile.clone();
         self.machines = Some(cx.new(|cx| machines::Section::new(machines, cx)));
+        let github = profile.clone();
+        let github = cx.new(|cx| github::Section::new(github, cx));
+        // The gate reports a mode's missing credential on its secret.
+        let subscription = cx.subscribe(&github, |pane, _, _: &github::IdentityChanged, cx| {
+            if let Some(secrets) = &pane.secrets {
+                secrets.update(cx, |section, cx| section.refresh(cx));
+            }
+        });
+        self.github = Some((github, subscription));
         let profile = profile.clone();
         self.secrets = Some(cx.new(|cx| secrets::Section::new(profile, cx)));
     }
@@ -915,6 +928,9 @@ impl Render for Management {
                 }
                 if let Some((section, _)) = &self.logins {
                     body = body.child(section.clone());
+                }
+                if let Some((section, _)) = &self.github {
+                    body = body.child(ui::group_card().child(section.clone()));
                 }
                 if let Some((pane, _)) = &self.sign_in {
                     body = body.child(pane.clone());

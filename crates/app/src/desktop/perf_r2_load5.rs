@@ -589,6 +589,7 @@ fn build_access_overview(tagged: bool) -> Overview {
                 grants: Vec::new(),
                 ceiling: Vec::new(),
                 reach: Default::default(),
+                github: None,
             }
         })
         .collect();
