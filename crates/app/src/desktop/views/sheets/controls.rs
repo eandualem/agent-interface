@@ -6,7 +6,11 @@ impl Sheets {
     /// being read, and Copy values and Export on the right. The shelf has
     /// none; the section bar serves it.
     pub(super) fn toolbar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let open = self.open.as_ref()?;
+        let Some(open) = self.open.as_ref() else {
+            // The shelf shares nothing.
+            self.share.update(cx, |share, _| share.show(None));
+            return None;
+        };
         let (t, c) = (tokens(), colors());
         let latest = open.record.current_revision_id == open.record.revision_id;
         let revision = open.record.revision_id.to_string();

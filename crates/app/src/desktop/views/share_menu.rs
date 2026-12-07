@@ -126,6 +126,21 @@ fn lost(error: &Error) -> bool {
     )
 }
 
+/// What became of a share from the service's answer.
+fn outcome(result: Result<(), AddError>) -> Outcome {
+    match result {
+        Ok(()) => Outcome::Shared,
+        Err(AddError::Refused(reason)) => Outcome::Refused(reason),
+        // Every refusal of a share says why; a bare 404 is a service from
+        // before shares, which has no route for them.
+        Err(AddError::Connection(Error::Refused(404))) => Outcome::Refused(
+            "this Agent Backbone can\u{2019}t share Documents or Sheets yet".into(),
+        ),
+        Err(AddError::Connection(error)) if lost(&error) => Outcome::Unknown(failure(error)),
+        Err(AddError::Connection(error)) => Outcome::Refused(failure(error)),
+    }
+}
+
 pub(in crate::desktop) struct ShareMenu {
     connection: Connection,
     /// The profile's peer overview, taken when first drawn.
@@ -149,12 +164,34 @@ impl ShareMenu {
         }
     }
 
-    /// Set what the reader shows; a change closes the menu.
+    /// Set what the reader shows; a change closes the menu, and a reader
+    /// that shows nothing sets `None`, so the menu never opens by itself
+    /// when the same revision is shown again.
     pub fn show(&mut self, shown: Option<Shown>) {
         if self.shown != shown {
             self.shown = shown;
             self.open = false;
         }
+    }
+
+    /// Whether the menu's list is drawn, which native page content must not
+    /// cover.
+    pub fn is_open(&self) -> bool {
+        self.open && self.shown.is_some()
+    }
+
+    /// Close the list, as Escape does. Whether it was open.
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.is_open();
+        if open {
+            self.open = false;
+            cx.notify();
+        }
+        open
+    }
+
+    fn sending(&self) -> bool {
+        matches!(self.last, Some((_, Outcome::Sending)))
     }
 
     fn inbox(&mut self, cx: &mut Context<Self>) -> Entity<Inbox> {
@@ -168,6 +205,10 @@ impl ShareMenu {
     }
 
     fn share(&mut self, sending: Sending, cx: &mut Context<Self>) {
+        // One share at a time, and only of the revision shown now.
+        if self.sending() || self.shown.as_ref() != Some(&sending.shown) {
+            return;
+        }
         self.open = false;
         self.last = Some((sending.clone(), Outcome::Sending));
         cx.notify();
@@ -179,14 +220,7 @@ impl ShareMenu {
         cx.spawn(async move |menu, cx| {
             let result = sent.await;
             let _ = menu.update(cx, |menu, cx| {
-                let outcome = match result {
-                    Ok(_) => Outcome::Shared,
-                    Err(AddError::Refused(reason)) => Outcome::Refused(reason),
-                    Err(AddError::Connection(error)) if lost(&error) => {
-                        Outcome::Unknown(failure(error))
-                    }
-                    Err(AddError::Connection(error)) => Outcome::Refused(failure(error)),
-                };
+                let outcome = outcome(result.map(|_| ()));
                 // A later share replaced this one: its outcome is not shown.
                 if menu.last.as_ref().is_some_and(|(last, _)| *last == sending) {
                     menu.last = Some((sending, outcome));
@@ -213,7 +247,6 @@ impl Render for ShareMenu {
         let Some(summary) = inbox.read(cx).summary.clone() else {
             return div();
         };
-        let peers = connected(&summary.overview);
         let mut row = div()
             .flex()
             .flex_shrink_0()
@@ -268,7 +301,7 @@ impl Render for ShareMenu {
                     ));
             }
         }
-        let busy = matches!(self.last, Some((_, Outcome::Sending)));
+        let busy = self.sending();
         let mut button = ui::action("share-open", "share-2", "Share")
             .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
             .when(busy, |el| el.opacity(0.5).cursor_default())
@@ -294,6 +327,7 @@ impl Render for ShareMenu {
                     cx.notify();
                 }))
                 .child(ui::menu_heading("SHARE WITH"));
+            let peers = connected(&summary.overview);
             if peers.is_empty() {
                 menu = menu.child(
                     ui::text(
@@ -308,24 +342,21 @@ impl Render for ShareMenu {
                 );
             }
             for (generation, name) in peers {
-                let sending = Sending {
-                    generation: generation.clone(),
-                    name: name.clone(),
-                    shown: shown.clone(),
-                    key: uuid::Uuid::now_v7().simple().to_string(),
-                };
-                menu = menu.child(
-                    ui::menu_item(
-                        SharedString::from(format!("share-with-{generation}")),
-                        None,
-                        name,
-                        None,
-                    )
-                    .on_click(cx.listener(move |menu, _, _, cx| {
+                let id = SharedString::from(format!("share-with-{generation}"));
+                let (label, shown) = (name.clone(), shown.clone());
+                menu = menu.child(ui::menu_item(id, None, label, None).on_click(cx.listener(
+                    move |menu, _, _, cx| {
                         cx.stop_propagation();
-                        menu.share(sending.clone(), cx);
-                    })),
-                );
+                        // A new share gets a new key; Retry keeps its own.
+                        let sending = Sending {
+                            generation: generation.clone(),
+                            name: name.clone(),
+                            shown: shown.clone(),
+                            key: uuid::Uuid::now_v7().simple().to_string(),
+                        };
+                        menu.share(sending, cx);
+                    },
+                )));
             }
             button = button
                 .relative()
@@ -388,23 +419,54 @@ mod tests {
 
     #[test]
     fn only_connected_profiles_are_offered() {
-        let overview: api::Overview = serde_json::from_str(include_str!(concat!(
+        let mut overview: api::Overview = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../roster/src/profiles/peers/fixtures/peer-overview.json"
         )))
         .unwrap();
+        let named = overview.connections[0].clone();
+        assert_eq!(named.state, "connected");
+        let mut unnamed = named.clone();
+        unnamed.connection.generation = "unnamed".into();
+        unnamed.display_name = None;
+        overview.connections.push(unnamed.clone());
+        for state in ["revocation_pending", "disconnected"] {
+            let mut stopped = named.clone();
+            stopped.connection.generation = state.into();
+            stopped.state = state.into();
+            overview.connections.push(stopped);
+        }
         let offered = connected(&overview);
-        let expected: Vec<_> = overview
-            .connections
-            .iter()
-            .filter(|p| p.state == "connected")
-            .map(|p| p.connection.generation.clone())
-            .collect();
-        assert!(!expected.is_empty());
         assert_eq!(
-            offered.iter().map(|(g, _)| g.clone()).collect::<Vec<_>>(),
-            expected
+            offered,
+            vec![
+                (
+                    named.connection.generation.clone(),
+                    known_as(named.display_name.as_deref(), &named.connection.peer_id),
+                ),
+                (
+                    "unnamed".into(),
+                    known_as(None, &unnamed.connection.peer_id),
+                ),
+            ]
         );
         assert!(offered.iter().all(|(_, name)| !name.is_empty()));
+    }
+
+    #[test]
+    fn a_service_without_shares_is_named_and_a_lost_reply_is_unknown() {
+        assert_eq!(outcome(Ok(())), Outcome::Shared);
+        assert_eq!(
+            outcome(Err(AddError::Refused("No such revision".into()))),
+            Outcome::Refused("No such revision".into())
+        );
+        let Outcome::Refused(old) = outcome(Err(AddError::Connection(Error::Refused(404)))) else {
+            panic!("a bare 404 is a refusal");
+        };
+        assert!(old.contains("can\u{2019}t share"), "{old}");
+        assert!(matches!(
+            outcome(Err(AddError::Connection(Error::Unavailable))),
+            Outcome::Unknown(_)
+        ));
     }
 }

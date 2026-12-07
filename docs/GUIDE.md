@@ -647,9 +647,10 @@ for each direction of a connection.
 A connection's thread also shows the Documents and Sheets shared over it, by
 when each was shared: who shared it, its title, its size and where it is, such
 as **Sending**, **Alice kept it** or why it failed. One the other profile shares
-with you waits for your review, counted with the messages that wait: **Keep**
-keeps it under that connection, where nothing in it runs or reaches an agent,
-and **Decline** asks once, then refuses it and tells them. A share you kept or
+with you waits for your review, counted with the messages that wait. While the
+connection is up, **Keep** keeps it under that connection, where nothing in it
+runs or reaches an agent, and **Decline** asks once, then refuses it and tells
+them. A share you kept or
 that ended can be deleted from this computer with **Delete**, also after the
 connection stops. A share you sent can't be taken back.
 
@@ -661,7 +662,8 @@ can't be shared, the connection stopped, or four shares already wait to
 leave. If Agent Backbone stops answering mid-way, the bar says it isn't known
 whether the share went, with **Retry**, which sends the same request again
 and never makes a second share. **Share** shows only where the profile has
-Connections; with no profile connected its menu says so.
+Connections; with no profile connected its menu says so, and an Agent
+Backbone from before sharing says it can't share yet. Escape closes the menu.
 
 When Connections can't be read, the pane
 says why, with **Retry** and **Preview with sample data**, which shows example

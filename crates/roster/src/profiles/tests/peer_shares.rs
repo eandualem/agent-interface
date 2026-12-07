@@ -112,9 +112,11 @@ fn the_services_share_fixtures_parse_into_the_client_shapes() {
         share["state"] = "later".into();
         share["kind"] = "deck".into();
         share["reason"] = "future".into();
+        share["source"] = serde_json::json!({"deck_id": "d1"});
         share
     })
     .unwrap();
+    assert_eq!(unknown.source, Some(ShareSource::Unknown {}));
     assert_eq!(
         (unknown.state, unknown.kind, unknown.reason),
         (
@@ -136,7 +138,9 @@ fn share_routes_name_the_connection_and_share_and_keep_the_request_key() {
         .unwrap()
         .to_owned();
     let page: Value = parse(fixture!("peer-shares"));
-    let detail: Value = parse(fixture!("peer-share-dropped"));
+    // Larger than other replies: a share's content alone may be 2 MiB.
+    let mut detail: Value = parse(fixture!("peer-share-document"));
+    detail["content"]["document"]["html"] = "x".repeat(3 * 1024 * 1024 / 2).into();
     let share_id = detail["share_id"].as_str().unwrap().to_owned();
     let foreign = {
         let mut page = page.clone();
@@ -166,10 +170,9 @@ fn share_routes_name_the_connection_and_share_and_keep_the_request_key() {
             .items
             .is_empty()
     );
-    assert_eq!(
-        c.peer_share(&generation, &share_id).unwrap().share.share_id,
-        share_id
-    );
+    let read = c.peer_share(&generation, &share_id).unwrap();
+    assert_eq!(read.share.share_id, share_id);
+    assert!(read.content.is_some());
     c.share_with_peer(&generation, &Shared::Document { revision_id: 42 }, "k1")
         .unwrap();
     let sheet = |revision_id| Shared::Sheet {

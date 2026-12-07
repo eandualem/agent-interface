@@ -433,13 +433,17 @@ fn on_card(action: &Change, shown: &Snapshot, selected: Option<&Selection>) -> b
                     })
                 })
         }
+        // Only a share the thread draws carries its own lost bar.
         Change::Share(share, _) => {
+            let (Some(history), Some(page)) = (&shown.history, &shown.shares) else {
+                return false;
+            };
+            let oldest = oldest_shown(history);
             on_thread
-                && shown.shares.as_ref().is_some_and(|page| {
-                    page.items
-                        .iter()
-                        .any(|item| item.share_id == share.share_id)
-                })
+                && page
+                    .items
+                    .iter()
+                    .any(|item| item.share_id == share.share_id && in_thread(item, oldest))
         }
         _ => false,
     }
@@ -1852,12 +1856,12 @@ impl Pane {
                 // An open form stays usable while only a read is in flight: the
                 // service checks each change, and the next read reconciles it.
                 // The preview's records never wait on Agent Backbone.
-                let held = connected
-                    && (self.preview.is_some()
-                        || self.live.stream_ok
-                            && !self.live.sending
-                            && self.live.status.is_none()
-                            && self.live.retry.is_none());
+                let settled = self.preview.is_some()
+                    || self.live.stream_ok
+                        && !self.live.sending
+                        && self.live.status.is_none()
+                        && self.live.retry.is_none();
+                let held = connected && settled;
                 if held && matches!(self.live.form, Some(Form::Disconnect(_))) {
                     column = column.child(
                         div()
@@ -1916,9 +1920,9 @@ impl Pane {
                             self.message_card(name, m, actions && connected, held, window, cx)
                         }
                         // A kept share stays, and can be deleted, after the
-                        // connection stops.
+                        // connection stops; only a connected one is reviewed.
                         ThreadItem::Share(share) => {
-                            self.share_card(name, share, actions, held, window, cx)
+                            self.share_card(name, share, actions, settled, connected, window, cx)
                         }
                     };
                     let waits = match item {
@@ -2404,6 +2408,23 @@ fn thread(history: &api::History) -> Vec<ThreadItem<'_>> {
 /// The thread with the connection's `shares` among its items by when each
 /// was shared. While older messages are not loaded, a share from before the
 /// oldest one shown waits with them, unless it waits for the person.
+/// When older history is still to load, the time of the oldest message
+/// shown, before which only waiting shares are drawn.
+fn oldest_shown(history: &api::History) -> Option<f64> {
+    history
+        .older
+        .as_ref()
+        .and_then(|_| history.items.first())
+        .and_then(|m| epoch(&m.submitted_at))
+}
+
+/// Whether the thread draws `share`: a waiting one always, any other once
+/// the history shown reaches back to it.
+fn in_thread(share: &api::Share, oldest: Option<f64>) -> bool {
+    share.state == api::ShareState::PendingReview
+        || oldest.is_none_or(|oldest| epoch(&share.submitted_at).unwrap_or(f64::MAX) >= oldest)
+}
+
 fn with_shares<'a>(
     items: Vec<ThreadItem<'a>>,
     history: &api::History,
@@ -2412,19 +2433,12 @@ fn with_shares<'a>(
     let Some(shares) = shares else {
         return items;
     };
-    let oldest = history
-        .older
-        .as_ref()
-        .and_then(|_| history.items.first())
-        .and_then(|m| epoch(&m.submitted_at));
+    let oldest = oldest_shown(history);
     let mut shares: Vec<(f64, &api::Share)> = shares
         .items
         .iter()
+        .filter(|share| in_thread(share, oldest))
         .map(|share| (epoch(&share.submitted_at).unwrap_or(f64::MAX), share))
-        .filter(|(at, share)| {
-            share.state == api::ShareState::PendingReview
-                || oldest.is_none_or(|oldest| *at >= oldest)
-        })
         .collect();
     shares.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut shares = shares.into_iter().peekable();
@@ -3012,10 +3026,43 @@ mod tests {
         deleted.items.retain(|s| s.share_id != kept.share_id);
         assert!(!delete.still_pending(&showing(Some(deleted.clone()), 0)));
 
-        // A lost decision is offered on the share's card only when shown.
+        // A lost decision is offered on the share's card only when the
+        // thread draws that card; otherwise the pane's own band offers it.
         let peer = Selection::Peer(kept.connection.clone());
-        assert!(on_card(&delete, &showing(Some(page), 0), Some(&peer)));
-        assert!(!on_card(&delete, &showing(Some(deleted), 0), Some(&peer)));
-        assert!(!on_card(&delete, &showing(None, 0), Some(&peer)));
+        let threaded = |shares: Option<api::SharePage>, older: bool| {
+            let mut history = history_fixture();
+            if !older {
+                history.older = None;
+            }
+            Snapshot {
+                history: Some(history),
+                ..showing(shares, 0)
+            }
+        };
+        assert!(on_card(
+            &delete,
+            &threaded(Some(page.clone()), false),
+            Some(&peer)
+        ));
+        // Older messages not loaded: the kept share is not drawn yet.
+        assert!(!on_card(
+            &delete,
+            &threaded(Some(page.clone()), true),
+            Some(&peer)
+        ));
+        // A waiting share is drawn either way.
+        assert!(on_card(
+            &keep,
+            &threaded(Some(page.clone()), true),
+            Some(&peer)
+        ));
+        assert!(!on_card(
+            &delete,
+            &threaded(Some(deleted), false),
+            Some(&peer)
+        ));
+        assert!(!on_card(&delete, &threaded(None, false), Some(&peer)));
+        // No thread read: nothing is drawn.
+        assert!(!on_card(&delete, &showing(Some(page), 0), Some(&peer)));
     }
 }

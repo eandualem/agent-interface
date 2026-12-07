@@ -292,7 +292,15 @@ fn page_path(path: String, before: Option<&str>) -> String {
 
 impl Connection {
     fn read_peer<T: DeserializeOwned>(&self, path: String) -> Result<T, Error> {
-        let response = self.response(&path, None, RESPONSE_LIMIT)?;
+        self.read_peer_within(path, RESPONSE_LIMIT)
+    }
+
+    fn read_peer_within<T: DeserializeOwned>(
+        &self,
+        path: String,
+        limit: usize,
+    ) -> Result<T, Error> {
+        let response = self.response(&path, None, limit)?;
         successful(&response)?;
         serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)
     }

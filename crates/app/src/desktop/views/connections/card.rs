@@ -402,12 +402,14 @@ impl Pane {
     /// A share from the peer always waits for the person, who keeps or
     /// declines it, and one that ended can be deleted; the person's own
     /// shares offer nothing.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn share_card(
         &self,
         peer: &str,
         share: &api::Share,
         actions: bool,
         held: bool,
+        connected: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -546,7 +548,8 @@ impl Pane {
         }
         let action = match share.state {
             _ if outgoing => None,
-            api::ShareState::PendingReview => Some(ShareAction::Decline),
+            // The service reviews a share only while its connection is up.
+            api::ShareState::PendingReview if connected => Some(ShareAction::Decline),
             state if state.ended() => Some(ShareAction::Delete),
             _ => None,
         };

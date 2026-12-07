@@ -6,6 +6,10 @@ use crate::profiles::{added, successful};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+/// A share's content is at most 2 MiB as sent; its reply carries that
+/// content as JSON beside the share's record, so it has room to spare.
+const SHARE_LIMIT: usize = 4 * 1024 * 1024;
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 /// What a share holds.
@@ -114,6 +118,8 @@ pub enum ShareSource {
         /// Its revision.
         sheet_revision_id: String,
     },
+    /// A source of a kind this client does not know.
+    Unknown {},
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -235,7 +241,8 @@ impl Connection {
 
     /// Read one share with its content, while this home holds it.
     pub fn peer_share(&self, generation: &str, share_id: &str) -> Result<ShareDetail, Error> {
-        let detail: ShareDetail = self.read_peer(self.share_path(generation, Some(share_id))?)?;
+        let path = self.share_path(generation, Some(share_id))?;
+        let detail: ShareDetail = self.read_peer_within(path, SHARE_LIMIT)?;
         if detail.share.connection.generation != generation || detail.share.share_id != share_id {
             return Err(Error::BindingMismatch);
         }

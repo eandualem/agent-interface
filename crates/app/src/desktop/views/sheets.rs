@@ -407,6 +407,9 @@ impl Sheets {
         if !self.is_open() {
             return false;
         }
+        if self.share.update(cx, |share, cx| share.dismiss(cx)) {
+            return true;
+        }
         if self.export_open {
             self.export_open = false;
         } else if self.history.is_some() {
