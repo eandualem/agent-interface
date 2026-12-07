@@ -81,21 +81,34 @@ impl Connection {
         cancel: &crate::StreamCancel,
         changed: &mut dyn FnMut(Change),
     ) -> Result<(), Error> {
+        self.watch_frames(
+            "/api/stream?kinds=agent.state,agent.changed,agent.restart,agent.browser.changed,run.changed,presence,resync",
+            cancel,
+            &mut |kind, data| {
+                if let Some(change) = change(kind, data) {
+                    changed(change);
+                }
+            },
+        )
+    }
+
+    /// Follow this profile's push stream at `path` until `cancel` is stopped,
+    /// delivering each complete SSE frame's kind and data to `frame`.
+    pub(super) fn watch_frames(
+        &self,
+        path: &str,
+        cancel: &crate::StreamCancel,
+        frame: &mut dyn FnMut(&[u8], &[u8]),
+    ) -> Result<(), Error> {
         let mut frames = Frames::default();
         local::stream_with_cancel(
             self.socket.to_str().ok_or(Error::Invalid)?,
-            "/api/stream?kinds=agent.state,agent.changed,agent.restart,agent.browser.changed,run.changed,presence,resync",
+            path,
             Some(&self.identity.profile_id),
             None,
             QUIET,
             cancel,
-            &mut |bytes| {
-                frames.push(bytes, &mut |kind, data| {
-                    if let Some(change) = change(kind, data) {
-                        changed(change);
-                    }
-                })
-            },
+            &mut |bytes| frames.push(bytes, frame),
         )
         .map_err(|status| match status {
             Some(404) => Error::Unsupported,

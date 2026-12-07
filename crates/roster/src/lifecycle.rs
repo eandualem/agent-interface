@@ -122,51 +122,54 @@ pub(crate) fn start_response(
     }
 }
 
-/// What a stop reply means. Preserves the service's refusal reason on explicit
-/// refusals while keeping ambiguous 5xx (`500`/`502`/`504`) as `Unknown`.
-pub(crate) fn stop_response(name: &str, reply: Result<(u16, Vec<u8>), ()>) -> ActionOutcome {
+fn action_response(
+    reply: Result<(u16, Vec<u8>), ()>,
+    done: impl FnOnce() -> String,
+    fallback: impl FnOnce(u16) -> String,
+) -> ActionOutcome {
     match reply {
-        Ok((status, _)) if (200..300).contains(&status) => {
-            ActionOutcome::Done(format!("Stopped {name}."))
-        }
+        Ok((status, _)) if (200..300).contains(&status) => ActionOutcome::Done(done()),
         Ok((status, body)) if is_refusal_status(status) => {
             if let Some(reason) = service_reason(&body) {
                 return ActionOutcome::Refused(reason);
             }
-            ActionOutcome::Refused(match status {
-                401 | 403 => "Agent Backbone refused access to stop this agent.".into(),
-                404 => format!("{name} is not registered or not running."),
-                409 => "This agent's registration changed. Refresh and try again.".into(),
-                503 => "The agent's machine could not be reached.".into(),
-                _ => format!("Agent Backbone could not stop {name} ({status})."),
-            })
+            ActionOutcome::Refused(fallback(status))
         }
         Ok(_) | Err(()) => ActionOutcome::Unknown,
     }
 }
 
+/// What a stop reply means. Preserves the service's refusal reason on explicit
+/// refusals while keeping ambiguous 5xx (`500`/`502`/`504`) as `Unknown`.
+pub(crate) fn stop_response(name: &str, reply: Result<(u16, Vec<u8>), ()>) -> ActionOutcome {
+    action_response(
+        reply,
+        || format!("Stopped {name}."),
+        |status| match status {
+            401 | 403 => "Agent Backbone refused access to stop this agent.".into(),
+            404 => format!("{name} is not registered or not running."),
+            409 => "This agent's registration changed. Refresh and try again.".into(),
+            503 => "The agent's machine could not be reached.".into(),
+            _ => format!("Agent Backbone could not stop {name} ({status})."),
+        },
+    )
+}
+
 /// What a restart reply means. Preserves the service's refusal reason on explicit
 /// refusals while keeping ambiguous 5xx (`500`/`502`/`504`) as `Unknown`.
 pub(crate) fn restart_response(name: &str, reply: Result<(u16, Vec<u8>), ()>) -> ActionOutcome {
-    match reply {
-        Ok((status, _)) if (200..300).contains(&status) => {
-            ActionOutcome::Done(format!("Restarting {name}…"))
-        }
-        Ok((status, body)) if is_refusal_status(status) => {
-            if let Some(reason) = service_reason(&body) {
-                return ActionOutcome::Refused(reason);
-            }
-            ActionOutcome::Refused(match status {
-                401 | 403 => "Agent Backbone refused access to restart this agent.".into(),
-                404 => format!("{name} is not a registered agent."),
-                409 => format!("{name} already has a restart in progress."),
-                422 => "Agent Backbone refused the restart request.".into(),
-                503 => "The agent's machine could not be reached.".into(),
-                _ => format!("Agent Backbone could not restart {name} ({status})."),
-            })
-        }
-        Ok(_) | Err(()) => ActionOutcome::Unknown,
-    }
+    action_response(
+        reply,
+        || format!("Restarting {name}…"),
+        |status| match status {
+            401 | 403 => "Agent Backbone refused access to restart this agent.".into(),
+            404 => format!("{name} is not a registered agent."),
+            409 => format!("{name} already has a restart in progress."),
+            422 => "Agent Backbone refused the restart request.".into(),
+            503 => "The agent's machine could not be reached.".into(),
+            _ => format!("Agent Backbone could not restart {name} ({status})."),
+        },
+    )
 }
 
 /// What a start reply means. `reply` is the body, or the refusing status if known.
