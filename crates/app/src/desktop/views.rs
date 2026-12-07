@@ -1397,6 +1397,7 @@ impl ViewPane {
     }
 
     fn load_bound_snapshot(&mut self, cx: &mut Context<Self>) {
+        let connection = self.connection.clone();
         let Some(open) = &mut self.open else {
             cx.notify();
             return;
@@ -1408,15 +1409,47 @@ impl ViewPane {
         let kind = bound.kind();
         let artifact = bound.artifact.clone();
         if kind == agent_interface_roster::library_snapshots::Kind::Policy && artifact.is_none() {
-            // Only a policy has a snapshot: a brief or an amendment that
-            // came without its text says so in its own words.
-            let missing = match bound.policy().map(|source| source.kind) {
-                Some(views::SourceKind::Amendment) => {
-                    "Agent Backbone could not read this amendment's text."
+            // Only a policy has a snapshot. An amendment is listed without
+            // its text, which is read now, off the UI thread.
+            let amendment = bound
+                .policy()
+                .filter(|source| source.kind == views::SourceKind::Amendment)
+                .map(|source| source.name.clone());
+            match (amendment, connection) {
+                (Some(name), Some(connection)) if open.text.is_none() => {
+                    let ticket = bound.ticket();
+                    let read_ticket = ticket.clone();
+                    let read = cx.background_executor().spawn(async move {
+                        views::amendment_text(&connection, &name, &|| {
+                            read_ticket.load(std::sync::atomic::Ordering::Acquire)
+                        })
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let result = read.await;
+                        let _ = this.update(cx, |pane, cx| {
+                            if let Some(open) = &mut pane.open
+                                && open
+                                    .bound
+                                    .as_ref()
+                                    .is_some_and(|bound| bound.accepts(&ticket))
+                            {
+                                open.text = Some(result.map(Into::into));
+                                if pane.visible.get() {
+                                    cx.notify();
+                                }
+                            }
+                        });
+                    })
+                    .detach();
                 }
-                _ => bound_snapshot::missing_snapshot(kind),
-            };
-            open.text.get_or_insert(Err(missing));
+                (Some(_), None) => {
+                    open.text.get_or_insert(Err(views::AMENDMENT_UNREAD));
+                }
+                _ => {
+                    open.text
+                        .get_or_insert(Err(bound_snapshot::missing_snapshot(kind)));
+                }
+            }
             cx.notify();
             return;
         }

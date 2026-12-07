@@ -254,15 +254,16 @@ tab ends the shell the profile opened for each pane, and asks first while a comm
 is still running in one.
 
 Policies lists the whole policy library by whom each policy is given to: the
-base brief every agent starts with, then the policies for every agent, for a
-role, for the agents of a swarm and for a tag, then the amendments, and last
-those given to no one. A policy given in several ways is listed under each and
+policies for every agent, for a role, for the agents of a swarm and for a tag,
+then the amendments, those given to no one, and last the base brief every
+agent's policies are placed in. A policy given in several ways is listed under each and
 says the others. An amendment is not a policy: it is a short text added after
 the policies to the brief of every agent started in one runtime or with one
 model, and its row says which; set one with `backbone templates amend`.
 Opening a policy or an amendment reads its text. Opening the base brief shows its own words
 with the place where an agent's policies go marked between them; a base brief
-with no words of its own says so. Tags
+with no words of its own says so on its row, and opened, that an agent's brief
+is then its policies alone. Tags
 shows what `all` and each tag bring, and an agent's Policies section shows what
 that agent receives at its next start, in order, with each text's size; an
 amendment for another runtime or model is listed as not applied. Give a

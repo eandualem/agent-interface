@@ -42,6 +42,7 @@ fn general_view_chains_keep_original_identity() {
                 "/api/policies",
                 json!({"items":[{"name":"sentinel-a","artifact_id":"artifact-1","scopes":["role:main"]}]}),
             ),
+            Step::get("/api/amendments", json!({"items":[],"total":0})),
             Step::get("/api/agents", agents("sentinel-a")),
             Step::get("/api/skills", json!({"items":[]})),
             Step::get(

@@ -209,12 +209,17 @@ mod tests {
                     {"name":"original","kind":"policy","path":"/display/policy","scope":"all","text":"old preview", "artifact_id":"forged"}
                 ]}),
             ),
-            Reply::ok("/api/amendments", json!({"items":[],"total":0})),
             Reply::ok(
                 "/api/policies",
                 json!({"items":[{"name":"original","path":"/display/policy","artifact_id":"artifact-1","scopes":["all"]}]}),
             ),
+            no_amendments(),
         ]
+    }
+
+    /// The amendments, read after the catalog: none.
+    fn no_amendments() -> Reply {
+        Reply::ok("/api/amendments", json!({"items":[],"total":0}))
     }
 
     fn policy_catalog(connection: &Connection) -> Result<views::PolicyLibrary, &'static str> {
@@ -273,14 +278,6 @@ mod tests {
                     ]}),
                 ),
                 Reply::ok(
-                    "/api/amendments",
-                    json!({"items":[{"name":"first","runtime":"claude","model":null,"built_in":true}],"total":1}),
-                ),
-                Reply::ok(
-                    "/api/amendments/first",
-                    json!({"name":"first","runtime":"claude","model":null,"built_in":true,"text":"amended"}),
-                ),
-                Reply::ok(
                     "/api/policies",
                     json!({"items":[
                         {"name":"first","built_in":false,"artifact_id":"artifact-1","status":"active","latest_revision_id":"3","scopes":["all"],"scopes_built_in":false},
@@ -288,20 +285,24 @@ mod tests {
                         {"name":"third","built_in":false,"artifact_id":"artifact-3","status":"active","latest_revision_id":"9","scopes":[],"scopes_built_in":true}
                     ],"total":3}),
                 ),
+                Reply::ok(
+                    "/api/amendments",
+                    json!({"items":[{"name":"first","runtime":"claude","model":null,"built_in":true}],"total":1}),
+                ),
             ],
         );
         let library = policy_catalog(&connection).unwrap();
         let names: Vec<_> = library.all().iter().map(|source| &*source.name).collect();
         // The catalog lists a policy no agent is given; no brief names it.
         // An amendment named like a policy stays apart from it.
-        assert_eq!(names, ["base", "first", "second", "first", "third"]);
+        assert_eq!(names, ["first", "second", "first", "third", "base"]);
         let amendment = library.amendments[0].clone();
         assert_eq!(amendment.kind, views::SourceKind::Amendment);
         assert_eq!(amendment.file(), None);
-        // It opens with the text the library read, and no snapshot.
+        // It opens with no snapshot, and its text is read when it is opened.
         let open = Open::capture_policy(&connection, amendment, library.members.clone().into());
         assert!(open.artifact.is_none());
-        assert_eq!(open.policy().unwrap().text.as_deref(), Some("amended"));
+        assert_eq!(open.policy().unwrap().text, None);
         assert_eq!(&*library.unassigned[0].name, "third");
         assert_eq!(&*library.groups[1].sources[0].name, "second");
         assert!(library.groups[0].sources[1].built_in);
@@ -385,7 +386,8 @@ mod tests {
     #[test]
     fn policy_catalog_binding_refusal_discards_instruction_previews() {
         let mut replies = policy_metadata();
-        replies.pop();
+        // No amendments are read once the catalog is refused.
+        replies.truncate(replies.len() - 2);
         replies.push(Reply {
             status: 409,
             replace: true,
@@ -408,11 +410,12 @@ mod tests {
         let path = directory.path().join("policy.md");
         std::fs::write(&path, "local secret").unwrap();
         let mut replies = policy_metadata();
-        replies.pop();
+        replies.truncate(replies.len() - 2);
         replies.push(Reply::ok(
             "/api/policies",
             json!({"items":[{"name":"original","path":"/display/policy","artifact_id":null,"scopes":["all"]}]}),
         ));
+        replies.push(no_amendments());
         let (_dir, connection, server) = provider("a", replies);
         let library = policy_catalog(&connection).unwrap();
         assert!(library.groups[0].sources[0].artifact_id.is_none());

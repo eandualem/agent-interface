@@ -33,8 +33,8 @@ pub use documents::{
 pub use reports::{ReportContent, ReportItem, ReportPage, ReportQuery};
 
 pub use library::{
-    Layer, Loadout, LocalSkill, PREVIEW_LIMIT, Place, PolicyGroup, PolicyLibrary, Reason, Scope,
-    SkillLibrary, TagCard, TagLibrary, tag_carriers,
+    AMENDMENT_UNREAD, Layer, Loadout, LocalSkill, PREVIEW_LIMIT, Place, PolicyGroup, PolicyLibrary,
+    Reason, Scope, SkillLibrary, TagCard, TagLibrary, amendment_text, tag_carriers,
 };
 
 const VIEW_LIMIT: usize = 4 * 1024 * 1024;
@@ -268,9 +268,7 @@ fn read_using(api: &Api<'_>, request: &bound::Request) -> Result<Data, &'static 
         bound::Request::Skills => Ok(Data::Skills(Box::new(SkillLibrary::read(api)?))),
         bound::Request::Policies => {
             let agents = library::agents(api)?;
-            let mut library = PolicyLibrary::read(api, &agents)?;
-            library.read_amendments(api);
-            Ok(Data::Policies(Box::new(library)))
+            Ok(Data::Policies(Box::new(PolicyLibrary::read(api, &agents)?)))
         }
         bound::Request::Tags => Ok(Data::Tags(Box::new(TagLibrary::read(api)?))),
     }
@@ -1303,6 +1301,48 @@ fn items<T: DeserializeOwned>(document: &Document<'_>) -> Result<Vec<T>, &'stati
         .into_iter()
         .filter_map(|item| serde_json::from_str(item.get()).ok())
         .collect())
+}
+
+/// [`items`], refusing a list of more than 4096 rows as it is read, before
+/// any row past them is kept.
+fn bounded_items<T: DeserializeOwned>(document: &Document<'_>) -> Result<Vec<T>, &'static str> {
+    struct Rows<T>(std::marker::PhantomData<T>);
+    impl<'de, T: DeserializeOwned> serde::de::Visitor<'de> for Rows<T> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("at most 4096 rows")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut sequence: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut items = Vec::new();
+            let mut rows = 0;
+            while let Some(raw) = sequence.next_element::<&RawValue>()? {
+                if rows == 4096 {
+                    return Err(serde::de::Error::custom(POLICY_LIMIT));
+                }
+                rows += 1;
+                if let Ok(item) = serde_json::from_str(raw.get()) {
+                    items.push(item);
+                }
+            }
+            Ok(items)
+        }
+    }
+    let raw = document.get("items").ok_or(UNREADABLE)?;
+    let mut rows = serde_json::Deserializer::from_str(raw.get());
+    serde::Deserializer::deserialize_seq(&mut rows, Rows(std::marker::PhantomData)).map_err(
+        |error| {
+            if error.to_string().starts_with(POLICY_LIMIT) {
+                POLICY_LIMIT
+            } else {
+                UNREADABLE
+            }
+        },
+    )
 }
 
 fn list<T: DeserializeOwned>(document: &Document<'_>, name: &str) -> Vec<T> {

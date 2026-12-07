@@ -83,7 +83,7 @@ fn framed(frame: &Frame<'_>, pane: &ViewPane, cx: &mut Context<ViewPane>) -> Div
             column.child(
                 ui::text(div().text_color(c.text_2), &t.text.doc_body).child(selection::text(
                     pane,
-                    "This brief has no words of its own. It only marks where the policies go.",
+                    "This brief has no words of its own, so an agent's brief is its policies alone.",
                     cx,
                 )),
             )

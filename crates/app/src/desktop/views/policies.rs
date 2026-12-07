@@ -1,8 +1,8 @@
-//! Policies: the policy library, team-wide. The base brief, then every
-//! policy under each scope it is given to: every agent, a role, the agents
-//! of a swarm, a tag; the amendments for one runtime or one model; and the
-//! policies given to no one. Policies never name an agent. Choosing one
-//! reads it in this pane.
+//! Policies: the policy library, team-wide. Every policy under each scope
+//! it is given to: every agent, a role, the agents of a swarm, a tag; the
+//! amendments for one runtime or one model; the policies given to no one;
+//! and last the base brief they are placed in. Policies never name an
+//! agent. Choosing one reads it in this pane.
 //!
 //! The policy reader here is shared with an agent's Policies section.
 
@@ -90,8 +90,10 @@ pub(super) fn body(
     {
         let all = library.all();
         // The briefs open from this list and are not policies: the place
-        // counts the policies alone.
+        // counts the policies and amendments alone, and the briefs come
+        // last.
         let briefs = library.base.len();
+        let policies = all.len().saturating_sub(briefs);
         let at = all.iter().position(|source| source.path.as_ref() == path);
         let listed = open
             .bound
@@ -101,8 +103,8 @@ pub(super) fn body(
         if let Some(source) = listed {
             let sources = [source];
             let mut displayed = page(&sources, 0, "Policies".into(), false);
-            displayed.at = at.and_then(|at| at.checked_sub(briefs));
-            displayed.count = all.len().saturating_sub(briefs);
+            displayed.at = at.filter(|at| *at < policies);
+            displayed.count = policies;
             if open.bound.is_some() {
                 displayed.text = super::skills::text(open);
             }
@@ -158,6 +160,15 @@ fn index(
                 .when(source.built_in, |facts| {
                     facts.child(div().text_color(c.faint).child("built in"))
                 })
+                // A brief of no words of its own says so before it is
+                // opened, so it is not taken for an empty library.
+                .when(bare(source), |facts| {
+                    facts.child(
+                        div()
+                            .text_color(c.faint)
+                            .child("no words of its own: only where the policies go"),
+                    )
+                })
                 .when(!others.is_empty(), |facts| {
                     facts.child("also").children(others.iter().map(pill))
                 });
@@ -185,20 +196,8 @@ fn index(
         let title = said(title, cx);
         ui::group_heading(title, Some(said(note, cx)))
     };
-    let mut column = div().child(title(
-        "Base brief",
-        "The frame of every agent's brief: it marks where the policies go. Each policy is \
-         given to the agents its scopes name; no policy names an agent.",
-        cx,
-    ));
-    column = if library.base.is_empty() {
-        column.child(ui::group_note(said(
-            "Shown once an agent's brief can be read.",
-            cx,
-        )))
-    } else {
-        column.child(card(&library.base, None, cx))
-    };
+    // The policies lead; the base brief they are placed in comes last.
+    let mut column = div();
     let mut layer = None;
     for group in &library.groups {
         // The two swarm layers read as one section.
@@ -260,6 +259,20 @@ fn index(
             ))
             .child(card(&library.unassigned, None, cx));
     }
+    column = column.child(title(
+        "Base brief",
+        "The frame of every agent's brief: it marks where the policies above go. Each \
+         policy is given to the agents its scopes name; no policy names an agent.",
+        cx,
+    ));
+    column = if library.base.is_empty() {
+        column.child(ui::group_note(said(
+            "Shown once an agent's brief can be read.",
+            cx,
+        )))
+    } else {
+        column.child(card(&library.base, None, cx))
+    };
     div()
         .size_full()
         .flex()
@@ -271,6 +284,14 @@ fn index(
             "given with backbone templates give POLICY SCOPE",
         )))
         .into_any_element()
+}
+
+/// Whether `source` is a brief with no words of its own: it only marks
+/// where the policies go.
+fn bare(source: &Source) -> bool {
+    source
+        .frame()
+        .is_some_and(|(before, after)| before.trim().is_empty() && after.trim().is_empty())
 }
 
 /// What the Amendments section's note says.
