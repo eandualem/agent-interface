@@ -446,6 +446,16 @@ impl LiveAgents {
         Some(current.statuses.contains_key(name))
     }
 
+    /// The registered agents' names, sorted; none until a roster read
+    /// without an error.
+    pub fn names(&self) -> Option<Vec<String>> {
+        let current = self.0.current.borrow();
+        current.snapshot.as_ref().filter(|s| s.error.is_none())?;
+        let mut names: Vec<String> = current.statuses.keys().cloned().collect();
+        names.sort();
+        Some(names)
+    }
+
     pub fn get(&self, name: &str) -> Rc<Status> {
         let current = self.0.current.borrow();
         if name.is_empty() {

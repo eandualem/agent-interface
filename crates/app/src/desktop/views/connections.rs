@@ -51,6 +51,12 @@ pub(super) struct Pane {
     confirm_focus: gpui::FocusHandle,
     decline_focus: gpui::FocusHandle,
     decline_opener: Option<String>,
+    /// The share whose "Keep as sheet…" opened the agent chooser, and the
+    /// focus that opener takes so Cancel gives it back.
+    keep_opener: Option<String>,
+    /// The profile's agents, one of which owns a Sheet kept from a share.
+    agents: crate::desktop::agent_status::LiveAgents,
+    keep_opener_focus: gpui::FocusHandle,
     /// The Ask to revise that opened a note, to return to.
     revise_focus: gpui::FocusHandle,
     revise_opener: Option<String>,
@@ -107,6 +113,7 @@ impl Pane {
     pub(super) fn new(
         connection: super::Connection,
         visible: Rc<Cell<bool>>,
+        agents: crate::desktop::agent_status::LiveAgents,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -174,6 +181,9 @@ impl Pane {
             confirm_focus: cx.focus_handle().tab_stop(true),
             decline_focus: cx.focus_handle().tab_stop(true),
             decline_opener: None,
+            keep_opener: None,
+            agents,
+            keep_opener_focus: cx.focus_handle().tab_stop(true),
             revise_focus: cx.focus_handle().tab_stop(true),
             revise_opener: None,
             dismissed: None,
@@ -301,6 +311,7 @@ impl Pane {
                 Some(self.decline_focus.clone())
             }
             Some(live::Form::Revise(_)) => Some(self.revise_focus.clone()),
+            Some(live::Form::KeepSheet(_)) => Some(self.keep_opener_focus.clone()),
             _ => None,
         };
         if let Some(opener) = opener {

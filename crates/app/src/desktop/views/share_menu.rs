@@ -6,6 +6,7 @@
 //! reason written for the person, which the reader shows as given.
 use std::time::Instant;
 
+use agent_interface_roster::origin::Origin;
 use agent_interface_roster::profiles::{AddError, Connection, Error, peers as api};
 use gpui::{Context, Entity, SharedString, Subscription, Window, div, prelude::*, px};
 
@@ -15,6 +16,47 @@ use crate::desktop::{
     design::{colors, tokens},
     peer_inbox::{Inbox, failure},
 };
+
+/// Where a Document or Sheet came from, for its reader's bar: kept from a
+/// share, by the name the connection had then, as plain text. One made here,
+/// or from an origin this client does not know, says nothing.
+pub(super) fn origin_label(origin: Option<&Origin>) -> Option<String> {
+    match origin? {
+        Origin::Share {
+            peer_name: Some(name),
+            ..
+        } if !name.trim().is_empty() => Some(format!("From {}", name.trim())),
+        Origin::Share { .. } => Some("From a connected profile".into()),
+        Origin::Unknown => None,
+    }
+}
+
+/// That word, drawn quietly beside the reader's actions.
+pub(super) fn origin_line(origin: Option<&Origin>) -> Option<gpui::Div> {
+    let (t, c) = (tokens(), colors());
+    let label = origin_label(origin)?;
+    Some(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(t.space.s4))
+            .min_w_0()
+            .max_w(px(t.size.share_note))
+            .child(ui::icon("share-2", t.size.icon - 2.0, c.muted))
+            .child(
+                ui::text(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_color(c.muted),
+                    &t.text.meta,
+                )
+                .child(label),
+            ),
+    )
+}
 
 /// The revision a reader shows, which a share sends.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -474,5 +516,31 @@ mod tests {
             outcome(Err(AddError::Connection(Error::Unavailable))),
             Outcome::Unknown(_)
         ));
+    }
+
+    #[test]
+    fn a_kept_document_or_sheet_says_whom_it_came_from() {
+        let from = |name: Option<&str>| Origin::Share {
+            connection: api::Generation {
+                peer_id: "peer_a".into(),
+                generation: "g".into(),
+            },
+            share_id: "s".into(),
+            peer_name: name.map(str::to_owned),
+        };
+        assert_eq!(
+            origin_label(Some(&from(Some("Alice")))).as_deref(),
+            Some("From Alice")
+        );
+        // No name, or only spaces: the connection stands in for it.
+        for name in [None, Some("  ")] {
+            assert_eq!(
+                origin_label(Some(&from(name))).as_deref(),
+                Some("From a connected profile")
+            );
+        }
+        // Made here, or from an origin not known: nothing is said.
+        assert_eq!(origin_label(None), None);
+        assert_eq!(origin_label(Some(&Origin::Unknown)), None);
     }
 }

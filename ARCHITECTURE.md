@@ -2354,6 +2354,17 @@ the connection's count reaches zero or the shown share left review; a
 deletion once the share is no longer listed. A share's title is the peer's
 text and is drawn as plain text.
 
+A kept share from the peer whose `kept_as` is empty, of a kind the client
+knows, offers keeping it as the owner's own through the share's keep-as route:
+a Document at once, or a Sheet owned by an agent chosen from `LiveAgents`'s
+registered names. The keep goes through the same request key and lost-reply
+retry, and counts as done once the shown share names what it became. The
+service's busy answer (it was calculating another Sheet) is shown as a
+refusal, so the next try goes under a new key. The kept Document's metadata
+and Sheet record carry `origin::Origin`, read leniently so an origin out of
+form reads as unknown; the reader's bar and the open Sheet's bar draw a known
+share origin as "From" and the connection's name at keep time, as plain text.
+
 `views::share_menu::ShareMenu` is the Share control in the Document reader's
 and the open Sheet's bar. It lists the connected profiles from the window's
 shared `peer_inbox::Inbox` for the reader's connection, taken when first

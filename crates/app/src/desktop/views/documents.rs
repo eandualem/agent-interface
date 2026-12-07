@@ -864,6 +864,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
             ),
         ))
         .child(div().flex_1())
+        .children(super::share_menu::origin_line(metadata.origin.as_ref()))
         .children(pane.share.clone())
         .child(
             ui::chip(
