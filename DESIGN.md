@@ -196,7 +196,7 @@ and at a view's top level it does what the grid button does.
 A view keeps its last data when Backbone stops answering and says so in a
 band at the bottom.
 
-Views follow four rules:
+Views follow five rules:
 
 - **A view is a pane.** It never opens or takes over another pane by itself;
   only an explicit choice such as ⌥-click in Team opens one beside it.
@@ -345,7 +345,7 @@ shows the same screens across the content area.
 ## Icons
 
 A curated subset of [Lucide](https://lucide.dev) 0.460.0 (ISC licence,
-`assets/icons/LICENSE-lucide`), plus this project's `agent-arc`,
+`crates/app/assets/icons/LICENSE-lucide`), plus this project's `agent-arc`,
 `agent-play`, `step-check` and `arrow-head` shapes. To add one, copy its SVG from the same Lucide release into
 `crates/app/assets/icons/` and add its name to `icons!` in `desktop/icons.rs`
 (and to `WORKSPACE` if workspaces may choose it).
