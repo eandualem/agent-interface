@@ -657,6 +657,15 @@ impl Pane {
         self.show_form(Form::Connect, window, cx);
     }
 
+    /// Open the connect popover with `peer_id` filled in, for a connection
+    /// that ended and can only be requested again.
+    fn connect_again(&mut self, peer_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // As the pane's other Connect controls: a preview stays a preview.
+        self.show_form(Form::Connect, window, cx);
+        self.input
+            .update(cx, |field, cx| field.set_value(peer_id, cx));
+    }
+
     pub(in crate::desktop) fn needs_review(&self, cx: &gpui::App) -> bool {
         self.live
             .inbox
@@ -1921,8 +1930,9 @@ impl Pane {
                 let connected = peer.state == "connected";
                 let state = if connected {
                     ui::tag("Connected", ui::Tone::Done)
-                } else if peer.state == "revocation_pending" && peer.revocation_failure.is_some() {
-                    // Only a disconnect the relay refused is a refusal.
+                } else if link_failed(peer) {
+                    // Only a disconnect the relay refused, or an ending the
+                    // service explains, asks for attention.
                     ui::tag(link_status(peer), ui::Tone::Attention)
                 } else {
                     ui::tag(link_status(peer), ui::Tone::Quiet)
@@ -1963,6 +1973,21 @@ impl Pane {
                 let mut body = body.children(note.map(|note| {
                     ui::text(div().text_color(c.attention_text), &t.text.meta).child(note)
                 }));
+                // Nothing reconnects by itself: offer a new request to the
+                // same profile, which the person still sends.
+                if relay_forgot(peer) && settled {
+                    rows += 1;
+                    let peer_id = id.peer_id.clone();
+                    let again = self.live_button(
+                        "connect-again",
+                        "Connect again…",
+                        ui::Button::Secondary,
+                        cx,
+                        move |pane, window, cx| pane.connect_again(&peer_id, window, cx),
+                    );
+                    let again = self.in_view(again, None, &self.thread_scroll, window, cx);
+                    body = body.child(div().flex().child(again));
+                }
                 let Some(history) = &snapshot.history else {
                     return column.child(body);
                 };
@@ -2579,6 +2604,11 @@ fn event_line(e: &api::Event, history: &api::History) -> Option<Div> {
         EventKind::DisconnectRequested => {
             ("link-2-off", "You disconnected".to_owned(), String::new())
         }
+        EventKind::RelayForgot => (
+            "unplug",
+            "The relay forgot this connection".to_owned(),
+            String::new(),
+        ),
         EventKind::Disconnected => ("link-2-off", "Disconnected".to_owned(), String::new()),
         EventKind::Unknown => return None,
     };
@@ -2624,19 +2654,58 @@ fn link_status(peer: &api::Peer) -> String {
     match (peer.state.as_str(), &peer.revocation_failure) {
         ("revocation_pending", Some(_)) => "Stopped here, relay refused the disconnect".into(),
         ("revocation_pending", None) => "Stopped here, remote confirmation pending".into(),
+        ("disconnected", _) if relay_forgot(peer) => "Ended, the relay forgot it".into(),
+        // A reason this app does not know: its words match the section's.
+        ("disconnected", _) if peer.disconnect_reason.is_some() => "Ended".into(),
         (s, _) => s.replace('_', " "),
     }
 }
 
-// The full reason, shown below the header where it can wrap.
+/// Whether the connection ended because the relay no longer knew it, so
+/// only a new connection request connects again.
+pub(super) fn relay_forgot(peer: &api::Peer) -> bool {
+    peer.state == "disconnected"
+        && peer
+            .disconnect_reason
+            .as_ref()
+            .is_some_and(|reason| reason.code == api::DisconnectCode::RelayForgot)
+}
+
+/// Whether the connection ended in a way the owner should notice: the relay
+/// refused its disconnect, or the service explains why it ended.
+fn link_failed(peer: &api::Peer) -> bool {
+    match peer.state.as_str() {
+        "revocation_pending" => peer.revocation_failure.is_some(),
+        "disconnected" => peer.disconnect_reason.is_some(),
+        _ => false,
+    }
+}
+
+// The full reason, shown below the header where it can wrap: the relay's
+// refusal of a disconnect, or the service's own sentence for why the
+// connection ended, whatever its code.
 fn revocation_note(peer: &api::Peer) -> Option<String> {
-    let failure = peer.revocation_failure.as_ref()?;
-    (peer.state == "revocation_pending").then(|| {
-        format!(
-            "The relay refused the disconnect ({}), so the other side may not learn of it.",
-            failure.code
-        )
-    })
+    match peer.state.as_str() {
+        "revocation_pending" => peer.revocation_failure.as_ref().map(|failure| {
+            format!(
+                "The relay refused the disconnect ({}), so the other side may not learn of it.",
+                failure.code
+            )
+        }),
+        "disconnected" => {
+            let reason = peer.disconnect_reason.as_ref()?;
+            let note = reason.note.trim();
+            if !note.is_empty() {
+                Some(note.to_owned())
+            } else {
+                relay_forgot(peer).then(|| {
+                    "The relay no longer knows this connection, so nothing more can pass on it."
+                        .to_owned()
+                })
+            }
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -2710,6 +2779,7 @@ mod tests {
                         outgoing: Policy::Review,
                     },
                     revocation_failure: None,
+                    disconnect_reason: None,
                 }],
             })),
             selection: None,
@@ -2781,10 +2851,77 @@ mod tests {
         assert_eq!(
             revocation_note(&refused).as_deref(),
             Some(
-                "The relay refused the disconnect (generation_mismatch), so the other side may not learn of it."
+                "The relay refused the disconnect (generation_expired), so the other side may not learn of it."
             )
         );
         assert_eq!(revocation_note(&peer("disconnect_requested")), None);
+        assert!(link_failed(&refused));
+        assert!(!link_failed(&peer("disconnect_requested")));
+        assert!(!link_failed(&peer("disconnect_confirmed")));
+        assert!(!relay_forgot(&peer("disconnect_confirmed")));
+    }
+
+    fn relay_forgot_fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../roster/src/profiles/peers/fixtures/peer-connection-relay-forgot.json"
+        )))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_connection_the_relay_forgot_says_so_with_the_services_note() {
+        let pane = relay_forgot_fixture();
+        let forgot: api::Peer = serde_json::from_value(pane["connection"].clone()).unwrap();
+        assert!(relay_forgot(&forgot));
+        assert!(link_failed(&forgot));
+        assert_eq!(link_status(&forgot), "Ended, the relay forgot it");
+        assert_eq!(
+            revocation_note(&forgot).as_deref(),
+            Some(
+                "The relay no longer knows this connection, so nothing more can pass on it; to connect again, send a new connection request."
+            )
+        );
+        // A blank note still says what happened.
+        let mut blank = forgot.clone();
+        blank.disconnect_reason.as_mut().unwrap().note = "  ".into();
+        assert_eq!(
+            revocation_note(&blank).as_deref(),
+            Some("The relay no longer knows this connection, so nothing more can pass on it.")
+        );
+        // A code this app does not know: its note is shown, with no action.
+        let mut later = forgot.clone();
+        later.disconnect_reason = Some(api::DisconnectReason {
+            code: api::DisconnectCode::Unknown,
+            note: " The relay moved; pair again. ".into(),
+        });
+        assert!(!relay_forgot(&later));
+        assert!(link_failed(&later));
+        assert_eq!(link_status(&later), "Ended");
+        assert_eq!(
+            revocation_note(&later).as_deref(),
+            Some("The relay moved; pair again.")
+        );
+        blank.disconnect_reason.as_mut().unwrap().code = api::DisconnectCode::Unknown;
+        assert_eq!(revocation_note(&blank), None);
+        // The reason belongs to the ended connection only.
+        let mut connected = forgot.clone();
+        connected.state = "connected".into();
+        assert!(!relay_forgot(&connected));
+        assert!(!link_failed(&connected));
+        assert_eq!(revocation_note(&connected), None);
+    }
+
+    #[test]
+    fn the_relay_forgetting_a_connection_shows_in_its_thread_before_it_ends() {
+        let pane = relay_forgot_fixture();
+        let forgot: api::Peer = serde_json::from_value(pane["connection"].clone()).unwrap();
+        let history: api::History = serde_json::from_value(pane["history"].clone()).unwrap();
+        let order = order(&history);
+        let at = |line: &str| order.iter().position(|l| l == line).unwrap();
+        assert!(at("event 2") < at("event 3"));
+        // The thread's last event says it ended, so no closing line repeats it.
+        assert!(ends_disconnected(&history, &forgot));
     }
 
     fn events_fixture() -> api::History {
@@ -2844,6 +2981,7 @@ mod tests {
                 outgoing: Policy::Review,
             },
             revocation_failure: None,
+            disconnect_reason: None,
         };
         assert!(ends_disconnected(&history, &peer));
         let mut later = history.events[0].clone();
@@ -2953,6 +3091,7 @@ mod tests {
                         outgoing: Policy::Unknown,
                     },
                     revocation_failure: None,
+                    disconnect_reason: None,
                 }],
             })),
             selection: Some(Selection::Peer(generation)),
