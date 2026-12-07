@@ -108,7 +108,7 @@ fn runs_git() -> bool {
 
 /// The `git` a command started with `path` runs: the first executable file
 /// of that name, as the command search finds it.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn found_git(path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     std::env::split_paths(path)
@@ -121,7 +121,7 @@ fn found_git(path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
 
 /// Whether `git`, found at `git`, runs Git: anything but `/usr/bin/git`
 /// does, and that one only with developer tools in one of `tools`.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn shim_runs(git: Option<&Path>, tools: &[Option<std::path::PathBuf>]) -> bool {
     git != Some(Path::new("/usr/bin/git"))
         || tools

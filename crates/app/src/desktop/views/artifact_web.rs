@@ -558,7 +558,7 @@ pub(in crate::desktop) fn note_card(window: &Window, id: &str, inside: Bounds<Pi
 /// Which bottom corners of a view at `bounds` meet a bottom corner of one of
 /// the pane `cards`' insides: left and right. A corner of anything smaller
 /// than a card, such as a scrolled area, is not rounded.
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn bottom_corners(
     bounds: Bounds<Pixels>,
     cards: impl IntoIterator<Item = Bounds<Pixels>>,
