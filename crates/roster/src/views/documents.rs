@@ -471,6 +471,8 @@ impl<'de> Deserialize<'de> for HtmlSlot {
 /// `serde_json::Value` (including `arbitrary_precision`, last-key-wins
 /// duplicates, and `KeyClassifier` first-key handling) while streaming the
 /// `"html"` string directly instead of inserting 32 MiB into a `Value` tree.
+/// One difference: an object led by serde_json's private raw value key is
+/// refused rather than unwrapped.
 struct DecodedRevision {
     metadata: serde_json::Map<String, serde_json::Value>,
     html: Option<HtmlSlot>,
@@ -505,12 +507,11 @@ impl<'de> Deserialize<'de> for DecodedRevision {
                             return Err(A::Error::custom("unexpected synthetic number"));
                         }
                         if key == SERDE_JSON_RAW_VALUE_TOKEN {
-                            let raw: String = map.next_value()?;
-                            if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
-                                return Err(A::Error::custom("trailing synthetic raw value entry"));
-                            }
-                            return serde_json::from_str::<DecodedRevision>(&raw)
-                                .map_err(A::Error::custom);
+                            // `Value` would parse this entry's string as the
+                            // whole object, in a fresh parser with its own depth
+                            // limit. The service never sends it, so it is
+                            // refused, as every RawValue read refuses it.
+                            return Err(A::Error::custom("unexpected synthetic raw value"));
                         }
                     }
                     if key == "html" {
@@ -982,8 +983,15 @@ mod tests {
             "$serde_json::private::RawValue": base_str
         })
         .to_string();
+        // The one intended difference from `Value`: a revision wrapped in the
+        // private raw value key is refused, and so is one nested inside it.
         assert!(legacy_decode(raw_first_single.as_bytes(), 7).is_ok());
-        check("reserved_raw_first_single", raw_first_single.as_bytes());
+        assert_eq!(decode(raw_first_single.as_bytes(), 7), Err(UNREADABLE));
+        let raw_nested = serde_json::json!({
+            "$serde_json::private::RawValue": raw_first_single
+        })
+        .to_string();
+        assert_eq!(decode(raw_nested.as_bytes(), 7), Err(UNREADABLE));
 
         let raw_first_with_rest =
             format!(r#"{{"$serde_json::private::RawValue":"{{}}",{base_inner}}}"#);
