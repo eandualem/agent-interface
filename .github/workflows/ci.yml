@@ -1,6 +1,10 @@
 # Builds, lints, tests and audits the workspace on macOS and Linux.
 # It builds and tests only; it never publishes.
 # Every Action is pinned by full commit SHA, with its tag and licence beside it.
+#
+# Each job stays under five minutes: lints, tests and each part of the Linux
+# graphical checks run on runners of their own, in parallel. The graphical
+# parts run the debug app that the Linux test job built, so they compile nothing.
 name: CI
 
 on:
@@ -18,6 +22,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # A runner builds once: incremental state only makes the caches larger.
+  CARGO_INCREMENTAL: "0"
   # The terminal engine's native build needs exactly this Zig.
   ZIG_VERSION: 0.15.2
   # The portable CPU target that distributed builds use.
@@ -26,27 +32,18 @@ env:
   LIBGHOSTTY_VT_SYS_OPTIMIZE: ReleaseSafe
 
 jobs:
-  build:
-    name: Build and test (${{ matrix.os }})
+  clippy:
+    name: Clippy and docs (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, MIT
         with:
           persist-credentials: false
-
-      - name: Reserve space for native build caches (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          df -h .
-          # These preinstalled SDKs are not used by this Rust/Zig desktop build.
-          # Free them before restoring the expanded Cargo cache and its archive.
-          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc
-          df -h .
 
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
@@ -55,13 +52,69 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
 
-      # tmux, and the libraries GPUI's Wayland and X11 backends build against.
+      # The libraries GPUI's Wayland and X11 backends and the webview build against.
+      - name: Install GPUI's libraries (Linux)
+        if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config
+          libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+          libx11-xcb-dev libwebkit2gtk-4.1-dev
+
+      - id: cargo-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-clippy-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'native/ghostty.json') }}
+          # A new lockfile starts from the last build of this kind, not from nothing.
+          restore-keys: cargo-clippy-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-
+
+      - name: Prepare patched terminal source
+        run: python3 scripts/prepare-native.py
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Docs
+        run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  test:
+    name: Build and test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, MIT
+        with:
+          persist-credentials: false
+
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1, MIT
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22, Apache-2.0 OR MIT
+        with:
+          tool: cargo-nextest@0.9.151
+
+      # tmux, the libraries GPUI's Wayland and X11 backends and the webview
+      # build against, and a virtual display for the terminal font check.
       - name: Install tmux and GPUI's libraries (Linux)
         if: runner.os == 'Linux'
         run: >-
           sudo apt-get update && sudo apt-get install -y tmux pkg-config
           libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
-          libx11-xcb-dev libwebkit2gtk-4.1-dev fonts-dejavu-core xvfb xfwm4 xdotool x11-utils x11-xserver-utils imagemagick dbus-x11 tesseract-ocr
+          libx11-xcb-dev libwebkit2gtk-4.1-dev fonts-dejavu-core xvfb xauth
           libegl1 libgl1-mesa-dri mesa-vulkan-drivers
 
       - name: Install tmux (macOS)
@@ -72,6 +125,7 @@ jobs:
         run: |
           rustc -Vv
           cargo -V
+          cargo nextest --version
           zig version
           tmux -V
           cc --version
@@ -84,54 +138,38 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'native/ghostty.json') }}
+          key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'native/ghostty.json') }}
+          # A new lockfile starts from the last build of this kind, not from nothing.
+          restore-keys: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-
 
       - name: Prepare patched terminal source
         run: python3 scripts/prepare-native.py
 
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo nextest run --workspace --locked
 
       - name: Build
         run: cargo build --workspace --locked
-
-      - name: Test
-        run: cargo test --workspace --locked
 
       - name: GLib optimized regression (Linux)
         if: runner.os == 'Linux'
         run: cargo test -p agent-interface-webview-host --release variant_string_iterator --locked
 
-      - name: Prepare distribution sandbox support (Ubuntu)
+      - name: Terminal font regression (Linux)
         if: runner.os == 'Linux'
-        run: |
-          if ! timeout 5 bwrap --ro-bind / / --proc /proc --dev /dev --unshare-all -- /bin/true; then
-            sudo apt-get install -y apparmor-profiles
-            sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
-          fi
+        run: >-
+          xvfb-run -a cargo nextest run -p agent-interface-app --locked --run-ignored only
+          -E 'test(=desktop::terminal::tests::linux_terminal_font_has_uniform_ascii_cells)'
 
-      - name: Linux graphical regression checks
+      # The graphical checks run this app on runners of their own.
+      - name: Keep the debug app for the graphical checks (Linux)
         if: runner.os == 'Linux'
-        run: |
-          # Build caches must not contribute evidence from an earlier test run.
-          rm -rf -- target/linux-desktop-smoke target/linux-documents-smoke
-          xvfb-run -a cargo test -p agent-interface-app linux_terminal_font_has_uniform_ascii_cells --locked -- --ignored --nocapture
-          xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- python3 scripts/test-linux-desktop.py
-          for settings in '100 96' '150 96' '100 144' '100 192'; do
-            read -r scale dpi <<< "$settings"
-            DOCUMENT_TEST_SCALE=$scale DOCUMENT_TEST_DPI=$dpi xvfb-run -a -s '-screen 0 2560x1800x24' dbus-run-session -- python3 scripts/test-linux-documents.py
-          done
-
-      - name: Keep Linux graphical evidence
-        if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
         with:
-          name: linux-desktop-smoke-${{ matrix.os }}
-          path: |
-            target/linux-desktop-smoke/
-            target/linux-documents-smoke/
-          if-no-files-found: ignore
-          retention-days: 7
+          name: agent-interface-debug-${{ matrix.os }}
+          path: target/debug/agent-interface
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Preserve compilation for a corrected check
         if: failure() && steps.cargo-cache.outcome == 'success' && steps.cargo-cache.outputs.cache-hit != 'true'
@@ -142,12 +180,70 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'native/ghostty.json') }}
+          key: cargo-test-${{ runner.os }}-${{ runner.arch }}-zig-${{ env.ZIG_VERSION }}-cpu-${{ env.LIBGHOSTTY_VT_SYS_CPU }}-mode-${{ env.LIBGHOSTTY_VT_SYS_OPTIMIZE }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'native/ghostty.json') }}
 
-      - name: Docs
-        run: cargo doc --workspace --no-deps --locked
-        env:
-          RUSTDOCFLAGS: -D warnings
+  graphical:
+    name: Linux graphical (${{ matrix.os }}, ${{ matrix.shard.name }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        # Parts of scripts/test-linux-desktop.py, grouped to about two
+        # minutes each on the slower arm64 runner.
+        shard:
+          - { name: window, parts: desktop onboarding-100 onboarding-150 }
+          - { name: connections, parts: connections interactions }
+          - { name: access, parts: access agents }
+          - { name: inboxes, parts: waiting responses }
+          - { name: lists, parts: lists reorder }
+          - { name: documents-a, parts: documents-100-96 documents-150-96 }
+          - { name: documents-b, parts: documents-100-144 documents-100-192 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, MIT
+        with:
+          persist-credentials: false
+
+      # tmux, the app's runtime libraries, and the virtual desktop and tools
+      # that drive and read it.
+      - name: Install tmux, the app's libraries and the desktop tools
+        run: >-
+          sudo apt-get update && sudo apt-get install -y tmux
+          libfontconfig1 libwayland-client0 libxkbcommon0 libxkbcommon-x11-0
+          libx11-xcb1 libwebkit2gtk-4.1-0 fonts-dejavu-core xvfb xauth xfwm4 xdotool x11-utils
+          x11-xserver-utils imagemagick dbus-x11 tesseract-ocr tesseract-ocr-eng
+          libegl1 libgl1-mesa-dri mesa-vulkan-drivers
+
+      - name: Prepare distribution sandbox support (Ubuntu)
+        run: |
+          if ! timeout 5 bwrap --ro-bind / / --proc /proc --dev /dev --unshare-all -- /bin/true; then
+            sudo apt-get install -y apparmor-profiles
+            sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          fi
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2, MIT
+        with:
+          name: agent-interface-debug-${{ matrix.os }}
+          path: target/debug
+
+      - name: Graphical regression checks
+        run: |
+          chmod +x target/debug/agent-interface
+          ldd target/debug/agent-interface | grep 'not found' && exit 1
+          xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- python3 scripts/test-linux-desktop.py --only ${{ matrix.shard.parts }}
+
+      - name: Keep graphical evidence
+        if: always()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0, MIT
+        with:
+          name: linux-graphical-${{ matrix.os }}-${{ matrix.shard.name }}
+          path: |
+            target/linux-desktop-smoke/
+            target/linux-documents-smoke/
+          if-no-files-found: ignore
+          retention-days: 7
 
   checks:
     name: Format and dependency audit
