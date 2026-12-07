@@ -301,36 +301,6 @@ fn a_known_code_with_the_wrong_status_retry_or_data_poisons_the_run() {
             "none",
             json!({"backbone_dir": "/b", "profile": {"profile_id": "0a0b0c0d0e0f"}}),
         ),
-    ] {
-        assert!(
-            outcome(
-                &request,
-                Action::Join,
-                &result("join_profile", status, code, retry, data)
-            )
-            .is_err(),
-            "{status} {code} {retry}"
-        );
-    }
-}
-
-#[test]
-fn a_number_for_another_profile_poisons_the_run() {
-    let request = Request::join(
-        JOIN,
-        &Start::Number {
-            profile_id: "0a0b0c0d0e0f".into(),
-            home: HOME.into(),
-        },
-    )
-    .unwrap();
-    assert!(outcome(&request, Action::Join, &line(CONFIRMATION)).is_err());
-}
-
-#[test]
-fn a_joined_result_without_its_fields_or_a_transient_one_with_another_retry_poisons_the_run() {
-    let request = by_number();
-    for (status, code, retry, data) in [
         (
             "completed",
             "joined",
@@ -358,9 +328,22 @@ fn a_joined_result_without_its_fields_or_a_transient_one_with_another_retry_pois
                 &result("join_profile", status, code, retry, data)
             )
             .is_err(),
-            "{code} {retry}"
+            "{status} {code} {retry}"
         );
     }
+}
+
+#[test]
+fn a_number_for_another_profile_poisons_the_run() {
+    let request = Request::join(
+        JOIN,
+        &Start::Number {
+            profile_id: "0a0b0c0d0e0f".into(),
+            home: HOME.into(),
+        },
+    )
+    .unwrap();
+    assert!(outcome(&request, Action::Join, &line(CONFIRMATION)).is_err());
 }
 
 #[test]

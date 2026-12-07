@@ -967,19 +967,14 @@ pub(super) mod tests {
         let third = git(dir.path(), &["rev-parse", "HEAD"]);
         assert_eq!(file(dir.path(), &third, "latin.txt", &later()), None);
         assert_eq!(diff(dir.path(), &second, &third, None, &later()), None);
-    }
 
-    #[test]
-    fn a_nul_byte_anywhere_is_not_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let (_, second) = repository(dir.path(), "git@github.com:owner/name.git");
         let late = format!("{}\0\n", "a\n".repeat(5000));
         fs::write(dir.path().join("late.txt"), late).unwrap();
         git(dir.path(), &["add", "-A"]);
         git(dir.path(), &["commit", "-qm", "late"]);
-        let third = git(dir.path(), &["rev-parse", "HEAD"]);
-        assert_eq!(file(dir.path(), &third, "late.txt", &later()), None);
-        assert_eq!(diff(dir.path(), &second, &third, None, &later()), None);
+        let fourth = git(dir.path(), &["rev-parse", "HEAD"]);
+        assert_eq!(file(dir.path(), &fourth, "late.txt", &later()), None);
+        assert_eq!(diff(dir.path(), &third, &fourth, None, &later()), None);
     }
 
     #[test]

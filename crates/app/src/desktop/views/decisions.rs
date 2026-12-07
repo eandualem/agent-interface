@@ -2447,11 +2447,11 @@ mod tests {
 
     #[test]
     fn a_refused_retry_keeps_the_unconfirmed_submission() {
-        let mut state = State {
-            unconfirmed: Some(batch(&["a"])),
-            ..State::default()
-        };
+        let mut state = State::default();
         state.in_flight.insert("a".into());
+        judge(&mut state, batch(&["a"]), Err(SubmitError::Unknown));
+        assert_eq!(state.unconfirmed, Some(batch(&["a"])));
+        assert!(state.in_flight.contains("a"));
         judge(
             &mut state,
             batch(&["a"]),
@@ -2504,15 +2504,6 @@ mod tests {
                 .collect(),
             questions: ids.iter().map(|id| format!("{id}?")).collect(),
         }
-    }
-
-    #[test]
-    fn an_outcome_never_read_goes_again_as_it_was() {
-        let mut state = State::default();
-        state.in_flight.insert("a".into());
-        judge(&mut state, batch(&["a"]), Err(SubmitError::Unknown));
-        assert_eq!(state.unconfirmed, Some(batch(&["a"])));
-        assert!(state.in_flight.contains("a"));
     }
 
     #[test]

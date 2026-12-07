@@ -885,27 +885,6 @@ mod tests {
         assert!(held <= CACHE_BYTES, "{held}");
     }
 
-    /// `cargo test --release -p agent-interface-app --lib parse_cost -- --ignored --nocapture`
-    #[test]
-    #[ignore = "a measurement, not a check"]
-    fn parse_cost() {
-        let section = "## Heading\n\nA paragraph with **bold**, `code` and [a link](https://example.com/a).\n\n- one\n- two https://example.com/b\n\n| a | b |\n|---|---|\n| 1 | `2` |\n\n";
-        let text = section.repeat(40_000 / section.len());
-        let runs = 2_000;
-        let start = std::time::Instant::now();
-        for _ in 0..runs {
-            std::hint::black_box(parse(std::hint::black_box(&text)));
-        }
-        let parsed = start.elapsed() / runs;
-        document(&text);
-        let start = std::time::Instant::now();
-        for _ in 0..runs {
-            std::hint::black_box(document(std::hint::black_box(&text)));
-        }
-        let cached = start.elapsed() / runs;
-        println!("{} bytes: parse {parsed:?}, cached {cached:?}", text.len());
-    }
-
     #[test]
     fn authored_rules_do_not_hide_the_text_between_them() {
         assert_eq!(

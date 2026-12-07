@@ -1532,12 +1532,6 @@ mod tests {
         assert!(!named(&chain(&again.items[0])));
     }
 
-    #[test]
-    fn only_a_named_chain_can_hold_a_pin_or_an_archive() {
-        assert!(named("1@2026-12-05T09:00:00Z"));
-        assert!(!named("1"));
-    }
-
     fn entry<'a>(item: &'a ReportItem, unread: bool, pinned: bool, archived: bool) -> Entry<'a> {
         Entry {
             key: chain(item),
@@ -1562,25 +1556,21 @@ mod tests {
         let mut state = State::default();
         state.visit.insert("5".into());
         assert_eq!(order(&state, &entries, ""), ["2", "1", "5"]);
-        let groups = groups(&state, &entries, "");
-        assert_eq!(groups[0].0, Some("PINNED"));
-        assert_eq!(groups[1].0, Some("UNREAD"));
+        let pinned_groups = groups(&state, &entries, "");
+        assert_eq!(pinned_groups[0].0, Some("PINNED"));
+        assert_eq!(pinned_groups[1].0, Some("UNREAD"));
         state.tab = Tab::All;
         assert_eq!(order(&state, &entries, ""), ["2", "1", "3", "5"]);
         state.tab = Tab::Archived;
         assert_eq!(order(&state, &entries, ""), ["4"]);
-    }
 
-    #[test]
-    fn without_pins_no_group_is_labelled() {
-        let items: Vec<_> = (1..=2).map(|n| response(n, n, None)).collect();
-        let entries = vec![
+        let unpinned = vec![
             entry(&items[0], true, false, false),
             entry(&items[1], true, false, false),
         ];
-        let groups = groups(&State::default(), &entries, "");
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].0, None);
+        let unpinned_groups = groups(&State::default(), &unpinned, "");
+        assert_eq!(unpinned_groups.len(), 1);
+        assert_eq!(unpinned_groups[0].0, None);
     }
 
     #[test]
