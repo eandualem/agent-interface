@@ -17,8 +17,8 @@ Upstream keeps Zig's cache inside `OUT_DIR`, so every clean build, and every
 new target directory, compiles Ghostty's core from nothing: about a minute on
 Linux and longer on macOS. With the cache kept outside, the same Zig build
 takes about a second. `.cargo/config.toml` points the variable at
-`.native/zig-cache`, and `scripts/sweep_target.py` removes that folder once it
-passes 2 GB.
+`.native/zig-cache`, and `scripts/sweep_target.py` names that folder once it
+passes 2 GB, to be removed when no build runs.
 
 `scripts/package.py` sets the variable empty, so a release build keeps its
 cache in its own `OUT_DIR`. As for the other crates under `native/`, `cargo

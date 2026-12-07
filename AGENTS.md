@@ -120,7 +120,7 @@ swarm brief repeats them:
   cycle through `python3 scripts/sweep_target.py`. It runs the checks each
   commit needs (see Branches) and a build, deletes every artifact the
   cycle did not use, keeping exactly the most recent build, deletes
-  `target/debug/incremental` once it passes 2 GB, then runs the tests with
+  `target/debug/incremental` once it passes 1 GB, then runs the tests with
   `cargo nextest run`, which stops a test after 2 minutes
   (`.config/nextest.toml`). It reads what the cycle used from
   cargo's own report, not from file access times, which macOS updates only

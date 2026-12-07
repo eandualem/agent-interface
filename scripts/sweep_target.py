@@ -8,8 +8,9 @@ cargo reports for them, whether it was rebuilt or still fresh, and removes
 every other hashed artifact from target/debug. That keeps exactly the latest
 build warm. Of the object files rustc leaves in target/debug/deps, it keeps
 those a unit's output names: each rebuild of a unit writes a new set under
-the same hash. It removes target/debug/incremental, and Zig's cache in
-.native/zig-cache, once either passes 2 GB.
+the same hash. It removes target/debug/incremental once that passes 1 GB,
+which keeps target/ within 5 GB, and names Zig's cache in .native/zig-cache
+once that passes 2 GB.
 Every step builds Ghostty's core with LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseSafe
 unless the environment sets another mode. Then it runs the tests with
 `cargo nextest run`, whose result is the script's. Nextest runs each test in
@@ -42,7 +43,8 @@ from pathlib import Path
 
 # A unit's metadata hash, as cargo writes it after the unit's name.
 HASH = re.compile(r"-([0-9a-f]{16})(?=\.|$)")
-INCREMENTAL_LIMIT = 2 * 1024**3
+INCREMENTAL_LIMIT = 1024**3
+ZIG_CACHE_LIMIT = 2 * 1024**3
 SWEPT = ("deps", ".fingerprint", "build", "examples")
 LOCKS = (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")
 
@@ -209,7 +211,12 @@ def stop_nextest(process):
             request = True
         except ProcessLookupError:
             break
-    stop_group(process, signal.SIGTERM)
+    while True:
+        try:
+            stop_group(process, signal.SIGTERM)
+            return
+        except KeyboardInterrupt:
+            pass
 
 
 def run(command, hashes, tests=False):
@@ -316,16 +323,16 @@ def main(test_args):
         if size(incremental) > INCREMENTAL_LIMIT:
             freed += size(incremental)
             shutil.rmtree(incremental)
-        # Zig's cache for Ghostty's core, kept outside target/ by
-        # .cargo/config.toml. Only builds into this checkout's target/ use
-        # it, and the locks show none is running; packaging keeps its own.
-        zig_cache = root / ".native" / "zig-cache"
-        if size(zig_cache) > INCREMENTAL_LIMIT:
-            freed += size(zig_cache)
-            shutil.rmtree(zig_cache)
         for handle in held:
             handle.close()
         print(f"Removed {freed / 1024**3:.1f} GB. target/ is {size(target) / 1024**3:.1f} GB.")
+        # Zig's cache for Ghostty's core, kept outside target/ by
+        # .cargo/config.toml. A release build or another target directory
+        # may be using it without holding these locks, so it is only named.
+        zig_cache = root / ".native" / "zig-cache"
+        if size(zig_cache) > ZIG_CACHE_LIMIT:
+            print(f"{zig_cache} is {size(zig_cache) / 1024**3:.1f} GB: "
+                  "remove it when no build is running.")
     command = ["cargo", "nextest", "run", *test_args]
     print("+", " ".join(command), flush=True)
     return run(command, hashes, tests=True)
