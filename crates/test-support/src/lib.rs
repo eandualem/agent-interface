@@ -194,6 +194,35 @@ impl TmuxServer {
         run(self.tmpdir.path(), &self.socket_name, args)
     }
 
+    /// Waits up to five seconds until tmux reports `directory` as the current
+    /// path of the active pane of `target`, such as `=session:`. On Linux
+    /// tmux reads the pane process's working directory, which is the
+    /// server's until a new process has changed into its own, so a test that
+    /// reads it right after `new-session -c` can race.
+    pub fn wait_for_pane_path(&self, target: &str, directory: &Path) -> io::Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let reported = self.run(&[
+                "display-message",
+                "-p",
+                "-t",
+                target,
+                "#{pane_current_path}",
+            ])?;
+            let reported = reported.strip_suffix('\n').unwrap_or(&reported);
+            if Path::new(reported) == directory {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                return Err(io::Error::other(format!(
+                    "{target} reports {reported:?}, not {}",
+                    directory.display()
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Starts a control-mode client (`tmux -C`) on this server that runs one
     /// tmux command, such as `attach-session -t fixture`, with its standard
     /// input and output piped and its standard error discarded.

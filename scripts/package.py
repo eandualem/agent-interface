@@ -90,7 +90,10 @@ def main():
     native = Path(output("python3", "scripts/prepare-native.py"))
     env = dict(os.environ, LIBGHOSTTY_VT_SYS_OPTIMIZE="ReleaseFast",
                LIBGHOSTTY_VT_SYS_CPU="baseline", GHOSTTY_SOURCE_DIR=str(native),
-               CARGO_INCREMENTAL="0")
+               CARGO_INCREMENTAL="0",
+               # Zig's cache inside this build's OUT_DIR, which a development
+               # sweep cannot remove while the package builds.
+               LIBGHOSTTY_VT_SYS_CACHE_DIR="")
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join([
         "--remap-path-prefix=" + str(Path.home()) + "=/build",
         "--remap-path-prefix=" + str(ROOT) + "=/src/agent-interface",

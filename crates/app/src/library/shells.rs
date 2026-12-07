@@ -367,6 +367,9 @@ mod tests {
             args.push("sleep 60");
             server.run(&args).unwrap();
         }
+        server
+            .wait_for_pane_path("=terminal-abcdef012345:", &cwd)
+            .unwrap();
         let select = |id, for_creation| select_socket(Some(socket.clone()), id, for_creation);
         assert_eq!(select("abcdef012345", false).unwrap(), Some(socket.clone()));
         let selected = select("abcdef012345", true).unwrap().unwrap();
@@ -999,6 +1002,9 @@ mod tests {
                 directory.to_str().unwrap(),
                 "sleep 60",
             ])
+            .unwrap();
+        server
+            .wait_for_pane_path("=terminal-0123456789ab:", &directory)
             .unwrap();
         remember_shell_directory(&mut leaf, socket).unwrap();
         assert_eq!(leaf.cwd.as_deref(), directory.to_str());

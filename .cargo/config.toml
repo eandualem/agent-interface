@@ -1,3 +1,6 @@
 # Prepared by scripts/prepare-native.py; the path changes with native inputs.
 [env]
 GHOSTTY_SOURCE_DIR = { value = ".native/ghostty-a887df42c56f6de86c0fe6da9c4eeca37931e083-6fc9030a37aade69ebd904d91b9e4768a3ad5f1999f3cb59898a2b19d28a4291", relative = true }
+# Zig's build cache for Ghostty's core, kept across `cargo clean` by the
+# native/libghostty-vt-sys patch.
+LIBGHOSTTY_VT_SYS_CACHE_DIR = { value = ".native/zig-cache", relative = true }

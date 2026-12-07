@@ -428,6 +428,10 @@ mod tests {
                     "sleep 60",
                 ])
                 .unwrap();
+            let session = library::ordinary_session(&leaf.id).unwrap();
+            server
+                .wait_for_pane_path(&format!("={session}:"), &directory)
+                .unwrap();
         }
         remember_directories(&mut model, &previous, |leaf| {
             library::remember_shell_directory(leaf, &socket)

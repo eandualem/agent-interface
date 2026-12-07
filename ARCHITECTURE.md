@@ -1587,6 +1587,11 @@ build-time advisory exception are described below.
   its native binding, `libghostty-vt-sys`, which `term` lists only to hold that
   pin. Both MIT OR Apache-2.0; Ghostty's core is MIT-licensed. The benchmark's
   tests also use `libghostty-vt` to encode input for a protocol probe.
+  The local `native/libghostty-vt-sys` patch (upstream's MIT licence kept in
+  its `LICENSE`) lets `LIBGHOSTTY_VT_SYS_CACHE_DIR` move Zig's build cache out
+  of Cargo's `OUT_DIR`; `.cargo/config.toml` sets it to `.native/zig-cache`,
+  so a clean build reuses Ghostty's compiled core in about a second instead
+  of about a minute.
 - **`rusqlite`:** transactional access to the existing SQLite library format.
   MIT. Its bundled SQLite uses SQLite's public-domain dedication. Runtime limits
   bound values; serialization writes the initial database through an open file handle.
