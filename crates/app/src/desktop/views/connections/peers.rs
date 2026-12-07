@@ -214,6 +214,9 @@ pub(in crate::desktop) fn entries(summary: &Summary) -> Vec<Entry> {
                 "stopped".to_owned(),
                 if refused { Badge::Failed } else { Badge::Quiet },
             ))
+        } else if p.state == "disconnected" && p.disconnect_reason.is_some() {
+            // An ending the service explains is one to notice.
+            Some(("ended".to_owned(), Badge::Failed))
         } else {
             Some((p.state.replace('_', " "), Badge::Quiet))
         };
@@ -945,7 +948,7 @@ mod tests {
         for p in &mut refused.connections {
             if p.state == "revocation_pending" {
                 p.revocation_failure = Some(api::RevocationFailure {
-                    code: "generation_mismatch".into(),
+                    code: "generation_expired".into(),
                 });
             }
         }
@@ -953,6 +956,20 @@ mod tests {
         assert!(
             rows.iter()
                 .any(|e| e.badge == Some(("stopped".into(), Badge::Failed)))
+        );
+        // A connection that ended for a reason the service gives, such as
+        // the relay forgetting it, takes the attention colour too.
+        let mut ended = sample.overview.clone();
+        let p = &mut ended.connections[0];
+        p.state = "disconnected".into();
+        p.disconnect_reason = Some(api::DisconnectReason {
+            code: api::DisconnectCode::RelayForgot,
+            note: "Send a new connection request.".into(),
+        });
+        let rows = entries(&Summary::with_counts(ended, Default::default()));
+        assert!(
+            rows.iter()
+                .any(|e| e.badge == Some(("ended".into(), Badge::Failed)))
         );
     }
 

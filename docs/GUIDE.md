@@ -644,6 +644,14 @@ this profile's connection ID with **Copy ID**, **Connect a profile** to send a
 request, incoming and outgoing requests to accept or decline, and a review gate
 for each direction of a connection.
 
+A connection the relay stopped knowing, because it went unused too long or the
+relay changed, ends by itself: its thread says **The relay forgot this
+connection**, the section marks it **ended**, and the pane shows Agent
+Backbone's note on what to do. Nothing reconnects by itself. **Connect
+again…** opens **Connect a profile** with that profile's ID filled in, for you
+to send. Messages that never reached the relay say **Not sent**, and those
+that may have reached it **Delivery outcome unknown**.
+
 A connection's thread also shows the Documents and Sheets shared over it, by
 when each was shared: who shared it, its title, its size and where it is, such
 as **Sending**, **Alice kept it** or why it failed. One the other profile shares

@@ -2338,6 +2338,13 @@ with a revision note. After a local disconnect the thread reads "Stopped
 here, remote confirmation pending" until the peer acknowledges the revocation.
 If the relay refuses the revocation for good, the thread says so with the
 relay's code, because the peer may then never learn of the disconnect.
+A connection the service ended with a `disconnect_reason` (today only
+`relay_forgot`, when the relay no longer knew it) shows the reason's note and
+an attention tag, and the thread shows its `relay_forgot` event. For
+`relay_forgot` the pane offers **Connect again…**, which opens the connect
+form with the peer's ID filled in; a code the app does not know shows its note
+with no action. A reason out of form reads as none, so it never makes the
+connection unreadable.
 History pagination uses the service cursor.
 
 Shares of a Document or Sheet are read with the selected connection's history:

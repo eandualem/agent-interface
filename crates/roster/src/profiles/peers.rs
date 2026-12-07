@@ -80,6 +80,40 @@ pub struct Peer {
     /// The relay's lasting refusal of a local disconnect, only while the
     /// state is `revocation_pending`.
     pub revocation_failure: Option<RevocationFailure>,
+    /// Why the connection ended, for the few endings the service explains;
+    /// absent for every other ending, and on services from before it.
+    #[serde(default, deserialize_with = "lenient_reason")]
+    pub disconnect_reason: Option<DisconnectReason>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+/// Why a connection ended, as the service explains it to the owner.
+pub struct DisconnectReason {
+    /// What ended it, from a closed set that may grow.
+    pub code: DisconnectCode,
+    /// One plain sentence for the owner saying what to do.
+    pub note: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+/// The endings the service explains.
+pub enum DisconnectCode {
+    /// The relay no longer knew the connection: it went unused too long, or
+    /// the relay changed. Only a new connection request connects again.
+    RelayForgot,
+    /// A code this client does not know: its note is shown, with no action.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Read an optional disconnect reason so that one out of form never makes
+/// the connection unreadable: it reads as none.
+fn lenient_reason<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<DisconnectReason>, D::Error> {
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -210,6 +244,8 @@ pub enum EventKind {
     },
     /// The local owner asked to disconnect.
     DisconnectRequested,
+    /// The relay no longer knew the connection, which then ended.
+    RelayForgot,
     /// The connection ended.
     Disconnected,
     /// A kind this client does not know.

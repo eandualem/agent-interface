@@ -304,7 +304,7 @@ fn service_fixtures_parse_into_the_client_shapes() {
     assert_eq!(refused.state, "revocation_pending");
     assert_eq!(
         refused.revocation_failure.unwrap().code,
-        "generation_mismatch"
+        "generation_expired"
     );
     let reviews: Reviews = parse(fixture!("peer-reviews"));
     assert_eq!(reviews.items.len(), 2);
@@ -365,6 +365,56 @@ fn history_events_revisions_and_local_agents_parse_and_unknown_kinds_are_kept_ap
         r#"{"items":[],"older":null,"events":[{"id":7,"at":"2026-11-21T12:00:00Z","kind":"renamed","name":"x"}]}"#,
     );
     assert_eq!(later.events[0].kind, EventKind::Unknown);
+}
+
+#[test]
+fn a_connection_the_relay_forgot_says_why_it_ended_and_its_history_says_so() {
+    use super::super::peers::{
+        DisconnectCode, DisconnectReason, EventKind, History, Peer, SharePage,
+    };
+    let pane: Value = parse(fixture!("peer-connection-relay-forgot"));
+    let peer: Peer = serde_json::from_value(pane["connection"].clone()).unwrap();
+    assert_eq!(peer.state, "disconnected");
+    let reason = peer.disconnect_reason.unwrap();
+    assert_eq!(reason.code, DisconnectCode::RelayForgot);
+    assert!(
+        reason
+            .note
+            .starts_with("The relay no longer knows this connection")
+    );
+    let history: History = serde_json::from_value(pane["history"].clone()).unwrap();
+    let kinds: Vec<_> = history.events.iter().map(|e| e.kind.clone()).collect();
+    assert_eq!(
+        kinds,
+        [
+            EventKind::Connected,
+            EventKind::RelayForgot,
+            EventKind::Disconnected
+        ]
+    );
+    let states: Vec<_> = history.items.iter().map(|m| m.state.as_str()).collect();
+    assert_eq!(states, ["outcome_unknown", "upload_failed"]);
+    let _: SharePage = serde_json::from_value(pane["shares"].clone()).unwrap();
+    // Any other ending carries no reason.
+    let ended: Peer = parse(fixture!("peer-disconnect"));
+    assert_eq!(ended.disconnect_reason, None);
+    // A code this client does not know keeps its note; a reason out of
+    // form reads as none and leaves the connection readable.
+    let with = |reason: Value| -> Peer {
+        let mut connection = pane["connection"].clone();
+        connection["disconnect_reason"] = reason;
+        serde_json::from_value(connection).unwrap()
+    };
+    assert_eq!(
+        with(json!({"code": "relay_moved", "note": "Pair again."})).disconnect_reason,
+        Some(DisconnectReason {
+            code: DisconnectCode::Unknown,
+            note: "Pair again.".into()
+        })
+    );
+    assert_eq!(with(json!({"code": 7})).disconnect_reason, None);
+    assert_eq!(with(json!("relay_forgot")).disconnect_reason, None);
+    assert_eq!(with(Value::Null).disconnect_reason, None);
 }
 
 #[test]
