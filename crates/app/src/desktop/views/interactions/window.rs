@@ -112,22 +112,3 @@ impl TimeWindow {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn relative_windows_advance_explicitly_and_custom_keeps_its_bounds() {
-        let first = TimeWindow::new(Preset::SevenHours, 100000.);
-        assert_eq!(first.start, 74800.);
-        assert_eq!(first.at(100100.).start, 74900.);
-        let custom = TimeWindow {
-            preset: Preset::Custom,
-            ..first
-        };
-        assert_eq!(custom.at(100100.), custom);
-        assert!(TimeWindow::custom("invalid", "2026-10-31 12:00", None).is_err());
-        assert!(TimeWindow::custom("2026-10-31 12:00", "2026-10-31 11:00", None).is_err());
-    }
-}

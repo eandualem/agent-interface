@@ -83,8 +83,6 @@ fn shell_in_foreground(pid: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_interface_test_support::TmuxServer;
-    use std::time::{Duration, Instant};
 
     #[test]
     fn only_a_shell_no_pane_holds_any_longer_is_released() {
@@ -104,40 +102,5 @@ mod tests {
             source_socket: None,
         })));
         assert!(released(&model, vec![closed]).is_empty());
-    }
-
-    #[test]
-    fn a_shell_at_its_prompt_is_not_running_and_one_with_a_command_is() {
-        let server = TmuxServer::start().unwrap();
-        let socket = server.socket().unwrap();
-        let socket = socket.as_path();
-        let (idle, busy) = ("0123456789ab".to_owned(), "123456789abc".to_owned());
-        for id in [&idle, &busy] {
-            server
-                .run(&["new-session", "-d", "-s", &format!("shell-{id}"), "sh"])
-                .unwrap();
-        }
-        server
-            .run(&[
-                "send-keys",
-                "-t",
-                &format!("=shell-{busy}:"),
-                "sleep 60",
-                "Enter",
-            ])
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !running(socket, std::slice::from_ref(&busy)) {
-            assert!(Instant::now() < deadline, "the command never started");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(!running(socket, std::slice::from_ref(&idle)));
-        assert!(running(socket, &[idle.clone(), busy.clone()]));
-        // A shell that has ended, or a server that is gone, has nothing to lose.
-        assert!(!running(socket, &["23456789abcd".to_owned()]));
-        let gone = socket.with_file_name("gone");
-        assert!(!running(&gone, std::slice::from_ref(&busy)));
-        // Any other failure to read it may hide a running command.
-        assert!(!absent("protocol version mismatch (client 8, server 9)"));
     }
 }

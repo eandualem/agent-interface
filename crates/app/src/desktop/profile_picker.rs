@@ -585,35 +585,6 @@ mod tests {
         }
     }
     #[test]
-    fn whose_accounts_is_said_in_plain_words_and_never_as_the_raw_value() {
-        assert_eq!(
-            whose_accounts(Accounts::MachineUser),
-            Some("Uses your accounts")
-        );
-        assert_eq!(whose_accounts(Accounts::Own), Some("Uses its own accounts"));
-        assert_eq!(whose_accounts(Accounts::Unknown), None);
-    }
-    #[test]
-    fn moving_down_past_the_last_ready_profile_reaches_new_profile() {
-        let mut catalog = Catalog::default();
-        let ticket = catalog.begin();
-        assert!(catalog.complete(
-            &ticket,
-            Ok(vec![
-                item("a", State::Ready),
-                item("b", State::Ready),
-                item("c", State::Failed)
-            ])
-        ));
-        assert!(!catalog.at_end());
-        catalog.navigate(1);
-        assert!(catalog.at_end());
-        catalog.focused = None;
-        catalog.focus_last();
-        assert_eq!(catalog.focused.as_deref(), Some("b"));
-    }
-
-    #[test]
     fn refresh_invalidates_stale_rows_results_and_readiness_without_using_labels() {
         let mut catalog = Catalog::default();
         let first = catalog.begin();

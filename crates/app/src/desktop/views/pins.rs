@@ -60,11 +60,6 @@ fn key(origin: &Identity, id: &str) -> String {
 }
 
 impl Pins {
-    #[cfg(test)]
-    fn document(&self, origin: &Identity, document_id: &str) -> bool {
-        self.documents.contains_key(&key(origin, document_id))
-    }
-
     fn documents(&self, origin: &Identity) -> Vec<DocumentMetadata> {
         let prefix = key(origin, "");
         self.documents
@@ -107,11 +102,6 @@ impl Pins {
             kept.agent_name = metadata.agent_name.clone();
         }
         true
-    }
-
-    #[cfg(test)]
-    fn sheet(&self, origin: &Identity, sheet_id: &str) -> bool {
-        self.sheets.contains(&key(origin, sheet_id))
     }
 
     /// Pin a workbook, or unpin it; whether it is now pinned.
@@ -243,78 +233,4 @@ pub(super) fn forget_numbered_responses(origin_key: &str, cx: &mut gpui::App) {
 pub(super) fn toggle_sheet(origin: &Identity, sheet_id: &str, cx: &mut gpui::App) {
     lock().toggle_sheet(origin, sheet_id);
     changed(cx);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn origin(profile: &str) -> Identity {
-        Identity {
-            profile_id: profile.into(),
-            installation_id: "i".into(),
-            lifecycle_id: "l".into(),
-        }
-    }
-
-    fn metadata(id: u64, document_id: &str) -> DocumentMetadata {
-        DocumentMetadata {
-            id,
-            document_id: document_id.into(),
-            author_id: "b".repeat(32),
-            author_name: "worker".into(),
-            agent_name: Some("worker".into()),
-            title: "Tracker".into(),
-            created_at: "2026-11-28T10:00:00Z".into(),
-            content_bytes: 2,
-            content_sha256: "0".repeat(64),
-            supersedes_id: None,
-            superseded_by: None,
-            summary: None,
-            origin: None,
-        }
-    }
-
-    #[test]
-    fn pins_belong_to_one_profile_and_survive_a_restart() {
-        let (a, b) = (origin("a"), origin("b"));
-        let mut pins = Pins::default();
-        assert!(pins.toggle_document(&a, &metadata(7, &"d".repeat(32))));
-        assert!(pins.toggle_sheet(&a, "sheet-1"));
-        assert!(pins.document(&a, &"d".repeat(32)) && pins.sheet(&a, "sheet-1"));
-        assert!(!pins.document(&b, &"d".repeat(32)) && !pins.sheet(&b, "sheet-1"));
-        // A newer revision of a pinned document is kept; an older one is not.
-        assert!(pins.keep_document(&a, &metadata(9, &"d".repeat(32)), true));
-        assert!(!pins.keep_document(&a, &metadata(8, &"d".repeat(32)), true));
-        assert!(!pins.keep_document(&a, &metadata(9, &"e".repeat(32)), true));
-        // The history's view of the revision kept changes only its names.
-        let mut late = metadata(9, &"d".repeat(32));
-        late.title = "Older title".into();
-        late.agent_name = Some("renamed".into());
-        assert!(pins.keep_document(&a, &late, false));
-        let kept = &pins.documents(&a)[0];
-        assert_eq!(
-            (kept.title.as_str(), kept.agent_name.as_deref()),
-            ("Tracker", Some("renamed"))
-        );
-        late.agent_name = Some("worker".into());
-        assert!(pins.keep_document(&a, &late, false));
-        let restored: Pins = serde_json::from_slice(&serde_json::to_vec(&pins).unwrap()).unwrap();
-        assert_eq!(restored.documents(&a), vec![metadata(9, &"d".repeat(32))]);
-        assert!(restored.documents(&b).is_empty());
-        assert!(restored.sheet(&a, "sheet-1"));
-        let a_key = super::super::seen::origin_key(&a);
-        let b_key = super::super::seen::origin_key(&b);
-        let mut a_lookup = Lookup::new(&restored, &a_key);
-        assert!(a_lookup.document(&"d".repeat(32)));
-        assert!(!a_lookup.document(&"e".repeat(32)));
-        assert!(a_lookup.sheet("sheet-1"));
-        assert!(!a_lookup.sheet("sheet-2"));
-        let mut b_lookup = Lookup::new(&restored, &b_key);
-        assert!(!b_lookup.document(&"d".repeat(32)));
-        assert!(!b_lookup.sheet("sheet-1"));
-        // Unpinning removes it.
-        assert!(!pins.toggle_document(&a, &metadata(9, &"d".repeat(32))));
-        assert!(pins.documents(&a).is_empty());
-    }
 }

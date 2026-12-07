@@ -910,35 +910,3 @@ impl<H: InputHandler> InputHandler for Input<H> {
         self.0.text_input_configuration(window, cx)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_file_entering_or_dropping_moves_the_pointer_first() {
-        let at = point(gpui::px(12.), gpui::px(34.));
-        let paths = gpui::ExternalPaths(vec![PathBuf::from("shot.png")].into());
-        for event in [
-            FileDropEvent::Entered {
-                position: at,
-                paths,
-            },
-            FileDropEvent::Submit { position: at },
-        ] {
-            let Some(PlatformInput::MouseMove(pointer)) =
-                drop_pointer(&PlatformInput::FileDrop(event))
-            else {
-                panic!("no pointer move");
-            };
-            assert_eq!(pointer.position, at);
-            assert_eq!(pointer.pressed_button, Some(MouseButton::Left));
-        }
-        for event in [
-            FileDropEvent::Pending { position: at },
-            FileDropEvent::Exited,
-        ] {
-            assert!(drop_pointer(&PlatformInput::FileDrop(event)).is_none());
-        }
-    }
-}

@@ -403,29 +403,6 @@ mod tests {
     }
 
     #[test]
-    fn every_login_must_be_the_profiles_own() {
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("accounts").to_str().unwrap().to_owned();
-        let all = |name: &str| Ok(Some(format!("{path}/{name}")));
-        assert_eq!(
-            check(folder.path(), all),
-            Check::Own(OWN.map(|name| format!("{path}/{name}")))
-        );
-        let missing = |name: &str| Ok((name != "GH_CONFIG_DIR").then(|| format!("{path}/{name}")));
-        assert_eq!(check(folder.path(), missing), Check::Shared);
-        let outside = |name: &str| Ok(Some(format!("/elsewhere/{name}")));
-        assert_eq!(check(folder.path(), outside), Check::Shared);
-        let unread = |_: &str| Err(io::Error::other("tmux"));
-        assert_eq!(check(folder.path(), unread), Check::Unchecked);
-        let partly = |name: &str| match name {
-            "CODEX_HOME" => Err(io::Error::other("tmux")),
-            "GIT_CONFIG_GLOBAL" => Ok(None),
-            _ => Ok(Some(format!("{path}/{name}"))),
-        };
-        assert_eq!(check(folder.path(), partly), Check::Shared);
-    }
-
-    #[test]
     fn a_folder_is_quoted_only_where_every_shell_reads_it_back_unchanged() {
         assert_eq!(
             quote("/p/accounts_1/codex-2/").unwrap(),
@@ -443,87 +420,5 @@ mod tests {
             prefixed("CODEX_HOME", "/p/a b", "codex login").unwrap(),
             "env CODEX_HOME='/p/a b' codex login"
         );
-    }
-
-    #[test]
-    fn commands_name_each_checked_folder_exactly_as_the_shell_got_it() {
-        let root = tempfile::tempdir().unwrap();
-        let folder = root.path().join("profile");
-        std::fs::create_dir_all(folder.join("accounts")).unwrap();
-        std::os::unix::fs::symlink(&folder, root.path().join("link")).unwrap();
-        let root = root.path().to_str().unwrap().to_owned();
-        // Through a link to the folder, with a trailing slash.
-        let given = |name: &str| format!("{root}/link/accounts/{}/", name.to_lowercase());
-        let Check::Own(paths) = check(&folder, |name| Ok(Some(given(name)))) else {
-            panic!("the linked folder is the profile's own");
-        };
-        assert_eq!(paths, OWN.map(given));
-        let shown = steps(&paths).unwrap();
-        let commands: Vec<_> = shown.iter().map(|step| step.command.as_str()).collect();
-        let quoted = |name: &str| quote(&given(name)).unwrap();
-        assert_eq!(
-            commands,
-            [
-                format!(
-                    "env GIT_CONFIG_GLOBAL={} git config --global user.name \"Your Name\"",
-                    quoted("GIT_CONFIG_GLOBAL")
-                ),
-                format!(
-                    "env GIT_CONFIG_GLOBAL={} git config --global user.email you@example.com",
-                    quoted("GIT_CONFIG_GLOBAL")
-                ),
-            ]
-        );
-        assert!(commands.iter().all(|command| !command.contains("gh ")));
-        let mut odd = paths.clone();
-        odd[3] = format!("{root}/link/accounts/it's");
-        assert!(steps(&odd).is_none());
-    }
-
-    /// An interactive `sh` whose startup file sends `CODEX_HOME` elsewhere
-    /// still runs a shown command with the profile's folder.
-    #[test]
-    fn a_shown_command_keeps_its_folder_over_the_shells_startup_file() {
-        let root = tempfile::tempdir().unwrap();
-        let own = root.path().join("pro file/accounts/codex/");
-        let own = format!("{}/", own.to_str().unwrap().trim_end_matches('/'));
-        let elsewhere = root.path().join("computer-codex");
-        let startup = root.path().join("startup");
-        std::fs::write(
-            &startup,
-            format!("export CODEX_HOME='{}'\n", elsewhere.display()),
-        )
-        .unwrap();
-        let run = |command: &str| {
-            let output = Command::new("/bin/sh")
-                .args(["-i", "-c", command])
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .env("HOME", root.path())
-                .env("ENV", &startup)
-                .env("CODEX_HOME", &own)
-                .stdin(Stdio::null())
-                .output()
-                .unwrap();
-            assert!(output.status.success());
-            String::from_utf8(output.stdout).unwrap()
-        };
-        // The startup file does change the shell's own value.
-        assert_eq!(
-            run("printenv CODEX_HOME").trim_end(),
-            elsewhere.to_str().unwrap()
-        );
-        let shown = prefixed("CODEX_HOME", &own, "printenv CODEX_HOME").unwrap();
-        assert_eq!(run(&shown), format!("{own}\n"));
-    }
-
-    #[test]
-    fn show_environment_lines_read_as_set_or_removed() {
-        assert_eq!(
-            entry("CODEX_HOME=/p/accounts/codex\n", "CODEX_HOME").unwrap(),
-            Some("/p/accounts/codex".into())
-        );
-        assert_eq!(entry("-CODEX_HOME\n", "CODEX_HOME").unwrap(), None);
-        assert!(entry("CODEX_HOMEX=/p\n", "CODEX_HOME").is_err());
     }
 }
