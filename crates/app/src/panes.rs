@@ -51,6 +51,10 @@ const EXIT_WAIT: Duration = Duration::from_secs(2);
 /// How much of the client's output the reader reads at a time.
 const READ_SIZE: usize = 64 * 1024;
 
+/// Maximum queued pane output drained in one worker batch before publishing a
+/// frame, so bursts coalesce without starving UI frames during sustained load.
+const OUTPUT_DRAIN_BUDGET: usize = 512 * 1024;
+
 /// Keep send-keys arguments below tmux's parser stack limit.
 const INPUT_CHUNK: usize = 1024;
 
@@ -90,8 +94,14 @@ struct Shared {
 struct State {
     /// Pane output the worker has not applied yet, in the order tmux sent it.
     queue: VecDeque<Event>,
-    /// The bytes in `queue`.
+    /// Sequence number of the next event to be popped from `queue`.
+    queue_head_seq: u64,
+    /// Input encoding requests prioritised ahead of unrelated panes' output.
+    urgent_inputs: VecDeque<UrgentInput>,
+    /// The bytes in `queue` and `urgent_inputs`.
     queued: usize,
+    /// Whether the reader thread is currently blocked on `QUEUE_LIMIT`.
+    reader_waiting: bool,
     /// The update waiting for the user interface.
     update: Option<Update>,
     /// Screens the user interface no longer needs, for the worker to reuse.
@@ -141,6 +151,7 @@ enum Event {
     Layout(layout::Change),
     /// The content-geometry subscription's reported value.
     Geometry(Vec<u8>),
+    #[cfg(test)]
     Encode(InputRequest),
     Read(ReadRequest),
 }
@@ -152,6 +163,7 @@ impl Event {
             Self::Reply(reply) => reply.lines.iter().map(Vec::len).sum(),
             Self::Layout(change) => change.panes.len() * std::mem::size_of::<PaneLayout>(),
             Self::Geometry(value) => value.len(),
+            #[cfg(test)]
             Self::Encode(request) => request.input.size() + std::mem::size_of::<InputRequest>(),
             Self::Read(_) => 0,
         }
@@ -165,6 +177,66 @@ struct InputRequest {
     // An encoding timeout does not remove this request from the worker queue.
     // Keep its input charged until both the caller and worker release it.
     _reservation: Option<Arc<crate::view::InputReservation>>,
+}
+
+struct UrgentInput {
+    /// Minimum `queue_head_seq` required before this input may encode, ensuring
+    /// it never overtakes already-queued output for the same pane or a layout.
+    barrier_seq: u64,
+    request: InputRequest,
+}
+
+impl State {
+    fn push_urgent_input(&mut self, request: InputRequest) {
+        let barrier_seq = self
+            .queue
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, event)| match event {
+                Event::Output(pane, _) if *pane == request.pane => {
+                    Some(self.queue_head_seq + index as u64 + 1)
+                }
+                Event::Layout(_) => Some(self.queue_head_seq + index as u64 + 1),
+                _ => None,
+            })
+            .unwrap_or(0);
+        self.queued += request.input.size() + std::mem::size_of::<InputRequest>();
+        self.urgent_inputs.push_back(UrgentInput {
+            barrier_seq,
+            request,
+        });
+    }
+
+    fn has_ready_urgent_input(&self) -> bool {
+        self.urgent_inputs.iter().enumerate().any(|(i, urgent)| {
+            urgent.barrier_seq <= self.queue_head_seq
+                && !self
+                    .urgent_inputs
+                    .iter()
+                    .take(i)
+                    .any(|earlier| earlier.request.pane == urgent.request.pane)
+        })
+    }
+
+    fn pop_ready_urgent_input(&mut self) -> Option<InputRequest> {
+        let index = self
+            .urgent_inputs
+            .iter()
+            .enumerate()
+            .find_map(|(i, urgent)| {
+                let blocked_by_same_pane = self
+                    .urgent_inputs
+                    .iter()
+                    .take(i)
+                    .any(|earlier| earlier.request.pane == urgent.request.pane);
+                (!blocked_by_same_pane && urgent.barrier_seq <= self.queue_head_seq).then_some(i)
+            })?;
+        let urgent = self.urgent_inputs.remove(index)?;
+        let size = urgent.request.input.size() + std::mem::size_of::<InputRequest>();
+        self.queued = self.queued.saturating_sub(size);
+        Some(urgent.request)
+    }
 }
 
 /// History rows of a pane, read in order with its output.
@@ -767,18 +839,21 @@ impl Panes {
         // even when recovery commands run between its chunks.
         let _input = self.input.lock().unwrap_or_else(|e| e.into_inner());
         for chunk in bytes.chunks(INPUT_CHUNK) {
-            let unavailable = {
+            {
                 let state = self.shared.lock();
-                state.closed || state.cancelled
-            };
-            if unavailable {
-                return Err(io::Error::other("the control client has exited"));
-            }
-            if self.shared.lock().gone.contains(&pane) {
-                return Err(io::Error::other(format!("pane %{} has exited", pane.0)));
-            }
-            if let Some(failure) = self.failure() {
-                return Err(io::Error::other(failure));
+                if state.closed || state.cancelled {
+                    return Err(io::Error::other("the control client has exited"));
+                }
+                if state.gone.contains(&pane) {
+                    return Err(io::Error::other(format!("pane %{} has exited", pane.0)));
+                }
+                if let Some(failure) = state
+                    .transport_failure
+                    .as_deref()
+                    .or(state.failure.as_deref())
+                {
+                    return Err(io::Error::other(failure));
+                }
             }
             let line = match self.source {
                 Some((session, window)) => {
@@ -825,19 +900,18 @@ impl Panes {
             ));
         }
         let (reply, encoded) = mpsc::channel();
-        let event = Event::Encode(InputRequest {
+        let request = InputRequest {
             pane,
             input,
             reply,
             _reservation: reservation,
-        });
+        };
         {
             let mut state = self.shared.lock();
             if state.closed || state.cancelled || state.finished || state.failure.is_some() {
                 return Err(io::Error::other("Terminal connection is unavailable"));
             }
-            state.queued += event.size();
-            state.queue.push_back(event);
+            state.push_urgent_input(request);
         }
         self.shared.changed.notify_all();
         let bytes = encoded
@@ -1036,6 +1110,7 @@ fn read(
     let layout_prefix = format!("%layout-change @{window} ");
     let removed = format!("%unlinked-window-close @{window}");
     let mut buffer = vec![0; READ_SIZE];
+    let mut batch: Vec<Event> = Vec::new();
     let mut reply = Reply::default();
     let mut from_client = false;
     loop {
@@ -1052,7 +1127,7 @@ fn read(
                 break;
             }
         };
-        let mut batch: Vec<Event> = Vec::new();
+        batch.clear();
         let mut exited = false;
         let decoded = decoder.decode(&buffer[..read], |message| match message {
             Message::Output { pane, data } if visible.contains(&pane) => match batch.last_mut() {
@@ -1155,18 +1230,40 @@ fn read(
             exited = true;
         }
         let size: usize = batch.iter().map(Event::size).sum();
+        let has_events = !batch.is_empty();
         let mut state = shared.lock();
-        while state.queued > QUEUE_LIMIT && !state.cancelled && !state.finished {
-            state = shared.wait(state);
+        if state.queued > QUEUE_LIMIT && !state.cancelled && !state.finished {
+            state.reader_waiting = true;
+            while state.queued > QUEUE_LIMIT && !state.cancelled && !state.finished {
+                state = shared.wait(state);
+            }
+            state.reader_waiting = false;
         }
         // Nothing takes output once the worker has stopped.
         if state.cancelled || state.finished {
             break;
         }
         state.queued += size;
-        state.queue.extend(batch);
+        for event in batch.drain(..) {
+            if let Event::Output(pane, bytes) = event {
+                // Coalesce consecutive output for the same pane directly into
+                // the tail event unless an urgent input is anchored to it.
+                if state.urgent_inputs.is_empty()
+                    && let Some(Event::Output(last, tail)) = state.queue.back_mut()
+                    && *last == pane
+                {
+                    tail.extend_from_slice(&bytes);
+                    continue;
+                }
+                state.queue.push_back(Event::Output(pane, bytes));
+            } else {
+                state.queue.push_back(event);
+            }
+        }
         drop(state);
-        shared.changed.notify_all();
+        if has_events || exited {
+            shared.changed.notify_all();
+        }
         if exited {
             break;
         }
@@ -1234,6 +1331,8 @@ fn work(
     let mut recovering: Option<(Recovery, Instant, u64, Leftover)> = None;
     let mut capture_unavailable = false;
     let mut changed: Vec<PaneId> = layout.panes.iter().map(|pane| pane.id).collect();
+    let mut drain_buf: Vec<(PaneId, Vec<u8>)> = Vec::new();
+    let mut drained_since_publish: usize = 0;
     let mut state = shared.lock();
     let mut hidden = state.hidden;
     window.hidden = hidden;
@@ -1241,9 +1340,22 @@ fn work(
         if state.cancelled || state.failure.is_some() {
             break;
         }
+        let mut wake_reader = false;
+        while let Some(request) = state.pop_ready_urgent_input() {
+            window.idle_resize = false;
+            window.inputs.push(request);
+            wake_reader |= state.reader_waiting && state.queued <= QUEUE_LIMIT;
+        }
         if !window.inputs.is_empty() {
             drop(state);
+            if wake_reader {
+                shared.changed.notify_all();
+            }
             window.encode_ready_inputs(&mut changed);
+            state = shared.lock();
+        } else if wake_reader {
+            drop(state);
+            shared.changed.notify_all();
             state = shared.lock();
         }
         if !window.reads.is_empty() {
@@ -1276,7 +1388,12 @@ fn work(
                 state = shared.lock();
             }
         }
-        if state.closed && state.queue.is_empty() && recovering.is_none() && !window.ready() {
+        if state.closed
+            && state.queue.is_empty()
+            && state.urgent_inputs.is_empty()
+            && recovering.is_none()
+            && !window.ready()
+        {
             let mut drawn = window.draw_held(&mut changed, false);
             if drawn.is_ok() && capture_unavailable && window.drawn_since_layout && !window.ready()
             {
@@ -1381,33 +1498,7 @@ fn work(
             state.failure = Some("timed out recovering the pane".into());
             break;
         }
-        if (!changed.is_empty() || window.geometry_changed)
-            && state.update.is_none()
-            && !state.cancelled
-            && window.ready()
-        {
-            let mut spare = std::mem::take(&mut state.spare);
-            drop(state);
-            let update = window.copy_screens(changed.drain(..), &mut spare);
-            state = shared.lock();
-            state.spare.extend(spare);
-            let update = match update {
-                Ok(update) => update,
-                Err(error) => {
-                    state.failure = Some(error);
-                    break;
-                }
-            };
-            state.update = Some(Update {
-                layout: published_layout(&window),
-                screens: update,
-            });
-            window.geometry_changed = false;
-            window.drawn_since_layout = false;
-            drop(state);
-            wake();
-            state = shared.lock();
-        } else if !window.geometry_changed
+        if !window.geometry_changed
             && let Some(joining) = joining(&state, &changed)
         {
             // A pane that changed after the waiting update was made, and is
@@ -1435,11 +1526,94 @@ fn work(
             }
             state.spare.extend(spare);
         } else if !state.cancelled
+            && matches!(state.queue.front(), Some(Event::Output(..)))
+            && !state.has_ready_urgent_input()
+            && (state.update.is_some() || drained_since_publish < OUTPUT_DRAIN_BUDGET)
+        {
+            drain_buf.clear();
+            let budget = if state.update.is_some() {
+                OUTPUT_DRAIN_BUDGET
+            } else {
+                OUTPUT_DRAIN_BUDGET.saturating_sub(drained_since_publish)
+            };
+            let mut batch_bytes = 0usize;
+            while matches!(state.queue.front(), Some(Event::Output(..)))
+                && !state.has_ready_urgent_input()
+                && (drain_buf.is_empty() || batch_bytes < budget)
+            {
+                let Some(Event::Output(pane, bytes)) = state.queue.pop_front() else {
+                    break;
+                };
+                state.queue_head_seq += 1;
+                let len = bytes.len();
+                state.queued = state.queued.saturating_sub(len);
+                batch_bytes += len;
+                drain_buf.push((pane, bytes));
+            }
+            if state.update.is_none() {
+                drained_since_publish = drained_since_publish.saturating_add(batch_bytes);
+            }
+            let wake_reader = state.reader_waiting && state.queued <= QUEUE_LIMIT;
+            drop(state);
+            if wake_reader {
+                shared.changed.notify_all();
+            }
+            let mut batch_error = None;
+            for (pane, bytes) in drain_buf.drain(..) {
+                if let Err(error) = apply(
+                    Event::Output(pane, bytes),
+                    &mut window,
+                    &mut recovering,
+                    control,
+                    scrollback,
+                    &mut changed,
+                ) {
+                    batch_error = Some(error);
+                    break;
+                }
+            }
+            state = shared.lock();
+            if let Some(error) = batch_error {
+                state.failure = Some(error);
+                break;
+            }
+        } else if (!changed.is_empty() || window.geometry_changed)
+            && state.update.is_none()
+            && !state.cancelled
+            && window.ready()
+        {
+            let mut spare = std::mem::take(&mut state.spare);
+            drop(state);
+            let update = window.copy_screens(changed.drain(..), &mut spare);
+            state = shared.lock();
+            state.spare.extend(spare);
+            let update = match update {
+                Ok(update) => update,
+                Err(error) => {
+                    state.failure = Some(error);
+                    break;
+                }
+            };
+            state.update = Some(Update {
+                layout: published_layout(&window),
+                screens: update,
+            });
+            window.geometry_changed = false;
+            window.drawn_since_layout = false;
+            drained_since_publish = 0;
+            drop(state);
+            wake();
+            state = shared.lock();
+        } else if !state.cancelled
             && let Some(event) = state.queue.pop_front()
         {
-            state.queued -= event.size();
+            state.queue_head_seq += 1;
+            state.queued = state.queued.saturating_sub(event.size());
+            let wake_reader = state.reader_waiting && state.queued <= QUEUE_LIMIT;
             drop(state);
-            shared.changed.notify_all();
+            if wake_reader {
+                shared.changed.notify_all();
+            }
             let layout_event =
                 matches!(&event, Event::Layout(change) if change.window == window.layout.window);
             let had_recovery = recovering.is_some();
@@ -1507,7 +1681,13 @@ fn work(
                     state.prunes += 1;
                 }
             }
-        } else if state.cancelled || (state.closed && changed.is_empty() && recovering.is_none()) {
+        } else if state.cancelled
+            || (state.closed
+                && state.queue.is_empty()
+                && state.urgent_inputs.is_empty()
+                && changed.is_empty()
+                && recovering.is_none())
+        {
             // Once the client has exited, the last changes still wait for the
             // user interface to take the update before them.
             state.finished = true;
@@ -1547,6 +1727,7 @@ fn work(
     // waiting input or history request, which nothing will now answer.
     state.finished = true;
     state.queue.clear();
+    state.urgent_inputs.clear();
     state.queued = 0;
     drop(state);
     shared.changed.notify_all();
@@ -1628,6 +1809,7 @@ fn apply(
 ) -> Result<Option<PaneId>, String> {
     let terminals = &mut window.terminals;
     match event {
+        #[cfg(test)]
         Event::Encode(request) => {
             window.idle_resize = false;
             window.inputs.push(request);
@@ -4280,5 +4462,428 @@ mod tests {
             assert_eq!(pane.top, (i as u16 / 14) * 5);
             assert_eq!((pane.cols, pane.rows), (10, 5));
         }
+    }
+
+    fn blank_snapshot(pane: PaneId, left: u16, cols: u16, rows: u16) -> Snapshot {
+        use agent_interface_tmux::recovery::{Modes, PaneState};
+        Snapshot {
+            pane,
+            rows: Vec::new(),
+            saved: Vec::new(),
+            state: PaneState {
+                left,
+                top: 0,
+                width: cols,
+                height: rows,
+                history: 0,
+                alternate_saved_cursor: None,
+                cursor: (0, 0),
+                cursor_visible: true,
+                scroll_region: (0, rows.saturating_sub(1)),
+                tab_stops: Vec::new(),
+                modes: Modes {
+                    wrap: true,
+                    bracketed_paste: Some(false),
+                    ..Modes::default()
+                },
+            },
+            pending: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn urgent_input_jumps_ahead_of_noisy_neighbour_output_backlog() {
+        use agent_interface_term::input::KeyPress;
+
+        let pane_a = PaneId(1);
+        let pane_b = PaneId(2);
+        let layout = layout::Change {
+            window: 0,
+            panes: vec![
+                PaneLayout {
+                    id: pane_a,
+                    left: 0,
+                    top: 0,
+                    cols: 80,
+                    rows: 24,
+                },
+                PaneLayout {
+                    id: pane_b,
+                    left: 80,
+                    top: 0,
+                    cols: 80,
+                    rows: 24,
+                },
+            ],
+        };
+        let snapshots = vec![
+            blank_snapshot(pane_a, 0, 80, 24),
+            blank_snapshot(pane_b, 80, 80, 24),
+        ];
+
+        // Pre-fill a large noisy-neighbour backlog (48 x 64 KiB = 3 MiB) for pane_b,
+        // then queue an urgent keystroke for pane_a BEFORE starting the worker.
+        let mut initial_state = State::default();
+        let noisy_chunk = b"\x1b[32mnoisy neighbour output line 0123456789\x1b[0m\r\n".repeat(1400);
+        for _ in 0..48 {
+            initial_state.queued += noisy_chunk.len();
+            initial_state
+                .queue
+                .push_back(Event::Output(pane_b, noisy_chunk.clone()));
+        }
+        let (reply_tx, reply_rx) = mpsc::channel();
+        initial_state.push_urgent_input(InputRequest {
+            pane: pane_a,
+            input: Input::Key(KeyPress {
+                key: "a".into(),
+                text: Some("a".into()),
+                ..Default::default()
+            }),
+            reply: reply_tx,
+            _reservation: None,
+        });
+        let shared = Arc::new(Shared {
+            state: Mutex::new(initial_state),
+            changed: Condvar::new(),
+        });
+        let (cmd_tx, _cmd_rx) = mpsc::channel();
+        let control = Arc::new(Control {
+            commands: cmd_tx,
+            pending: Mutex::new(VecDeque::new()),
+        });
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let worker_shared = Arc::clone(&shared);
+        let worker_control = Arc::clone(&control);
+        let worker_layout = layout.clone();
+        let handle = thread::spawn(move || {
+            work(
+                &worker_shared,
+                &worker_control,
+                &worker_layout,
+                snapshots,
+                1000,
+                None,
+                &|| {},
+                ready_tx,
+            );
+        });
+        ready_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+
+        let encoded = reply_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert_eq!(encoded, b"a");
+        // Urgent input must have been encoded BEFORE draining all 48 chunks of pane_b.
+        let remaining_chunks = shared.lock().queue.len();
+        assert!(
+            remaining_chunks > 0,
+            "pane_a keystroke should encode ahead of pane_b's 3 MiB backlog"
+        );
+
+        shared.lock().cancelled = true;
+        shared.changed.notify_all();
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn urgent_input_respects_same_pane_output_and_layout_ordering() {
+        let pane_a = PaneId(1);
+        let pane_b = PaneId(2);
+        let layout = layout::Change {
+            window: 0,
+            panes: vec![
+                PaneLayout {
+                    id: pane_a,
+                    left: 0,
+                    top: 0,
+                    cols: 80,
+                    rows: 24,
+                },
+                PaneLayout {
+                    id: pane_b,
+                    left: 80,
+                    top: 0,
+                    cols: 80,
+                    rows: 24,
+                },
+            ],
+        };
+        let snapshots = vec![
+            blank_snapshot(pane_a, 0, 80, 24),
+            blank_snapshot(pane_b, 80, 80, 24),
+        ];
+
+        // Queue: [Output(pane_a: enable bracketed paste), 32x Output(pane_b)],
+        // then urgent Paste for pane_a. It must wait for Output(pane_a) so
+        // bracketed paste framing is applied, while still jumping ahead of pane_b!
+        let mut initial_state = State::default();
+        let enable_bp = b"\x1b[?2004h".to_vec();
+        initial_state.queued += enable_bp.len();
+        initial_state
+            .queue
+            .push_back(Event::Output(pane_a, enable_bp));
+        let noisy_chunk = b"\x1b[32mnoisy neighbour line\x1b[0m\r\n".repeat(1800);
+        for _ in 0..32 {
+            initial_state.queued += noisy_chunk.len();
+            initial_state
+                .queue
+                .push_back(Event::Output(pane_b, noisy_chunk.clone()));
+        }
+        let (reply_tx, reply_rx) = mpsc::channel();
+        initial_state.push_urgent_input(InputRequest {
+            pane: pane_a,
+            input: Input::Paste("hello\nworld".into()),
+            reply: reply_tx,
+            _reservation: None,
+        });
+        assert_eq!(initial_state.urgent_inputs[0].barrier_seq, 1);
+
+        // Also check layout barrier in State::push_urgent_input.
+        let mut barrier_state = State::default();
+        barrier_state
+            .queue
+            .push_back(Event::Output(pane_b, b"noise".to_vec()));
+        barrier_state.queue.push_back(Event::Layout(layout.clone()));
+        let (tx2, _rx2) = mpsc::channel();
+        barrier_state.push_urgent_input(InputRequest {
+            pane: pane_a,
+            input: Input::Paste("x".into()),
+            reply: tx2,
+            _reservation: None,
+        });
+        assert_eq!(barrier_state.urgent_inputs[0].barrier_seq, 2);
+
+        let shared = Arc::new(Shared {
+            state: Mutex::new(initial_state),
+            changed: Condvar::new(),
+        });
+        let (cmd_tx, _cmd_rx) = mpsc::channel();
+        let control = Arc::new(Control {
+            commands: cmd_tx,
+            pending: Mutex::new(VecDeque::new()),
+        });
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let worker_shared = Arc::clone(&shared);
+        let worker_control = Arc::clone(&control);
+        let worker_layout = layout.clone();
+        let handle = thread::spawn(move || {
+            work(
+                &worker_shared,
+                &worker_control,
+                &worker_layout,
+                snapshots,
+                1000,
+                None,
+                &|| {},
+                ready_tx,
+            );
+        });
+        ready_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+
+        let encoded = reply_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            encoded, b"\x1b[200~hello\nworld\x1b[201~",
+            "pane_a input must observe earlier Output(pane_a) enabling bracketed paste"
+        );
+        let remaining_chunks = shared.lock().queue.len();
+        assert!(
+            remaining_chunks > 0,
+            "pane_a input should still jump ahead of pane_b's remaining backlog after barrier"
+        );
+
+        shared.lock().cancelled = true;
+        shared.changed.notify_all();
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn reader_coalesces_consecutive_output_into_queue_back() {
+        struct TwoReads(u8);
+        impl Read for TwoReads {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let data: &[u8] = match self.0 {
+                    0 => b"%output %1 first\n",
+                    1 => b"%output %1 second\n",
+                    _ => return Ok(0),
+                };
+                self.0 += 1;
+                buf[..data.len()].copy_from_slice(data);
+                Ok(data.len())
+            }
+        }
+        let shared = Shared {
+            state: Mutex::new(State::default()),
+            changed: Condvar::new(),
+        };
+        read(
+            &shared,
+            TwoReads(0),
+            Decoder::new(),
+            0,
+            None,
+            vec![PaneId(1)],
+        );
+        let state = shared.lock();
+        assert_eq!(state.queue.len(), 1);
+        assert!(
+            matches!(&state.queue[0], Event::Output(PaneId(1), bytes) if bytes == b"firstsecond")
+        );
+        assert_eq!(state.queued, b"firstsecond".len());
+    }
+
+    #[test]
+    #[ignore = "headless --release perf benchmark"]
+    fn perf_r2_load4_busy_neighbour_input() {
+        use agent_interface_term::input::KeyPress;
+        use serde_json::json;
+
+        let pane_a = PaneId(1);
+        let pane_b = PaneId(2);
+        let layout = layout::Change {
+            window: 0,
+            panes: vec![
+                PaneLayout {
+                    id: pane_a,
+                    left: 0,
+                    top: 0,
+                    cols: 120,
+                    rows: 40,
+                },
+                PaneLayout {
+                    id: pane_b,
+                    left: 120,
+                    top: 0,
+                    cols: 120,
+                    rows: 40,
+                },
+            ],
+        };
+        // 32 x 64 KiB = 2 MiB of SGR-heavy noisy neighbour output on pane_b.
+        let unit = b"\x1b[38;5;196mERR\x1b[0m \x1b[1;34mfn\x1b[0m noisy_neighbour_output_line\r\n";
+        let mut chunk = Vec::with_capacity(64 * 1024 + unit.len());
+        while chunk.len() < 64 * 1024 {
+            chunk.extend_from_slice(unit);
+        }
+        chunk.truncate(64 * 1024);
+
+        let warmups = 1usize;
+        let runs = 7usize;
+        let mut fifo_samples = Vec::with_capacity(runs);
+        let mut urgent_samples = Vec::with_capacity(runs);
+
+        for iter in 0..(warmups + runs) {
+            let order = if iter % 2 == 0 {
+                [false, true]
+            } else {
+                [true, false]
+            };
+            for urgent in order {
+                let snapshots = vec![
+                    blank_snapshot(pane_a, 0, 120, 40),
+                    blank_snapshot(pane_b, 120, 120, 40),
+                ];
+                let shared = Arc::new(Shared {
+                    state: Mutex::new(State::default()),
+                    changed: Condvar::new(),
+                });
+                let (cmd_tx, _cmd_rx) = mpsc::channel();
+                let control = Arc::new(Control {
+                    commands: cmd_tx,
+                    pending: Mutex::new(VecDeque::new()),
+                });
+                let (ready_tx, ready_rx) = mpsc::channel();
+                let worker_shared = Arc::clone(&shared);
+                let worker_control = Arc::clone(&control);
+                let worker_layout = layout.clone();
+                let handle = thread::spawn(move || {
+                    work(
+                        &worker_shared,
+                        &worker_control,
+                        &worker_layout,
+                        snapshots,
+                        1000,
+                        None,
+                        &|| {},
+                        ready_tx,
+                    );
+                });
+                ready_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .unwrap();
+                // Drain initial update so the worker is idle before the burst.
+                while shared.lock().update.take().is_none() {
+                    thread::sleep(Duration::from_millis(1));
+                }
+
+                let (reply_tx, reply_rx) = mpsc::channel();
+                let req = InputRequest {
+                    pane: pane_a,
+                    input: Input::Key(KeyPress {
+                        key: "k".into(),
+                        text: Some("k".into()),
+                        ..Default::default()
+                    }),
+                    reply: reply_tx,
+                    _reservation: None,
+                };
+                let t0 = Instant::now();
+                {
+                    let mut state = shared.lock();
+                    for _ in 0..32 {
+                        state.queued += chunk.len();
+                        state.queue.push_back(Event::Output(pane_b, chunk.clone()));
+                    }
+                    if urgent {
+                        state.push_urgent_input(req);
+                    } else {
+                        let ev = Event::Encode(req);
+                        state.queued += ev.size();
+                        state.queue.push_back(ev);
+                    }
+                }
+                shared.changed.notify_all();
+                let encoded = reply_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .unwrap();
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                assert_eq!(encoded, b"k");
+
+                shared.lock().cancelled = true;
+                shared.changed.notify_all();
+                handle.join().unwrap();
+
+                if iter >= warmups {
+                    if urgent {
+                        urgent_samples.push(ms);
+                    } else {
+                        fifo_samples.push(ms);
+                    }
+                }
+            }
+        }
+        crate::perf_r2_common::emit_report(
+            "perf_r2_load4_busy_neighbour_input/fifo_2mib_backlog",
+            warmups,
+            &fifo_samples,
+            json!({ "backlog_bytes": 32 * 64 * 1024, "mode": "fifo" }),
+        );
+        crate::perf_r2_common::emit_report(
+            "perf_r2_load4_busy_neighbour_input/urgent_2mib_backlog",
+            warmups,
+            &urgent_samples,
+            json!({ "backlog_bytes": 32 * 64 * 1024, "mode": "urgent" }),
+        );
     }
 }

@@ -22,6 +22,7 @@ mod screen;
 use std::sync::Arc;
 
 use libghostty_vt::build_info;
+use libghostty_vt::key::{Encoder as KeyEncoder, Event as KeyEvent};
 use libghostty_vt::render::{CellIterator, Dirty, RenderState, RowIteration, RowIterator};
 use libghostty_vt::screen::{CellContentTag, CellWide, Screen as EngineScreen, TrackedGridRef};
 use libghostty_vt::style::{self as engine_style, StyleColor};
@@ -188,6 +189,8 @@ pub struct Terminal {
     render: RenderState<'static>,
     rows: RowIterator<'static>,
     cells: CellIterator<'static>,
+    key_encoder: KeyEncoder<'static>,
+    key_event: KeyEvent<'static>,
     /// The text of the cell being copied: the engine overwrites the buffer it
     /// is given.
     grapheme: String,
@@ -268,6 +271,8 @@ impl Terminal {
             render: RenderState::new().map_err(Error)?,
             rows: RowIterator::new().map_err(Error)?,
             cells: CellIterator::new().map_err(Error)?,
+            key_encoder: KeyEncoder::new().map_err(Error)?,
+            key_event: KeyEvent::new().map_err(Error)?,
             grapheme: String::new(),
             extended_keys_csi_u: false,
             bracketed_paste_known: true,

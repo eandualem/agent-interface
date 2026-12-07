@@ -302,3 +302,132 @@ fn perf_r2_load4_read_screen() {
         );
     }
 }
+
+#[test]
+#[ignore = "headless --release perf benchmark"]
+fn perf_r2_load4_encode_input() {
+    use crate::input::{Input, KeyPress, encode_key_fresh_oracle};
+
+    let presses: Vec<KeyPress> = vec![
+        KeyPress {
+            key: "a".into(),
+            text: Some("a".into()),
+            ..Default::default()
+        },
+        KeyPress {
+            key: "enter".into(),
+            ..Default::default()
+        },
+        KeyPress {
+            key: "a".into(),
+            text: Some("A".into()),
+            shift: true,
+            ..Default::default()
+        },
+        KeyPress {
+            key: "up".into(),
+            ..Default::default()
+        },
+        KeyPress {
+            key: "c".into(),
+            control: true,
+            ..Default::default()
+        },
+        KeyPress {
+            key: "x".into(),
+            alt: true,
+            ..Default::default()
+        },
+        KeyPress {
+            key: "backspace".into(),
+            ..Default::default()
+        },
+        KeyPress {
+            key: "space".into(),
+            text: Some(" ".into()),
+            ..Default::default()
+        },
+    ];
+    let inputs: Vec<Input> = presses.iter().cloned().map(Input::Key).collect();
+
+    const KEYSTROKES: usize = 10_000;
+    let warmups = 2;
+    let runs = 10;
+
+    for (label, setup) in [("legacy_10k", &b""[..]), ("kitty_10k", b"\x1b[>5u")] {
+        let mut terminal = Terminal::new(80, 24, 0).unwrap();
+        if !setup.is_empty() {
+            terminal.write(setup);
+        }
+        let mut fresh_samples = Vec::with_capacity(runs);
+        let mut reused_samples = Vec::with_capacity(runs);
+        let mut fresh_hash = None;
+        let mut reused_hash = None;
+        // Interleave fresh (A) and reused (B) in AB/BA pairs each iteration.
+        for iter in 0..(warmups + runs) {
+            let order = if iter % 2 == 0 {
+                [false, true]
+            } else {
+                [true, false]
+            };
+            for reused in order {
+                let t0 = Instant::now();
+                let mut h = 0xcbf2_9ce4_8422_2325u64;
+                for step in 0..KEYSTROKES {
+                    let idx = step % presses.len();
+                    let bytes = if reused {
+                        terminal.encode_input(&inputs[idx]).unwrap()
+                    } else {
+                        encode_key_fresh_oracle(&terminal, &presses[idx])
+                    };
+                    for &b in &bytes {
+                        h ^= u64::from(b);
+                        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+                    }
+                }
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                if reused {
+                    if let Some(prev) = reused_hash {
+                        assert_eq!(prev, h);
+                    } else {
+                        reused_hash = Some(h);
+                    }
+                    if iter >= warmups {
+                        reused_samples.push(ms);
+                    }
+                } else {
+                    if let Some(prev) = fresh_hash {
+                        assert_eq!(prev, h);
+                    } else {
+                        fresh_hash = Some(h);
+                    }
+                    if iter >= warmups {
+                        fresh_samples.push(ms);
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            reused_hash, fresh_hash,
+            "reused encoder hash diverged from fresh oracle on {label}"
+        );
+        emit(
+            &format!("perf_r2_load4_encode_input/fresh_{label}"),
+            warmups,
+            &fresh_samples,
+            &format!(
+                "\"keystrokes\":{KEYSTROKES},\"encoded_fnv1a\":\"{:016x}\"",
+                fresh_hash.unwrap()
+            ),
+        );
+        emit(
+            &format!("perf_r2_load4_encode_input/reused_{label}"),
+            warmups,
+            &reused_samples,
+            &format!(
+                "\"keystrokes\":{KEYSTROKES},\"encoded_fnv1a\":\"{:016x}\"",
+                reused_hash.unwrap()
+            ),
+        );
+    }
+}
