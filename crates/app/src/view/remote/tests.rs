@@ -460,3 +460,82 @@ fn refused_inputs_do_not_dirty_or_wake_while_accepted_scroll_and_write_failure_s
         let _ = worker.join();
     }
 }
+
+#[test]
+fn hidden_remote_with_full_slot_wakes_on_end_and_delivers_final_frame() {
+    let (send_end, end_now) = mpsc::channel();
+    let (_dir, profile, server) = fixture("type", move |mut stream| {
+        let initial = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            "STALE_REMOTE_SLOT_A\r\n",
+        );
+        stream
+            .get_mut()
+            .write_all(
+                format!(
+                    "{{\"type\":\"output\",\"data_b64\":\"{initial}\"}}\n{{\"type\":\"repaint_end\"}}\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        assert_eq!(command(&mut stream), json!({"type":"pause"}));
+        end_now.recv_timeout(WAIT).unwrap();
+        let final_b64 = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            "REMOTE_FINAL_MARKER\r\n",
+        );
+        stream
+            .get_mut()
+            .write_all(
+                format!(
+                    "{{\"type\":\"output\",\"data_b64\":\"{final_b64}\"}}\n{{\"type\":\"ended\",\"reason\":\"process_exited\"}}\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+    });
+    let (stream, writer, close) = profile.connect().unwrap().open_terminal("worker").unwrap();
+    let (wake, woken) = mpsc::channel();
+    let remote = Remote::start(stream, writer, close, move || {
+        let _ = wake.send(());
+    })
+    .unwrap();
+
+    // Wait for Slot A to fill and intentionally leave it untaken while hiding.
+    woken.recv_timeout(WAIT).unwrap();
+    assert!(remote.state.lock().unwrap().latest.is_some());
+    while woken.try_recv().is_ok() {}
+
+    remote.set_visible(false);
+    send_end.send(()).unwrap();
+
+    // Even with Slot A untaken and the view hidden, end must wake unconditionally
+    // and replace Slot A with the final frame.
+    let mut final_screen: Option<Screen> = None;
+    let deadline = Instant::now() + WAIT;
+    loop {
+        woken
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("hidden remote end did not wake consumer");
+        if remote.closed() {
+            if let Some(update) = remote.take_update() {
+                final_screen = update.screens.into_iter().next().map(|(_, s)| s);
+            }
+            if remote.is_finished() {
+                break;
+            }
+        }
+    }
+    let screen = final_screen.expect("remote final frame must be taken before Disconnected");
+    let text: String = (0..screen.rows())
+        .map(|row| {
+            (0..screen.cols())
+                .filter_map(|col| screen.cell(row, col).map(|(t, _)| t))
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("REMOTE_FINAL_MARKER"), "{text}");
+    assert_eq!(remote.failure().as_deref(), Some(PROCESS_EXITED));
+    server.join().unwrap();
+}

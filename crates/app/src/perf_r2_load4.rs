@@ -246,6 +246,7 @@ fn perf_r2_load4_hidden_panes() {
     thread::sleep(Duration::from_millis(100));
     let hidden_wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let hidden_wakes = wakes.load(Ordering::Relaxed);
+    let hidden_screen_copies = panes.screen_copies();
     let mut hidden_screen_updates = 0usize;
     while let Some(upd) = panes.take_update() {
         if !upd.screens.is_empty() {
@@ -283,9 +284,130 @@ fn perf_r2_load4_hidden_panes() {
         json!({
             "generated_lines": GENERATED_LINES,
             "hidden_wakes": hidden_wakes,
+            "hidden_screen_copies": hidden_screen_copies,
             "hidden_screen_updates": hidden_screen_updates,
             "reveal_wakes": reveal_wakes,
             "sha256": final_sha,
+        }),
+    );
+}
+
+#[test]
+#[ignore = "headless --release perf benchmark"]
+fn perf_r2_load4_hidden_lifecycle() {
+    let warmups = 1;
+    let runs = 5;
+    let mut reveal_samples = Vec::with_capacity(runs);
+    let mut total_hidden_wakes = 0usize;
+    let mut total_hidden_copies = 0usize;
+    let mut first_update_fresh = 0usize;
+    let mut digest = String::new();
+
+    for iter in 0..(warmups + runs) {
+        let server = TmuxServer::start_unswept().unwrap();
+        let socket = server.socket().unwrap();
+        let conn = connection::connect(&socket, TmuxServer::SESSION).unwrap();
+        let pane = conn.layout.panes[0].id;
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wakes_cb = Arc::clone(&wakes);
+        let panes = Panes::start(conn.client, &socket, &conn.layout, 1000, move || {
+            wakes_cb.fetch_add(1, Ordering::Relaxed);
+        })
+        .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while panes.take_update().is_none() {
+            assert!(Instant::now() < deadline, "initial frame did not arrive");
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        // Fill pre-hide Slot A and leave it untaken, then hide (0 recurring timer polls).
+        server
+            .run(&[
+                "send-keys",
+                "-t",
+                TmuxServer::SESSION,
+                "printf 'PRE_HIDE_SLOT_A\\n'",
+                "Enter",
+            ])
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while wakes.load(Ordering::Relaxed) < 2 {
+            assert!(Instant::now() < deadline, "pre-hide slot A did not fill");
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        panes.set_visible(false);
+        let copies_before = panes.screen_copies();
+        wakes.store(0, Ordering::Relaxed);
+
+        const MARKER: &str = "LIFECYCLE_REVEAL_MARKER";
+        server
+            .run(&[
+                "send-keys",
+                "-t",
+                TmuxServer::SESSION,
+                "i=0; while [ $i -lt 500 ]; do printf '\\033[36mhidden-%04d\\033[0m\\n' $i; i=$((i+1)); done; printf 'LIFECYCLE_%s_MARKER\\n' 'REVEAL'; sleep 60",
+                "Enter",
+            ])
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Ok(cap) = server.run(&["capture-pane", "-p", "-t", TmuxServer::SESSION])
+                && cap.lines().any(|line| line.trim() == MARKER)
+                && cap.lines().any(|line| line.trim() == "hidden-0499")
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "hidden burst did not finish");
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(80));
+        let hidden_wakes = wakes.load(Ordering::Relaxed);
+        let hidden_copies = panes.screen_copies() - copies_before;
+
+        // Reveal without prior draining: first update after set_visible(true) MUST be fresh.
+        let t_reveal = Instant::now();
+        panes.set_visible(true);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let revealed = loop {
+            if let Some(upd) = panes.take_update()
+                && let Some((_, screen)) = upd.screens.into_iter().find(|(id, _)| *id == pane)
+            {
+                break screen;
+            }
+            assert!(Instant::now() < deadline, "reveal frame did not arrive");
+            thread::sleep(Duration::from_millis(1));
+        };
+        let reveal_ms = t_reveal.elapsed().as_secs_f64() * 1000.0;
+        let rows = screen_rows_text(&revealed);
+        let is_fresh = rows.iter().any(|r| r == MARKER) && rows.iter().any(|r| r == "hidden-0499");
+        assert!(
+            is_fresh,
+            "first update after set_visible(true) showed stale pre-hide content"
+        );
+        let sha = screen_digest(&revealed, false);
+        if digest.is_empty() {
+            digest = sha;
+        }
+        if iter >= warmups {
+            reveal_samples.push(reveal_ms);
+            total_hidden_wakes += hidden_wakes;
+            total_hidden_copies += hidden_copies;
+            first_update_fresh += usize::from(is_fresh);
+        }
+    }
+
+    emit_report(
+        "perf_r2_load4_hidden_lifecycle/reveal_after_500_lines",
+        warmups,
+        &reveal_samples,
+        json!({
+            "hidden_wakes_total": total_hidden_wakes,
+            "hidden_screen_copies_total": total_hidden_copies,
+            "first_update_fresh_runs": first_update_fresh,
+            "measured_runs": runs,
+            "sha256": digest,
         }),
     );
 }

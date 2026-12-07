@@ -85,9 +85,12 @@ pub struct Panes {
     threads: Vec<JoinHandle<()>>,
 }
 
+type WakeCallback = Box<dyn Fn() + Send + 'static>;
+
 struct Shared {
     state: Mutex<State>,
     changed: Condvar,
+    wake: Mutex<Option<WakeCallback>>,
 }
 
 #[derive(Default)]
@@ -111,9 +114,14 @@ struct State {
     closed: bool,
     /// A hidden desktop tile can wait for a fresh snapshot until it is shown.
     hidden: bool,
+    /// Showing a hidden tile requested a fresh copy of visible panes.
+    reveal_refresh: bool,
     /// Pane recoveries started, for tests that count snapshots.
     #[cfg(test)]
     recoveries: usize,
+    /// Worker screen-copy batches produced, for tests.
+    #[cfg(test)]
+    screen_copies: usize,
     /// Terminal membership-pruning passes run by the worker, for tests.
     #[cfg(test)]
     prunes: usize,
@@ -689,6 +697,7 @@ impl Panes {
                 ..State::default()
             }),
             changed: Condvar::new(),
+            wake: Mutex::new(Some(Box::new(wake))),
         });
         let (commands, requests) = mpsc::channel();
         // Should a thread fail to start, dropping `panes` stops what did.
@@ -765,6 +774,7 @@ impl Panes {
             let shared = Arc::clone(&panes.shared);
             let control = Arc::clone(&panes.control);
             move || {
+                let wake = || shared.wake();
                 work(
                     &shared,
                     &control,
@@ -785,13 +795,22 @@ impl Panes {
     }
 
     /// Continue draining the control stream while the desktop tile is hidden.
-    /// Showing it wakes a worker whose next snapshot was deferred.
+    /// Showing it discards any stale pre-hide update slot and wakes the worker
+    /// to publish fresh current screens (or resume a deferred snapshot).
     pub(crate) fn set_visible(&self, visible: bool) {
         let mut state = self.shared.lock();
         let hidden = !visible;
         if state.hidden != hidden {
             state.hidden = hidden;
             if visible {
+                if !state.closed && !state.finished {
+                    if let Some(stale) = state.update.take() {
+                        state
+                            .spare
+                            .extend(stale.screens.into_iter().map(|(_, screen)| screen));
+                    }
+                    state.reveal_refresh = true;
+                }
                 self.shared.changed.notify_all();
             }
         }
@@ -800,6 +819,11 @@ impl Panes {
     #[cfg(test)]
     fn recoveries(&self) -> usize {
         self.shared.lock().recoveries
+    }
+
+    #[cfg(test)]
+    pub(crate) fn screen_copies(&self) -> usize {
+        self.shared.lock().screen_copies
     }
 
     #[cfg(test)]
@@ -1087,9 +1111,23 @@ impl Shared {
         self.changed.wait(state).unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Invokes the UI wake callback, if registered. Always call after dropping
+    /// the `state` lock so a callback that inspects `Panes` cannot deadlock.
+    fn wake(&self) {
+        if let Some(wake) = self.wake.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            wake();
+        }
+    }
+
     fn close(&self) {
-        self.lock().closed = true;
+        {
+            self.lock().closed = true;
+        }
         self.changed.notify_all();
+        // Wake the UI unconditionally on EOF so a hidden view holding a stale
+        // pre-hide update slot drains it and lets the worker publish its final
+        // dirty frame and finish without waiting for a draw or timer.
+        self.wake();
     }
 }
 
@@ -1377,6 +1415,17 @@ fn work(
         }
         hidden = state.hidden;
         window.hidden = hidden;
+        if std::mem::take(&mut state.reveal_refresh) {
+            for pane in &window.layout.panes {
+                let ready = window
+                    .terminals
+                    .iter()
+                    .any(|(id, terminal)| *id == pane.id && !terminal.needs_capture);
+                if ready && !changed.contains(&pane.id) {
+                    changed.push(pane.id);
+                }
+            }
+        }
         if let Some(colors) = state.colors {
             let lines = window.unreported_colors(colors);
             if !lines.is_empty() {
@@ -1516,9 +1565,15 @@ fn work(
                     break;
                 }
             };
+            #[cfg(test)]
+            let copied = !copies.is_empty();
             if let Some(waiting) = state.update.as_mut() {
                 changed.retain(|pane| !joining.contains(pane));
                 waiting.screens.extend(copies);
+                #[cfg(test)]
+                if copied {
+                    state.screen_copies += 1;
+                }
             } else {
                 // Taken meanwhile: the panes stay changed, and the next
                 // update carries them.
@@ -1594,6 +1649,10 @@ fn work(
                     break;
                 }
             };
+            #[cfg(test)]
+            if !update.is_empty() {
+                state.screen_copies += 1;
+            }
             state.update = Some(Update {
                 layout: published_layout(&window),
                 screens: update,
@@ -2297,6 +2356,7 @@ mod tests {
         let shared = Shared {
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
+            wake: Mutex::new(None),
         };
         let wire = b"%output %8 hidden\n%output %1 first\n%layout-change @0 abcd,80x24,0,0,2 abcd,80x24,0,0,2 *\n%output %1 removed\n%output %2 second\n";
         read(
@@ -2331,6 +2391,7 @@ mod tests {
             let shared = Shared {
                 state: Mutex::new(State::default()),
                 changed: Condvar::new(),
+                wake: Mutex::new(None),
             };
             read(
                 &shared,
@@ -2364,6 +2425,7 @@ mod tests {
         let shared = Shared {
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
+            wake: Mutex::new(None),
         };
         read(
             &shared,
@@ -2384,6 +2446,7 @@ mod tests {
         let shared = Shared {
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
+            wake: Mutex::new(None),
         };
         shared.lock().queued = QUEUE_LIMIT + 1;
         thread::scope(|scope| {
@@ -2415,6 +2478,7 @@ mod tests {
         let shared = Shared {
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
+            wake: Mutex::new(None),
         };
         read(
             &shared,
@@ -2509,6 +2573,7 @@ mod tests {
         let shared = Shared {
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
+            wake: Mutex::new(None),
         };
         shared
             .lock()
@@ -2610,6 +2675,7 @@ mod tests {
                 ..State::default()
             }),
             changed: Condvar::new(),
+            wake: Mutex::new(None),
         };
         let (commands, requests) = mpsc::channel();
         let _requests = in_flight.then_some(requests);
@@ -2728,6 +2794,7 @@ mod tests {
                 ..State::default()
             }),
             changed: Condvar::new(),
+            wake: Mutex::new(None),
         };
         let (commands, _) = mpsc::channel();
         let control = Control {
@@ -4037,6 +4104,7 @@ mod tests {
                 ..State::default()
             }),
             changed: Condvar::new(),
+            wake: Mutex::new(None),
         };
         let stdout = client.stdout.take().unwrap();
         drop(client.stdin.take());
@@ -4545,6 +4613,7 @@ mod tests {
         let shared = Arc::new(Shared {
             state: Mutex::new(initial_state),
             changed: Condvar::new(),
+            wake: Mutex::new(None),
         });
         let (cmd_tx, _cmd_rx) = mpsc::channel();
         let control = Arc::new(Control {
@@ -4660,6 +4729,7 @@ mod tests {
         let shared = Arc::new(Shared {
             state: Mutex::new(initial_state),
             changed: Condvar::new(),
+            wake: Mutex::new(None),
         });
         let (cmd_tx, _cmd_rx) = mpsc::channel();
         let control = Arc::new(Control {
@@ -4724,6 +4794,7 @@ mod tests {
         let shared = Shared {
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
+            wake: Mutex::new(None),
         };
         read(
             &shared,
@@ -4795,6 +4866,7 @@ mod tests {
                 let shared = Arc::new(Shared {
                     state: Mutex::new(State::default()),
                     changed: Condvar::new(),
+                    wake: Mutex::new(None),
                 });
                 let (cmd_tx, _cmd_rx) = mpsc::channel();
                 let control = Arc::new(Control {
@@ -4885,5 +4957,243 @@ mod tests {
             &urgent_samples,
             json!({ "backlog_bytes": 32 * 64 * 1024, "mode": "urgent" }),
         );
+    }
+
+    fn screen_text(screen: &Screen) -> String {
+        let mut out = String::new();
+        for row in 0..screen.rows() {
+            for col in 0..screen.cols() {
+                if let Some((text, _)) = screen.cell(row, col) {
+                    out.push_str(text);
+                }
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn fresh_reveal_replaces_stale_pre_hide_slot_with_current_output() {
+        let server = TmuxServer::start().unwrap();
+        server
+            .run(&["respawn-pane", "-k", "-t", TmuxServer::SESSION, "exec cat"])
+            .unwrap();
+        let layout = layout(&server);
+        let pane = layout.panes[0].id;
+        let (panes, woken) = start_panes(&server, &layout);
+        wait_for_row(&panes, &woken, pane, "");
+
+        // 1. Fill the single waiting update slot (Slot A) and leave it untaken.
+        panes.send_input(pane, b"STALE_SLOT_A\r\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while panes.shared.lock().update.is_none() {
+            assert!(Instant::now() < deadline, "slot A never filled");
+            thread::sleep(Duration::from_millis(5));
+        }
+        // Drain pending wake tokens before hiding.
+        while woken.try_recv().is_ok() {}
+
+        // 2. Hide the pane and stream new output B while hidden.
+        panes.set_visible(false);
+        let copies_at_hide = panes.screen_copies();
+        for i in 0..20 {
+            let line = format!("HIDDEN_BURST_{i:02}\r\n");
+            panes.send_input(pane, line.as_bytes()).unwrap();
+        }
+        panes.send_input(pane, b"FRESH_REVEAL_B\r\n").unwrap();
+        // Wait until tmux has echoed FRESH_REVEAL_B and the worker has drained its queue.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let captured = server
+                .run(&["capture-pane", "-p", "-t", TmuxServer::SESSION])
+                .unwrap();
+            if captured.contains("FRESH_REVEAL_B") && panes.shared.lock().queue.is_empty() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "hidden output did not settle");
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(50));
+        // Because Slot A stayed full while hidden, the worker performed zero extra copies.
+        assert_eq!(
+            panes.screen_copies(),
+            copies_at_hide,
+            "worker copied screens while hidden with a full update slot"
+        );
+
+        // 3. Reveal: set_visible(true) must discard stale Slot A and publish FRESH_REVEAL_B
+        //    on the VERY FIRST update taken after reveal.
+        panes.set_visible(true);
+        woken.recv_timeout(Duration::from_secs(5)).unwrap();
+        let revealed = panes
+            .take_update()
+            .expect("set_visible(true) must publish a fresh update");
+        let (_, screen) = revealed
+            .screens
+            .iter()
+            .find(|(id, _)| *id == pane)
+            .expect("revealed update must include visible pane");
+        let text = screen_text(screen);
+        assert!(
+            text.contains("FRESH_REVEAL_B"),
+            "first update after reveal showed stale pre-hide content instead of FRESH_REVEAL_B:\n{text}"
+        );
+    }
+
+    #[test]
+    fn rapid_hide_show_and_hidden_streaming_keep_copies_bounded() {
+        let server = TmuxServer::start().unwrap();
+        server
+            .run(&["respawn-pane", "-k", "-t", TmuxServer::SESSION, "exec cat"])
+            .unwrap();
+        let layout = layout(&server);
+        let pane = layout.panes[0].id;
+        let (panes, woken) = start_panes(&server, &layout);
+        wait_for_row(&panes, &woken, pane, "");
+
+        // Rapid hide/show transitions must stay consistent and non-blocking.
+        for _ in 0..8 {
+            panes.set_visible(false);
+            panes.set_visible(true);
+        }
+        // Drain any reveal refresh before entering steady hidden state.
+        let _ = woken.recv_timeout(Duration::from_secs(2));
+        while panes.take_update().is_some() {}
+        while woken.try_recv().is_ok() {}
+
+        panes.set_visible(false);
+        let copies_before = panes.screen_copies();
+        for i in 0..50 {
+            let line = format!("LINE_{i:03}\r\n");
+            panes.send_input(pane, line.as_bytes()).unwrap();
+        }
+        panes.send_input(pane, b"FINAL_BOUNDED_MARKER\r\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let captured = server
+                .run(&["capture-pane", "-p", "-t", TmuxServer::SESSION])
+                .unwrap();
+            if captured.contains("FINAL_BOUNDED_MARKER") && panes.shared.lock().queue.is_empty() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "hidden burst did not settle");
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(50));
+        let hidden_copies = panes.screen_copies() - copies_before;
+        assert!(
+            hidden_copies <= 1,
+            "expected at most 1 worker screen copy across 51 hidden bursts, got {hidden_copies}"
+        );
+
+        while woken.try_recv().is_ok() {}
+        panes.set_visible(true);
+        woken.recv_timeout(Duration::from_secs(5)).unwrap();
+        let update = panes.take_update().expect("reveal update");
+        let (_, screen) = update.screens.iter().find(|(id, _)| *id == pane).unwrap();
+        let text = screen_text(screen);
+        assert!(text.contains("FINAL_BOUNDED_MARKER"), "{text}");
+    }
+
+    #[test]
+    fn shared_close_wakes_hidden_consumer_even_when_update_slot_is_full() {
+        let pane = PaneId(1);
+        let layout = layout::Change {
+            window: 0,
+            panes: vec![PaneLayout {
+                id: pane,
+                left: 0,
+                top: 0,
+                cols: 80,
+                rows: 24,
+            }],
+        };
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                hidden: true,
+                ..State::default()
+            }),
+            changed: Condvar::new(),
+            wake: Mutex::new(Some(Box::new(move || {
+                let _ = wake_tx.send(());
+            }))),
+        });
+        let (cmd_tx, _cmd_rx) = mpsc::channel();
+        let control = Arc::new(Control {
+            commands: cmd_tx,
+            pending: Mutex::new(VecDeque::new()),
+        });
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let worker_shared = Arc::clone(&shared);
+        let worker_control = Arc::clone(&control);
+        let worker_layout = layout.clone();
+        let handle = thread::spawn(move || {
+            let wake = || worker_shared.wake();
+            work(
+                &worker_shared,
+                &worker_control,
+                &worker_layout,
+                vec![blank_snapshot(pane, 0, 80, 24)],
+                100,
+                None,
+                &wake,
+                ready_tx,
+            );
+        });
+        ready_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        // Wait for initial Slot A to fill and drain its wake token.
+        wake_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(shared.lock().update.is_some());
+        while wake_rx.try_recv().is_ok() {}
+
+        // Enqueue output B + final marker while Slot A is full, then close the reader.
+        {
+            let mut state = shared.lock();
+            let ev = Event::Output(pane, b"FINAL_EOF_MARKER\r\n".to_vec());
+            state.queued += ev.size();
+            state.queue.push_back(ev);
+        }
+        shared.changed.notify_all();
+        // Wait for worker to drain output B into terminal (slot A still blocks publish).
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !shared.lock().queue.is_empty() {
+            assert!(Instant::now() < deadline, "worker did not drain output B");
+            thread::sleep(Duration::from_millis(5));
+        }
+        // Close reader: Shared::close MUST emit an unconditional wake even though Slot A is full.
+        shared.close();
+        wake_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("Shared::close did not wake hidden consumer when update slot was full");
+
+        // Drain Slot A -> worker publishes final frame B and exits cleanly.
+        let mut last_screen: Option<Screen> = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(upd) = shared.lock().update.take() {
+                shared.changed.notify_all();
+                if let Some((_, s)) = upd.screens.into_iter().find(|(id, _)| *id == pane) {
+                    last_screen = Some(s);
+                }
+            }
+            let finished = {
+                let s = shared.lock();
+                s.finished && s.update.is_none()
+            };
+            if finished {
+                break;
+            }
+            wake_rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("worker did not wake with final frame / finished");
+        }
+        handle.join().unwrap();
+        let screen = last_screen.expect("final screen");
+        let text = screen_text(&screen);
+        assert!(text.contains("FINAL_EOF_MARKER"), "{text}");
     }
 }
