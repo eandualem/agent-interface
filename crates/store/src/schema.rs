@@ -374,11 +374,10 @@ fn read_layout(value: &Value, navigation: bool) -> Result<Layout> {
             if !leaves.contains(&focus) {
                 return Err(format!("{at}.focus: expected an existing leaf identity"));
             }
-            let pinned = match tab.get("pinned") {
-                None => false,
-                Some(Value::Bool(value)) => *value,
-                _ => return Err(format!("{at}.pinned: expected a boolean")),
-            };
+            // Read leniently: a library 0.4.2 kept may carry its own
+            // `pinned` of another form, which must not stop the library
+            // loading. Only `true` pins.
+            let pinned = matches!(tab.get("pinned"), Some(Value::Bool(true)));
             tabs.push(Tab {
                 id,
                 name,

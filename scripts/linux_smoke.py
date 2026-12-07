@@ -52,7 +52,7 @@ def prepare_profile_env(
 
     Returns `(env, served_identity, api_socket_path)`.
     """
-    strip_prefixes = ("BACKBONE_", "AGENT_INTERFACE_", *extra_strip_prefixes)
+    strip_prefixes = ("BACKBONE_", "AGENT_INTERFACE_", "AGENT_BROWSER_", *extra_strip_prefixes)
     env = {
         k: v
         for k, v in os.environ.items()
@@ -69,6 +69,10 @@ def prepare_profile_env(
         XDG_STATE_HOME=str(root / "state"),
         TMUX_TMPDIR=str(root / "tmux"),
         LIBGL_ALWAYS_SOFTWARE="1",
+        # Browser discovery reads this folder before XDG_RUNTIME_DIR, so the
+        # app never finds the operator's own agent-browser sessions. A check
+        # that wants sessions puts them here.
+        AGENT_BROWSER_SOCKET_DIR=str(root / "agent-browser"),
     )
     if include_xdg_cache:
         env["XDG_CACHE_HOME"] = str(root / "cache")

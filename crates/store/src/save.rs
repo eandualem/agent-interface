@@ -261,5 +261,15 @@ mod tests {
             .map(|tab| tab.name.as_str())
             .collect();
         assert_eq!(names, ["B", "A"]);
+        // A `pinned` of another form, which 0.4.2 read and kept as its
+        // own, still loads, unpinned.
+        let other = raw.replace(r#""pinned":true"#, r#""pinned":null"#);
+        let document = crate::Document::parse(other, &directory.path().join("layouts.db")).unwrap();
+        assert!(
+            document.model().workspaces[0]
+                .tabs
+                .iter()
+                .all(|tab| !tab.pinned)
+        );
     }
 }
