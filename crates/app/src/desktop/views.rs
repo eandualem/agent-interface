@@ -2577,6 +2577,7 @@ mod tests {
             supersedes_id: None,
             superseded_by: None,
             summary: None,
+            origin: None,
         };
         let mut reports = reports::State::default();
         reports.open = Some(ReportItem {

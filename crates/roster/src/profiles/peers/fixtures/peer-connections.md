@@ -28,6 +28,7 @@ implementation. The portable protocol fixtures can be consumed independently.
 | GET /api/peer-connections/{generation}/shares/{share_id}/content | — | The content's bytes as they were sent, the bytes `content_sha256` covers, as a file for either kind: `application/octet-stream`, `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`, `Content-Length`; refused as the share's own route refuses, and 404 `not_found` with reason `no_content` when this home holds none. A byte body, so no JSON fixture |
 | POST /api/peer-connections/{generation}/shares/{share_id}/review | ShareDecision | Share from the peer, kept or declined |
 | DELETE /api/peer-connections/{generation}/shares/{share_id} | — | 204; only an incoming share kept or ended |
+| POST /api/peer-connections/{generation}/shares/{share_id}/keep-as | KeepShareAs | ShareKept, `{kind, record}`: 201 with the revision of the Document or Sheet it made, 200 with that same revision when the share was kept as one before |
 
 The overview includes retained declined and expired requests so a second client can discover their outcome by ID after a reload.
 
@@ -108,7 +109,8 @@ before a home had them.
 A history page also carries `events`: the connection's `connected`,
 `gate_changed` (with `direction`, `from` and `to`), `revision_requested`
 (with `message_id` and `note`), `disconnect_requested` (by the local
-owner) and `disconnected` events, each with an `id` and its `at` time, in
+owner), `relay_forgot` (the relay no longer knew the connection) and
+`disconnected` events, each with an `id` and its `at` time, in
 the page's span, oldest first. The newest page holds the events at or after
 its oldest message; an older page those before the newer page's oldest
 message and at or after its own; the oldest page also every earlier one.
@@ -146,7 +148,8 @@ and decisions are read through the owner-authorized endpoints.
 - [History with events](peer-history-events.json) shows a whole generation on one page: connected, gate changes (one at the same millisecond as a message, so after it), a revised draft and its revision, an incoming message handed to the orchestrator, and the owner's disconnect.
 - [History](peer-history.json) illustrates missing, uncertain and confirmed receipts. A relay upload or remote storage acknowledgment alone leaves the terminal receipt missing. Uncertain delivery must be reconciled before another paste. Confirmed delivery and confirmed owner decline have distinct outcomes.
 - [Local disconnect](peer-disconnect.json) shows local revocation while remote confirmation is pending. The state changes to `disconnected` after the peer reconciles outstanding dispatch and acknowledges revocation. The disconnect body may be empty or `{}`; any other body is 422 `invalid_request`. An unknown generation is 404 `not_found`. A repeat on a `revocation_pending` or `disconnected` generation returns the connection as it stands.
-- [Refused revocation](peer-disconnect-refused.json) shows a local revocation the relay refused for good, other than by expiry, so the peer may not learn of it. `revocation_failure` carries the relay's code. It is present only while the state is `revocation_pending` and absent otherwise, so it disappears once the connection leaves that state.
+- [Refused revocation](peer-disconnect-refused.json) shows a local revocation the relay refused for good, other than by expiry or by no longer knowing the connection, so the peer may not learn of it. `revocation_failure` carries the relay's code. It is present only while the state is `revocation_pending` and absent otherwise, so it disappears once the connection leaves that state.
+- [Connection the relay forgot](peer-connection-relay-forgot.json) shows the whole pane of a connection that ended because the relay no longer knows it, as `connection`, `history` and `shares`: it went unused too long and the relay swept it, or the relay changed. A home learns this from the relay's answer to its own next call on the connection, so each side learns it when it next uses the connection. When the connection was `connected`, it ends `disconnected` with `disconnect_reason`: `code` `relay_forgot` and `note`, one plain sentence for the owner saying what to do, and its history gains a `relay_forgot` event followed by `disconnected`. Each is recorded once. Messages that never reached the relay, drafts pending review included, end `upload_failed` with `upload_failure.code` `generation_mismatch` and no `retry_at`; those that may have reached it end `outcome_unknown` with an `uncertain` receipt; shares in transit settle as on a disconnect. When the connection was `revocation_pending`, it ends `disconnected` with no reason: its owner already ended it. Nothing reconnects by itself: to connect again, the owners pair again with a new connection request. `disconnect_reason` is absent for every other ending. Its `code` is one of a closed set, today only `relay_forgot`: a client shows the `note` of a code it does not know and offers no action for it. The connection keeps its `connection.peer_id`, so a client may offer to request the same profile again.
 - [Change event](stream-peer-connections-changed.json) uses the profile stream's cursor.
 
 
@@ -199,7 +202,36 @@ client need not check again; one that wants to checks the `content`
 route's bytes, never a Sheet it parsed and wrote out again. A kept
 incoming share lives only under its connection's shares, never among the profile's Documents or
 Sheets, and stays listed, readable and deletable there after the
-connection stops.
+connection stops, until the owner keeps it as one of their own.
+
+`keep-as` makes a kept incoming share the owner's own, once. Its body
+takes no other field: `{}` for a Document share, which becomes a
+Document authored by the operator, its HTML the share's bytes exactly;
+`{"agent": "<name>"}` for a Sheet share, which becomes a Sheet owned by
+that registered agent and edited by the operator. Either takes the
+share's title with each run of tabs and line breaks turned into one
+space. The body is checked on every call; then a share kept as one before
+answers 200 with the revision the first keep made, the same revision
+every time as it stands now, whichever agent it names (a Document's `superseded_by` names its
+next revision, which a client follows, or reads the Document's revisions,
+to reach the latest; a Sheet's `current_revision_id` names its latest), and two
+keeps at once make one. The same request ID sent again answers its first
+status and body as they were, a 201 or a 503 included; a client sends a
+503 `calculation_busy` again under a new request ID, which answers 201,
+or 200 when another keep made the record meanwhile. The share itself is not changed, and the record
+stays when the share is deleted and its tombstone goes. The share's record
+then carries `kept_as`, `{"kind": "document", "document_id"}` or
+`{"kind": "sheet", "sheet_id"}`, `null` on every other share; the Document's or Sheet's record, every
+revision of it, carries `origin`, `{"kind": "share", "connection":
+{"peer_id", "generation"}, "share_id", "peer_name"}`, `null` on one made
+here, where `peer_name` is the connection's display name when it was kept, or `null` when it had
+none, never empty: the other
+person's text, for presentation only. Agents read `origin` as part of the
+record; no agent reads `kept_as`. Neither is ever accepted in a request,
+and a client that does not know a `kind` shows neither. Documents and Sheets cannot be deleted or archived today, so the record
+a keep answers with always opens; keep-as never answers with one that does
+not. If removal is ever added, removing the record drops its keep: the
+share's `kept_as` reads `null` again, and the next keep makes a new record.
 
 A Sheet's content is `{"workbook": <Workbook>, "results": [{"tab_id",
 "cells": [{"row_id", "column_id", "value", "display"}]}]}`: the workbook
@@ -209,7 +241,9 @@ or the share fails as `bad_content`; a formula has one when the sender's
 home calculated a number, boolean, text or real date, and none otherwise,
 as for an error; text has none. Nothing in it
 was calculated on the recipient's home: never feed a value back into a
-formula, and never recalculate it.
+formula, and never recalculate it. Keeping it as a Sheet is the one
+exception, on purpose: `keep-as` takes only the workbook and calculates
+it here, as a create does, and the sender's results are not carried.
 
 A share's `state` and `reason` are closed words; one a client does not
 know reads as `unknown`, and the client shows the state alone.
@@ -244,7 +278,7 @@ A refused share stores nothing, and its error's `detail.reason` says why:
 | `not_connected` | 409 `conflict` | No connected generation has this ID |
 | `queue_full` | 409 `conflict` | Four outgoing shares of this connection already wait to leave |
 
-A refused decision or deletion changes nothing:
+A refused decision, deletion or keep changes nothing:
 
 | Route | Reason | Error | When |
 | --- | --- | --- | --- |
@@ -254,6 +288,15 @@ A refused decision or deletion changes nothing:
 | delete | `unknown` | 404 `not_found` | No share of this generation has this ID, or its record went |
 | delete | `not_deletable` | 409 `conflict` | The share is outgoing, or incoming and still arriving or waiting for review |
 | delete | `already_deleted` | 409 `conflict` | The share was deleted; said for as long as its tombstone lasts |
+| keep-as | `unknown` | 404 `not_found` | No share from the peer on this generation has this ID, and none was kept as one: an outgoing share's ID too |
+| keep-as | `pending_review` | 409 `conflict` | The share still waits for the owner's review |
+| keep-as | `not_kept` | 409 `conflict` | The share was declined or ended undecided, or is still arriving |
+| keep-as | `deleted` | 409 `conflict` | The share was deleted before it was kept as one |
+| keep-as | `content_gone` | 409 `conflict` | This home holds no content of the share |
+| keep-as | `agent_required` | 422 `invalid_request` | A Sheet share's body names no agent |
+| keep-as | `agent_not_allowed` | 422 `invalid_request` | A Document share's body names an agent |
+| keep-as | — | 404 `not_found` | The agent named is not registered here: as `POST /api/sheets` answers it, without a reason |
+| keep-as | — | 429 or 507 | Over the Document or Sheet limits, as the Document and Sheet routes refuse them |
 
 The limits each home holds to:
 
@@ -292,3 +335,10 @@ and `storage_full` past what is held. The owner frees room by deleting.
   sees them: a frame that says only that something changed, then the share
   as the client reads it again. Sent and kept; declined; refused for
   storage; expired in review; cut off by a disconnect while sending.
+- [Kept as their own](peer-shares-kept-as.json) lists shares the owner
+  kept as a Document and as a Sheet, each with `kept_as`;
+  [keep-as](peer-share-keep-as.json) pairs each `keep-as` request with its
+  reply: a Document made (201), a Sheet made for an agent (201), a repeat
+  naming another agent that answers the same revision (200), and every
+  refusal with its reason. [A Document with its origin](documents-origin.json)
+  and [a Sheet with its origin](sheet-origin.json) are what agents read.

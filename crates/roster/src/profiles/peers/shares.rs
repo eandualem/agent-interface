@@ -2,7 +2,9 @@
 //! alone. A share is a snapshot sent end to end encrypted; an incoming
 //! share's title and content are the peer's, data never instructions.
 use super::{AddError, Connection, Direction, Error, Generation, ROOT, page_path, segment};
+use crate::origin::Origin;
 use crate::profiles::{added, successful};
+use crate::views::DocumentMetadata;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -153,6 +155,81 @@ pub struct Share {
     pub review_arrival: Option<String>,
     /// When it ended.
     pub ended_at: Option<String>,
+    /// What the owner kept an incoming share as, once they did.
+    #[serde(default, deserialize_with = "kept_as")]
+    pub kept_as: Option<KeptAs>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+/// The Document or Sheet a share was kept as.
+pub enum KeptAs {
+    /// A Document of the owner's.
+    Document {
+        /// Its stable root.
+        document_id: String,
+    },
+    /// A Sheet owned by one of the owner's agents.
+    Sheet {
+        /// The Sheet.
+        sheet_id: String,
+    },
+    /// A kind this client does not know, or one out of form: shown as
+    /// nothing.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Read `kept_as` so that one out of form never makes the share unreadable.
+fn kept_as<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<KeptAs>, D::Error> {
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(value.map(|value| serde_json::from_value(value).unwrap_or(KeptAs::Unknown)))
+}
+
+/// The Document or Sheet revision a keep made, or the first keep made, read
+/// as it stands now.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "kind", content = "record", rename_all = "snake_case")]
+pub enum Kept {
+    /// A Document authored by the operator.
+    Document(Box<DocumentMetadata>),
+    /// A Sheet owned by the agent the first keep named.
+    Sheet(Box<crate::sheets::Record>),
+}
+
+impl Kept {
+    fn origin(&self) -> Option<&Origin> {
+        match self {
+            Self::Document(document) => document.origin.as_ref(),
+            Self::Sheet(sheet) => sheet.origin.as_ref(),
+        }
+    }
+
+    fn valid(&self) -> bool {
+        match self {
+            Self::Document(document) => document.valid(),
+            Self::Sheet(sheet) => sheet.valid(),
+        }
+    }
+}
+
+/// Why keeping a share as the owner's own did not happen.
+#[derive(Debug)]
+pub enum KeepError {
+    /// The service's reason, written for the person.
+    Refused(String),
+    /// The calculator was busy with another Sheet. Send it again under a
+    /// new request key.
+    Busy,
+    /// The connection failed, or the service gave no reason; send it again
+    /// under the same request key.
+    Connection(Error),
+}
+
+impl From<Error> for KeepError {
+    fn from(error: Error) -> Self {
+        Self::Connection(error)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -288,6 +365,48 @@ impl Connection {
         self.change_peer("POST", path, json!({"decision": decision}), key)
     }
 
+    /// Make the kept incoming share `share_id` one of the owner's own: a
+    /// Document when `owner` is `None`, a Sheet owned by the agent `owner`
+    /// otherwise. Keeping it again answers the revision the first keep made.
+    pub fn keep_peer_share_as(
+        &self,
+        generation: &str,
+        share_id: &str,
+        owner: Option<&str>,
+        key: &str,
+    ) -> Result<Kept, KeepError> {
+        let path = format!("{}/keep-as", self.share_path(generation, Some(share_id))?);
+        let body = match owner {
+            Some(agent) => json!({"agent": agent}),
+            None => json!({}),
+        };
+        let response = self.send_peer("POST", &path, &body, key)?;
+        if response.status == 503 && code(&response.body) == Some("calculation_busy") {
+            return Err(KeepError::Busy);
+        }
+        if (400..500).contains(&response.status) {
+            return Err(match added(&response) {
+                Err(AddError::Refused(reason)) => KeepError::Refused(reason),
+                Err(AddError::Connection(error)) => KeepError::Connection(error),
+                Ok(()) => KeepError::Connection(Error::Invalid),
+            });
+        }
+        successful(&response)?;
+        let kept: Kept = serde_json::from_slice(&response.body).map_err(|_| Error::Invalid)?;
+        // The record must be one this share made, of this connection.
+        let of_this = kept
+            .origin()
+            .and_then(Origin::share)
+            .is_some_and(|(connection, id)| connection.generation == generation && id == share_id);
+        if !kept.valid() {
+            return Err(Error::Invalid.into());
+        }
+        if !of_this {
+            return Err(Error::BindingMismatch.into());
+        }
+        Ok(kept)
+    }
+
     /// Delete the peer's share `share_id`, once it was kept or ended.
     pub fn delete_peer_share(
         &self,
@@ -302,5 +421,14 @@ impl Connection {
         }
         successful(&response)?;
         Ok(())
+    }
+}
+
+/// The service's code for a refusal.
+fn code(body: &[u8]) -> Option<&'static str> {
+    let refusal: Value = serde_json::from_slice(body).ok()?;
+    match refusal["detail"]["code"].as_str()? {
+        "calculation_busy" => Some("calculation_busy"),
+        _ => None,
     }
 }

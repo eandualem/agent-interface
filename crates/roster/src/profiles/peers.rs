@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 
 mod shares;
 pub use shares::{
-    Share, ShareContent, ShareDetail, ShareKind, SharePage, ShareReason, ShareSource, ShareState,
-    Shared, Verdict,
+    KeepError, Kept, KeptAs, Share, ShareContent, ShareDetail, ShareKind, SharePage, ShareReason,
+    ShareSource, ShareState, Shared, Verdict,
 };
 
 const ROOT: &str = "/api/peer-connections";
@@ -57,7 +57,7 @@ pub struct Answer {
     pub connection: Option<Peer>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 /// An accepted relationship between two profiles, distinct from any earlier connection.
 pub struct Generation {
     /// Full shareable identity of the external profile.

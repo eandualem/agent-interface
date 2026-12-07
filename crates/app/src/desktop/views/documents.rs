@@ -1043,6 +1043,7 @@ mod tests {
                 supersedes_id: None,
                 superseded_by: None,
                 summary: None,
+                origin: None,
             },
             html: Arc::new(html.to_owned()),
         }

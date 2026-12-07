@@ -22,7 +22,8 @@
           "document_revision_id": 42
         },
         "submitted_at": "2026-11-20T08:00:00Z",
-        "expires_at": "2026-11-27T07:00:00Z"
+        "expires_at": "2026-11-27T07:00:00Z",
+        "kept_as": null
       }
     },
     {
@@ -47,7 +48,8 @@
           "document_revision_id": 42
         },
         "submitted_at": "2026-11-20T08:00:00Z",
-        "expires_at": "2026-11-27T07:00:00Z"
+        "expires_at": "2026-11-27T07:00:00Z",
+        "kept_as": null
       }
     },
     {
@@ -72,7 +74,8 @@
           "document_revision_id": 42
         },
         "submitted_at": "2026-11-20T08:00:00Z",
-        "expires_at": "2026-11-27T07:00:00Z"
+        "expires_at": "2026-11-27T07:00:00Z",
+        "kept_as": null
       }
     },
     {
@@ -98,7 +101,8 @@
         },
         "submitted_at": "2026-11-20T08:00:00Z",
         "expires_at": "2026-11-27T07:00:00Z",
-        "ended_at": "2026-11-21T14:00:00Z"
+        "ended_at": "2026-11-21T14:00:00Z",
+        "kept_as": null
       }
     }
   ],
@@ -125,7 +129,8 @@
           "document_revision_id": 42
         },
         "submitted_at": "2026-11-20T04:00:00Z",
-        "expires_at": "2026-11-27T03:00:00Z"
+        "expires_at": "2026-11-27T03:00:00Z",
+        "kept_as": null
       }
     },
     {
@@ -150,7 +155,8 @@
           "document_revision_id": 42
         },
         "submitted_at": "2026-11-20T04:00:00Z",
-        "expires_at": "2026-11-27T03:00:00Z"
+        "expires_at": "2026-11-27T03:00:00Z",
+        "kept_as": null
       }
     },
     {
@@ -175,7 +181,8 @@
           "document_revision_id": 42
         },
         "submitted_at": "2026-11-20T04:00:00Z",
-        "expires_at": "2026-11-27T03:00:00Z"
+        "expires_at": "2026-11-27T03:00:00Z",
+        "kept_as": null
       }
     },
     {
@@ -201,7 +208,8 @@
         },
         "submitted_at": "2026-11-20T04:00:00Z",
         "expires_at": "2026-11-27T03:00:00Z",
-        "ended_at": "2026-11-21T14:00:00Z"
+        "ended_at": "2026-11-21T14:00:00Z",
+        "kept_as": null
       }
     }
   ],
@@ -228,7 +236,8 @@
           "document_revision_id": 42
         },
         "submitted_at": "2026-11-20T07:00:00Z",
-        "expires_at": "2026-11-27T06:00:00Z"
+        "expires_at": "2026-11-27T06:00:00Z",
+        "kept_as": null
       }
     },
     {
@@ -253,7 +262,8 @@
           "document_revision_id": 42
         },
         "submitted_at": "2026-11-20T07:00:00Z",
-        "expires_at": "2026-11-27T06:00:00Z"
+        "expires_at": "2026-11-27T06:00:00Z",
+        "kept_as": null
       }
     },
     {
@@ -280,7 +290,8 @@
         "submitted_at": "2026-11-20T07:00:00Z",
         "expires_at": "2026-11-27T06:00:00Z",
         "reason": "storage_full",
-        "ended_at": "2026-11-21T13:01:00Z"
+        "ended_at": "2026-11-21T13:01:00Z",
+        "kept_as": null
       }
     }
   ],
@@ -305,7 +316,8 @@
         "state": "pending_review",
         "submitted_at": "2026-11-20T06:00:00Z",
         "expires_at": "2026-11-27T05:00:00Z",
-        "review_arrival": "2026-11-20T06:00:00Z"
+        "review_arrival": "2026-11-20T06:00:00Z",
+        "kept_as": null
       }
     },
     {
@@ -328,7 +340,8 @@
         "state": "expired",
         "submitted_at": "2026-11-20T06:00:00Z",
         "expires_at": "2026-11-27T05:00:00Z",
-        "ended_at": "2026-11-27T05:00:00Z"
+        "ended_at": "2026-11-27T05:00:00Z",
+        "kept_as": null
       }
     }
   ],
@@ -355,7 +368,8 @@
           "document_revision_id": 42
         },
         "submitted_at": "2026-11-20T05:00:00Z",
-        "expires_at": "2026-11-27T04:00:00Z"
+        "expires_at": "2026-11-27T04:00:00Z",
+        "kept_as": null
       }
     },
     {
@@ -380,7 +394,8 @@
           "document_revision_id": 42
         },
         "submitted_at": "2026-11-20T05:00:00Z",
-        "expires_at": "2026-11-27T04:00:00Z"
+        "expires_at": "2026-11-27T04:00:00Z",
+        "kept_as": null
       }
     },
     {
@@ -405,7 +420,8 @@
           "document_revision_id": 42
         },
         "submitted_at": "2026-11-20T05:00:00Z",
-        "expires_at": "2026-11-27T04:00:00Z"
+        "expires_at": "2026-11-27T04:00:00Z",
+        "kept_as": null
       }
     }
   ]

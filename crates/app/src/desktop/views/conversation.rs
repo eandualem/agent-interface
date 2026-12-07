@@ -3607,6 +3607,7 @@ mod tests {
                 supersedes_id: None,
                 superseded_by: None,
                 summary: None,
+                origin: None,
             })
         };
         let key = |item: ReportItem| {
