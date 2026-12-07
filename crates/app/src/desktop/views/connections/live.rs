@@ -121,9 +121,12 @@ impl Change {
                 .flatten()
                 .map(|page| page.items.iter().find(|s| s.share_id == share.share_id));
                 match action {
-                    // A decision is the owner's while the share waits.
+                    // A decision is the owner's while the share waits and
+                    // its connection is up: the service reviews none after.
                     ShareAction::Keep | ShareAction::Decline => {
-                        if snapshot.summary.count(&share.connection.generation) == 0 {
+                        if !snapshot.connected(&share.connection)
+                            || snapshot.summary.count(&share.connection.generation) == 0
+                        {
                             return false;
                         }
                         match shown {
@@ -269,7 +272,20 @@ struct Snapshot {
 impl Snapshot {
     /// Whether the shown shares still offer `asked` on `share`: a decline
     /// while it waits for review, a deletion once it ended.
+    /// Whether `connection` is up, as the overview read says.
+    fn connected(&self, connection: &api::Generation) -> bool {
+        self.summary
+            .overview
+            .connections
+            .iter()
+            .any(|p| &p.connection == connection && p.state == "connected")
+    }
+
     fn offers(&self, share: &api::Share, asked: ShareAction) -> bool {
+        // Keep and Decline wait on a connection that is up; Delete does not.
+        if asked != ShareAction::Delete && !self.connected(&share.connection) {
+            return false;
+        }
         self.shares.as_ref().is_some_and(|page| {
             page.items.iter().any(|item| {
                 item.share_id == share.share_id
@@ -2906,7 +2922,20 @@ mod tests {
     /// A snapshot showing `shares` on their connection, with `waiting`
     /// reviews counted on it.
     fn showing(shares: Option<api::SharePage>, waiting: usize) -> Snapshot {
+        showing_on(shares, waiting, "connected")
+    }
+
+    /// As [`showing`], with the shares' connection in `state`.
+    fn showing_on(shares: Option<api::SharePage>, waiting: usize, state: &str) -> Snapshot {
         let generation = share_page().items[0].connection.clone();
+        let fixture: api::Overview = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../roster/src/profiles/peers/fixtures/peer-overview.json"
+        )))
+        .unwrap();
+        let mut peer = fixture.connections[0].clone();
+        peer.connection = generation.clone();
+        peer.state = state.into();
         Snapshot {
             summary: Arc::new(Summary::with_counts(
                 api::Overview {
@@ -2914,7 +2943,7 @@ mod tests {
                     pending_reviews: 0,
                     pending_share_reviews: waiting,
                     invitations: vec![],
-                    connections: vec![],
+                    connections: vec![peer],
                 },
                 [(generation.generation.clone(), waiting)].into(),
             )),
@@ -2996,6 +3025,12 @@ mod tests {
         gone.items.retain(|s| s.share_id != kept.share_id);
         assert!(!showing(Some(gone), 1).offers(kept, ShareAction::Delete));
         assert!(!showing(None, 1).offers(waiting, ShareAction::Decline));
+        // Once the connection stops, the waiting share is no longer reviewed,
+        // and a kept one can still be deleted.
+        let stopped = showing_on(Some(page.clone()), 1, "revocation_pending");
+        assert!(!stopped.offers(waiting, ShareAction::Decline));
+        assert!(!stopped.offers(waiting, ShareAction::Keep));
+        assert!(stopped.offers(kept, ShareAction::Delete));
     }
 
     #[test]
@@ -3004,6 +3039,8 @@ mod tests {
         let waiting = share(&page, "4d0d").clone();
         let keep = Change::Share(Box::new(waiting.clone()), ShareAction::Keep);
         assert!(keep.still_pending(&showing(Some(page.clone()), 1)));
+        // A stopped connection reviews nothing: no retry waits on it.
+        assert!(!keep.still_pending(&showing_on(Some(page.clone()), 1, "disconnected")));
         // Not shown: the count alone says it still waits.
         assert!(keep.still_pending(&showing(None, 1)));
         // Nothing waits on the connection any more.

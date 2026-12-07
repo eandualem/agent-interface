@@ -312,6 +312,10 @@ impl Sheets {
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.shown = shown;
         if !shown {
+            // A Share menu left open does not reopen on return.
+            self.share.update(cx, |share, cx| {
+                share.dismiss(cx);
+            });
             // A link waiting on the shelf's first read opens nothing later.
             self.linked = None;
             self.asking = None;

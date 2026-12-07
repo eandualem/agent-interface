@@ -1836,6 +1836,13 @@ impl Render for ViewPane {
 
 impl ViewPane {
     fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Only the Document reader sets what the Share menu sends; any other
+        // section or list closes it before drawing.
+        if (self.shown != Shown::Records || documents::selected(self).is_none())
+            && let Some(share) = &self.share
+        {
+            share.update(cx, |share, cx| share.show(None, cx));
+        }
         // A reader opened over the agent card pauses its reads.
         if let Some(card) = &self.bound_agent {
             let shown = self.open.is_none();
@@ -1984,12 +1991,6 @@ impl ViewPane {
         let about = about(self.view.kind);
         // Lent to the body for this frame and put back below.
         let data = self.data.take();
-        // Only the reader sets what the Share menu sends.
-        if documents::selected(self).is_none()
-            && let Some(share) = &self.share
-        {
-            share.update(cx, |share, _| share.show(None));
-        }
         let body = loop {
             self.selection.borrow_mut().begin();
             let body = if documents::selected(self).is_some() {

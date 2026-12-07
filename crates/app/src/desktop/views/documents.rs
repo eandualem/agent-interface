@@ -819,7 +819,7 @@ pub(super) fn reader(pane: &ViewPane, cx: &mut Context<ViewPane>) -> AnyElement 
     let id = metadata.id;
     if let Some(share) = &pane.share {
         let shown = super::share_menu::Shown::Document { revision_id: id };
-        share.update(cx, |share, _| share.show(Some(shown)));
+        share.update(cx, |share, cx| share.show(Some(shown), cx));
     }
     let next = next_revision(metadata, pane.documents.newest);
     let author_id = metadata.author_id.clone();

@@ -167,8 +167,12 @@ impl ShareMenu {
     /// Set what the reader shows; a change closes the menu, and a reader
     /// that shows nothing sets `None`, so the menu never opens by itself
     /// when the same revision is shown again.
-    pub fn show(&mut self, shown: Option<Shown>) {
+    pub fn show(&mut self, shown: Option<Shown>, cx: &mut Context<Self>) {
         if self.shown != shown {
+            // Closing an open list lets the page show again.
+            if self.is_open() {
+                cx.notify();
+            }
             self.shown = shown;
             self.open = false;
         }
@@ -315,8 +319,10 @@ impl Render for ShareMenu {
                 }))
             });
         if self.open && !busy {
+            // Peer names are the peers' own: a long one ellipsizes in its row.
             let mut menu = ui::menu()
                 .id("share-menu")
+                .max_w(px(t.size.share_note))
                 .absolute()
                 .top(px(t.size.action + t.space.s4))
                 .right_0()

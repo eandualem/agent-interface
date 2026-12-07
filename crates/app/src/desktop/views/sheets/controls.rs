@@ -8,7 +8,7 @@ impl Sheets {
     pub(super) fn toolbar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let Some(open) = self.open.as_ref() else {
             // The shelf shares nothing.
-            self.share.update(cx, |share, _| share.show(None));
+            self.share.update(cx, |share, cx| share.show(None, cx));
             return None;
         };
         let (t, c) = (tokens(), colors());
@@ -19,7 +19,8 @@ impl Sheets {
             sheet_id: open.record.sheet_id.to_string(),
             revision_id: revision.clone(),
         };
-        self.share.update(cx, |share, _| share.show(Some(shown)));
+        self.share
+            .update(cx, |share, cx| share.show(Some(shown), cx));
         let mut export = ui::action("sheet-export", "download", "Export")
             .child(ui::icon("chevron-down", t.size.icon - 2.0, c.muted))
             .on_click(cx.listener(|s, _, _, cx| {
