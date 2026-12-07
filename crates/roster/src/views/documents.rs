@@ -51,6 +51,13 @@ pub struct DocumentMetadata {
     /// absent when none was given, or from a service older than summaries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// Where it came from, when it was not made here.
+    #[serde(
+        default,
+        deserialize_with = "crate::origin::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub origin: Option<crate::origin::Origin>,
 }
 
 impl DocumentMetadata {
@@ -65,7 +72,7 @@ impl DocumentMetadata {
         self.content_bytes <= DOCUMENT_HTML_LIMIT
     }
 
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         valid_id(self.id)
             && crate::is_uuid(&self.document_id)
             && crate::is_uuid(&self.author_id)
@@ -290,6 +297,7 @@ impl Newest {
             supersedes_id: None,
             superseded_by: None,
             summary: None,
+            origin: None,
         })
     }
 

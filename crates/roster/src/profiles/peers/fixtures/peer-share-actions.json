@@ -21,7 +21,8 @@
         "document_revision_id": 42
       },
       "submitted_at": "2026-11-20T14:00:00Z",
-      "expires_at": "2026-11-27T13:00:00Z"
+      "expires_at": "2026-11-27T13:00:00Z",
+      "kept_as": null
     }
   },
   "share_sheet": {
@@ -47,7 +48,8 @@
         "sheet_revision_id": "0190c3a2c1107a3b8c9d0e1f2a3b4e02"
       },
       "submitted_at": "2026-11-20T13:00:00Z",
-      "expires_at": "2026-11-27T12:00:00Z"
+      "expires_at": "2026-11-27T12:00:00Z",
+      "kept_as": null
     }
   },
   "keep_incoming": {
@@ -68,7 +70,8 @@
       "state": "kept",
       "submitted_at": "2026-11-20T12:00:00Z",
       "expires_at": "2026-11-27T11:00:00Z",
-      "ended_at": "2026-11-21T12:10:00Z"
+      "ended_at": "2026-11-21T12:10:00Z",
+      "kept_as": null
     }
   },
   "decline_incoming": {
@@ -89,7 +92,8 @@
       "state": "declined",
       "submitted_at": "2026-11-20T12:00:00Z",
       "expires_at": "2026-11-27T11:00:00Z",
-      "ended_at": "2026-11-21T12:10:00Z"
+      "ended_at": "2026-11-21T12:10:00Z",
+      "kept_as": null
     }
   },
   "refusals": {

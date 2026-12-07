@@ -557,16 +557,23 @@ impl Pane {
             Some(Form::Share(x, asked)) if x.share_id == share.share_id => Some(*asked),
             _ => None,
         };
-        // An open confirmation stays while a read is in flight; the choices
-        // themselves wait for it.
-        let shown = match confirming {
-            Some(_) => held,
-            None => actions,
+        let choosing = matches!(&self.live.form, Some(Form::KeepSheet(x))
+            if x.share_id == share.share_id && x.connection == share.connection);
+        // An open confirmation or chooser stays while a read is in flight;
+        // the choices themselves wait for it.
+        let shown = match confirming.is_some() || choosing {
+            true => held,
+            false => actions,
         };
         let Some(action) = action.filter(|_| shown) else {
             return card.child(row);
         };
         let scroll = self.thread_scroll.clone();
+        if choosing {
+            return card
+                .child(row)
+                .child(self.keep_chooser(share, outgoing, window, cx));
+        }
         if let Some(asked) = confirming {
             let (label, question) = match asked {
                 ShareAction::Delete => (
@@ -645,9 +652,130 @@ impl Pane {
                 ));
         } else {
             let delete = opener("Delete", ShareAction::Delete);
+            // A kept share can become the owner's own: a Document at once,
+            // a Sheet once an agent is chosen to own it.
+            if live::keepable(share) {
+                let shared = share.clone();
+                let keep = match share.kind {
+                    api::ShareKind::Sheet => {
+                        let control = self.live_button(
+                            format!("keep-sheet-{}", share.share_id),
+                            "Keep as sheet\u{2026}",
+                            ui::Button::Secondary,
+                            cx,
+                            move |p, w, cx| p.show_form(Form::KeepSheet(shared.clone()), w, cx),
+                        );
+                        let opened = (self.keep_opener.as_deref() == Some(share.share_id.as_str()))
+                            .then_some(&self.keep_opener_focus);
+                        self.in_view(control, opened, &scroll, window, cx)
+                    }
+                    _ => {
+                        let control = self.live_button(
+                            format!("keep-document-{}", share.share_id),
+                            "Keep as document",
+                            ui::Button::Secondary,
+                            cx,
+                            move |p, w, cx| {
+                                p.decide(Change::KeepAs(Box::new(shared.clone()), None), w, cx)
+                            },
+                        );
+                        self.in_view(control, None, &scroll, window, cx)
+                    }
+                };
+                bar = bar.child(keep);
+            }
             bar = bar.child(self.in_view(delete, opened, &scroll, window, cx));
         }
         card.child(row).child(bar)
+    }
+
+    /// The choice of agent to own a kept Sheet: Cancel first, so Tab moves
+    /// on into the agents, and Escape anywhere in it cancels.
+    fn keep_chooser(
+        &self,
+        share: &api::Share,
+        outgoing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (t, c) = (tokens(), colors());
+        let cancel = self.cancel_button(cx);
+        let cancel = self.in_view(
+            cancel,
+            Some(&self.confirm_focus),
+            &self.thread_scroll,
+            window,
+            cx,
+        );
+        // Tab into the list scrolls the agent it reaches into view.
+        let list = gpui::SharedString::from(format!("keep-owners-{}", share.share_id));
+        let scroll = self.list_scroll(list.clone(), window, cx);
+        let mut owners = div()
+            .id(list)
+            .track_scroll(&scroll)
+            .flex()
+            .flex_col()
+            .max_h(px(t.size.keep_owners))
+            .overflow_y_scroll()
+            .px(px(t.space.s14))
+            .pb(px(t.space.s10));
+        match self.agents.names().filter(|names| !names.is_empty()) {
+            Some(names) => {
+                for name in names.iter() {
+                    let (kept, owner) = (share.clone(), name.clone());
+                    let row = ring(ui::menu_item(
+                        gpui::SharedString::from(format!("keep-owner-{name}")),
+                        Some(ui::icon("bot", t.size.icon, c.text_2)),
+                        name.clone(),
+                        None,
+                    ))
+                    // Rows keep their height and the list scrolls.
+                    .flex_shrink_0()
+                    .focusable()
+                    .tab_stop(true)
+                    .on_click(cx.listener(move |p, _, w, cx| {
+                        p.decide(
+                            Change::KeepAs(Box::new(kept.clone()), Some(owner.clone())),
+                            w,
+                            cx,
+                        )
+                    }));
+                    // The list scrolls inside the thread, so both move to
+                    // show the row Tab reaches.
+                    owners = owners.child(self.in_nested_view(
+                        row,
+                        &scroll,
+                        &self.thread_scroll,
+                        window,
+                        cx,
+                    ));
+                }
+            }
+            None => {
+                owners = owners.child(
+                    ui::text(div().text_color(c.muted), &t.text.meta)
+                        .child("No agents to own it yet. Try again once your agents are listed."),
+                );
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .on_key_down(cx.listener(|pane, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    pane.cancel_form(window, cx);
+                }
+            }))
+            .child(
+                card_bar(outgoing)
+                    .child(
+                        ui::text(div().flex_1().text_color(c.muted), &t.text.meta)
+                            .child("Keep it as a sheet owned by"),
+                    )
+                    .child(cancel),
+            )
+            .child(owners)
     }
 
     /// The bar of a decision on `id`, a message's or a share's, whose reply

@@ -591,6 +591,7 @@ mod tests {
                 supersedes_id: None,
                 superseded_by: None,
                 summary: None,
+                origin: None,
             }),
         };
         let doc_v1 = doc(10, "doc-1");

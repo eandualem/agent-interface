@@ -872,6 +872,7 @@ mod tests {
             supersedes_id: supersedes,
             superseded_by: None,
             summary: None,
+            origin: None,
         }
     }
 

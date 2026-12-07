@@ -350,6 +350,7 @@ composer_field = 56.0       # the message field in a conversation
 send_button = 30.0
 anchor = 18.0               # what a message refers to: a revision or cells
 chooser_height = 84.0       # the most the recipient chooser takes before it scrolls
+keep_owners = 200.0         # the most the agents a kept sheet can go to take before they scroll
 plan_dot = 14.0             # the mark beside a direction, work item or step
 plan_card = 340.0           # an agent's card in the fleet of plans, before it shrinks to fit
 plan_title = 180.0          # the least width a plan title keeps beside its state; narrower, the state drops under it

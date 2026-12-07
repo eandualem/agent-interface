@@ -93,6 +93,9 @@ impl Sheets {
                     ),
                 ))
                 .child(div().flex_1())
+                .children(super::super::share_menu::origin_line(
+                    open.record.origin.as_ref(),
+                ))
                 .child(
                     ui::action(
                         "sheet-copy",

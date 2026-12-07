@@ -183,6 +183,9 @@ pub(super) struct Activity {
 struct Current {
     snapshot: Option<Snapshot>,
     statuses: HashMap<String, Rc<Status>>,
+    /// The registered names, sorted, once asked for; cleared when the
+    /// agents change.
+    names: Option<Rc<[String]>>,
     active: Option<Rc<HashMap<String, AgentState>>>,
     unknown: Rc<Status>,
     unavailable: Rc<Status>,
@@ -230,6 +233,7 @@ impl Default for Current {
         Self {
             snapshot: None,
             statuses: HashMap::new(),
+            names: None,
             active: None,
             unknown: Rc::new(Status::new(AgentState::Unknown)),
             unavailable: Rc::new(Status::new(AgentState::Unavailable)),
@@ -444,6 +448,19 @@ impl LiveAgents {
         let current = self.0.current.borrow();
         current.snapshot.as_ref().filter(|s| s.error.is_none())?;
         Some(current.statuses.contains_key(name))
+    }
+
+    /// The registered agents' names, sorted; none until a roster read
+    /// without an error.
+    pub fn names(&self) -> Option<Rc<[String]>> {
+        let mut current = self.0.current.borrow_mut();
+        current.snapshot.as_ref().filter(|s| s.error.is_none())?;
+        if current.names.is_none() {
+            let mut names: Vec<String> = current.statuses.keys().cloned().collect();
+            names.sort();
+            current.names = Some(names.into());
+        }
+        current.names.clone()
     }
 
     pub fn get(&self, name: &str) -> Rc<Status> {
@@ -868,6 +885,7 @@ impl LiveAgents {
         if agents_changed || error_changed {
             let mut active_dirty = false;
             if agents_changed {
+                current.names = None;
                 if let Some(old) = current.snapshot.as_ref() {
                     // Incrementally diff against the previous observation so a 1-agent
                     // update only rebuilds that agent's Rc<Status>.

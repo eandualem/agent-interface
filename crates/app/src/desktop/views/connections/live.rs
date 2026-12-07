@@ -16,7 +16,15 @@ pub(super) enum Change {
     Review(Box<api::Message>, DecisionKind),
     Disconnect(String),
     Share(Box<api::Share>, ShareAction),
+    /// Make a kept share the owner's own: a Document, or a Sheet owned by
+    /// the agent named.
+    KeepAs(Box<api::Share>, Option<String>),
 }
+
+/// What Agent Backbone says when it was calculating another Sheet; the
+/// next try goes under a new request key.
+pub(super) const KEEP_BUSY: &str =
+    "Agent Backbone was calculating another sheet. Keep it again in a moment.";
 
 /// What the owner does with a share from the peer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +50,9 @@ impl Change {
                 g == &current.generation
             }
             (Self::Review(m, _), Some(Selection::Peer(current))) => &m.connection == current,
-            (Self::Share(share, _), Some(Selection::Peer(current))) => &share.connection == current,
+            (Self::Share(share, _) | Self::KeepAs(share, _), Some(Selection::Peer(current))) => {
+                &share.connection == current
+            }
             _ => false,
         }
     }
@@ -64,7 +74,7 @@ impl Change {
                 .iter()
                 .any(|p| p.connection == m.connection)
                 .then(|| Selection::Peer(m.connection.clone())),
-            Self::Share(share, _) => overview
+            Self::Share(share, _) | Self::KeepAs(share, _) => overview
                 .connections
                 .iter()
                 .any(|p| p.connection == share.connection)
@@ -140,6 +150,16 @@ impl Change {
                     ShareAction::Delete => shown.is_none_or(|item| item.is_some()),
                 }
             }
+            // A keep is done once the share names what it became; it needs
+            // no connection, since the content is already here.
+            Self::KeepAs(share, _) => {
+                let shown = (snapshot.selection.as_ref()
+                    == Some(&Selection::Peer(share.connection.clone())))
+                .then_some(snapshot.shares.as_ref())
+                .flatten()
+                .map(|page| page.items.iter().find(|s| s.share_id == share.share_id));
+                shown.is_none_or(|item| item.is_some_and(|s| s.kept_as.is_none()))
+            }
         }
     }
 
@@ -168,7 +188,7 @@ impl Change {
             }
             Self::Disconnect(g) => format!("Disconnect from {}", by_generation(g)),
             Self::Gates(g, _) => format!("Gate change for {}", by_generation(g)),
-            Self::Share(share, action) => {
+            Self::Share(share, _) | Self::KeepAs(share, _) => {
                 let name = connections
                     .iter()
                     .find(|p| p.connection == share.connection)
@@ -178,8 +198,13 @@ impl Change {
                     );
                 let what = share_noun(share.kind);
                 let at = rules::clock(&share.submitted_at);
-                match action {
-                    ShareAction::Delete => format!("Deleting the {what} {name} shared at {at}"),
+                match self {
+                    Self::Share(_, ShareAction::Delete) => {
+                        format!("Deleting the {what} {name} shared at {at}")
+                    }
+                    Self::KeepAs(..) => {
+                        format!("Keeping the {what} {name} shared at {at} as your own")
+                    }
                     _ => format!("Decision on the {what} {name} shared at {at}"),
                 }
             }
@@ -238,8 +263,26 @@ impl Change {
                     ShareAction::Delete => connection.delete_peer_share(generation, id, key),
                 }
             }
+            Self::KeepAs(share, owner) => {
+                let (generation, id) = (&share.connection.generation, &share.share_id);
+                match connection.keep_peer_share_as(generation, id, owner.as_deref(), key) {
+                    Ok(_) => Ok(()),
+                    Err(api::KeepError::Refused(reason)) => Err(AddError::Refused(reason)),
+                    Err(api::KeepError::Busy) => Err(AddError::Refused(KEEP_BUSY.into())),
+                    Err(api::KeepError::Connection(error)) => Err(AddError::Connection(error)),
+                }
+            }
         }
     }
+}
+
+/// Whether `share` can become the owner's own: from the peer, kept, a
+/// Document or Sheet, and not kept so yet.
+pub(super) fn keepable(share: &api::Share) -> bool {
+    share.direction == Direction::Incoming
+        && share.state == api::ShareState::Kept
+        && share.kept_as.is_none()
+        && share.kind != api::ShareKind::Unknown
 }
 
 /// What a share holds, in a sentence.
@@ -258,6 +301,8 @@ pub(super) enum Form {
     Disconnect(String),
     /// Confirm declining or deleting a share from the peer.
     Share(api::Share, ShareAction),
+    /// Choose the agent that owns a kept Sheet.
+    KeepSheet(api::Share),
 }
 
 struct Snapshot {
@@ -295,6 +340,20 @@ impl Snapshot {
                         ShareAction::Delete => item.state.ended(),
                         _ => item.state == api::ShareState::PendingReview,
                     }
+            })
+        })
+    }
+
+    /// Whether the shown shares still offer keeping `share` as a Sheet,
+    /// which the agent chooser is for: the same share of the same
+    /// connection, from the peer, kept, not kept as anything yet.
+    fn keeps(&self, share: &api::Share) -> bool {
+        self.shares.as_ref().is_some_and(|page| {
+            page.items.iter().any(|item| {
+                item.share_id == share.share_id
+                    && item.connection == share.connection
+                    && item.kind == api::ShareKind::Sheet
+                    && keepable(item)
             })
         })
     }
@@ -450,7 +509,7 @@ fn on_card(action: &Change, shown: &Snapshot, selected: Option<&Selection>) -> b
                 })
         }
         // Only a share the thread draws carries its own lost bar.
-        Change::Share(share, _) => {
+        Change::Share(share, _) | Change::KeepAs(share, _) => {
             let (Some(history), Some(page)) = (&shown.history, &shown.shares) else {
                 return false;
             };
@@ -650,6 +709,7 @@ impl Pane {
                                 // A share's confirmation goes once its share
                                 // no longer offers that choice.
                                 || matches!(&live.form, Some(Form::Share(share, asked)) if !snapshot.offers(share, *asked))
+                                || matches!(&live.form, Some(Form::KeepSheet(share)) if !snapshot.keeps(share))
                             {
                                 live.form = None;
                             }
@@ -747,7 +807,7 @@ impl Pane {
             ),
             Change::Disconnect(generation) => sample.disconnect(&generation),
             // The preview holds no shares.
-            Change::Share(..) => {}
+            Change::Share(..) | Change::KeepAs(..) => {}
         }
         self.live.form = None;
         self.live.selected = resolve(&sample.overview, self.live.selected.take());
@@ -767,7 +827,7 @@ impl Pane {
         let pending = self.live.retry.as_ref()?;
         let id = match &pending.action {
             Change::Review(m, _) => &m.message_id,
-            Change::Share(share, _) => &share.share_id,
+            Change::Share(share, _) | Change::KeepAs(share, _) => &share.share_id,
             _ => return None,
         };
         let error = pending.error.clone()?;
@@ -884,7 +944,9 @@ impl Pane {
     /// pane's ＋ or chooser for a request or a disconnect.
     pub(super) fn decide(&mut self, action: Change, window: &mut Window, cx: &mut Context<Self>) {
         let stays = match &action {
-            Change::Review(..) | Change::Share(..) => self.thread_focus.clone(),
+            Change::Review(..) | Change::Share(..) | Change::KeepAs(..) => {
+                self.thread_focus.clone()
+            }
             _ => self.entry.clone(),
         };
         self.keep_focus(&stays, window, cx);
@@ -943,12 +1005,13 @@ impl Pane {
         match &form {
             Form::Decline(m) => self.decline_opener = Some(m.message_id.clone()),
             Form::Share(share, _) => self.decline_opener = Some(share.share_id.clone()),
+            Form::KeepSheet(share) => self.keep_opener = Some(share.share_id.clone()),
             Form::Revise(m) => self.revise_opener = Some(m.message_id.clone()),
             _ => {}
         }
         if matches!(
             &form,
-            Form::Disconnect(_) | Form::Decline(_) | Form::Share(..)
+            Form::Disconnect(_) | Form::Decline(_) | Form::Share(..) | Form::KeepSheet(_)
         ) {
             window.focus(&self.confirm_focus, cx);
         }
@@ -1004,7 +1067,11 @@ impl Pane {
         let (label, prompt, action) = match form {
             // These are drawn in the connect panel and in their message's or
             // share's card.
-            Form::Connect | Form::Revise(_) | Form::Decline(_) | Form::Share(..) => return div(),
+            Form::Connect
+            | Form::Revise(_)
+            | Form::Decline(_)
+            | Form::Share(..)
+            | Form::KeepSheet(_) => return div(),
             Form::Disconnect(id) => (
                 "Disconnect",
                 "Disconnect? Delivery stops here at once; the other profile confirms when it next connects.".to_owned(),
@@ -3101,5 +3168,85 @@ mod tests {
         assert!(!on_card(&delete, &threaded(None, false), Some(&peer)));
         // No thread read: nothing is drawn.
         assert!(!on_card(&delete, &showing(Some(page), 0), Some(&peer)));
+    }
+
+    fn kept_as_page() -> api::SharePage {
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../roster/src/profiles/peers/fixtures/peer-shares-kept-as.json"
+        )))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_a_kept_share_from_the_peer_can_become_the_owners_own() {
+        let page = share_page();
+        // Kept and not kept as anything yet: a Document, and a Sheet.
+        let kept = share(&page, "4d0e");
+        assert!(keepable(kept));
+        let mut sheet = kept.clone();
+        sheet.kind = api::ShareKind::Sheet;
+        assert!(keepable(&sheet));
+        // Waiting, declined, or the owner's own: not yet, or never.
+        assert!(!keepable(share(&page, "4d0d")));
+        assert!(!keepable(share(&page, "4d0f")));
+        assert!(!keepable(share(&page, "4d04")));
+        // A kind this client does not know is left alone.
+        let mut unknown = kept.clone();
+        unknown.kind = api::ShareKind::Unknown;
+        assert!(!keepable(&unknown));
+        // Already kept as a Document or Sheet: it offers no second keep.
+        let made = kept_as_page();
+        assert!(!keepable(share(&made, "4d24")));
+        assert!(!keepable(share(&made, "4d25")));
+
+        // The sheet chooser stays only while the shown share offers a
+        // keep as a Sheet: the same share, of the same connection.
+        let mut sheets = page.clone();
+        for item in &mut sheets.items {
+            item.kind = api::ShareKind::Sheet;
+        }
+        let kept_sheet = share(&sheets, "4d0e");
+        let snapshot = showing(Some(sheets.clone()), 0);
+        assert!(snapshot.keeps(kept_sheet));
+        assert!(!snapshot.keeps(share(&sheets, "4d0d")));
+        assert!(!showing(Some(page.clone()), 0).keeps(kept));
+        assert!(!showing(None, 0).keeps(kept_sheet));
+        let mut elsewhere = kept_sheet.clone();
+        elsewhere.connection.generation = "another".into();
+        assert!(!snapshot.keeps(&elsewhere));
+        let mut gone = sheets.clone();
+        gone.items.retain(|s| s.share_id != kept.share_id);
+        assert!(!showing(Some(gone), 0).keeps(kept_sheet));
+    }
+
+    #[test]
+    fn a_keep_waits_until_the_share_names_what_it_became() {
+        let page = share_page();
+        let kept = share(&page, "4d0e").clone();
+        let keep = Change::KeepAs(Box::new(kept.clone()), None);
+        assert!(keep.still_pending(&showing(Some(page.clone()), 0)));
+        // It needs no connection: the content is already here.
+        assert!(keep.still_pending(&showing_on(Some(page.clone()), 0, "disconnected")));
+        // Not shown: it is taken to wait.
+        assert!(keep.still_pending(&showing(None, 0)));
+        // Shown as kept as a Document, or gone: done.
+        let mut made = page.clone();
+        made.items
+            .iter_mut()
+            .find(|s| s.share_id == kept.share_id)
+            .unwrap()
+            .kept_as = Some(api::KeptAs::Document {
+            document_id: "doc".into(),
+        });
+        assert!(!keep.still_pending(&showing(Some(made), 0)));
+        let mut gone = page.clone();
+        gone.items.retain(|s| s.share_id != kept.share_id);
+        assert!(!keep.still_pending(&showing(Some(gone), 0)));
+
+        let sheet = Change::KeepAs(Box::new(kept.clone()), Some("planner".into()));
+        let said = sheet.description(Some(&showing(None, 0).summary.overview));
+        assert!(said.starts_with("Keeping the document "), "{said}");
+        assert!(said.ends_with(" as your own"), "{said}");
     }
 }
