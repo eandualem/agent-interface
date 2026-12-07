@@ -120,12 +120,7 @@ pub(super) fn heading(summary: &Summary) -> Vec<(String, Badge)> {
         .filter(|p| p.state == "revocation_pending" && p.revocation_failure.is_some())
         .count();
     let parts = [
-        (
-            overview.pending_reviews,
-            "to review",
-            "to review",
-            Badge::Waiting,
-        ),
+        (summary.reviews(), "to review", "to review", Badge::Waiting),
         (summary.requests(), "request", "requests", Badge::Waiting),
         (
             summary.declined_outgoing(),
@@ -461,6 +456,7 @@ mod tests {
             invitations,
             connections: Vec::new(),
             pending_reviews,
+            pending_share_reviews: 0,
         };
         let summary = Summary::from_overview(overview(
             2,

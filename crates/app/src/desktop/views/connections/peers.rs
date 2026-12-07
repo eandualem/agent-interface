@@ -325,8 +325,9 @@ impl Pane {
     ) -> Div {
         let (t, c) = (tokens(), colors());
         let all = entries(s);
-        // The same count as the footer's: requests and messages to review.
-        let waiting = s.requests() + s.overview.pending_reviews;
+        // The same count as the footer's: requests, and messages and shares
+        // to review.
+        let waiting = s.requests() + s.reviews();
         let query = self.filter.read(cx).value().to_owned();
         let scroll = self.list_scroll("live-peers-scroll", window, cx);
         let mut rows = div()

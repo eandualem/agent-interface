@@ -256,6 +256,7 @@ fn an_overview_change_the_detail_page_does_not_draw_keeps_its_connection_id() {
     let overview = |local_id: &str, pending_reviews| api::Overview {
         local_id: local_id.into(),
         pending_reviews,
+        pending_share_reviews: 0,
         invitations: Vec::new(),
         connections: Vec::new(),
     };

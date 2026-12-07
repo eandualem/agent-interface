@@ -278,6 +278,7 @@ impl Sample {
                     ),
                 ],
                 pending_reviews: 0,
+                pending_share_reviews: 0,
             },
             messages,
             events,

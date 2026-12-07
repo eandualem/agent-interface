@@ -83,11 +83,15 @@ impl Summary {
     fn read(c: &Connection) -> Result<Self, Error> {
         let overview = c.peer_overview()?;
         let mut counts = HashMap::new();
-        if overview.pending_reviews > 0 {
+        if overview.pending_reviews > 0 || overview.pending_share_reviews > 0 {
             let mut before = None;
             let mut seen = HashSet::new();
             loop {
                 let page = c.peer_reviews(before.as_deref())?;
+                // Every share waiting comes on the first page.
+                for share in page.shares {
+                    *counts.entry(share.connection.generation).or_default() += 1;
+                }
                 for review in page.items {
                     *counts
                         .entry(review.message.connection.generation)
@@ -105,6 +109,12 @@ impl Summary {
         Ok(Self { overview, counts })
     }
 
+    /// Messages and shares from peers waiting for the owner's review.
+    pub fn reviews(&self) -> usize {
+        self.overview.pending_reviews + self.overview.pending_share_reviews
+    }
+
+    /// Messages and shares waiting for review on the connection `generation`.
     pub fn count(&self, generation: &str) -> usize {
         self.counts.get(generation).copied().unwrap_or(0)
     }
@@ -126,11 +136,11 @@ impl Summary {
     }
 
     pub fn attention(&self) -> bool {
-        self.overview.pending_reviews > 0 || self.requests() > 0 || self.declined_outgoing() > 0
+        self.reviews() > 0 || self.requests() > 0 || self.declined_outgoing() > 0
     }
 
     pub fn label(&self) -> String {
-        let reviews = self.overview.pending_reviews;
+        let reviews = self.reviews();
         let requests = self.requests();
         let declined = self.declined_outgoing();
         let mut labels = Vec::new();
@@ -419,6 +429,7 @@ mod tests {
             overview: api::Overview {
                 local_id: "peer_local".into(),
                 pending_reviews: 0,
+                pending_share_reviews: 0,
                 invitations: vec![api::Invitation {
                     request_id: "req_1".into(),
                     direction: api::Direction::Outgoing,

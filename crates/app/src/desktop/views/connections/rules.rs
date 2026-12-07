@@ -129,6 +129,76 @@ pub(super) fn state_line(m: &api::Message, local: &str) -> Option<StateLine> {
     })
 }
 
+/// The state line for `share`, from `peer` or to it. A share waiting for
+/// review has none: its card says so instead. A state this app does not
+/// know is shown alone, without a reason.
+pub(super) fn share_line(share: &api::Share, peer: &str) -> Option<StateLine> {
+    use Tone::{Attention, Muted, Ok};
+    use api::{ShareReason as Why, ShareState as State};
+    let incoming = share.direction == Direction::Incoming;
+    let ended = share
+        .ended_at
+        .as_deref()
+        .map(|at| format!(" {}", clock(at)))
+        .unwrap_or_default();
+    let why = match share.reason {
+        Some(Why::DigestMismatch) => ": its parts did not make what was offered",
+        Some(Why::BadChunk) => ": a part was out of form",
+        Some(Why::BadContent) => ": it was not a Document or Sheet that could be read",
+        Some(Why::ReviewFull) => ": too many shares were waiting for review",
+        Some(Why::ReceivingFull) => ": too many shares were arriving at once",
+        Some(Why::StorageFull) => ": there was no room for it",
+        Some(Why::Incomplete) => ": not every part arrived in time",
+        Some(Why::NotUploaded) => ": not every part could be sent in time",
+        Some(Why::Unknown) | None => "",
+    };
+    Some(match share.state {
+        State::PendingReview => return None,
+        State::Queued => line("clock", "Waiting to leave", Muted),
+        State::Sending => line("send", "Sending", Muted),
+        State::Arrived => line(
+            "check",
+            format!("Arrived · {peer} has not kept or declined it yet"),
+            Muted,
+        ),
+        State::Receiving => line("download", "Arriving", Muted),
+        State::Kept if incoming => line("check-check", format!("You kept it{ended}"), Ok),
+        State::Kept => line("check-check", format!("{peer} kept it{ended}"), Ok),
+        State::Declined if incoming => line("x", format!("You declined it{ended}"), Muted),
+        State::Declined => line("x", format!("{peer} declined it{ended}"), Attention),
+        State::Refused if incoming => line("triangle-alert", format!("Not kept{why}"), Attention),
+        State::Refused => line("triangle-alert", format!("Refused{why}"), Attention),
+        State::Failed => line("triangle-alert", format!("Failed{why}"), Attention),
+        State::Expired => line(
+            "triangle-alert",
+            "Lapsed before it was kept or declined",
+            Attention,
+        ),
+        State::NotDelivered => line("triangle-alert", format!("Not delivered{why}"), Attention),
+        State::OutcomeUnknown => line(
+            "clock",
+            format!("No final word came · {peer} may have it"),
+            Attention,
+        ),
+        State::Revoked => line(
+            "link-2-off",
+            "The connection stopped before it ended",
+            Attention,
+        ),
+        State::Unknown => line("clock", "State not known", Muted),
+    })
+}
+
+/// A share's size for people, as `840 bytes`, `12 KB` or `1.4 MB`.
+pub(super) fn size(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    match bytes {
+        0..KB => format!("{bytes} bytes"),
+        KB..1_048_576 => format!("{} KB", bytes.div_ceil(KB)),
+        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
+    }
+}
+
 fn sentence(text: &str) -> String {
     let mut chars = text.chars();
     chars
