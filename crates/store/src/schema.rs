@@ -437,7 +437,6 @@ fn read_layout(value: &Value, navigation: bool) -> Result<Layout> {
     Ok(model)
 }
 
-/// A native icon name: 1 to 40 lowercase ASCII letters, digits and hyphens.
 /// Whether a tab's stored `pinned` pins it. Read leniently: a library 0.4.2
 /// kept may carry its own `pinned` of another form, which must not stop the
 /// library loading. `true` pins, and so does `1`, which the layout merge
@@ -450,6 +449,7 @@ pub(crate) fn pins(value: &Value) -> bool {
     }
 }
 
+/// A native icon name: 1 to 40 lowercase ASCII letters, digits and hyphens.
 fn is_symbol(value: &str) -> bool {
     (1..=40).contains(&value.len())
         && value

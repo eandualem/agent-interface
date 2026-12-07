@@ -31,9 +31,7 @@ starts its first agent, the orchestrator, in Claude Code, Codex or
 Antigravity CLI. Under **More options**, the **Orchestrator** switch gives it
 the orchestrator's role: the agent that speaks for the profile and may reach
 beyond its own repository. It starts on; turn it off to start an ordinary
-agent instead. Existing profiles are not changed. An Agent Backbone too old to
-take this choice says so; run `backbone upgrade`, or turn the choice off and
-start again.
+agent instead. Existing profiles are not changed.
 
 The first time the app opens, a short opening scene plays; any key, a click or
 **Skip** (bottom left) goes straight to setup, and **Interface size** stays at

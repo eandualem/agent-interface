@@ -6,7 +6,8 @@
 //! - `sign DIRECTORY FILE` writes the signature of `FILE` to `FILE.minisig`.
 //! - `backbone-install ARGUMENTS` runs the app's command, trusting the key
 //!   in `BACKBONE_FIXTURE_KEY`. An empty value stands for a build with no
-//!   release key. Without it, it runs exactly what a shipped app runs.
+//!   release key. Without it, it runs what a shipped app runs, except
+//!   that it accepts Agent Backbone from its own `MINIMUM`, not the app's.
 
 use std::{ffi::OsString, fs, path::PathBuf, process::ExitCode};
 
