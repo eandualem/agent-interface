@@ -1,0 +1,7 @@
+# Test runner settings for `cargo nextest run`, which runs each test in a
+# process of its own and all of them in parallel.
+[profile.default]
+# Name a test still running after 30 seconds, and stop it after 2 minutes.
+slow-timeout = { period = "30s", terminate-after = 4 }
+# Run every test, so one failure does not hide the others.
+fail-fast = false

@@ -3,7 +3,7 @@
 # direction between them.
 [workspace]
 resolver = "3"
-exclude = ["native/gpui-macos", "native/glib", "native/wry"]
+exclude = ["native/gpui-macos", "native/glib", "native/libghostty-vt-sys", "native/wry"]
 members = [
     "crates/core",
     "crates/store",
@@ -95,3 +95,13 @@ glib = { path = "native/glib" }
 # Enable WebKitGTK process isolation before constructing any web view.
 wry = { path = "native/wry" }
 gpui-pre-macos = { path = "native/gpui-macos" }
+# Keep Zig's build cache for Ghostty's core outside target/.
+libghostty-vt-sys = { path = "native/libghostty-vt-sys" }
+
+# Line tables keep backtraces readable. Full debug information made a clean
+# build about a quarter slower and target/ several times larger.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

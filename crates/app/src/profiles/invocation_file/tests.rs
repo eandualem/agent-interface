@@ -3,7 +3,11 @@ use std::{fs, os::unix::fs::PermissionsExt};
 
 #[test]
 fn request_paths_are_private_and_anonymous_sinks_survive_cleanup() {
-    let parent = tempfile::tempdir().unwrap();
+    // Private whatever the umask: a group-writable parent is refused.
+    let parent = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let input = InvocationFile::in_directory(parent.path(), b"exact private request").unwrap();
     let path = input.path().to_owned();
     let directory = path.parent().unwrap().to_owned();

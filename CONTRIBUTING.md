@@ -44,12 +44,24 @@ Check the versions with `zig version` and `tmux -V`.
 python3 scripts/prepare-native.py
 export LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseSafe
 cargo build --workspace
-cargo test --workspace
+cargo nextest run --workspace
 cargo run -p agent-interface-app
 ```
 
-The first build takes a few minutes because it compiles Ghostty's core; later
-builds reuse it.
+Tests run with [cargo-nextest](https://nexte.st), which runs each test in a
+process of its own and all of them in parallel; install it with `cargo install
+cargo-nextest --locked`. `.config/nextest.toml` names a test still running
+after 30 seconds and stops it after 2 minutes. The workspace has no doc tests,
+which nextest does not run.
+
+The first build compiles Ghostty's core with Zig. Zig keeps its build cache in
+`.native/zig-cache`, outside `target/`, so a later build, even after `cargo
+clean`, reuses it in about a second. The development profile keeps line tables
+only, which is enough for backtraces and keeps `target/` small.
+
+`python3 scripts/sweep_target.py` runs the local checks below except the
+documentation and dependency audits, then removes the build artifacts the
+latest build no longer uses.
 
 Before submitting a change, run the local checks:
 
@@ -57,7 +69,7 @@ Before submitting a change, run the local checks:
 export LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseSafe
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo nextest run --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 for target in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu; do
   cargo deny --locked --target "$target" check
