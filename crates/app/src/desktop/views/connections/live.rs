@@ -2873,4 +2873,157 @@ mod tests {
         assert!(!Change::Answer("req_1".into(), true).still_pending(&accepted));
         assert!(!Change::Disconnect("gen_1".into()).still_pending(&accepted));
     }
+
+    fn share_page() -> api::SharePage {
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../roster/src/profiles/peers/fixtures/peer-shares.json"
+        )))
+        .unwrap()
+    }
+
+    fn history_fixture() -> api::History {
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../roster/src/profiles/peers/fixtures/peer-history.json"
+        )))
+        .unwrap()
+    }
+
+    fn share<'a>(page: &'a api::SharePage, id: &str) -> &'a api::Share {
+        page.items
+            .iter()
+            .find(|s| s.share_id.ends_with(id))
+            .expect("a share in the fixture")
+    }
+
+    /// A snapshot showing `shares` on their connection, with `waiting`
+    /// reviews counted on it.
+    fn showing(shares: Option<api::SharePage>, waiting: usize) -> Snapshot {
+        let generation = share_page().items[0].connection.clone();
+        Snapshot {
+            summary: Arc::new(Summary::with_counts(
+                api::Overview {
+                    local_id: "peer_local".into(),
+                    pending_reviews: 0,
+                    pending_share_reviews: waiting,
+                    invitations: vec![],
+                    connections: vec![],
+                },
+                [(generation.generation.clone(), waiting)].into(),
+            )),
+            selection: Some(Selection::Peer(generation)),
+            history: None,
+            shares,
+        }
+    }
+
+    #[test]
+    fn shares_sit_among_messages_by_when_they_were_shared() {
+        let mut history = history_fixture();
+        let page = share_page();
+        let order = |history: &api::History, page: Option<&api::SharePage>| {
+            with_shares(thread(history), history, page)
+                .into_iter()
+                .map(|item| match item {
+                    ThreadItem::Event(e) => format!("event {}", e.id),
+                    ThreadItem::Message(m) => format!("message {}", &m.message_id[30..]),
+                    ThreadItem::Share(share) => format!("share {}", &share.share_id[30..]),
+                })
+                .collect::<Vec<_>>()
+        };
+        // Older messages are not loaded: shares from before the oldest shown
+        // wait with them, except the one waiting for the person. A share at
+        // a message's own time follows it.
+        assert!(history.older.is_some());
+        let expected = [
+            "share 0d",
+            "message 60",
+            "share 0c",
+            "message 61",
+            "message 62",
+            "message 63",
+            "share 0b",
+            "share 0a",
+            "share 09",
+            "share 08",
+            "share 07",
+            "share 06",
+            "share 05",
+            "share 04",
+            "share 03",
+            "share 02",
+            "share 01",
+        ];
+        assert_eq!(order(&history, Some(&page)), expected);
+        // The whole history is loaded: every share is shown.
+        history.older = None;
+        let all = order(&history, Some(&page));
+        assert_eq!(all.len(), history.items.len() + page.items.len());
+        assert_eq!(all[..2], ["share 14", "share 13"]);
+        // A share with an unreadable time goes last rather than vanishing.
+        let mut odd = page.clone();
+        odd.items[19].submitted_at = "not a time".into();
+        assert_eq!(
+            order(&history, Some(&odd)).last().map(String::as_str),
+            Some("share 14")
+        );
+        // A service without shares leaves the thread as it was.
+        assert_eq!(order(&history, None).len(), history.items.len());
+    }
+
+    #[test]
+    fn a_share_confirmation_stays_while_its_choice_is_offered() {
+        let page = share_page();
+        let snapshot = showing(Some(page.clone()), 1);
+        let waiting = share(&page, "4d0d");
+        let kept = share(&page, "4d0e");
+        assert!(snapshot.offers(waiting, ShareAction::Decline));
+        assert!(!snapshot.offers(waiting, ShareAction::Delete));
+        assert!(snapshot.offers(kept, ShareAction::Delete));
+        assert!(!snapshot.offers(kept, ShareAction::Decline));
+        // The owner's own shares offer neither.
+        let outgoing = share(&page, "4d04");
+        assert!(!snapshot.offers(outgoing, ShareAction::Delete));
+        // Gone from the list, or no shares read: the confirmation goes.
+        let mut gone = page.clone();
+        gone.items.retain(|s| s.share_id != kept.share_id);
+        assert!(!showing(Some(gone), 1).offers(kept, ShareAction::Delete));
+        assert!(!showing(None, 1).offers(waiting, ShareAction::Decline));
+    }
+
+    #[test]
+    fn a_share_decision_waits_until_the_service_shows_its_outcome() {
+        let page = share_page();
+        let waiting = share(&page, "4d0d").clone();
+        let keep = Change::Share(Box::new(waiting.clone()), ShareAction::Keep);
+        assert!(keep.still_pending(&showing(Some(page.clone()), 1)));
+        // Not shown: the count alone says it still waits.
+        assert!(keep.still_pending(&showing(None, 1)));
+        // Nothing waits on the connection any more.
+        assert!(!keep.still_pending(&showing(Some(page.clone()), 0)));
+        // Shown as kept.
+        let mut decided = page.clone();
+        decided
+            .items
+            .iter_mut()
+            .find(|s| s.share_id == waiting.share_id)
+            .unwrap()
+            .state = api::ShareState::Kept;
+        assert!(!keep.still_pending(&showing(Some(decided), 1)));
+
+        let kept = share(&page, "4d0e").clone();
+        let delete = Change::Share(Box::new(kept.clone()), ShareAction::Delete);
+        assert!(delete.still_pending(&showing(Some(page.clone()), 0)));
+        assert!(delete.still_pending(&showing(None, 0)));
+        let mut deleted = page.clone();
+        deleted.items.retain(|s| s.share_id != kept.share_id);
+        assert!(!delete.still_pending(&showing(Some(deleted.clone()), 0)));
+
+        // A lost decision is offered on the share's card only when shown.
+        let peer = Selection::Peer(kept.connection.clone());
+        assert!(on_card(&delete, &showing(Some(page), 0), Some(&peer)));
+        assert!(!on_card(&delete, &showing(Some(deleted), 0), Some(&peer)));
+        assert!(!on_card(&delete, &showing(None, 0), Some(&peer)));
+    }
 }

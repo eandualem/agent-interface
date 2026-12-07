@@ -667,4 +667,99 @@ mod tests {
         assert_eq!(fingerprint(&id), "a1b2c3d4…9e8f");
         assert_eq!(fingerprint("v1:short"), "short");
     }
+
+    fn shares() -> Vec<api::Share> {
+        serde_json::from_str::<api::SharePage>(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../roster/src/profiles/peers/fixtures/peer-shares.json"
+        )))
+        .unwrap()
+        .items
+    }
+
+    #[test]
+    fn each_share_state_has_one_line_with_its_reason() {
+        let all = shares();
+        let says = |id: &str| {
+            let share = all
+                .iter()
+                .find(|s| s.share_id.ends_with(id))
+                .expect("a share in the fixture");
+            share_line(share, "Alice").map(|l| (l.icon, l.text, l.tone))
+        };
+        let at = |t: &str| clock(&format!("2026-11-21T{t}:00Z"));
+        // The card of a share waiting for review says so instead.
+        assert_eq!(says("4d0d"), None);
+        assert_eq!(
+            says("4d01"),
+            Some(("clock", "Waiting to leave".into(), Tone::Muted))
+        );
+        assert_eq!(
+            says("4d03").unwrap().1,
+            "Arrived · Alice has not kept or declined it yet"
+        );
+        assert_eq!(
+            says("4d04"),
+            Some((
+                "check-check",
+                format!("Alice kept it {}", at("20:05")),
+                Tone::Ok
+            ))
+        );
+        // The peer's decline is a refusal; the owner's own is not.
+        assert_eq!(
+            says("4d05"),
+            Some((
+                "x",
+                format!("Alice declined it {}", at("19:05")),
+                Tone::Attention
+            ))
+        );
+        assert_eq!(
+            says("4d0f"),
+            Some(("x", format!("You declined it {}", at("09:05")), Tone::Muted))
+        );
+        assert_eq!(
+            says("4d0e").unwrap().1,
+            format!("You kept it {}", at("10:05"))
+        );
+        // A failure says why, in words.
+        assert_eq!(says("4d06").unwrap().1, "Refused: there was no room for it");
+        assert_eq!(
+            says("4d10").unwrap().1,
+            "Not kept: too many shares were waiting for review"
+        );
+        assert_eq!(
+            says("4d07").unwrap().1,
+            "Failed: its parts did not make what was offered"
+        );
+        assert_eq!(
+            says("4d13").unwrap().1,
+            "Not delivered: not every part arrived in time"
+        );
+        for failed in [
+            "4d06", "4d07", "4d08", "4d09", "4d0a", "4d0b", "4d10", "4d11",
+        ] {
+            assert_eq!(says(failed).unwrap().2, Tone::Attention, "{failed}");
+        }
+        // A state or reason this app does not know is still shown.
+        let mut new = all[0].clone();
+        new.state = api::ShareState::Unknown;
+        assert_eq!(share_line(&new, "Alice").unwrap().text, "State not known");
+        new.state = api::ShareState::Failed;
+        new.reason = Some(api::ShareReason::Unknown);
+        assert_eq!(share_line(&new, "Alice").unwrap().text, "Failed");
+    }
+
+    #[test]
+    fn a_share_size_reads_in_bytes_kb_or_mb() {
+        assert_eq!(size(0), "0 bytes");
+        assert_eq!(size(840), "840 bytes");
+        assert_eq!(size(1024), "1 KB");
+        // A part of a kilobyte counts as one.
+        assert_eq!(size(48_213), "48 KB");
+        assert_eq!(size(1025), "2 KB");
+        assert_eq!(size(1_048_576), "1.0 MB");
+        assert_eq!(size(2 * 1_048_576), "2.0 MB");
+    }
 }
