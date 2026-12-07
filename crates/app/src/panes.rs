@@ -1618,42 +1618,28 @@ fn work(
             if wake_reader {
                 shared.changed.notify_all();
             }
-            let had_recovery = recovering.is_some();
-            let mut batch_error = None;
-            for (pane, bytes) in drain_buf.drain(..) {
-                if let Err(error) = apply(
-                    Event::Output(pane, bytes),
-                    &mut window,
-                    &mut recovering,
-                    control,
-                    scrollback,
-                    &mut changed,
-                ) {
-                    batch_error = Some(error);
-                    break;
-                }
-            }
-            state = shared.lock();
-            if let Some(error) = batch_error {
-                let (next_state, fatal) = handle_apply_error(
-                    shared,
-                    state,
-                    error,
-                    had_recovery,
-                    &mut capture_unavailable,
-                    &mut recovering,
-                );
-                state = next_state;
-                if fatal {
-                    break;
-                }
-            }
-            if had_recovery && recovering.is_none() {
-                prune_terminals(&mut window, None);
-                #[cfg(test)]
-                {
-                    state.prunes += 1;
-                }
+            let (next_state, fatal) = drain_output_batch(
+                shared,
+                &mut drain_buf,
+                &mut window,
+                &mut recovering,
+                &mut capture_unavailable,
+                &mut changed,
+                |pane, bytes, window, recovering, changed| {
+                    apply(
+                        Event::Output(pane, bytes),
+                        window,
+                        recovering,
+                        control,
+                        scrollback,
+                        changed,
+                    )
+                    .map(|_| ())
+                },
+            );
+            state = next_state;
+            if fatal {
+                break;
             }
         } else if (!changed.is_empty() || window.geometry_changed)
             && state.update.is_none()
@@ -1799,6 +1785,67 @@ fn work(
     drop(state);
     shared.changed.notify_all();
     wake();
+}
+
+/// Applies every drained output chunk in `drain_buf` without dropping
+/// remaining elements when a non-fatal recovery transport error occurs.
+/// Returns `(locked_state, fatal)`.
+#[allow(clippy::too_many_arguments)]
+fn drain_output_batch<'a>(
+    shared: &'a Shared,
+    drain_buf: &mut Vec<(PaneId, Vec<u8>)>,
+    window: &mut WindowState,
+    recovering: &mut Option<(Recovery, Instant, u64, Leftover)>,
+    capture_unavailable: &mut bool,
+    changed: &mut Vec<PaneId>,
+    mut apply_output: impl FnMut(
+        PaneId,
+        Vec<u8>,
+        &mut WindowState,
+        &mut Option<(Recovery, Instant, u64, Leftover)>,
+        &mut Vec<PaneId>,
+    ) -> Result<(), String>,
+) -> (MutexGuard<'a, State>, bool) {
+    let mut had_recovery = recovering.is_some();
+    for (pane, bytes) in drain_buf.drain(..) {
+        if let Err(error) = apply_output(pane, bytes, window, recovering, changed) {
+            let (locked, fatal) = handle_apply_error(
+                shared,
+                shared.lock(),
+                error,
+                had_recovery,
+                capture_unavailable,
+                recovering,
+            );
+            if fatal {
+                return (locked, true);
+            }
+            if had_recovery && recovering.is_none() {
+                prune_terminals(window, None);
+                #[cfg(test)]
+                {
+                    let mut locked = locked;
+                    locked.prunes += 1;
+                    drop(locked);
+                }
+                #[cfg(not(test))]
+                drop(locked);
+                had_recovery = false;
+            } else {
+                drop(locked);
+            }
+        }
+    }
+    #[allow(unused_mut)]
+    let mut state = shared.lock();
+    if had_recovery && recovering.is_none() {
+        prune_terminals(window, None);
+        #[cfg(test)]
+        {
+            state.prunes += 1;
+        }
+    }
+    (state, false)
 }
 
 /// Handle an error returned by `apply(...)` during either single-event or
@@ -5390,5 +5437,140 @@ mod tests {
         let screen = last_screen.expect("final screen");
         let text = screen_text(&screen);
         assert!(text.contains("FINAL_EOF_MARKER"), "{text}");
+    }
+
+    #[test]
+    fn restored_live_pane_stays_in_ground_through_write_until_wrap() {
+        let pane = PaneId(1);
+        let mut live = LivePane::restored(blank_snapshot(pane, 0, 80, 24), 100).unwrap();
+        assert!(
+            live.terminal.in_ground(),
+            "LivePane::restored must start in ground state so write_until_wrap fast path runs"
+        );
+        live.output(b"\x1b[32mhello\x1b[0m world\r\nsecond line\r\n")
+            .unwrap();
+        assert!(!live.needs_capture);
+        assert!(
+            live.terminal.in_ground(),
+            "LivePane::restored must remain in ground state after streaming output"
+        );
+    }
+
+    #[test]
+    fn batched_output_drain_preserves_other_panes_bytes_after_non_fatal_error() {
+        let pane_a = PaneId(1);
+        let pane_b = PaneId(2);
+        let layout = layout::Change {
+            window: 0,
+            panes: vec![
+                PaneLayout {
+                    id: pane_a,
+                    left: 0,
+                    top: 0,
+                    cols: 80,
+                    rows: 24,
+                },
+                PaneLayout {
+                    id: pane_b,
+                    left: 80,
+                    top: 0,
+                    cols: 80,
+                    rows: 24,
+                },
+            ],
+        };
+        let mut window = WindowState {
+            layout,
+            terminals: vec![
+                (
+                    pane_a,
+                    LivePane::restored(blank_snapshot(pane_a, 0, 80, 24), 100).unwrap(),
+                ),
+                (
+                    pane_b,
+                    LivePane::restored(blank_snapshot(pane_b, 80, 80, 24), 100).unwrap(),
+                ),
+            ],
+            geometry_changed: false,
+            settle_at: None,
+            idle_resize: false,
+            drawn_since_layout: false,
+            hidden: false,
+            generation: 0,
+            inputs: Vec::new(),
+            reads: Vec::new(),
+            reported: None,
+        };
+        let shared = Shared {
+            state: Mutex::new(State {
+                transport_failure: Some("control client closed".into()),
+                ..State::default()
+            }),
+            changed: Condvar::new(),
+            wake: Mutex::new(None),
+        };
+        let (cmd_tx, _cmd_rx) = mpsc::channel();
+        let control = Control {
+            commands: cmd_tx,
+            pending: Mutex::new(VecDeque::new()),
+        };
+        let (recovery, _) = Recovery::start(pane_a, 100, None);
+        let mut recovering = Some((
+            recovery,
+            Instant::now() + Duration::from_secs(5),
+            0,
+            Leftover::default(),
+        ));
+        let mut capture_unavailable = false;
+        let mut changed = Vec::new();
+        let mut drain_buf = vec![
+            (pane_a, b"err_trigger".to_vec()),
+            (pane_b, b"PANE_B_FINAL_SURVIVED\r\n".to_vec()),
+        ];
+
+        let (state, fatal) = drain_output_batch(
+            &shared,
+            &mut drain_buf,
+            &mut window,
+            &mut recovering,
+            &mut capture_unavailable,
+            &mut changed,
+            |pane, bytes, window, recovering, changed| {
+                if pane == pane_a {
+                    return Err("simulated recovery error".into());
+                }
+                apply(
+                    Event::Output(pane, bytes),
+                    window,
+                    recovering,
+                    &control,
+                    100,
+                    changed,
+                )
+                .map(|_| ())
+            },
+        );
+        assert!(!fatal, "transport_failure recovery error must be non-fatal");
+        assert!(capture_unavailable);
+        assert!(recovering.is_none());
+        assert!(state.failure.is_none());
+        assert!(changed.contains(&pane_b));
+        drop(state);
+
+        let mut screen = Screen::default();
+        window
+            .terminals
+            .iter_mut()
+            .find(|(id, _)| *id == pane_b)
+            .unwrap()
+            .1
+            .terminal
+            .read_screen(&mut screen)
+            .unwrap();
+        let text = screen_text(&screen);
+        assert!(
+            text.contains("PANE_B_FINAL_SURVIVED"),
+            "remaining drained output for pane_b was lost:\n{text}"
+        );
     }
 }

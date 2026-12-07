@@ -337,7 +337,9 @@ pub(crate) fn capture_limited(
                 exit_backoff = (exit_backoff * 2).min(Duration::from_millis(5));
                 continue;
             }
-            let capped = wait.min(Duration::from_secs(3600));
+            // Cap each poll slice at 50 ms so try_wait promptly observes a child
+            // exit even if a descendant keeps stdout or stderr open without writing.
+            let capped = wait.min(Duration::from_millis(50));
             let ts = Timespec::try_from(capped).map_err(io::Error::other)?;
             let mut fds = [
                 PollFd::new(&stdout, PollFlags::IN),

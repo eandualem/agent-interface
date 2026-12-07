@@ -133,6 +133,8 @@ fn screen_rows_text(screen: &Screen) -> Vec<String> {
 #[test]
 #[ignore = "headless --release perf benchmark"]
 fn perf_r2_load4_write_until_wrap() {
+    use agent_interface_term::restore::{Modes, Restore};
+
     let size = 20 * 1024 * 1024;
     let sgr = build_sgr_payload(size);
     let ascii = build_ascii_payload(size);
@@ -140,11 +142,39 @@ fn perf_r2_load4_write_until_wrap() {
     let warmups = 1;
     let runs = 5;
 
-    for (label, payload) in [("sgr_color_20mib", &sgr), ("plain_ascii_20mib", &ascii)] {
+    let restored_fixture = Restore {
+        width: 120,
+        height: 40,
+        cursor: (0, 0),
+        cursor_visible: true,
+        scroll_region: (0, 39),
+        tab_stops: (8..120).step_by(8).collect(),
+        modes: Modes {
+            wrap: true,
+            ..Modes::default()
+        },
+        ..Restore::default()
+    };
+
+    for (label, payload, restored) in [
+        ("sgr_color_20mib", &sgr, false),
+        ("plain_ascii_20mib", &ascii, false),
+        ("sgr_color_20mib_restored", &sgr, true),
+        ("plain_ascii_20mib_restored", &ascii, true),
+    ] {
         let mut samples = Vec::with_capacity(runs);
         let mut digest = String::new();
         for iter in 0..(warmups + runs) {
-            let mut term = Terminal::new(120, 40, 1000).unwrap();
+            let mut term = if restored {
+                let term = Terminal::restored(&restored_fixture, 1000).unwrap();
+                assert!(
+                    term.in_ground(),
+                    "restored terminal must start in ground state on {label}"
+                );
+                term
+            } else {
+                Terminal::new(120, 40, 1000).unwrap()
+            };
             let t0 = Instant::now();
             for part in payload.chunks(chunk) {
                 let (fed, needs_capture) = write_until_wrap(&mut term, part).unwrap();
@@ -174,6 +204,7 @@ fn perf_r2_load4_write_until_wrap() {
             json!({
                 "payload_bytes": payload.len(),
                 "chunk_bytes": chunk,
+                "restored": restored,
                 "capture_breaks": 0,
                 "screen_sha256": digest,
             }),
