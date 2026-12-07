@@ -332,8 +332,7 @@ cursor the app has already followed. `cursor`, `metadata-shrink` and
 
 These replies come from a stand-in shaped on purpose. What Agent Backbone
 itself admits, such as its 50,000-cell and storage limits, is tested in its own
-repository. The bench's tests read every case through the app's own Sheets
-reader.
+repository.
 
 ### The guard
 
