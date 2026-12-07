@@ -1000,16 +1000,10 @@ mod tests {
                 "sleep 60",
             ])
             .unwrap();
-        // On Linux tmux reads the pane process's working directory, which is
-        // the server's until the new process has changed into its own.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            remember_shell_directory(&mut leaf, socket).unwrap();
-            if leaf.cwd.as_deref() == directory.to_str() || std::time::Instant::now() > deadline {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        server
+            .wait_for_pane_path("=terminal-0123456789ab:", &directory)
+            .unwrap();
+        remember_shell_directory(&mut leaf, socket).unwrap();
         assert_eq!(leaf.cwd.as_deref(), directory.to_str());
         assert_eq!(leaf.attachment.as_ref().unwrap().session, "external");
         assert!(server.run(&["list-clients"]).unwrap().is_empty());

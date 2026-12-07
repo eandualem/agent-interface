@@ -2,11 +2,16 @@
 
 This is the crates.io libghostty-vt-sys 0.2.2 source (upstream
 uzaaft/libghostty-rs at c9876b2902d5bb3e1f3d61b6395059f1e5e7b721) under the
-MIT licence, which `LICENSE` reproduces from that commit. The patch:
+MIT licence, which `LICENSE` reproduces from that commit. The patches:
 
 - `build.rs` reads `LIBGHOSTTY_VT_SYS_CACHE_DIR` and, when it is set, gives
   Zig that directory as its local build cache instead of a folder inside
   Cargo's `OUT_DIR`.
+- `build.rs` names its own path as `build.rs`. Upstream names
+  `crates/libghostty-vt-sys/build.rs`, its path in the upstream repository,
+  which the published package does not contain; Cargo reruns a build script
+  that names a missing path on every build, so every build relinked Ghostty's
+  core and recompiled every crate that depends on it.
 
 Upstream keeps Zig's cache inside `OUT_DIR`, so every clean build, and every
 new target directory, compiles Ghostty's core from nothing: about a minute on
@@ -14,3 +19,8 @@ Linux and longer on macOS. With the cache kept outside, the same Zig build
 takes about a second. `.cargo/config.toml` points the variable at
 `.native/zig-cache`, and `scripts/sweep_target.py` removes that folder once it
 passes 2 GB.
+
+`scripts/package.py` sets the variable empty, so a release build keeps its
+cache in its own `OUT_DIR`. As for the other crates under `native/`, `cargo
+deny` matches no advisory or yank against a path package: check upstream for
+both when this source is updated.

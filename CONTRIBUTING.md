@@ -103,14 +103,16 @@ pull request alongside hosted CI.
 The `term` crate uses `libghostty-vt`, whose build script compiles Ghostty's
 core with Zig. Three settings matter:
 
-- **Build mode.** Whenever Cargo builds with debug information, as `cargo
-  build` and `cargo test` do by default, Ghostty's core is built in Zig's
-  Debug mode. Its additional full-page integrity scans can overwhelm the
-  deadlines of bulk-output tests. Development checks and CI use
-  `LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseSafe`: optimized native code with runtime
-  safety checks, without those extra scans. Rust remains in its normal debug
-  profile. For release builds and every measurement, set
-  `LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast`.
+- **Build mode.** Without `LIBGHOSTTY_VT_SYS_OPTIMIZE`, the build script
+  builds Ghostty's core in Zig's Debug mode when Cargo gives the crate debug
+  information, and in ReleaseFast otherwise. The development profile gives
+  dependencies no debug information, so plain `cargo build` and `cargo test`
+  get ReleaseFast. Zig's Debug mode adds full-page integrity scans that can
+  overwhelm the deadlines of bulk-output tests. Development checks,
+  `scripts/sweep_target.py` and CI use `LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseSafe`:
+  optimized native code with runtime safety checks, without those extra
+  scans. Rust remains in its normal debug profile. For release builds and
+  every measurement, set `LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseFast`.
 - **CPU target.** The default, `baseline`, runs on any CPU of the
   architecture and is what distributed builds use.
   `LIBGHOSTTY_VT_SYS_CPU=native` is for local experiments only, and any result

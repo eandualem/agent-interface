@@ -482,6 +482,7 @@ mod tests {
                 "sleep 60",
             ])
             .unwrap();
+        server.wait_for_pane_path("=café:", &cwd).unwrap();
         let socket = server.socket().unwrap();
         let socket = socket.as_path();
         let mut query = command(socket).unwrap();

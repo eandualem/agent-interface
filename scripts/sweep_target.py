@@ -189,9 +189,32 @@ def stop_group(process, first):
         pass
 
 
+def stop_nextest(process):
+    """Ask nextest to stop. It runs each test in a process group of its own,
+    signals those groups itself and kills them on a second request, so a
+    further interrupt is passed on to it. Only a nextest still running a
+    minute later is killed."""
+    deadline = time.monotonic() + 60
+    try:
+        os.kill(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    while process.poll() is None and time.monotonic() < deadline:
+        try:
+            time.sleep(0.2)
+        except KeyboardInterrupt:
+            try:
+                os.kill(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                return
+    if process.poll() is None:
+        stop_group(process, signal.SIGKILL)
+
+
 def run(command, hashes, tests=False):
     """Run one cargo step, showing its output, and note what it built.
-    Tests run in a process group of their own, which an interrupt stops."""
+    Tests run in a process group of their own; an interrupt asks nextest
+    to stop them."""
     if not tests:
         return note(subprocess.Popen(command, stdout=subprocess.PIPE, text=True), hashes)
 
@@ -214,7 +237,7 @@ def run(command, hashes, tests=False):
         return process.wait()
     except BaseException:
         if process is not None:
-            stop_group(process, signal.SIGTERM)
+            stop_nextest(process)
         raise
     finally:
         for number, handler in previous.items():
