@@ -142,6 +142,7 @@ impl Terminal {
     /// retained history are clamped by the engine.
     pub fn restore_scrolled_row(&mut self, row: usize) {
         self.engine.scroll_viewport(ScrollViewport::Row(row));
+        self.cached_valid = false;
     }
 
     fn encode_mouse(
@@ -215,8 +216,9 @@ impl Terminal {
     /// Encode input on this terminal's owning thread. This sends nothing and
     /// never reads another pane's modes or the system clipboard.
     pub fn encode_input(&mut self, input: &Input) -> Result<Vec<u8>, Error> {
-        if matches!(input, Input::Key(_) | Input::Paste(_)) {
+        if matches!(input, Input::Key(_) | Input::Paste(_)) && self.scrolled_row()?.is_some() {
             self.engine.scroll_viewport(ScrollViewport::Bottom);
+            self.cached_valid = false;
         }
         match input {
             Input::Wheel(pointer, rows) => {
@@ -236,6 +238,7 @@ impl Terminal {
                 };
                 if local {
                     self.engine.scroll_viewport(ScrollViewport::Delta(*rows));
+                    self.cached_valid = false;
                     return Ok(Vec::new());
                 }
                 let button = if *rows < 0 {
@@ -323,6 +326,7 @@ impl Terminal {
                     Scroll::Top => ScrollViewport::Top,
                     Scroll::Bottom => ScrollViewport::Bottom,
                 });
+                self.cached_valid = false;
                 Ok(Vec::new())
             }
             Input::Key(key) => {

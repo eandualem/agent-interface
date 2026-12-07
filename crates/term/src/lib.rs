@@ -19,8 +19,10 @@ mod rename;
 pub mod restore;
 mod screen;
 
+use std::sync::Arc;
+
 use libghostty_vt::build_info;
-use libghostty_vt::render::{CellIterator, RenderState, RowIterator};
+use libghostty_vt::render::{CellIterator, Dirty, RenderState, RowIteration, RowIterator};
 use libghostty_vt::screen::{CellContentTag, CellWide, Screen as EngineScreen, TrackedGridRef};
 use libghostty_vt::style::{self as engine_style, StyleColor};
 use libghostty_vt::terminal::{
@@ -28,6 +30,7 @@ use libghostty_vt::terminal::{
 };
 
 pub use screen::{Attributes, Cell, Color, Cursor, Screen, Style, Underline, Width};
+use screen::{RowData, recycle_row};
 
 /// An error reported by the terminal engine.
 #[derive(Debug, thiserror::Error)]
@@ -76,6 +79,12 @@ pub struct Terminal {
     dropped: usize,
     history_screen: EngineScreen,
     history_epoch: u64,
+    cached_rows: Vec<Arc<RowData>>,
+    cached_cols: u16,
+    cached_rows_len: u16,
+    cached_valid: bool,
+    next_row_generation: u64,
+    spare_rows: Vec<RowData>,
 }
 
 impl Terminal {
@@ -136,6 +145,12 @@ impl Terminal {
             dropped: 0,
             history_screen: EngineScreen::Primary,
             history_epoch: 0,
+            cached_rows: Vec::new(),
+            cached_cols: 0,
+            cached_rows_len: 0,
+            cached_valid: false,
+            next_row_generation: 0,
+            spare_rows: Vec::new(),
         })
     }
 
@@ -143,6 +158,7 @@ impl Terminal {
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), Error> {
         let reflows = self.engine.cols().map_err(Error)? != cols;
         self.engine.resize(cols, rows, 1, 1).map_err(Error)?;
+        self.cached_valid = false;
         if reflows {
             // A new width rewraps rows, which can move the anchor up as if
             // rows were dropped, so the numbering starts anew.
@@ -223,103 +239,114 @@ impl Terminal {
 
     /// Copies the visible screen into `screen`, replacing what it held.
     ///
-    /// This updates the engine's render state, then copies every cell, so the
-    /// result does not depend on what earlier reads copied.
+    /// This updates the engine's render state and re-extracts only dirty rows
+    /// when the cached viewport rows are still valid, reusing unchanged rows
+    /// across frames.
     pub fn read_screen(&mut self, screen: &mut Screen) -> Result<(), Error> {
         self.refresh_history_epoch()?;
         let bar = self.engine.scrollbar().map_err(Error)?;
         let scrolled = bar.offset < bar.total.saturating_sub(bar.len);
         let mouse_input = self.engine.is_mouse_tracking().map_err(Error)? && !scrolled;
         let snapshot = self.render.update(&self.engine).map_err(Error)?;
-        screen.clear(
-            snapshot.cols().map_err(Error)?,
-            snapshot.rows().map_err(Error)?,
+        let cols = snapshot.cols().map_err(Error)?;
+        let rows_len = snapshot.rows().map_err(Error)?;
+        let dirty = snapshot.dirty().map_err(Error)?;
+        let spare_cap = usize::from(rows_len).max(64);
+        let full_rebuild = !self.cached_valid
+            || self.cached_cols != cols
+            || self.cached_rows_len != rows_len
+            || self.cached_rows.len() != usize::from(rows_len)
+            || dirty == Dirty::Full;
+
+        if full_rebuild {
+            self.cached_valid = false;
+            screen.drain_rows_into_spare(&mut self.spare_rows, spare_cap);
+            for old in self.cached_rows.drain(..) {
+                recycle_row(old, &mut self.spare_rows, spare_cap);
+            }
+            self.cached_rows.reserve(usize::from(rows_len));
+            let mut rows = self.rows.update(&snapshot).map_err(Error)?;
+            while let Some(row) = rows.next() {
+                self.next_row_generation = self.next_row_generation.wrapping_add(1);
+                let mut row_data = self.spare_rows.pop().unwrap_or_default();
+                row_data.clear_for_cols(cols, self.next_row_generation);
+                extract_row(&mut self.cells, &mut self.grapheme, row, &mut row_data)?;
+                row.set_dirty(false).map_err(Error)?;
+                self.cached_rows.push(Arc::new(row_data));
+            }
+            snapshot.set_dirty(Dirty::Clean).map_err(Error)?;
+            self.cached_cols = cols;
+            self.cached_rows_len = rows_len;
+            self.cached_valid = true;
+        } else if dirty == Dirty::Partial {
+            let mut rows = self.rows.update(&snapshot).map_err(Error)?;
+            let mut row_idx = 0usize;
+            while let Some(row) = rows.next() {
+                if row.dirty().map_err(Error)? {
+                    self.next_row_generation = self.next_row_generation.wrapping_add(1);
+                    let mut row_data = self.spare_rows.pop().unwrap_or_default();
+                    row_data.clear_for_cols(cols, self.next_row_generation);
+                    extract_row(&mut self.cells, &mut self.grapheme, row, &mut row_data)?;
+                    row.set_dirty(false).map_err(Error)?;
+                    if let Some(slot) = self.cached_rows.get_mut(row_idx) {
+                        let old = std::mem::replace(slot, Arc::new(row_data));
+                        recycle_row(old, &mut self.spare_rows, spare_cap);
+                    }
+                }
+                row_idx += 1;
+            }
+            snapshot.set_dirty(Dirty::Clean).map_err(Error)?;
+        }
+
+        screen.sync_rows_from(
+            cols,
+            rows_len,
+            &self.cached_rows,
+            &mut self.spare_rows,
+            spare_cap,
         );
         screen.mouse_input = mouse_input;
         screen.top = self.dropped + bar.offset as usize;
         screen.first = self.dropped;
         screen.history_epoch = self.history_epoch;
+        let visible = snapshot.cursor_visible().map_err(Error)?;
+        let position = snapshot.cursor_viewport().map_err(Error)?;
+        let cursor = match position {
+            Some(position) => Cursor {
+                col: position.x,
+                row: position.y,
+                visible,
+            },
+            None => Cursor::default(),
+        };
+        screen.set_cursor(cursor);
+        screen.cursor_in_viewport = position.is_some();
+        Ok(())
+    }
+
+    /// Reads the current viewport into `screen` without touching `cached_rows`
+    /// or `spare_rows`. Used by temporary history-viewport reads.
+    fn read_screen_uncached(&mut self, screen: &mut Screen) -> Result<(), Error> {
+        self.refresh_history_epoch()?;
+        let bar = self.engine.scrollbar().map_err(Error)?;
+        let scrolled = bar.offset < bar.total.saturating_sub(bar.len);
+        let mouse_input = self.engine.is_mouse_tracking().map_err(Error)? && !scrolled;
+        let snapshot = self.render.update(&self.engine).map_err(Error)?;
+        let cols = snapshot.cols().map_err(Error)?;
+        let rows_len = snapshot.rows().map_err(Error)?;
+        let mut out_rows = Vec::with_capacity(usize::from(rows_len));
         let mut rows = self.rows.update(&snapshot).map_err(Error)?;
-        let mut row_number = 0;
         while let Some(row) = rows.next() {
-            let raw_row = row.raw_row().map_err(Error)?;
-            screen.set_row_wrapped(row_number, raw_row.is_wrapped().map_err(Error)?);
-            // Row hints have no false negatives: false `is_styled()` guarantees
-            // default style IDs across the row (inline erase backgrounds are
-            // still checked below), and false `has_grapheme_cluster()` ensures a
-            // nonzero raw codepoint is a complete scalar without checking the tag.
-            let row_styled = raw_row.is_styled().map_err(Error)?;
-            let row_clusters = raw_row.has_grapheme_cluster().map_err(Error)?;
-            row_number += 1;
-            let mut cells = self.cells.update(row).map_err(Error)?;
-            while let Some(cell) = cells.next() {
-                let raw = cell.raw_cell().map_err(Error)?;
-                let width = match raw.wide().map_err(Error)? {
-                    CellWide::Narrow => Width::Narrow,
-                    CellWide::Wide => Width::Wide,
-                    CellWide::SpacerTail => Width::Spacer,
-                    CellWide::SpacerHead => Width::WrapSpacer,
-                };
-                let mut style = if row_styled && raw.has_styling().map_err(Error)? {
-                    style_from_engine(cell.style().map_err(Error)?)
-                } else {
-                    Style::default()
-                };
-                // A cell erased with a background colour keeps the colour in
-                // the cell rather than in its style.
-                if !row_clusters {
-                    let codepoint = raw.codepoint().map_err(Error)?;
-                    if codepoint != 0 {
-                        let ch = char::from_u32(codepoint)
-                            .ok_or(Error(libghostty_vt::Error::InvalidValue))?;
-                        screen.push_char(ch, width, style);
-                    } else {
-                        match raw.content_tag().map_err(Error)? {
-                            CellContentTag::BgColorPalette => {
-                                style.background =
-                                    Color::Palette(raw.bg_color_palette().map_err(Error)?.0);
-                            }
-                            CellContentTag::BgColorRgb => {
-                                let rgb = raw.bg_color_rgb().map_err(Error)?;
-                                style.background = Color::Rgb(rgb.r, rgb.g, rgb.b);
-                            }
-                            CellContentTag::Codepoint | CellContentTag::CodepointGrapheme => {}
-                        }
-                        screen.push_empty(width, style);
-                    }
-                } else {
-                    match raw.content_tag().map_err(Error)? {
-                        CellContentTag::BgColorPalette => {
-                            style.background =
-                                Color::Palette(raw.bg_color_palette().map_err(Error)?.0);
-                            screen.push_empty(width, style);
-                        }
-                        CellContentTag::BgColorRgb => {
-                            let rgb = raw.bg_color_rgb().map_err(Error)?;
-                            style.background = Color::Rgb(rgb.r, rgb.g, rgb.b);
-                            screen.push_empty(width, style);
-                        }
-                        CellContentTag::Codepoint => {
-                            // Zero is an empty cell. Simple text needs no lookup
-                            // or encoding through the engine's grapheme buffer.
-                            let codepoint = raw.codepoint().map_err(Error)?;
-                            if codepoint != 0 {
-                                let ch = char::from_u32(codepoint)
-                                    .ok_or(Error(libghostty_vt::Error::InvalidValue))?;
-                                screen.push_char(ch, width, style);
-                            } else {
-                                screen.push_empty(width, style);
-                            }
-                        }
-                        CellContentTag::CodepointGrapheme => {
-                            self.grapheme.clear();
-                            cell.graphemes_utf8(&mut self.grapheme).map_err(Error)?;
-                            screen.push(&self.grapheme, width, style);
-                        }
-                    }
-                }
-            }
+            let mut row_data = RowData::default();
+            row_data.clear_for_cols(cols, 0);
+            extract_row(&mut self.cells, &mut self.grapheme, row, &mut row_data)?;
+            out_rows.push(Arc::new(row_data));
         }
+        screen.set_rows(cols, rows_len, out_rows);
+        screen.mouse_input = mouse_input;
+        screen.top = self.dropped + bar.offset as usize;
+        screen.first = self.dropped;
+        screen.history_epoch = self.history_epoch;
         let visible = snapshot.cursor_visible().map_err(Error)?;
         let position = snapshot.cursor_viewport().map_err(Error)?;
         let cursor = match position {
@@ -358,6 +385,7 @@ impl Terminal {
             Some(row) => ScrollViewport::Row(row),
             None => ScrollViewport::Bottom,
         });
+        self.cached_valid = false;
         copied?;
         screen.top = dropped + start;
         screen.first = dropped;
@@ -376,7 +404,7 @@ impl Terminal {
         let mut row = rows.start;
         while row < rows.end {
             self.engine.scroll_viewport(ScrollViewport::Row(row));
-            self.read_screen(&mut view)?;
+            self.read_screen_uncached(&mut view)?;
             if row == rows.start {
                 screen.clear(view.cols(), (rows.end - rows.start) as u16);
             }
@@ -509,6 +537,89 @@ impl Terminal {
 /// page width. A page grows when it holds many styles, so styled output keeps
 /// fewer lines in the same room. The headless benchmark reports the number
 /// of lines retained for each payload (`BENCHMARKING.md`).
+fn extract_row<'alloc>(
+    cells_iter: &mut CellIterator<'alloc>,
+    grapheme: &mut String,
+    row: &RowIteration<'alloc, '_>,
+    row_data: &mut RowData,
+) -> Result<(), Error> {
+    let raw_row = row.raw_row().map_err(Error)?;
+    row_data.wrapped = raw_row.is_wrapped().map_err(Error)?;
+    // Row hints have no false negatives: false `is_styled()` guarantees
+    // default style IDs across the row (inline erase backgrounds are
+    // still checked below), and false `has_grapheme_cluster()` ensures a
+    // nonzero raw codepoint is a complete scalar without checking the tag.
+    let row_styled = raw_row.is_styled().map_err(Error)?;
+    let row_clusters = raw_row.has_grapheme_cluster().map_err(Error)?;
+    let mut cells = cells_iter.update(row).map_err(Error)?;
+    while let Some(cell) = cells.next() {
+        let raw = cell.raw_cell().map_err(Error)?;
+        let width = match raw.wide().map_err(Error)? {
+            CellWide::Narrow => Width::Narrow,
+            CellWide::Wide => Width::Wide,
+            CellWide::SpacerTail => Width::Spacer,
+            CellWide::SpacerHead => Width::WrapSpacer,
+        };
+        let mut style = if row_styled && raw.has_styling().map_err(Error)? {
+            style_from_engine(cell.style().map_err(Error)?)
+        } else {
+            Style::default()
+        };
+        // A cell erased with a background colour keeps the colour in
+        // the cell rather than in its style.
+        if !row_clusters {
+            let codepoint = raw.codepoint().map_err(Error)?;
+            if codepoint != 0 {
+                let ch =
+                    char::from_u32(codepoint).ok_or(Error(libghostty_vt::Error::InvalidValue))?;
+                row_data.push_char(ch, width, style);
+            } else {
+                match raw.content_tag().map_err(Error)? {
+                    CellContentTag::BgColorPalette => {
+                        style.background = Color::Palette(raw.bg_color_palette().map_err(Error)?.0);
+                    }
+                    CellContentTag::BgColorRgb => {
+                        let rgb = raw.bg_color_rgb().map_err(Error)?;
+                        style.background = Color::Rgb(rgb.r, rgb.g, rgb.b);
+                    }
+                    CellContentTag::Codepoint | CellContentTag::CodepointGrapheme => {}
+                }
+                row_data.push_empty(width, style);
+            }
+        } else {
+            match raw.content_tag().map_err(Error)? {
+                CellContentTag::BgColorPalette => {
+                    style.background = Color::Palette(raw.bg_color_palette().map_err(Error)?.0);
+                    row_data.push_empty(width, style);
+                }
+                CellContentTag::BgColorRgb => {
+                    let rgb = raw.bg_color_rgb().map_err(Error)?;
+                    style.background = Color::Rgb(rgb.r, rgb.g, rgb.b);
+                    row_data.push_empty(width, style);
+                }
+                CellContentTag::Codepoint => {
+                    // Zero is an empty cell. Simple text needs no lookup
+                    // or encoding through the engine's grapheme buffer.
+                    let codepoint = raw.codepoint().map_err(Error)?;
+                    if codepoint != 0 {
+                        let ch = char::from_u32(codepoint)
+                            .ok_or(Error(libghostty_vt::Error::InvalidValue))?;
+                        row_data.push_char(ch, width, style);
+                    } else {
+                        row_data.push_empty(width, style);
+                    }
+                }
+                CellContentTag::CodepointGrapheme => {
+                    grapheme.clear();
+                    cell.graphemes_utf8(grapheme).map_err(Error)?;
+                    row_data.push(grapheme, width, style);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn history_bytes(cols: u16, lines: usize) -> usize {
     const CELL_BYTES: usize = 8;
     const PAGE_COLS: usize = 215;
@@ -985,6 +1096,195 @@ mod tests {
         assert_eq!(screen.cell(4, 1).unwrap().0, "👨‍👩‍👧‍👦");
         assert_eq!(screen.cell(4, 1).unwrap().1.width, Width::Wide);
         assert_eq!(screen.cell(4, 2).unwrap().1.width, Width::Spacer);
+    }
+
+    #[test]
+    fn incremental_read_screen_matches_full_read_oracle_across_operations() {
+        let mut inc = Terminal::new(20, 6, 100).unwrap();
+        let mut full = Terminal::new(20, 6, 100).unwrap();
+        let mut inc_screen = Screen::default();
+        let mut full_screen = Screen::default();
+
+        let assert_parity = |inc: &mut Terminal,
+                             full: &mut Terminal,
+                             inc_s: &mut Screen,
+                             full_s: &mut Screen,
+                             label: &str| {
+            inc.read_screen(inc_s).unwrap();
+            full.cached_valid = false;
+            full.read_screen(full_s).unwrap();
+            assert_eq!(inc_s, full_s, "mismatch after {label}");
+        };
+
+        let feed = |inc: &mut Terminal, full: &mut Terminal, bytes: &[u8]| {
+            inc.write(bytes);
+            full.write(bytes);
+        };
+
+        // 1. Initial fill with colors, wide glyphs, and combining marks.
+        let init = "\x1b[1;32mRow0\x1b[0m alpha\r\nRow1 界e\u{301}\r\n\x1b[48;5;25mRow2 bg\x1b[0m\r\nRow3\r\nRow4\r\nRow5".as_bytes();
+        feed(&mut inc, &mut full, init);
+        assert_parity(
+            &mut inc,
+            &mut full,
+            &mut inc_screen,
+            &mut full_screen,
+            "initial fill",
+        );
+
+        // 2. Partial single-char edit on row 1 (cursor moves from row 5 -> row 1).
+        let gen_before: Vec<u64> = (0..6).map(|r| inc_screen.row_generation(r)).collect();
+        feed(&mut inc, &mut full, b"\x1b[2;1H\x1b[31mX\x1b[0m");
+        assert_parity(
+            &mut inc,
+            &mut full,
+            &mut inc_screen,
+            &mut full_screen,
+            "partial edit",
+        );
+        assert_ne!(inc_screen.row_generation(1), gen_before[1]);
+        for r in [0u16, 2, 3, 4] {
+            assert_eq!(
+                inc_screen.row_generation(r),
+                gen_before[usize::from(r)],
+                "clean row {r} rebuilt"
+            );
+        }
+
+        // 2b. Same-row typing on row 1: all other rows must remain untouched.
+        let gen_before: Vec<u64> = (0..6).map(|r| inc_screen.row_generation(r)).collect();
+        feed(&mut inc, &mut full, b"Y");
+        assert_parity(
+            &mut inc,
+            &mut full,
+            &mut inc_screen,
+            &mut full_screen,
+            "same-row typing",
+        );
+        assert_ne!(inc_screen.row_generation(1), gen_before[1]);
+        for r in [0u16, 2, 3, 4, 5] {
+            assert_eq!(
+                inc_screen.row_generation(r),
+                gen_before[usize::from(r)],
+                "unrelated row {r} rebuilt on same-row typing"
+            );
+        }
+
+        // 3. Cursor-only move from row 1 to row 4: unrelated rows must stay clean, cursor updates.
+        let gen_before: Vec<u64> = (0..6).map(|r| inc_screen.row_generation(r)).collect();
+        feed(&mut inc, &mut full, b"\x1b[5;12H");
+        assert_parity(
+            &mut inc,
+            &mut full,
+            &mut inc_screen,
+            &mut full_screen,
+            "cursor-only move",
+        );
+        assert_eq!(
+            inc_screen.cursor(),
+            Cursor {
+                col: 11,
+                row: 4,
+                visible: true
+            }
+        );
+        for r in [0u16, 2, 3, 5] {
+            assert_eq!(
+                inc_screen.row_generation(r),
+                gen_before[usize::from(r)],
+                "cursor move rebuilt unrelated row {r}"
+            );
+        }
+
+        // 4. Scroll into history + read_rows must not corrupt cached live view.
+        feed(
+            &mut inc,
+            &mut full,
+            b"\x1b[6;1H\r\nLine6\r\nLine7\r\nLine8\r\nLine9",
+        );
+        assert_parity(
+            &mut inc,
+            &mut full,
+            &mut inc_screen,
+            &mut full_screen,
+            "scroll into history",
+        );
+        let mut hist = Screen::default();
+        inc.read_rows(0..3, &mut hist).unwrap();
+        assert_parity(
+            &mut inc,
+            &mut full,
+            &mut inc_screen,
+            &mut full_screen,
+            "after read_rows",
+        );
+
+        // 5. Scroll region edit.
+        feed(
+            &mut inc,
+            &mut full,
+            b"\x1b[2;5r\x1b[5;1H\nRegionScroll\x1b[r",
+        );
+        assert_parity(
+            &mut inc,
+            &mut full,
+            &mut inc_screen,
+            &mut full_screen,
+            "scroll region",
+        );
+
+        // 6. Alternate screen switch and return.
+        feed(
+            &mut inc,
+            &mut full,
+            b"\x1b[?1049h\x1b[1;1HAltScreen\x1b[3;4HMid",
+        );
+        assert_parity(
+            &mut inc,
+            &mut full,
+            &mut inc_screen,
+            &mut full_screen,
+            "alt screen enter",
+        );
+        feed(&mut inc, &mut full, b"\x1b[?1049l");
+        assert_parity(
+            &mut inc,
+            &mut full,
+            &mut inc_screen,
+            &mut full_screen,
+            "alt screen leave",
+        );
+
+        // 7. Resize (taller, narrower, wider).
+        for (cols, rows, label) in [(20, 8, "taller"), (12, 4, "narrower"), (24, 6, "wider")] {
+            inc.resize(cols, rows).unwrap();
+            full.resize(cols, rows).unwrap();
+            assert_parity(
+                &mut inc,
+                &mut full,
+                &mut inc_screen,
+                &mut full_screen,
+                label,
+            );
+        }
+
+        // 8. Clear line and clear screen.
+        feed(&mut inc, &mut full, b"\x1b[1;3H\x1b[K");
+        assert_parity(
+            &mut inc,
+            &mut full,
+            &mut inc_screen,
+            &mut full_screen,
+            "clear line",
+        );
+        feed(&mut inc, &mut full, b"\x1b[2J\x1b[HAfterClear");
+        assert_parity(
+            &mut inc,
+            &mut full,
+            &mut inc_screen,
+            &mut full_screen,
+            "clear screen",
+        );
     }
 }
 
