@@ -1051,12 +1051,23 @@ mod tests {
         snapshot.update(
             br#"{"items":[{"name":"worker",
             "configured":{"$serde_json::private::Number":"0"},
-            "state":{"$serde_json::private::RawValue":"\"busy\""}}]}"#,
+            "state":{"$serde_json::private::Number":"1"}}]}"#,
         );
         assert_eq!(
             snapshot.states,
             BTreeMap::from([("worker".into(), "unknown".into())])
         );
+        assert!(snapshot.error.is_none());
+        // serde_json rejects a raw value marker anywhere in the body, so the
+        // whole response is unreadable rather than read as a state.
+        let readable = snapshot.clone();
+        snapshot.update(
+            br#"{"items":[{"name":"worker",
+            "state":{"$serde_json::private::RawValue":"\"busy\""}}]}"#,
+        );
+        assert_eq!(snapshot.states, readable.states);
+        assert_eq!(snapshot.error, Some(UNAVAILABLE));
+        snapshot.update(br#"{"items":[{"name":"worker"}]}"#);
         assert!(snapshot.error.is_none());
         let nested = format!(
             "{{\"items\":[],\"extra\":{}{}}}",
