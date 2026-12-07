@@ -2343,6 +2343,15 @@ with a revision note. After a local disconnect the thread reads "Stopped
 here, remote confirmation pending" until the peer acknowledges the revocation.
 If the relay refuses the revocation for good, the thread says so with the
 relay's code, because the peer may then never learn of the disconnect.
+A connection the service ended with a `disconnect_reason` (today only
+`relay_forgot`, when the relay no longer knew it) shows the reason's note and
+an attention tag, and the thread shows its `relay_forgot` event. For
+`relay_forgot` the pane offers **Connect again…**, which opens the connect
+form with the peer's ID filled in; a code the app does not know shows its note
+with no action. A reason out of form reads as none, so it never makes the
+connection unreadable. The section marks the row **ended**, but the
+CONNECTIONS heading does not count it: the connection stays listed after the
+owners pair again, and the service tells the owner once.
 History pagination uses the service cursor.
 
 Shares of a Document or Sheet are read with the selected connection's history:
@@ -2358,6 +2367,20 @@ lost-reply retry as a message decision. A share decision counts as done once
 the connection's count reaches zero or the shown share left review; a
 deletion once the share is no longer listed. A share's title is the peer's
 text and is drawn as plain text.
+
+A kept share from the peer whose `kept_as` is empty, of a kind the client
+knows, offers keeping it as the owner's own through the share's keep-as route:
+a Document at once, or a Sheet owned by an agent chosen from `LiveAgents`'s
+registered names. The keep goes through the same request key and lost-reply
+retry, and counts as done once the shown share names what it became. The
+service's busy answer (it was calculating another Sheet), a 507 over the
+Document or Sheet limits and a bare 404 for an agent no longer registered are
+shown as refusals, so the next try goes under a new key; the roster also
+refuses a record of the other kind than asked. `LiveAgents` keeps the sorted
+names until the agents change, so the open chooser does not sort per frame. The kept Document's metadata
+and Sheet record carry `origin::Origin`, read leniently so an origin out of
+form reads as unknown; the reader's bar and the open Sheet's bar draw a known
+share origin as "From" and the connection's name at keep time, as plain text.
 
 `views::share_menu::ShareMenu` is the Share control in the Document reader's
 and the open Sheet's bar. It lists the connected profiles from the window's

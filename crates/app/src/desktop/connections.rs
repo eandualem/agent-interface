@@ -167,6 +167,9 @@ pub(super) fn heading(summary: &Summary) -> Vec<(String, Badge)> {
         n => format!("{n} {many}"),
     };
     let overview = &summary.overview;
+    // A connection that ended for a reason the service gives is not counted:
+    // it stays listed after the owners pair again, and the service tells the
+    // owner once; its own row says it ended.
     let refused = overview
         .connections
         .iter()

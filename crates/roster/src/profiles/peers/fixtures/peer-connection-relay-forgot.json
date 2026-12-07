@@ -1,0 +1,104 @@
+{
+  "connection": {
+    "connection": {
+      "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+      "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+    },
+    "display_name": "Bob",
+    "state": "disconnected",
+    "gates": {
+      "incoming": "auto",
+      "outgoing": "review"
+    },
+    "disconnect_reason": {
+      "code": "relay_forgot",
+      "note": "The relay no longer knows this connection, so nothing more can pass on it; to connect again, send a new connection request."
+    }
+  },
+  "history": {
+    "items": [
+      {
+        "connection": {
+          "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+          "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+        },
+        "message_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c60",
+        "direction": "outgoing",
+        "text": "Is the staging build ready?",
+        "submitted_at": "2026-09-01T12:00:00Z",
+        "expires_at": "2026-09-08T12:00:00Z",
+        "state": "outcome_unknown",
+        "receipt": {
+          "kind": "uncertain"
+        },
+        "revision": 1,
+        "local_agent": "main"
+      },
+      {
+        "connection": {
+          "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+          "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+        },
+        "message_id": "0190c3a2c1107a3b8c9d0e1f2a3b4c61",
+        "direction": "outgoing",
+        "text": "Shall we ship the staging build?",
+        "submitted_at": "2026-12-07T09:58:00Z",
+        "expires_at": "2026-12-14T09:58:00Z",
+        "state": "upload_failed",
+        "upload_failure": {
+          "code": "generation_mismatch",
+          "retry_at": null
+        },
+        "receipt": {
+          "kind": "missing"
+        },
+        "revision": 1,
+        "local_agent": "main"
+      }
+    ],
+    "older": null,
+    "events": [
+      {
+        "id": 1,
+        "at": "2026-09-01T11:00:00Z",
+        "kind": "connected"
+      },
+      {
+        "id": 2,
+        "at": "2026-12-07T10:00:00Z",
+        "kind": "relay_forgot"
+      },
+      {
+        "id": 3,
+        "at": "2026-12-07T10:00:00Z",
+        "kind": "disconnected"
+      }
+    ]
+  },
+  "shares": {
+    "items": [
+      {
+        "connection": {
+          "peer_id": "v1:4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+          "generation": "0190c3a2c1107a3b8c9d0e1f2a3b4c5d"
+        },
+        "share_id": "0190c3a2c1107a3b8c9d0e1f2a3b4d10",
+        "direction": "outgoing",
+        "kind": "document",
+        "title": "Release plan",
+        "size_bytes": 48213,
+        "content_sha256": "9f2b5c3a1e7d4b6c8a0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e5f4a3",
+        "state": "not_delivered",
+        "reason": "not_uploaded",
+        "source": {
+          "document_revision_id": 42
+        },
+        "submitted_at": "2026-12-07T09:59:00Z",
+        "expires_at": "2026-12-14T09:59:00Z",
+        "ended_at": "2026-12-07T10:00:00Z",
+        "kept_as": null
+      }
+    ],
+    "older": null
+  }
+}

@@ -224,6 +224,7 @@ fn a_documents_panel_opens_as_it_was_left_in_every_revision() {
             supersedes_id: None,
             superseded_by: None,
             summary: None,
+            origin: None,
         })
     };
     let key = |item: ReportItem| {
