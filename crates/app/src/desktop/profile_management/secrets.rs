@@ -67,6 +67,9 @@ pub(super) struct Section {
     /// How many reads of the list after opening have started, so that an
     /// older one never replaces a newer.
     reads: u64,
+    /// A refresh was asked for while a change was being sent, whose own read
+    /// may be older than what asked: refresh once it is answered.
+    again: bool,
 }
 
 impl Section {
@@ -96,6 +99,7 @@ impl Section {
             applied: false,
             refresh: None,
             reads: 0,
+            again: false,
         }
     }
 
@@ -106,6 +110,7 @@ impl Section {
             return;
         };
         if self.busy {
+            self.again = true;
             return;
         }
         self.reads += 1;
@@ -121,7 +126,10 @@ impl Section {
                     return;
                 }
                 match list {
-                    Ok(secrets) => section.list = List::Shown(secrets),
+                    Ok(secrets) => {
+                        section.list = List::Shown(secrets);
+                        section.refresh = None;
+                    }
                     Err(error) => section.refresh = Some(unread(error)),
                 }
                 cx.notify();
@@ -243,6 +251,9 @@ impl Section {
                 (section.list, section.refresh) = completed(shown, &changed, list);
                 section.applied = changed.is_ok();
                 section.note = Some(outcome(changed));
+                if std::mem::take(&mut section.again) {
+                    section.refresh(cx);
+                }
                 cx.notify();
             });
         })

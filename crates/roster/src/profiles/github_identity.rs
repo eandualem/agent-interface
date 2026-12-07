@@ -66,7 +66,7 @@ pub struct Identity {
     /// The mode agents take when none was set apart, even when its
     /// credential is missing; none only for automatic with neither
     /// credential.
-    #[serde(deserialize_with = "crate::lenient")]
+    #[serde(default, deserialize_with = "crate::lenient")]
     pub default_mode: Option<Mode>,
     /// The owner's choice.
     pub default_choice: Choice,

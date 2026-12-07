@@ -212,7 +212,7 @@ pub(super) fn acts_as_label(github: AgentGitHub) -> String {
     use agent_interface_roster::profiles::github_identity::{Mode as GitHubMode, Source as From};
     let whom = match github.mode {
         GitHubMode::Bot => "the profile's GitHub App",
-        GitHubMode::Personal => "your account: what it writes appears as yours",
+        GitHubMode::Personal => "your account",
         GitHubMode::Unknown => "a way this version doesn't know",
     };
     match github.source {
@@ -729,8 +729,8 @@ impl Model {
         self.browsers.items.retain(|b| b.id != id);
     }
 
-    /// Apply a placement's reply. False when no listed agent has its name.
     /// Show who the agent `name` acts as on GitHub as Backbone returned it.
+    /// False when no listed agent has its name.
     pub fn apply_github(&mut self, name: &str, reply: AgentGitHub) -> bool {
         let Some(agent) = self.overview.agents.iter_mut().find(|a| a.name == name) else {
             return false;
@@ -739,6 +739,7 @@ impl Model {
         true
     }
 
+    /// Apply a placement's reply. False when no listed agent has its name.
     pub fn apply_placed(&mut self, reply: Placed) -> bool {
         let Some(agent) = self
             .overview
@@ -1053,10 +1054,7 @@ mod tests {
         assert!(model.apply_github("tester", personal));
         assert_eq!(model.agent("tester").unwrap().github, Some(personal));
         assert!(!model.apply_github("nobody", personal));
-        assert_eq!(
-            acts_as_label(personal),
-            "As your account: what it writes appears as yours."
-        );
+        assert_eq!(acts_as_label(personal), "As your account.");
         assert_eq!(
             acts_as_label(AgentGitHub {
                 mode: GitHubMode::Bot,

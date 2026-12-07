@@ -904,7 +904,9 @@ impl Pane {
             .github
             .map(|github| self.acts_as(&agent.name, github, cx));
         let listed_first = acts_as.is_none();
-        card = card.children(acts_as);
+        card = card
+            .children(acts_as)
+            .children(agent.github.map(personal_note));
         for (at, row) in rows.iter().enumerate() {
             let model::GithubRow {
                 repo,
@@ -1384,6 +1386,27 @@ fn labelled(first: bool, label: &'static str) -> Div {
             .flex_shrink_0()
             .child(label),
     )
+}
+
+/// What acting as the owner's account means for the agent: in full while
+/// it does, and as one line while You can still be chosen.
+fn personal_note(github: AgentGitHub) -> Div {
+    use crate::desktop::profile_management::github::PERSONAL;
+    let (t, c) = (tokens(), colors());
+    let text = if github.mode == identity::Mode::Personal {
+        PERSONAL.join(" ")
+    } else {
+        format!("With You: {}", PERSONAL.join(" "))
+    };
+    ui::text(
+        div()
+            .pl(px(t.space.s12 + t.size.access_label + t.space.s10))
+            .pr(px(t.space.s8))
+            .pb(px(t.space.s8))
+            .text_color(c.muted),
+        &t.text.meta,
+    )
+    .child(text)
 }
 
 /// A choice drawn as the board's dropdown: what is chosen and the up-down

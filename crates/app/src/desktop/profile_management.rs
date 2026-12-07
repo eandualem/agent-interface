@@ -26,7 +26,7 @@ use std::{
 mod accounts;
 mod choices;
 pub(super) mod flow;
-mod github;
+pub(in crate::desktop) mod github;
 mod machines;
 mod secrets;
 mod setup;

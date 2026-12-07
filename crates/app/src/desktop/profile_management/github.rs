@@ -23,7 +23,7 @@ use gpui::{Context, EventEmitter, SharedString, Task, Window, div, prelude::*, p
 
 /// What the row says of personal mode, before the owner chooses it and
 /// while it is chosen.
-pub(super) const PERSONAL: [&str; 4] = [
+pub(in crate::desktop) const PERSONAL: [&str; 4] = [
     "What agents write on GitHub appears as yours.",
     "They read what your token reads.",
     "GitHub can't narrow your token to each agent; only Backbone's own checks bound it.",
@@ -61,8 +61,12 @@ pub(super) struct Section {
     busy: bool,
     /// Why the last choice or read did not come through.
     note: Option<String>,
-    /// How many reads have started, so that only the latest is shown.
+    /// How many reads and choices have started, so that only the latest is
+    /// shown.
     reads: u64,
+    /// A change was announced while a choice was being sent: read once it
+    /// is answered.
+    again: bool,
     stream: Option<Stream>,
 }
 impl EventEmitter<IdentityChanged> for Section {}
@@ -91,11 +95,14 @@ impl Section {
             let opened = work.await;
             let _ = this.update(cx, |section, cx| {
                 match opened {
-                    Ok((connection, read)) => {
-                        section.read = shown(read);
+                    // Only a row that was read follows changes: a service
+                    // without the route has nothing to announce.
+                    Ok((connection, Ok(identity))) => {
+                        section.read = Read::Shown(identity);
                         section.stream = Some(Stream::start(connection.clone(), cx));
                         section.connection = Some(connection);
                     }
+                    Ok((_, Err(error))) => section.read = Read::Unavailable(unread(error)),
                     Err(error) => {
                         section.read = Read::Unavailable(super::unconnected(error, UNREACHABLE));
                     }
@@ -110,15 +117,22 @@ impl Section {
             busy: false,
             note: None,
             reads: 0,
+            again: false,
             stream: None,
         }
     }
 
-    /// Read again, and say so to the page once read.
+    /// Read again, and say so to the page once read. While a choice is
+    /// being sent, read once it is answered, so an older read never
+    /// replaces its reply.
     fn reread(&mut self, cx: &mut Context<Self>) {
         let Some(connection) = self.connection.clone() else {
             return;
         };
+        if self.busy {
+            self.again = true;
+            return;
+        }
         self.reads += 1;
         let read = self.reads;
         let work = cx
@@ -127,14 +141,19 @@ impl Section {
         cx.spawn(async move |this, cx| {
             let found = work.await;
             let _ = this.update(cx, |section, cx| {
-                if read == section.reads {
-                    match found {
-                        Ok(identity) => section.read = Read::Shown(identity),
-                        Err(error) => section.note = Some(unread(error)),
-                    }
-                    cx.emit(IdentityChanged);
-                    cx.notify();
+                if section.busy || read != section.reads {
+                    return;
                 }
+                section.note = None;
+                match found {
+                    Ok(identity) => {
+                        section.read = Read::Shown(identity);
+                        cx.emit(IdentityChanged);
+                    }
+                    // What was shown may no longer hold, so it is not kept.
+                    Err(error) => section.read = Read::Unavailable(unread(error)),
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -150,8 +169,9 @@ impl Section {
         }
         self.busy = true;
         self.note = None;
-        // A read under way when the reply comes is older than it.
+        // A read under way is older than the reply.
         self.reads += 1;
+        let chose = self.reads;
         let work = cx
             .background_executor()
             .spawn(async move { connection.set_github_default(choice) });
@@ -159,12 +179,18 @@ impl Section {
             let chosen = work.await;
             let _ = this.update(cx, |section, cx| {
                 section.busy = false;
-                match chosen {
-                    Ok(identity) => {
-                        section.read = Read::Shown(identity);
-                        cx.emit(IdentityChanged);
+                if chose == section.reads {
+                    match chosen {
+                        Ok(identity) => {
+                            section.read = Read::Shown(identity);
+                            cx.emit(IdentityChanged);
+                        }
+                        Err(failure) => section.note = Some(failed(failure)),
                     }
-                    Err(failure) => section.note = Some(failed(failure)),
+                }
+                // A change announced meanwhile may be newer than the reply.
+                if std::mem::take(&mut section.again) {
+                    section.reread(cx);
                 }
                 cx.notify();
             });
@@ -178,7 +204,7 @@ impl Stream {
     /// Follow `github.identity.changed` on an I/O worker of its own while
     /// the row lives; a change of the profile's default, or a stream that
     /// opened again, reads the row again. An agent's own mode is not shown
-    /// here.
+    /// here, but the secrets' problems follow it, so it tells the page.
     fn start(connection: Connection, cx: &mut Context<Section>) -> Self {
         let live = StreamCancel::new();
         let (sender, mut changes) = futures::channel::mpsc::unbounded();
@@ -189,9 +215,7 @@ impl Stream {
                 while following.is_live() {
                     let ended =
                         connection.watch_github_identity_with_cancel(&following, &mut |change| {
-                            if !matches!(change, Changed::Agent(_)) {
-                                let _ = sender.unbounded_send(());
-                            }
+                            let _ = sender.unbounded_send(change);
                         });
                     if ended == Err(Error::Unsupported) {
                         break;
@@ -205,8 +229,12 @@ impl Stream {
             tracing::debug!(event = "github_identity_stream", %error, "GitHub identity stream did not start");
         }
         let task = cx.spawn(async move |this, cx| {
-            while changes.next().await.is_some() {
-                if this.update(cx, |section, cx| section.reread(cx)).is_err() {
+            while let Some(change) = changes.next().await {
+                let applied = this.update(cx, |section, cx| match change {
+                    Changed::Agent(_) => cx.emit(IdentityChanged),
+                    Changed::Read | Changed::Profile => section.reread(cx),
+                });
+                if applied.is_err() {
                     break;
                 }
             }
@@ -215,13 +243,6 @@ impl Stream {
             live,
             _changes: task,
         }
-    }
-}
-
-fn shown(read: Result<Identity, Error>) -> Read {
-    match read {
-        Ok(identity) => Read::Shown(identity),
-        Err(error) => Read::Unavailable(unread(error)),
     }
 }
 
@@ -327,12 +348,23 @@ fn said(identity: &Identity) -> Vec<(String, bool)> {
 impl Render for Section {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, c) = (tokens(), colors());
+        // A warning carries the warning mark, not only its colour.
         let line = |text: String, attention: bool| {
             ui::text(
-                div().text_color(if attention { c.attention_text } else { c.muted }),
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(t.space.s8))
+                    .text_color(if attention { c.attention_text } else { c.muted }),
                 &t.text.meta,
             )
-            .child(text)
+            .when(attention, |el| {
+                el.child(
+                    ui::icon("triangle-alert", t.size.icon - 1.0, c.attention_text)
+                        .mt(px(t.space.s4)),
+                )
+            })
+            .child(div().flex_1().min_w_0().child(text))
         };
         let mut lines = div().flex().flex_col();
         let mut head = div()

@@ -76,6 +76,20 @@ fn the_default_reads_as_each_fixture_has_it() {
     for request in &requests[1..] {
         assert!(request.starts_with("GET /api/github/identity HTTP/1.1\r\n"));
     }
+    // A mode left out, or one this version does not know, reads as none
+    // and unknown, and the rest stays readable.
+    let mut without = json("github-identity");
+    without.as_object_mut().unwrap().remove("default_mode");
+    let read = serde_json::from_value::<Identity>(without).unwrap();
+    assert_eq!(read.default_mode, None);
+    let mut unknown = json("github-identity");
+    unknown["default_mode"] = "team".into();
+    unknown["default_choice"] = "team".into();
+    let read = serde_json::from_value::<Identity>(unknown).unwrap();
+    assert_eq!(
+        (read.default_mode, read.default_choice),
+        (Some(Mode::Unknown), Choice::Unknown)
+    );
 }
 
 #[test]
