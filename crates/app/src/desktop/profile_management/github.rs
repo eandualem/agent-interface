@@ -403,7 +403,11 @@ impl Render for Section {
                             .flex()
                             .items_center()
                             .gap(px(t.space.s8))
-                            .child(line("Agents act as".into(), false))
+                            .child(
+                                ui::text(div().text_color(c.muted), &t.text.meta)
+                                    .whitespace_nowrap()
+                                    .child("Agents act as"),
+                            )
                             .child(if self.busy {
                                 choices.opacity(c.pane_dim)
                             } else {

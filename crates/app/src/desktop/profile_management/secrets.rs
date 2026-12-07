@@ -75,20 +75,31 @@ pub(super) struct Section {
 impl Section {
     /// Connect to the profile and read its secrets on an I/O worker.
     pub(super) fn new(profile: Profile, cx: &mut Context<Self>) -> Self {
-        super::connect_and_load(
-            profile,
-            |connection| connection.secrets(),
-            |section, read| match read {
-                Ok((connection, list)) => {
-                    section.list = listed(list);
-                    section.connection = Some(connection);
+        let work = cx.background_executor().spawn(async move {
+            let connection = profile.connect()?;
+            let list = connection.secrets();
+            Ok::<_, Error>((connection, list))
+        });
+        cx.spawn(async move |this, cx| {
+            let read = work.await;
+            let _ = this.update(cx, |section, cx| {
+                match read {
+                    Ok((connection, list)) => {
+                        section.list = listed(list);
+                        section.connection = Some(connection);
+                        // Asked for while opening: the first list may be older.
+                        if std::mem::take(&mut section.again) {
+                            section.refresh(cx);
+                        }
+                    }
+                    Err(error) => {
+                        section.list = List::Unavailable(super::unconnected(error, UNREACHABLE));
+                    }
                 }
-                Err(error) => {
-                    section.list = List::Unavailable(super::unconnected(error, UNREACHABLE));
-                }
-            },
-            cx,
-        );
+                cx.notify();
+            });
+        })
+        .detach();
         Self {
             connection: None,
             list: List::Loading,
@@ -107,6 +118,8 @@ impl Section {
     /// unless a change is under way, which reads it again itself.
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(connection) = self.connection.clone() else {
+            // Still opening: refresh once it has.
+            self.again = self.list == List::Loading;
             return;
         };
         if self.busy {
