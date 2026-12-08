@@ -8,9 +8,7 @@ use crate::{
         design::{colors, tokens},
     },
 };
-use gpui::{
-    AnyElement, Context, Entity, EventEmitter, SharedString, Task, Window, div, prelude::*, px,
-};
+use gpui::{AnyElement, Context, EventEmitter, SharedString, Task, Window, div, prelude::*, px};
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
@@ -323,11 +321,4 @@ impl ArtifactPane {
             .child(header)
             .child(content)
     }
-}
-
-pub(super) fn create(
-    directory: Option<PathBuf>,
-    cx: &mut Context<super::ViewPane>,
-) -> Entity<ArtifactPane> {
-    cx.new(|cx| ArtifactPane::new(directory, cx))
 }

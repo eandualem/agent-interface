@@ -746,7 +746,7 @@ impl ViewPane {
             return pane;
         }
         if pane.view.kind == ViewKind::Artifacts {
-            let artifacts = artifacts::create(directory, cx);
+            let artifacts = cx.new(|cx| artifacts::ArtifactPane::new(directory, cx));
             pane._search
                 .push(cx.subscribe(&artifacts, |_, _, _: &artifacts::Focus, cx| {
                     cx.emit(ViewEvent::Focus)

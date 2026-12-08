@@ -13,8 +13,8 @@ impl Local {
         Zone.timestamp_opt(seconds as i64, nanos).single().map(Self)
     }
 
-    pub fn now() -> Option<Self> {
-        Some(Self(Zone::now()))
+    pub fn now() -> Self {
+        Self(Zone::now())
     }
 
     pub fn same_day(&self, other: &Self) -> bool {

@@ -446,7 +446,7 @@ fn watch(pane: &mut ViewPane, document_id: &str, immediate: bool, cx: &mut Conte
                     &mut pane.read_at,
                     outcome,
                 );
-                if should_dispatch_refetch(needs_refetch, document_source_parked(pane)) {
+                if needs_refetch && document_source_parked(pane) {
                     pane.refetch(false, cx);
                 }
                 if changed && pane.visible.get() {
@@ -467,19 +467,6 @@ fn document_source_parked(pane: &ViewPane) -> bool {
         .is_some_and(super::source::Source::is_explicit_satisfied)
 }
 
-/// Whether reveal should arm `pending_reveal_validation` and run an immediate
-/// history check: only when the Document source is parked (satisfied). When an
-/// exact read is already in flight or was unsatisfied, `set_active(true)` has
-/// already started a fresh exact Document read and we must not abort and
-/// restart it via `NeedsExactValidation`.
-fn should_validate_reveal(source_parked: bool) -> bool {
-    source_parked
-}
-
-fn should_dispatch_refetch(needs_refetch: bool, source_parked: bool) -> bool {
-    needs_refetch && source_parked
-}
-
 /// Resume document revision watching and refresh pinned documents immediately
 /// when a hidden pane becomes visible again.
 pub(super) fn wake(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
@@ -492,7 +479,12 @@ pub(super) fn wake(pane: &mut ViewPane, cx: &mut Context<ViewPane>) {
         .as_ref()
         .map(|meta| meta.document_id.clone())
     {
-        let parked = should_validate_reveal(document_source_parked(pane));
+        // Reveal arms `pending_reveal_validation` and runs an immediate
+        // history check only when the Document source is parked (satisfied).
+        // When an exact read is already in flight or was unsatisfied,
+        // `set_active(true)` has already started a fresh exact Document read
+        // and we must not abort and restart it via `NeedsExactValidation`.
+        let parked = document_source_parked(pane);
         if parked {
             pane.documents.pending_reveal_validation = true;
         }

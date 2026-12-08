@@ -1408,8 +1408,7 @@ impl Interactions {
                         .child(reader),
                 );
                 if let Some(conversation) = self.conversation.clone() {
-                    content =
-                        content.child(conversation.update(cx, |c, cx| c.panel(None, window, cx)));
+                    content = content.child(conversation.update(cx, |c, cx| c.panel(window, cx)));
                 }
             }
             content.into_any_element()

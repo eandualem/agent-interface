@@ -626,8 +626,8 @@ impl Card {
         }) {
             let section = match self.section {
                 AgentSection::Connections => agent::connections(agent),
-                AgentSection::Skills => agent::skills_section(agent, cx, Some(Self::open_row)),
-                AgentSection::Policies => agent::policies_section(agent, cx, Some(Self::open_row)),
+                AgentSection::Skills => agent::skills_section(agent, cx, Self::open_row),
+                AgentSection::Policies => agent::policies_section(agent, cx, Self::open_row),
                 _ => agent::usage_section(agent),
             };
             body = body.child(section);
@@ -699,7 +699,6 @@ impl Card {
                 agent::tab(
                     format!("bound-agent-section-{}", section.as_str()).into(),
                     agent::label(section),
-                    String::new(),
                     section == self.section,
                 )
                 .on_click(cx.listener(move |card, _, _, cx| card.set_section(section, cx))),

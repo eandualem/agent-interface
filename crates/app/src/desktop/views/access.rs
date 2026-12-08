@@ -751,7 +751,7 @@ impl Pane {
         {
             return;
         }
-        let groups = model::groups(&model.overview, model::Filter::All);
+        let groups = model::matching(&model.overview, model::Filter::All, "");
         // Main agents in the list's own order, those running first.
         let (main, _) = model::by_attention(&groups.main, |name| self.agents.get(name).online);
         self.newest_due = true;

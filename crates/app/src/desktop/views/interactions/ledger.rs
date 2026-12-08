@@ -197,8 +197,8 @@ pub(super) fn build(
             let label = Local::at(start)
                 .zip(Local::at(end))
                 .map(|(a, b)| {
-                    let today = Local::now().filter(|now| now.same_day(&a));
-                    let date = if let Some(now) = today {
+                    let now = Local::now();
+                    let date = if now.same_day(&a) {
                         // Today's date is left out until midnight.
                         crate::desktop::views::rolls_in(now.until_midnight());
                         String::new()

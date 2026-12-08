@@ -2066,11 +2066,10 @@ impl Pane {
                         ThreadItem::Event(_) => false,
                     };
                     if let Some(at) = epoch(at).and_then(Local::at)
-                        && let Some(now) = &now
                         && !day.is_some_and(|d| d.same_day(&at))
                     {
                         rows += 1;
-                        body = body.child(ui::thread_divider(at.day_name(now), false));
+                        body = body.child(ui::thread_divider(at.day_name(&now), false));
                         day = Some(at);
                     }
                     if waits && waiting_at.is_none() {

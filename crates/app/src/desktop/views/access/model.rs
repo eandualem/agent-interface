@@ -109,13 +109,8 @@ fn swarm_of<'a>(
 /// and swarm agents are grouped by their swarm in the order each swarm is
 /// first met. A swarm agent whose swarm is not known, a role-less agent, or an
 /// agent with a role this version does not know is listed with the main
-/// agents, so no agent is hidden.
-pub(super) fn groups(overview: &Overview, filter: Filter) -> Groups<'_> {
-    matching(overview, filter, "")
-}
-
-/// As [`groups`], keeping only agents whose name holds `query`, ignoring
-/// case.
+/// agents, so no agent is hidden. Only agents whose name holds `query`,
+/// ignoring case, are kept.
 pub(super) fn matching<'a>(overview: &'a Overview, filter: Filter, query: &str) -> Groups<'a> {
     let query = query.trim().to_lowercase();
     let mut member_to_swarm: std::collections::HashMap<&'a str, &'a str> =
