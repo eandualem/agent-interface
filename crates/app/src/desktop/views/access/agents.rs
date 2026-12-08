@@ -407,6 +407,7 @@ impl Pane {
                 pane.read_newest(cx);
                 pane.menu = None;
                 pane.adding = None;
+                pane.active_add_gen = 0;
                 pane.add_error = None;
                 pane.notice = None;
                 pane.restore_add_draft_for_agent(cx);

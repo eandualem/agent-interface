@@ -89,6 +89,7 @@ pub enum Grant {
         /// Its absolute path.
         path: String,
         /// What the agent may do there.
+        #[serde(default = "unknown_access", deserialize_with = "access")]
         access: Access,
     },
     /// A repository on GitHub.
@@ -96,6 +97,7 @@ pub enum Grant {
         /// `owner/name`.
         repo: String,
         /// What the agent may ask of it.
+        #[serde(default = "unknown_access", deserialize_with = "access")]
         access: Access,
     },
     /// A secret a program reads as a file.
@@ -183,6 +185,7 @@ pub struct Reached {
     /// `owner/name`.
     pub repo: String,
     /// What the agent may ask of it.
+    #[serde(default = "unknown_access", deserialize_with = "access")]
     pub access: Access,
     /// Why it reaches it.
     pub source: Source,
@@ -675,6 +678,16 @@ fn grants<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Grant
         .into_iter()
         .map(|grant| serde_json::from_str(grant.get()).unwrap_or(Grant::Unknown))
         .collect())
+}
+
+fn unknown_access() -> Access {
+    Access::Unknown
+}
+
+fn access<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Access, D::Error> {
+    // A tagged enum's fields arrive buffered, which raw JSON cannot borrow.
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or(Access::Unknown))
 }
 
 fn unknown_grant() -> Grant {

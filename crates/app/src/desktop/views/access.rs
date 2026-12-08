@@ -126,6 +126,24 @@ struct AddPending {
     submit_gen: u64,
 }
 
+/// A saved add-repository/folder draft, bound to the generation that created
+/// or submitted it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AddDraft {
+    access: Access,
+    text: String,
+    error: Option<String>,
+    generation: u64,
+}
+
+/// An in-flight request decision, bound to the note generation that submitted it.
+struct DecidePending {
+    card_key: i64,
+    sent_ids: Vec<i64>,
+    user_note: Option<String>,
+    submit_gen: u64,
+}
+
 /// A saved request-note draft and/or inline refusal, together with the
 /// request IDs that belonged to its card so a poll shifting the oldest ID
 /// can migrate the draft cleanly.
@@ -175,11 +193,13 @@ pub(super) struct Pane {
     /// Inline refusal for the open add-repository/folder form.
     add_error: Option<String>,
     /// Saved add-repository/folder drafts keyed by `(agent_name, is_repo)`.
-    add_drafts: HashMap<(String, bool), (Access, String, Option<String>)>,
+    add_drafts: HashMap<(String, bool), AddDraft>,
     /// The in-flight add change.
     add_pending: Option<AddPending>,
     /// Monotonic counter distinguishing add submissions and explicit cancels.
     add_generation: u64,
+    /// Generation of the currently open add-repository/folder draft (0 when closed).
+    pub(super) active_add_gen: u64,
     /// Last explicit cancel generation per `(agent_name, is_repo)` slot.
     add_cancelled_gen: HashMap<(String, bool), u64>,
     /// The control whose change is under way; one change at a time.
@@ -197,8 +217,12 @@ pub(super) struct Pane {
     note_field: Entity<NameField>,
     /// Saved note drafts and inline refusals per waiting card key.
     note_drafts: HashMap<i64, NoteDraft>,
-    /// The in-flight request decision: `(card_key, sent_ids, user_authored_note)`.
-    decide_pending: Option<(i64, Vec<i64>, Option<String>)>,
+    /// Monotonic counter distinguishing decision submissions and explicit note cancels.
+    note_generation: u64,
+    /// Last explicit cancel generation per individual request ID.
+    note_cancelled_gen: HashMap<i64, u64>,
+    /// The in-flight request decision.
+    decide_pending: Option<DecidePending>,
     /// Counters suppressing async `NameEvent::Changed` from programmatic `set_value`.
     suppress_add_changes: usize,
     suppress_note_changes: usize,
@@ -387,6 +411,7 @@ impl Pane {
             add_drafts: HashMap::new(),
             add_pending: None,
             add_generation: 0,
+            active_add_gen: 0,
             add_cancelled_gen: HashMap::new(),
             sending: None,
             notice: None,
@@ -397,6 +422,8 @@ impl Pane {
             noting: None,
             note_field,
             note_drafts: HashMap::new(),
+            note_generation: 0,
+            note_cancelled_gen: HashMap::new(),
             decide_pending: None,
             suppress_add_changes: 0,
             suppress_note_changes: 0,
@@ -490,6 +517,7 @@ impl Pane {
         let writes = self.writes;
         let connection = self.connection.clone();
         let shown = self.browsing.shown_id(self.shown == Shown::Browsers);
+        let requested_detail = shown.is_some();
         let read = cx.background_executor().spawn(async move {
             let overview = connection.access_overview()?;
             let pending = connection.access_requests(Requests::Pending)?;
@@ -529,12 +557,17 @@ impl Pane {
                         changed |= replace(&mut model.pending, pending.items);
                         changed |= replace(&mut model.pending_fresh, true);
                         if let Some(browsers) = browsers {
+                            let complete = !browsers.incomplete;
                             changed |= replace(&mut model.browsers, browsers);
-                            changed |= replace(&mut model.browsers_read, true);
+                            changed |= replace(&mut model.browsers_read, complete);
                         } else {
                             changed |= replace(&mut model.browsers_read, false);
                         }
-                        changed |= pane.browsing.read(detail);
+                        if detail.is_some() {
+                            changed |= pane.browsing.read(detail);
+                        } else if requested_detail {
+                            changed |= replace(&mut pane.browsing.detail_fresh, false);
+                        }
                         pane.keep_new(cx);
                         pane.keep_browser();
                         pane.read_at = Some(chrono::Local::now().format("%H:%M").to_string());
@@ -547,6 +580,7 @@ impl Pane {
                             changed |= replace(&mut model.pending_fresh, false);
                             changed |= replace(&mut model.browsers_read, false);
                         }
+                        changed |= replace(&mut pane.browsing.detail_fresh, false);
                         pane.error = Some(failure(error));
                     }
                 }
@@ -695,6 +729,7 @@ impl Pane {
             .next()
             .map(|agent| agent.name.clone());
         self.adding = None;
+        self.active_add_gen = 0;
         self.add_error = None;
         if self.shown == Shown::Agents {
             self.restore_add_draft_for_agent(cx);
@@ -810,6 +845,7 @@ impl Pane {
                                 agent,
                                 adding: sent_adding,
                                 sent_value,
+                                submit_gen,
                                 ..
                             }) = pending
                             {
@@ -817,23 +853,33 @@ impl Pane {
                                     Adding::Repository(access) => (true, access),
                                     Adding::Folder(access) => (false, access),
                                 };
-                                let active_matches = pane.selected.as_deref()
-                                    == Some(agent.as_str())
-                                    && pane.adding == Some(sent_adding)
-                                    && pane.add_field.read(cx).value().trim() == sent_value;
-                                if active_matches {
-                                    pane.adding = None;
-                                    pane.add_field.update(cx, |field, cx| field.clear(cx));
-                                    pane.add_error = None;
-                                    pane.add_drafts.remove(&(agent, is_repo));
-                                } else if pane
-                                    .add_drafts
+                                let cancelled = pane
+                                    .add_cancelled_gen
                                     .get(&(agent.clone(), is_repo))
-                                    .is_some_and(|(access, text, _)| {
-                                        *access == sent_access && text.trim() == sent_value
-                                    })
-                                {
-                                    pane.add_drafts.remove(&(agent, is_repo));
+                                    .is_some_and(|&cancel_gen| cancel_gen > submit_gen);
+                                if !cancelled {
+                                    let active_matches = pane.selected.as_deref()
+                                        == Some(agent.as_str())
+                                        && pane.adding == Some(sent_adding)
+                                        && pane.active_add_gen == submit_gen
+                                        && pane.add_field.read(cx).value().trim() == sent_value;
+                                    if active_matches {
+                                        pane.adding = None;
+                                        pane.active_add_gen = 0;
+                                        pane.add_field.update(cx, |field, cx| field.clear(cx));
+                                        pane.add_error = None;
+                                        pane.add_drafts.remove(&(agent, is_repo));
+                                    } else if pane
+                                        .add_drafts
+                                        .get(&(agent.clone(), is_repo))
+                                        .is_some_and(|draft| {
+                                            draft.generation == submit_gen
+                                                && draft.access == sent_access
+                                                && draft.text.trim() == sent_value
+                                        })
+                                    {
+                                        pane.add_drafts.remove(&(agent, is_repo));
+                                    }
                                 }
                             }
                             pane.notice = pane
@@ -872,12 +918,18 @@ impl Pane {
                                 } else if active_same_slot {
                                     let current_text = pane.add_field.read(cx).value().to_owned();
                                     if pane.adding == Some(sent_adding)
+                                        && pane.active_add_gen == submit_gen
                                         && current_text.trim() == sent_value
                                     {
                                         pane.add_error = Some(message.clone());
                                         pane.add_drafts.insert(
                                             (agent, is_repo),
-                                            (sent_access, current_text, Some(message)),
+                                            AddDraft {
+                                                access: sent_access,
+                                                text: current_text,
+                                                error: Some(message),
+                                                generation: submit_gen,
+                                            },
                                         );
                                         pane.notice = None;
                                     } else {
@@ -890,18 +942,24 @@ impl Pane {
                                     let preserved =
                                         match pane.add_drafts.get(&(agent.clone(), is_repo)) {
                                             None => Some(raw_value),
-                                            Some((access, text, _))
-                                                if *access == sent_access
-                                                    && text.trim() == sent_value =>
+                                            Some(draft)
+                                                if draft.generation == submit_gen
+                                                    && draft.access == sent_access
+                                                    && draft.text.trim() == sent_value =>
                                             {
-                                                Some(text.clone())
+                                                Some(draft.text.clone())
                                             }
                                             Some(_) => None,
                                         };
                                     if let Some(kept_raw) = preserved {
                                         pane.add_drafts.insert(
                                             (agent, is_repo),
-                                            (sent_access, kept_raw, Some(message.clone())),
+                                            AddDraft {
+                                                access: sent_access,
+                                                text: kept_raw,
+                                                error: Some(message.clone()),
+                                                generation: submit_gen,
+                                            },
                                         );
                                     }
                                     pane.notice = Some(Notice {
@@ -931,12 +989,12 @@ impl Pane {
                     .strip_prefix("access-decide-")
                     .and_then(|id| id.parse::<i64>().ok())
                 {
-                    let (sent_ids, user_note) = pane
+                    let (sent_ids, user_note, submit_gen) = pane
                         .decide_pending
                         .take()
-                        .filter(|(k, _, _)| *k == card_key)
-                        .map(|(_, ids, note)| (ids, note))
-                        .unwrap_or_else(|| (vec![card_key], None));
+                        .filter(|pending| pending.card_key == card_key)
+                        .map(|pending| (pending.sent_ids, pending.user_note, pending.submit_gen))
+                        .unwrap_or_else(|| (vec![card_key], None, 0));
                     match result {
                         Ok(Applied::Decided(replies, None)) => {
                             pane.note_drafts.remove(&card_key);
@@ -959,6 +1017,7 @@ impl Pane {
                                 card_key,
                                 sent_ids,
                                 user_note,
+                                submit_gen,
                                 refusal(failure),
                                 cx,
                             );
@@ -968,6 +1027,7 @@ impl Pane {
                                 card_key,
                                 sent_ids,
                                 user_note,
+                                submit_gen,
                                 refusal(failure),
                                 cx,
                             );
@@ -1187,8 +1247,18 @@ impl Pane {
         };
         let text = self.add_field.read(cx).value().to_owned();
         if !text.is_empty() || self.add_error.is_some() {
-            self.add_drafts
-                .insert((agent, is_repo), (access, text, self.add_error.clone()));
+            if self.active_add_gen == 0 {
+                self.active_add_gen = self.next_add_generation();
+            }
+            self.add_drafts.insert(
+                (agent, is_repo),
+                AddDraft {
+                    access,
+                    text,
+                    error: self.add_error.clone(),
+                    generation: self.active_add_gen,
+                },
+            );
         } else {
             self.add_drafts.remove(&(agent, is_repo));
         }
@@ -1205,7 +1275,7 @@ impl Pane {
         let folder = self.add_drafts.get(&(agent, false)).cloned();
         let chosen = match (repo, folder) {
             (Some(r), Some(f)) => {
-                if f.2.is_some() && r.2.is_none() {
+                if f.error.is_some() && r.error.is_none() {
                     Some((false, f))
                 } else {
                     Some((true, r))
@@ -1215,20 +1285,26 @@ impl Pane {
             (None, Some(f)) => Some((false, f)),
             (None, None) => None,
         };
-        if let Some((is_repo, (access, text, error))) = chosen {
+        if let Some((is_repo, draft)) = chosen {
             self.adding = Some(if is_repo {
-                Adding::Repository(access)
+                Adding::Repository(draft.access)
             } else {
-                Adding::Folder(access)
+                Adding::Folder(draft.access)
             });
-            self.set_add_field(&text, cx);
-            self.add_error = error;
+            self.active_add_gen = draft.generation;
+            self.set_add_field(&draft.text, cx);
+            self.add_error = draft.error;
         }
     }
 
     fn next_add_generation(&mut self) -> u64 {
         self.add_generation = self.add_generation.wrapping_add(1);
         self.add_generation
+    }
+
+    fn next_note_generation(&mut self) -> u64 {
+        self.note_generation = self.note_generation.wrapping_add(1);
+        self.note_generation
     }
 
     /// Explicitly drop the currently open add-repository/folder draft.
@@ -1240,6 +1316,7 @@ impl Pane {
                 .insert((agent.clone(), is_repo), cancel_gen);
             self.add_drafts.remove(&(agent, is_repo));
         }
+        self.active_add_gen = 0;
         self.add_error = None;
         self.add_field.update(cx, |field, cx| field.clear(cx));
         self.leave_field(window, cx);
@@ -1277,15 +1354,22 @@ impl Pane {
 
     /// Record a failed or partially failed request decision, migrating the
     /// target card key if any surviving request ID moved to a new oldest ID,
-    /// without overwriting a newer or separately saved note draft.
+    /// without overwriting a newer or separately saved note draft or
+    /// resurrecting a deliberately cancelled note.
     fn record_decide_failure(
         &mut self,
         card_key: i64,
         sent_ids: Vec<i64>,
         user_note: Option<String>,
+        submit_gen: u64,
         message: String,
         cx: &mut Context<Self>,
     ) {
+        let cancelled = sent_ids.iter().any(|id| {
+            self.note_cancelled_gen
+                .get(id)
+                .is_some_and(|&g| g > submit_gen)
+        });
         let current_cards = self
             .model
             .as_ref()
@@ -1315,7 +1399,9 @@ impl Pane {
         let mut attached_inline = true;
         if self.noting == Some(target_key) {
             let live_text = self.note_field.read(cx).value().to_owned();
-            if matches!(&user_note, Some(sent) if live_text != *sent) {
+            if (cancelled && !live_text.is_empty())
+                || matches!(&user_note, Some(sent) if live_text != *sent)
+            {
                 if let Some(mut draft) = existing {
                     draft.ids = target_ids;
                     draft.text = live_text;
@@ -1334,7 +1420,9 @@ impl Pane {
             }
         } else if let Some(mut draft) = existing {
             draft.ids = target_ids;
-            if matches!(&user_note, Some(sent) if draft.text != *sent) {
+            if (cancelled && !draft.text.is_empty())
+                || matches!(&user_note, Some(sent) if draft.text != *sent)
+            {
                 self.note_drafts.insert(target_key, draft);
                 attached_inline = false;
             } else {
@@ -1346,7 +1434,11 @@ impl Pane {
                 target_key,
                 NoteDraft {
                     ids: target_ids,
-                    text: user_note.unwrap_or_default(),
+                    text: if cancelled {
+                        String::new()
+                    } else {
+                        user_note.unwrap_or_default()
+                    },
                     error: Some(message.clone()),
                 },
             );
@@ -1462,7 +1554,15 @@ impl Pane {
     /// Explicitly drop the currently open request note draft.
     fn cancel_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(key) = self.noting.take() {
-            self.note_drafts.remove(&key);
+            let cancel_gen = self.next_note_generation();
+            let mut ids = self.ids_for_card_key(key);
+            if let Some(draft) = self.note_drafts.remove(&key) {
+                ids.extend(draft.ids);
+            }
+            ids.push(key);
+            for id in ids {
+                self.note_cancelled_gen.insert(id, cancel_gen);
+            }
         }
         self.note_field.update(cx, |field, cx| field.clear(cx));
         self.leave_field(window, cx);
@@ -1482,51 +1582,69 @@ impl Pane {
             return false;
         }
         if let Some(agent) = self.model.as_ref().and_then(|model| model.agent(&name)) {
-            let overwrites_readonly = match adding {
-                Adding::Repository(_) => {
-                    agent.reach == Reach::Unknown
-                        || agent.grants.iter().any(|grant| {
-                            matches!(
-                                grant,
-                                Grant::Repository {
-                                    repo,
-                                    access: Access::Unknown,
-                                } if repo.eq_ignore_ascii_case(&value)
-                            )
-                        })
-                        || model::github_rows(agent).iter().any(|row| {
-                            row.repo.eq_ignore_ascii_case(&value)
-                                && (row.access == Access::Unknown || row.source == Source::Unknown)
-                        })
-                }
-                Adding::Folder(_) => agent.grants.iter().any(|grant| {
-                    let Grant::Folder {
-                        path,
-                        machine,
-                        machine_name,
-                        access: Access::Unknown,
-                    } = grant
-                    else {
-                        return false;
-                    };
-                    if path != &value {
-                        return false;
+            let overwrites_readonly = agent
+                .grants
+                .iter()
+                .any(|grant| matches!(grant, Grant::Unknown))
+                || match adding {
+                    Adding::Repository(_) => {
+                        agent.reach == Reach::Unknown
+                            || agent.grants.iter().any(|grant| {
+                                matches!(
+                                    grant,
+                                    Grant::Repository {
+                                        repo,
+                                        access: Access::Unknown,
+                                    } if repo.eq_ignore_ascii_case(&value)
+                                )
+                            })
+                            || model::github_rows(agent).iter().any(|row| {
+                                row.repo.eq_ignore_ascii_case(&value)
+                                    && (row.access == Access::Unknown
+                                        || row.source == Source::Unknown)
+                            })
                     }
-                    let matches_agent_name_without_id = agent.machine.as_ref().is_some_and(|m| {
-                        m.id.trim().is_empty()
-                            && !m.name.trim().is_empty()
-                            && machine_name
+                    Adding::Folder(_) => {
+                        let agent_id = agent
+                            .machine
+                            .as_ref()
+                            .map(|m| m.id.trim())
+                            .filter(|s| !s.is_empty());
+                        let agent_name = agent
+                            .machine
+                            .as_ref()
+                            .map(|m| m.name.trim())
+                            .filter(|s| !s.is_empty());
+                        agent.grants.iter().any(|grant| {
+                            let Grant::Folder {
+                                path,
+                                machine,
+                                machine_name,
+                                access: Access::Unknown,
+                            } = grant
+                            else {
+                                return false;
+                            };
+                            if path != &value {
+                                return false;
+                            }
+                            let grant_id =
+                                machine.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                            let grant_name = machine_name
                                 .as_deref()
                                 .map(str::trim)
-                                .is_some_and(|name| name == m.name.trim())
-                    });
-                    !model::differs_from_agent_machine(
-                        machine.as_deref(),
-                        machine_name.as_deref(),
-                        agent.machine.as_ref(),
-                    ) || matches_agent_name_without_id
-                }),
-            };
+                                .filter(|s| !s.is_empty());
+                            let proven_different_machine = match (grant_id, agent_id) {
+                                (Some(g), Some(a)) => g != a,
+                                _ => match (grant_name, agent_name) {
+                                    (Some(g), Some(a)) => g != a,
+                                    _ => false,
+                                },
+                            };
+                            !proven_different_machine
+                        })
+                    }
+                };
             if overwrites_readonly {
                 self.add_error = Some("This version can't change this.".into());
                 self.save_add_draft(cx);
@@ -1547,8 +1665,9 @@ impl Pane {
             },
         };
         self.add_error = None;
-        self.save_add_draft(cx);
         let submit_gen = self.next_add_generation();
+        self.active_add_gen = submit_gen;
+        self.save_add_draft(cx);
         self.add_pending = Some(AddPending {
             agent: name.clone(),
             adding,
@@ -1570,23 +1689,27 @@ impl Pane {
         if same_kind {
             self.add_error = None;
             self.adding = Some(adding);
+            if self.active_add_gen == 0 {
+                self.active_add_gen = self.next_add_generation();
+            }
             self.save_add_draft(cx);
         } else {
             self.save_add_draft(cx);
             let is_repo = matches!(adding, Adding::Repository(_));
             if let Some(agent) = self.selected.clone()
-                && let Some((saved_access, text, error)) =
-                    self.add_drafts.get(&(agent, is_repo)).cloned()
+                && let Some(draft) = self.add_drafts.get(&(agent, is_repo)).cloned()
             {
                 self.adding = Some(if is_repo {
-                    Adding::Repository(saved_access)
+                    Adding::Repository(draft.access)
                 } else {
-                    Adding::Folder(saved_access)
+                    Adding::Folder(draft.access)
                 });
-                self.set_add_field(&text, cx);
-                self.add_error = error;
+                self.active_add_gen = draft.generation;
+                self.set_add_field(&draft.text, cx);
+                self.add_error = draft.error;
             } else {
                 self.adding = Some(adding);
+                self.active_add_gen = self.next_add_generation();
                 self.add_field.update(cx, |field, cx| field.clear(cx));
                 self.add_error = None;
             }
@@ -1643,6 +1766,7 @@ impl Pane {
         self.menu = None;
         self.noting = None;
         self.adding = None;
+        self.active_add_gen = 0;
         self.add_error = None;
         match shown {
             Shown::Agents => self.restore_add_draft_for_agent(cx),
@@ -1824,7 +1948,13 @@ impl Pane {
                 self.note_drafts.remove(&first);
             }
         }
-        self.decide_pending = Some((first, ids.clone(), user_note));
+        let submit_gen = self.next_note_generation();
+        self.decide_pending = Some(DecidePending {
+            card_key: first,
+            sent_ids: ids.clone(),
+            user_note,
+            submit_gen,
+        });
         self.send(
             format!("access-decide-{first}"),
             Change::Decide(ids, approve, note),
