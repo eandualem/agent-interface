@@ -932,7 +932,8 @@ mod tests {
     }
 
     /// Run alone, in a process of its own, by the test below: starts a
-    /// server the way a run does, in a process that has swept nothing yet.
+    /// server the way a run does, in a process that has swept nothing yet,
+    /// and checks that starting it swept nothing either.
     #[test]
     #[ignore = "run by a_fixture_start_leaves_other_fixture_servers_alone"]
     fn start_a_server_unswept() {
@@ -957,25 +958,15 @@ mod tests {
             Ok(())
         })
         .unwrap();
+        assert!(!TmuxServer::swept(), "the start swept stale fixtures");
         drop(server);
     }
 
     #[test]
     fn a_fixture_start_leaves_other_fixture_servers_alone() {
-        // A fixture directory that the sweep would take for stale: its
-        // creator has gone and its socket is closed.
-        let mut gone = std::process::Command::new("true").spawn().unwrap();
-        let pid = gone.id();
-        gone.wait().unwrap();
-        let foreign = tempfile::Builder::new()
-            .prefix("ai-tmux-")
-            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .tempdir_in("/tmp")
-            .unwrap();
-        let sockets = foreign.path().join(format!("tmux-{}", host::uid()));
-        fs::DirBuilder::new().mode(0o700).create(&sockets).unwrap();
-        drop(std::os::unix::net::UnixListener::bind(sockets.join(format!("ai-{pid}-0"))).unwrap());
-        // A fresh process, so its first start is the one that would sweep.
+        // A fresh process, so no other test's start has swept in it. The
+        // check stays inside that process: a fixture planted in the shared
+        // `/tmp` could be swept by any other test process running meanwhile.
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--ignored",
@@ -985,9 +976,5 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
-        assert!(
-            sockets.join(format!("ai-{pid}-0")).exists(),
-            "the foreign fixture was swept"
-        );
     }
 }
